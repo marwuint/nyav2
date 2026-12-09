@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common/block_size.hpp"
+#include "Common/inter_mode.hpp"
 #include "Common/mv.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Globals/contracts.hpp"
@@ -25,8 +26,6 @@ namespace nyav2 {
 
 // AV2 spec constants (section 3).
 inline constexpr int refs_per_frame = 7;
-inline constexpr int max_ref_mv_stack_size = 6;
-inline constexpr int max_warp_ref_candidates = 4;
 inline constexpr int ref_mv_bank_size = 4;
 inline constexpr int warp_param_bank_size = 4;
 inline constexpr int bank_refs_per_frame = 9;

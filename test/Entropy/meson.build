@@ -14,4 +14,5 @@ module_tests = [
   'mv_writer_oracle',
   'restoration_writer_oracle',
   'rate_estimator_test',
+  'inter_mode_writer_oracle',
 ]

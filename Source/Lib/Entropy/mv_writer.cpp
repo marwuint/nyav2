@@ -5,6 +5,7 @@
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/rate_estimator.hpp"
 #include "Globals/contracts.hpp"
 
 #include <algorithm>
@@ -36,9 +37,10 @@ constexpr int col_mv_index_contexts = 4;
 constexpr int pb_mv_precision_symbols = 3;
 
 // NS(n) (4.10.10): `value` below `n`.
-void write_ns(RangeEncoder& encoder, uint32_t const n, uint32_t const value) NY_PRE(
-    n >= 1
-) NY_PRE(value < n) {
+template<class Encoder>
+void write_ns(Encoder& encoder, uint32_t const n, uint32_t const value) NY_PRE(n >= 1) NY_PRE(
+    value < n
+) {
     int const w = std::bit_width(n); // FloorLog2( n ) + 1
     uint32_t const m = (uint32_t{1} << static_cast<unsigned>(w)) - n;
     if (value < m) {
@@ -63,7 +65,8 @@ void write_ns(RangeEncoder& encoder, uint32_t const n, uint32_t const value) NY_
 }
 
 // 5.20.7.20, IsAdaptiveMvd branch, and 5.20.7.21.
-void write_adaptive_magnitudes(RangeEncoder& encoder, NmvContext& ctx, Mv const diff) {
+template<class Encoder>
+void write_adaptive_magnitudes(Encoder& encoder, NmvContext& ctx, Mv const diff) {
     int const joint = (diff.row != 0 ? 2 : 0) | (diff.col != 0 ? 1 : 0);
     encoder.encode_symbol(joint, ctx.amvd_joints_cdf, mv_joint_count);
     if (diff.row != 0) {
@@ -75,8 +78,9 @@ void write_adaptive_magnitudes(RangeEncoder& encoder, NmvContext& ctx, Mv const 
 }
 
 // shell_set, shell_class and joint_shell_last_two_classes for `shell_class`.
+template<class Encoder>
 void write_shell_class(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     NmvContext& ctx,
     int const shell_class,
     MvPrecision const precision
@@ -109,8 +113,9 @@ void write_shell_class(
 
 // shellClassOffset: shell_offset_low_class, shell_offset_class2(_high) or
 // shell_offset_other_class.
+template<class Encoder>
 void write_shell_offset(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     NmvContext& ctx,
     int const shell_class,
     int const offset
@@ -139,8 +144,9 @@ void write_shell_offset(
 }
 
 // col_mv_greater, col_remainder and col_mv_index: which split of `shell_index` into row + col.
+template<class Encoder>
 void write_col(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     NmvContext& ctx,
     int const shell_index,
     int const shell_class,
@@ -199,8 +205,9 @@ Mv mv_difference(Mv const mv, Mv const pred, MvPrecision const precision, bool c
     return {.row = mv.row - base.row, .col = mv.col - base.col};
 }
 
+template<class Encoder>
 void write_mv_magnitudes(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     NmvContext& ctx,
     Mv const diff,
     MvPrecision const precision,
@@ -279,7 +286,8 @@ bool mvd_syntax_codable(MvdSyntax const& syntax) {
     return (component < 0) == derived->negative;
 }
 
-void write_mv_differences(RangeEncoder& encoder, FrameContext& fc, MvdSyntax const& syntax) {
+template<class Encoder>
+void write_mv_differences(Encoder& encoder, FrameContext& fc, MvdSyntax const& syntax) {
     NmvContext& ctx = nmv_context(fc, syntax.context);
     for (std::optional<Mv> const& diff : syntax.diffs) {
         if (diff) {
@@ -397,8 +405,9 @@ int amvd_context(std::span<AmvdNeighbour const> const neighbours, int const ref_
     }));
 }
 
+template<class Encoder>
 void write_use_amvd(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     PredictionMode const mode,
     bool const use_amvd,
@@ -478,8 +487,9 @@ int pb_mv_precision_context(
                : 0;
 }
 
+template<class Encoder>
 void write_mv_precision(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     MvPrecision const frame,
     MvPrecision const precision,
@@ -527,7 +537,8 @@ bool intrabc_syntax_codable(IntrabcSyntax const& block) {
     return block.intrabc_mode || mv_difference_codable(block.diff, block.precision, false);
 }
 
-void write_intrabc_info(RangeEncoder& encoder, FrameContext& fc, IntrabcSyntax const& block) {
+template<class Encoder>
+void write_intrabc_info(Encoder& encoder, FrameContext& fc, IntrabcSyntax const& block) {
     IntrabcTools const& tools = block.tools;
     encoder.encode_flag(block.intrabc_mode, fc.intrabc_mode_cdf);
     for (int idx = 0; idx < tools.max_bvp_drl_bits; ++idx) {
@@ -560,6 +571,30 @@ void write_intrabc_info(RangeEncoder& encoder, FrameContext& fc, IntrabcSyntax c
         );
     }
 }
+
+// The syntax is written by the range encoder and costed by the rate estimator.
+template void write_mv_magnitudes<RangeEncoder>(RangeEncoder&, NmvContext&, Mv, MvPrecision, bool);
+template void write_mv_magnitudes<CostCounter>(CostCounter&, NmvContext&, Mv, MvPrecision, bool);
+template void write_mv_differences<RangeEncoder>(RangeEncoder&, FrameContext&, MvdSyntax const&);
+template void write_mv_differences<CostCounter>(CostCounter&, FrameContext&, MvdSyntax const&);
+template void write_use_amvd<RangeEncoder>(RangeEncoder&, FrameContext&, PredictionMode, bool, int);
+template void write_use_amvd<CostCounter>(CostCounter&, FrameContext&, PredictionMode, bool, int);
+template void write_mv_precision<RangeEncoder>(
+    RangeEncoder&,
+    FrameContext&,
+    MvPrecision,
+    MvPrecision,
+    std::span<PrecisionNeighbour const>
+);
+template void write_mv_precision<CostCounter>(
+    CostCounter&,
+    FrameContext&,
+    MvPrecision,
+    MvPrecision,
+    std::span<PrecisionNeighbour const>
+);
+template void write_intrabc_info<RangeEncoder>(RangeEncoder&, FrameContext&, IntrabcSyntax const&);
+template void write_intrabc_info<CostCounter>(CostCounter&, FrameContext&, IntrabcSyntax const&);
 
 } // namespace nyav2
 

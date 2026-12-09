@@ -73,8 +73,9 @@ inline constexpr std::array<int32_t, max_amvd_index> amvd_index_to_mvd{
 
 // 5.20.7.20 and 5.20.7.21: the magnitudes of one difference, without its signs (which
 // write_mv_differences codes after every difference of the block).
+template<class Encoder>
 void write_mv_magnitudes(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     NmvContext& ctx,
     Mv diff,
     MvPrecision precision,
@@ -115,7 +116,8 @@ struct DerivedSign {
 
 // 5.20.7.13: every read_mv of the block, then the mv_sign of each non-zero component except
 // a derived one.
-void write_mv_differences(RangeEncoder& encoder, FrameContext& fc, MvdSyntax const& syntax) NY_PRE(
+template<class Encoder>
+void write_mv_differences(Encoder& encoder, FrameContext& fc, MvdSyntax const& syntax) NY_PRE(
     is_valid(syntax.precision)
 ) NY_PRE(mvd_syntax_codable(syntax));
 
@@ -166,8 +168,9 @@ struct AmvdNeighbour {
 );
 
 // 5.20.7.6 use_amvd.
+template<class Encoder>
 void write_use_amvd(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     PredictionMode mode,
     bool use_amvd,
@@ -219,8 +222,9 @@ struct PrecisionNeighbour {
 
 // 5.20.7.6 use_most_probable_precision and pb_mv_precision, for a block where
 // mv_precision_coded holds.
+template<class Encoder>
 void write_mv_precision(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     MvPrecision frame,
     MvPrecision precision,
@@ -264,10 +268,9 @@ struct IntrabcSyntax {
 // intrabc_precision, the difference through assign_mv( 0 ) with MV_INTRABC_CONTEXT, and
 // morph_pred. The predicted vector (find_mv_stack) and the bitstream conformance requirement on
 // the resulting vector (is_mv_valid, 6.19.7.12) are the caller's.
-void write_intrabc_info(
-    RangeEncoder& encoder,
-    FrameContext& fc,
-    IntrabcSyntax const& block
-) NY_PRE(intrabc_syntax_codable(block));
+template<class Encoder>
+void write_intrabc_info(Encoder& encoder, FrameContext& fc, IntrabcSyntax const& block) NY_PRE(
+    intrabc_syntax_codable(block)
+);
 
 } // namespace nyav2

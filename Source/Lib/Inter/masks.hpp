@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common/block_size.hpp"
+#include "Common/inter_mode.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/inter_types.hpp"
@@ -27,37 +28,10 @@ using ConstMaskView = BasicPlaneView<MaskWeight const>;
 
 // ----- Wedge masks -----
 
-inline constexpr int wedge_count = 68; // WEDGE_TYPES
-inline constexpr int wedge_angle_count = 20; // WEDGE_ANGLES
+// wedge_count and wedge_angle_count are in Common/inter_mode.hpp.
 inline constexpr int wedge_master_size = 128; // MASK_MASTER_SIZE
 
-// Which block sizes carry a wedge (Wedge_Bits[bsize] > 0). The spec takes `Wedge_Bits` from an
-// attachment that our copy lacks; the set is AVM's `av2_is_wedge_used`: the ten sizes from 8x8
-// to 64x64 with a side ratio of at most 2, the 1:4 shapes 8x32, 32x8, 16x64 and 64x16, and the
-// 1:8 shapes 8x64 and 64x8.
-[[nodiscard]] constexpr bool wedge_allowed(BlockSize size) {
-    switch (size) {
-    case BlockSize::Block8x8:
-    case BlockSize::Block8x16:
-    case BlockSize::Block16x8:
-    case BlockSize::Block16x16:
-    case BlockSize::Block16x32:
-    case BlockSize::Block32x16:
-    case BlockSize::Block32x32:
-    case BlockSize::Block32x64:
-    case BlockSize::Block64x32:
-    case BlockSize::Block64x64:
-    case BlockSize::Block8x32:
-    case BlockSize::Block32x8:
-    case BlockSize::Block16x64:
-    case BlockSize::Block64x16:
-    case BlockSize::Block8x64:
-    case BlockSize::Block64x8:
-        return true;
-    default:
-        return false;
-    }
-}
+// wedge_allowed is in Common/inter_mode.hpp.
 
 enum class WedgeBoundary : uint8_t {
     Sharp, // WEDGE_BOUNDARY_SHARP
@@ -119,19 +93,7 @@ void diff_weight_mask(
 
 // ----- Smooth inter-intra masks -----
 
-// `interintra_mode` (Table 6.24).
-enum class InterIntraMode : uint8_t {
-    Dc, // II_DC_PRED: weight 32 everywhere
-    V, // II_V_PRED: weight falls with the row
-    H, // II_H_PRED: weight falls with the column
-    Smooth, // II_SMOOTH_PRED: weight falls with the smaller of row and column
-};
-
-inline constexpr size_t inter_intra_mode_count = 4;
-
-[[nodiscard]] constexpr bool is_valid(InterIntraMode mode) {
-    return static_cast<size_t>(mode) < inter_intra_mode_count;
-}
+// InterIntraMode is in Common/inter_mode.hpp.
 
 // True when `smooth_inter_intra_mask` accepts these arguments: a mode, and a mask whose
 // sides are powers of two of at most 128. O(1).

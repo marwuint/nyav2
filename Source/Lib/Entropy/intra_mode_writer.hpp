@@ -11,6 +11,7 @@
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/mv_writer.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Globals/contracts.hpp"
 
@@ -20,8 +21,10 @@
 #include <optional>
 
 // Mode info of a block in an intra frame: AV2 spec 5.20.5.3 (intra_frame_mode_info) and the
-// syntax it calls (5.20.5.5 to 5.20.5.8, 5.20.5.11, 5.20.7.9, 5.20.7.32, 5.20.8.1, 5.20.10.1
-// to 5.20.10.3), with the CDF selection of 8.3.2.
+// syntax it calls (5.20.5.4 to 5.20.5.11, 5.20.7.9, 5.20.7.32, 5.20.8.1, 5.20.10.1 to
+// 5.20.10.3), with the CDF selection of 8.3.2. The intra block mode info of an inter frame
+// (5.20.7.5) and the filter and segment syntax every block shares are exposed for
+// `inter_mode_writer.hpp`.
 //
 // The writer takes the block's decisions and the neighbour values the contexts read in one
 // struct. The neighbour values are what the spec stores per 4x4 unit after a block is decoded
@@ -29,8 +32,9 @@
 // `CcsoBlks`, `PaletteSizes`, `PaletteColors`); the caller looks them up at the positions
 // 8.3.2 names.
 //
-// Not covered: intra block copy blocks. The writer codes use_intrabc as 0 where it is present;
-// a block with use_intrabc 1 continues with read_intrabc_info, which is not ported.
+// An intra block copy block (use_intrabc 1) codes skip_flag and the block vector syntax of
+// `mv_writer.hpp` (write_intrabc_info). Its predicted vector and the conformance check on the
+// resulting vector are the caller's.
 
 namespace nyav2 {
 
@@ -120,6 +124,13 @@ struct IntraFrameTools {
     std::array<bool, 3> ccso_planes{}; // intra frames never reuse (sb_reuse_ccso is 0)
     int ccso_unit_log2 = max_ccso_unit_log2; // CcsoLumaSizeLog2
     bool delta_q_present = false;
+    // FrameIsIntra. False when an inter frame codes an intra block (write_intra_block_mode_info):
+    // the fsc_mode context and CflAllowedInSdp then differ.
+    bool frame_is_intra = true;
+    bool cdef_on_skip = false; // cdef_on_skip_txfm_frame_enable
+    // FeatureEnabled[ segment ][ SEG_LVL_SKIP ] and [ SEG_LVL_GLOBALMV ].
+    std::array<bool, max_segments> seg_skip{};
+    std::array<bool, max_segments> seg_globalmv{};
 };
 
 // SegmentIds of the 4x4 units above-left, above and left of the block, or -1 where the
@@ -223,6 +234,17 @@ struct IntraBlockSyntax {
     // ignored in the top row of each 64x64 area.
     Palette above_palette;
     Palette left_palette;
+    // Intra block copy (use_intrabc), where intrabc_flag_coded holds. The block then codes
+    // skip_flag and `intrabc`, and no intra modes, palette or DIP.
+    bool use_intrabc = false;
+    IntrabcSyntax intrabc;
+    // skip_flag. Read for an intra block copy block (and an inter block of an inter frame); an
+    // intra block has 0.
+    bool skip = false;
+    // Skips of the NPosBuf entries, the skip_flag context; false for a missing entry.
+    std::array<bool, 2> neighbour_skips{};
+    // RegionType == INTRA_REGION: the block lies in an extended SDP region of an inter frame.
+    bool intra_region = false;
 };
 
 // IntraJointMode (AVM joint_y_mode_delta_angle) of a luma mode and angle delta: the
@@ -250,8 +272,11 @@ luma_mode_list(BlockSize size, int left_joint_mode, int above_joint_mode) NY_PRE
 // directional.
 [[nodiscard]] int y_mode_index_context(int left_joint_mode, int above_joint_mode);
 
-// 8.3.2 fsc_mode: the FscModes sum in an intra frame, and Fsc_Bsize_Groups.
+// 8.3.2 fsc_mode: the FscModes sum (in an intra frame or region), and Fsc_Bsize_Groups.
 [[nodiscard]] int fsc_mode_context(std::array<IntraNeighbour, 2> const& neighbours);
+// The fsc_mode context of the block: the sum where FrameIsIntra or RegionType is INTRA_REGION,
+// 3 otherwise.
+[[nodiscard]] int fsc_mode_context(IntraBlockSyntax const& block);
 [[nodiscard]] int fsc_size_group(BlockSize size) NY_PRE(is_valid(size));
 
 // 8.3.2 mrl_index and mrl_sec_index.
@@ -263,6 +288,24 @@ luma_mode_list(BlockSize size, int left_joint_mode, int above_joint_mode) NY_PRE
 
 // 8.3.2 use_intrabc.
 [[nodiscard]] int intrabc_context(std::array<IntraNeighbour, 2> const& neighbours);
+
+// 8.3.2 skip_flag: the Skips of NPosBuf, plus 3 (SKIP_CONTEXTS / 2) for a skip mode block.
+[[nodiscard]] int skip_context(std::array<bool, 2> const& neighbour_skips, bool skip_mode);
+
+// 5.20.5.12 seg_feature_active for the block's segment.
+[[nodiscard]] bool segment_skip_active(IntraBlockSyntax const& block);
+[[nodiscard]] bool segment_globalmv_active(IntraBlockSyntax const& block);
+
+// HasLosslessSegment (5.18.2): a lossless segment among the MaxSegments of the frame.
+[[nodiscard]] bool has_lossless_segment(IntraFrameTools const& tools);
+
+// 5.20.5.10: whether skip_flag is coded (it is inferred 1 when SegIdPreSkip and the segment
+// has SEG_LVL_SKIP).
+[[nodiscard]] bool skip_flag_coded(IntraBlockSyntax const& block);
+
+// 5.20.5.8: whether read_segment_id codes the id, given skip_flag when it runs (0 before
+// read_skip). A skipped block of a frame without a lossless segment takes the predicted id.
+[[nodiscard]] bool segment_id_coded(IntraFrameTools const& tools, bool skip_flag);
 
 // 8.3.2 is_cfl.
 [[nodiscard]] int is_cfl_context(bool chroma_above_cfl, bool chroma_left_cfl);
@@ -327,6 +370,43 @@ struct PaletteCache {
 
 // `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
 // without coding it; the .cpp instantiates both.
+// 5.20.5.8 read_segment_id (AVM write_segment_id): the coded id, or nothing where
+// segment_id_coded is false (the block must then carry the predicted id). `skip_flag` is its
+// value when read_segment_id runs.
+template<class Encoder>
+void write_segment_id(
+    Encoder& encoder,
+    FrameContext& fc,
+    IntraBlockSyntax const& block,
+    bool skip_flag
+);
+
+// The filter and quantizer signalling of a luma or shared tree block (5.20.5.3 and 5.20.7.1):
+// read_gdf, read_cdef, read_ccso and read_delta_qindex.
+template<class Encoder>
+void write_block_filters(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block);
+
+// The intra modes of a block that is not an intra block copy block: read_intra_y_mode for the
+// luma and shared trees, read_intra_uv_mode and read_cfl_alphas where the block has chroma,
+// palette_mode_info and dip_mode_info. This is the body of 5.20.7.5 (intra_block_mode_info of
+// an inter frame) and the tail of 5.20.5.3.
+template<class Encoder>
+void write_intra_block_mode_info(
+    Encoder& encoder,
+    FrameContext& fc,
+    IntraBlockSyntax const& block
+) NY_PRE(is_valid(block.size)) NY_PRE(!block.use_intrabc)
+    NY_PRE(!block.luma.use_dip || dip_allowed(block))
+        NY_PRE(block.luma.dip_mode >= 0 && block.luma.dip_mode < dip_mode_count)
+            NY_PRE(block.palette.size == 0 || palette_allowed(block))
+                NY_PRE(block.palette.size == 0
+                        || (block.palette.size >= palette_min_size
+                            && block.palette.size <= palette_max_size));
+
+// Whether an intra block copy block is legal syntax: the flag is coded, the vector syntax is
+// codable, and the block has no intra-only tool.
+[[nodiscard]] bool intrabc_block_codable(IntraBlockSyntax const& block);
+
 // Writes every symbol of the block's mode info in an intra frame and adapts the CDFs. The
 // block's decisions must be legal for its size, tree and the frame tools; the contracts check
 // that each coded value is in range.
@@ -335,11 +415,13 @@ void write_intra_frame_mode_info(
     Encoder& encoder,
     FrameContext& fc,
     IntraBlockSyntax const& block
-) NY_PRE(is_valid(block.size)) NY_PRE(!block.luma.use_dip || dip_allowed(block))
-    NY_PRE(block.luma.dip_mode >= 0 && block.luma.dip_mode < dip_mode_count)
-        NY_PRE(block.palette.size == 0 || palette_allowed(block))
-            NY_PRE(block.palette.size == 0
-                    || (block.palette.size >= palette_min_size
-                        && block.palette.size <= palette_max_size));
+) NY_PRE(is_valid(block.size)) NY_PRE(block.tools.frame_is_intra)
+    NY_PRE(!block.use_intrabc || intrabc_block_codable(block))
+        NY_PRE(!block.luma.use_dip || dip_allowed(block))
+            NY_PRE(block.luma.dip_mode >= 0 && block.luma.dip_mode < dip_mode_count)
+                NY_PRE(block.palette.size == 0 || palette_allowed(block))
+                    NY_PRE(block.palette.size == 0
+                            || (block.palette.size >= palette_min_size
+                                && block.palette.size <= palette_max_size));
 
 } // namespace nyav2

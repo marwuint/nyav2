@@ -6,6 +6,7 @@
 
 #include "Bitstream/bit_writer.hpp"
 #include "Bitstream/obu.hpp"
+#include "Common/inter_mode.hpp"
 #include "Common/mv.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
@@ -77,13 +78,7 @@ enum class TipMode : uint8_t {
     EnabledWithoutOutput,
 };
 
-// enable_opfl_refine, Table 6.5.
-enum class OpflRefine : uint8_t {
-    None,
-    Switchable,
-    All,
-    Auto,
-};
+// enable_opfl_refine (Table 6.5) is OpflRefine, in Common/inter_mode.hpp.
 
 // enable_tcq and choose_tcq_per_frame.
 enum class TcqMode : uint8_t {

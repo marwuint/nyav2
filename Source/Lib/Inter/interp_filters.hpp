@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/inter_mode.hpp"
 #include "Globals/contracts.hpp"
 
 #include <cstdint>
@@ -9,21 +10,7 @@ namespace nyav2 {
 
 // Sub-sample interpolation filters of inter prediction (AV2 spec 7.13.3.18).
 
-// The spec's `interpolation_filter` values 0 to 3 (6.17.5.1). The values equal AVM's
-// EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH, MULTITAP_SHARP and BILINEAR. SWITCHABLE (4) is a frame
-// header value, never a block's filter, so it has no enumerator.
-enum class InterpFilter : uint8_t {
-    EightTap,
-    EightTapSmooth,
-    EightTapSharp,
-    Bilinear,
-};
-
-inline constexpr int interp_filter_count = 4;
-
-[[nodiscard]] constexpr bool is_valid(InterpFilter filter) {
-    return static_cast<int>(filter) < interp_filter_count;
-}
+// InterpFilter is in Common/inter_mode.hpp.
 
 // Every kernel has 8 taps. Tap t weighs the sample at offset t - 3 from the position.
 inline constexpr int subpel_taps = 8;
