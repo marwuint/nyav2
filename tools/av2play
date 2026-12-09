@@ -1,0 +1,11 @@
+#!/bin/sh
+# Plays an AV2 stream (IVF or OBU) in mpv by decoding it with dav2d and piping Y4M.
+# No seeking: the player sees a pipe. Extra arguments go to mpv. Set DAV2D to the decoder if
+# it is not at ../av2-ref/dav2d/build/tools/dav2d next to this checkout.
+#   tools/av2play out.ivf [mpv options]
+set -eu
+dav2d=${DAV2D:-$(dirname "$0")/../../av2-ref/dav2d/build/tools/dav2d}
+[ $# -ge 1 ] || { echo "usage: $0 stream.ivf [mpv options]" >&2; exit 2; }
+stream=$1
+shift
+"$dav2d" -i "$stream" -o /dev/stdout --muxer yuv4mpeg2 --quiet | mpv --no-terminal "$@" -
