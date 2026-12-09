@@ -43,9 +43,9 @@ constexpr auto color_spaces = std::to_array<ColorSpace>({
     {.token = "444", .chroma_format = ChromaFormat::Yuv444, .bit_depth = BitDepth::Eight},
     {.token = "444p10", .chroma_format = ChromaFormat::Yuv444, .bit_depth = BitDepth::Ten},
     {.token = "444p12", .chroma_format = ChromaFormat::Yuv444, .bit_depth = BitDepth::Twelve},
-    {.token = "mono", .chroma_format = ChromaFormat::Mono, .bit_depth = BitDepth::Eight},
-    {.token = "mono10", .chroma_format = ChromaFormat::Mono, .bit_depth = BitDepth::Ten},
-    {.token = "mono12", .chroma_format = ChromaFormat::Mono, .bit_depth = BitDepth::Twelve},
+    {.token = "mono", .chroma_format = ChromaFormat::Yuv400, .bit_depth = BitDepth::Eight},
+    {.token = "mono10", .chroma_format = ChromaFormat::Yuv400, .bit_depth = BitDepth::Ten},
+    {.token = "mono12", .chroma_format = ChromaFormat::Yuv400, .bit_depth = BitDepth::Twelve},
 });
 
 struct Ratio {
@@ -231,7 +231,7 @@ template<typename T>
 
 int chroma_width(ChromaFormat format, int luma_width) {
     switch (format) {
-    case ChromaFormat::Mono:
+    case ChromaFormat::Yuv400:
         return 0;
     case ChromaFormat::Yuv420:
     case ChromaFormat::Yuv422:
@@ -244,7 +244,7 @@ int chroma_width(ChromaFormat format, int luma_width) {
 
 int chroma_height(ChromaFormat format, int luma_height) {
     switch (format) {
-    case ChromaFormat::Mono:
+    case ChromaFormat::Yuv400:
         return 0;
     case ChromaFormat::Yuv420:
         return (luma_height + 1) / 2;
@@ -279,7 +279,7 @@ std::expected<bool, std::string> Y4mReader::read_frame(PlaneView y, PlaneView u,
     if (!plane_matches(y, info_.width, info_.height)) {
         return std::unexpected{std::string{"luma plane does not match the stream size"}};
     }
-    bool const has_chroma = info_.chroma_format != ChromaFormat::Mono;
+    bool const has_chroma = info_.chroma_format != ChromaFormat::Yuv400;
     int const cw = chroma_width(info_.chroma_format, info_.width);
     int const ch = chroma_height(info_.chroma_format, info_.height);
     if (has_chroma && (!plane_matches(u, cw, ch) || !plane_matches(v, cw, ch))) {

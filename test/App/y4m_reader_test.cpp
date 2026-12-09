@@ -136,7 +136,7 @@ void test_mono_has_no_chroma(std::string const& dir) {
     if (!reader) {
         return;
     }
-    CHECK(reader->info().chroma_format == ChromaFormat::Mono);
+    CHECK(reader->info().chroma_format == ChromaFormat::Yuv400);
 
     std::vector<Sample> y(4);
     auto frame = reader->read_frame(view(y, 2, 2), PlaneView{}, PlaneView{});
@@ -300,8 +300,8 @@ void test_chroma_sizes_round_up() {
     CHECK(nyav2::chroma_height(ChromaFormat::Yuv422, 3) == 3);
     CHECK(nyav2::chroma_width(ChromaFormat::Yuv444, 3) == 3);
     CHECK(nyav2::chroma_height(ChromaFormat::Yuv444, 3) == 3);
-    CHECK(nyav2::chroma_width(ChromaFormat::Mono, 3) == 0);
-    CHECK(nyav2::chroma_height(ChromaFormat::Mono, 3) == 0);
+    CHECK(nyav2::chroma_width(ChromaFormat::Yuv400, 3) == 0);
+    CHECK(nyav2::chroma_height(ChromaFormat::Yuv400, 3) == 0);
 }
 
 } // namespace

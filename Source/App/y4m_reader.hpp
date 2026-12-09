@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/picture.hpp"
 #include "Common/sample.hpp"
 
 #include <cstdint>
@@ -8,13 +9,6 @@
 #include <string>
 
 namespace nyav2 {
-
-enum class ChromaFormat : uint8_t {
-    Mono,
-    Yuv420,
-    Yuv422,
-    Yuv444,
-};
 
 struct Y4mInfo {
     int width = 0;
