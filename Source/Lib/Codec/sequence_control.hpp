@@ -36,7 +36,7 @@ struct LoopFilterConfig {
     bool deblocking = true;
     // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.
     std::array<int, 4> deblocking_delta_q{};
-    bool cdef = false;
+    bool cdef = true;
     int cdef_damping = 3; // 3 to 6
     // The strengths cdef_idx chooses from, 1 to 8.
     std::inplace_vector<CdefStrengths, max_cdef_strengths> cdef_strengths{

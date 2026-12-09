@@ -8,10 +8,13 @@
 #include "Entropy/intra_mode_writer.hpp"
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/restoration_writer.hpp"
 #include "Entropy/tx_writer.hpp"
+#include "Filter/cdef_frame.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <memory>
 #include <span>
 #include <vector>
@@ -29,9 +32,16 @@ class TileWriter {
         , bounds_(tile_mi_bounds(sequence, tile_))
         , partition_picture_(partition_picture(sequence))
         , fc_(std::make_unique<FrameContext>())
-        , tools_(intra_tools(sequence))
+        , filters_(picture.coding->filters.params)
+        , tools_(intra_tools(sequence, filters_))
         , above_sizes_(frame_units(sequence))
-        , left_sizes_(static_cast<size_t>(sequence.superblock_size_mi)) {
+        , left_sizes_(static_cast<size_t>(sequence.superblock_size_mi))
+        , cdef_cols_(cdef_unit_cols(sequence.mi_cols))
+        , cdef_state_(
+              static_cast<size_t>(cdef_unit_rows(sequence.mi_rows))
+                  * static_cast<size_t>(cdef_cols_),
+              int8_t{-1}
+          ) {
         for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
             above_contexts_[static_cast<size_t>(plane)].resize(frame_units(sequence));
             left_contexts_[static_cast<size_t>(plane)].resize(left_sizes_.size());
@@ -65,14 +75,168 @@ class TileWriter {
                * static_cast<size_t>(sequence.superblock_size_mi);
     }
 
-    [[nodiscard]] static IntraFrameTools intra_tools(SequenceControl const& sequence) {
-        return {
+    [[nodiscard]] static IntraFrameTools intra_tools(
+        SequenceControl const& sequence,
+        LoopFilterParams const& filters
+    ) {
+        IntraFrameTools tools{
             .sb_size = sequence.superblock_size,
             .bit_depth = sequence.bit_depth,
             .monochrome = sequence.format == ChromaFormat::Yuv400,
             .ss_x = subsampling_x(sequence.format),
             .ss_y = subsampling_y(sequence.format),
         };
+        if (filters.gdf) {
+            tools.gdf_per_block = filters.gdf->per_block;
+            tools.gdf_block_size = filters.gdf_block_size;
+        }
+        if (filters.cdef) {
+            tools.cdef_frame_enable = true;
+            tools.cdef_strengths = filters.cdef->strength_count;
+        }
+        if (filters.ccso) {
+            tools.enable_ccso = true;
+            for (size_t plane = 0; plane < tools.ccso_planes.size(); ++plane) {
+                tools.ccso_planes[plane] = filters.ccso->planes[plane].has_value();
+            }
+            tools.ccso_unit_log2 = filters.ccso_unit_log2;
+        }
+        return tools;
+    }
+
+    // read_lr (AV2 spec 5.20.10.4) at the root of the superblock at (mi_row, mi_col).
+    void write_restoration_units(int mi_row, int mi_col) {
+        LrFrameParams const& lr = filters_.restoration_units;
+        for (int plane = 0; plane < plane_count(sequence_.format); ++plane) {
+            LrPlaneParams const& units = lr.planes[static_cast<size_t>(plane)];
+            if (units.frame_type == RestorationType::None) {
+                continue;
+            }
+            RestorationUnitArea const area{
+                .mi_row_start = bounds_.row_begin,
+                .mi_row_end = bounds_.row_end,
+                .mi_col_start = bounds_.col_begin,
+                .mi_col_end = bounds_.col_end,
+                .unit_size = units.unit_size,
+                .ss_x = plane == 0 ? 0 : subsampling_x(sequence_.format),
+                .ss_y = plane == 0 ? 0 : subsampling_y(sequence_.format),
+            };
+            RestorationUnitRange const range =
+                restoration_units_in_superblock(area, mi_row, mi_col, sequence_.superblock_size_mi);
+            auto const coeff_count =
+                static_cast<size_t>(plane == 0 ? wiener_ns_luma_coeffs : wiener_ns_chroma_coeffs);
+            for (int row = range.row_begin; row < range.row_end; ++row) {
+                for (int col = range.col_begin; col < range.col_end; ++col) {
+                    LrUnit const& unit = units.unit(row, col);
+                    RestorationUnitSyntax const syntax{
+                        .frame_type = units.frame_type,
+                        .frame_filters_on = false,
+                        .type = unit.type,
+                        .coeffs = std::span{unit.filter}.first(coeff_count),
+                        .reference = bank_.find(plane, unit.filter).value_or(0),
+                    };
+                    write_restoration_unit(encoder_, *fc_, bank_, plane, syntax);
+                }
+            }
+        }
+    }
+
+    // cdef_idx of the 64x64 unit (row, col) as the decoder holds it: -1 from clear_cdef until
+    // a block codes it.
+    [[nodiscard]] int8_t& cdef_state(int row, int col) {
+        return cdef_state_
+            [(static_cast<size_t>(row) * static_cast<size_t>(cdef_cols_))
+             + static_cast<size_t>(col)];
+    }
+
+    // clear_cdef (AV2 spec 5.20.10) for the superblock at (mi_row, mi_col).
+    void clear_cdef(int mi_row, int mi_col) {
+        int const units = std::max(1, sequence_.superblock_size_mi / cdef_unit_mi);
+        int const row = mi_row / cdef_unit_mi;
+        int const col = mi_col / cdef_unit_mi;
+        int const row_end = std::min(row + units, cdef_unit_rows(sequence_.mi_rows));
+        int const col_end = std::min(col + units, cdef_cols_);
+        for (int r = row; r < row_end; ++r) {
+            for (int c = col; c < col_end; ++c) {
+                cdef_state(r, c) = -1;
+            }
+        }
+    }
+
+    // The filter syntax of a block (AV2 spec 5.20.10.1 to 5.20.10.3) from the picture's
+    // per-unit choices, updating the decoder state the contexts read.
+    [[nodiscard]] BlockFilterSyntax block_filters(PartitionBlock const& block) {
+        BlockFilterSyntax syntax;
+        int const r = block.mi_row;
+        int const c = block.mi_col;
+        if (filters_.gdf) {
+            int const block_mi = filters_.gdf_block_size / 4;
+            int const cols = (sequence_.mi_cols + block_mi - 1) / block_mi;
+            syntax.use_gdf = filters_.gdf_blocks
+                                 [(static_cast<size_t>(r / block_mi) * static_cast<size_t>(cols))
+                                  + static_cast<size_t>(c / block_mi)]
+                             != 0;
+        }
+        if (filters_.cdef) {
+            int const unit_row = r / cdef_unit_mi;
+            int const unit_col = c / cdef_unit_mi;
+            int8_t const chosen =
+                filters_.cdef_idx
+                    [(static_cast<size_t>(unit_row) * static_cast<size_t>(cdef_cols_))
+                     + static_cast<size_t>(unit_col)];
+            if (cdef_state(unit_row, unit_col) == -1) {
+                syntax.cdef_index = chosen;
+                if ((unit_col - 1) * cdef_unit_mi >= bounds_.col_begin) {
+                    syntax.cdef_left = cdef_state(unit_row, unit_col - 1);
+                }
+                int const sb_log2 =
+                    std::countr_zero(static_cast<unsigned>(sequence_.superblock_size_mi));
+                int const above_row = unit_row - 1;
+                if (above_row * cdef_unit_mi >= bounds_.row_begin
+                    && ((above_row * cdef_unit_mi) >> sb_log2) == (r >> sb_log2)) {
+                    syntax.cdef_above = cdef_state(above_row, unit_col);
+                }
+                // The coded index goes to every unit the block covers, so a block larger than
+                // a unit needs the same choice in each.
+                int const rows = std::max(1, block_height_mi(block.size) / cdef_unit_mi);
+                int const cols = std::max(1, block_width_mi(block.size) / cdef_unit_mi);
+                int const row_end = std::min(unit_row + rows, cdef_unit_rows(sequence_.mi_rows));
+                int const col_end = std::min(unit_col + cols, cdef_cols_);
+                for (int i = unit_row; i < row_end; ++i) {
+                    for (int j = unit_col; j < col_end; ++j) {
+                        NY_ASSERT(
+                            filters_.cdef_idx
+                                [(static_cast<size_t>(i) * static_cast<size_t>(cdef_cols_))
+                                 + static_cast<size_t>(j)]
+                            == chosen
+                        );
+                        cdef_state(i, j) = chosen;
+                    }
+                }
+            }
+        }
+        if (filters_.ccso) {
+            int const unit_mi_log2 = filters_.ccso_unit_log2 - 2;
+            int const unit_mi = 1 << unit_mi_log2;
+            int const cols = (sequence_.mi_cols + unit_mi - 1) / unit_mi;
+            auto const at = [&](int row, int col) {
+                return (static_cast<size_t>(row) * static_cast<size_t>(cols))
+                       + static_cast<size_t>(col);
+            };
+            int const unit_row = r >> unit_mi_log2;
+            int const unit_col = c >> unit_mi_log2;
+            for (size_t plane = 0; plane < syntax.ccso_blk.size(); ++plane) {
+                std::vector<uint8_t> const& flags = filters_.ccso_blk[plane];
+                if (flags.empty()) {
+                    continue;
+                }
+                syntax.ccso_blk[plane] = flags[at(unit_row, unit_col)] != 0;
+                if (c - unit_mi >= bounds_.col_begin) {
+                    syntax.ccso_left[plane] = flags[at(unit_row, unit_col - 1)] != 0;
+                }
+            }
+        }
+        return syntax;
     }
 
     void write_superblock(int sb_row, int sb_col) {
@@ -80,6 +244,9 @@ class TileWriter {
             picture_.coding
                 ->superblocks[static_cast<size_t>(sequence_.superblock_index(sb_row, sb_col))];
         sb_top_mi_ = sb_row * sequence_.superblock_size_mi;
+        int const mi_col = sb_col * sequence_.superblock_size_mi;
+        clear_cdef(sb_top_mi_, mi_col);
+        write_restoration_units(sb_top_mi_, mi_col);
         size_t next_partition = 0;
         coefficients_ = superblock.coefficients;
         auto choose = [&](PartitionBlock const& block) {
@@ -140,6 +307,7 @@ class TileWriter {
         syntax.mi_row = r;
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
+        syntax.filters = block_filters(block);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
         write_intra_frame_mode_info(encoder_, *fc_, syntax);
@@ -202,6 +370,7 @@ class TileWriter {
     TileMiBounds bounds_;
     PartitionPicture partition_picture_;
     std::unique_ptr<FrameContext> fc_;
+    LoopFilterParams const& filters_;
     IntraFrameTools tools_;
     RangeEncoder encoder_;
     // AboveMiSizes[0] by 4x4 column of the frame and LeftMiSizes[0] by 4x4 row of the
@@ -214,6 +383,11 @@ class TileWriter {
     std::array<std::vector<uint8_t>, 3> above_contexts_;
     std::array<std::vector<uint8_t>, 3> left_contexts_;
     int sb_top_mi_ = 0;
+    // cdef_idx by 64x64 unit of the frame, `cdef_cols_` per row (spec cdef_idx).
+    int cdef_cols_ = 0;
+    std::vector<int8_t> cdef_state_;
+    // The Wiener filters the tile's restoration units signalled.
+    WienerNsBank bank_;
     // The coefficients of the current superblock not written yet.
     std::span<Coeff const> coefficients_;
 };

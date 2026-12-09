@@ -200,7 +200,7 @@ constexpr std::array filter_options{
             [](std::string_view text, LoopFilterConfig& config) {
                 return parse_switch(text, config.cdef);
             },
-        .help = "CDEF (default 0)",
+        .help = "CDEF (default 1)",
     },
     FilterOption{
         .name = "--cdef-damping",
