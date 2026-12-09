@@ -8,6 +8,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <optional>
@@ -100,6 +101,38 @@ template<typename T>
     return {};
 }
 
+// The IVF file the stream goes to, or nothing when `path` is empty.
+[[nodiscard]] std::expected<std::optional<IvfWriter>, std::string> open_stream(
+    std::string const& path,
+    Y4mInfo const& info
+) {
+    if (path.empty()) {
+        return std::nullopt;
+    }
+    if (std::cmp_greater(info.width, UINT16_MAX) || std::cmp_greater(info.height, UINT16_MAX)) {
+        return std::unexpected(
+            std::format(
+                "{}x{}: IVF holds a width and height of at most 65535",
+                info.width,
+                info.height
+            )
+        );
+    }
+    auto opened = IvfWriter::create(
+        path,
+        {
+            .width = static_cast<uint16_t>(info.width),
+            .height = static_cast<uint16_t>(info.height),
+            .frame_rate_num = info.frame_rate_num,
+            .frame_rate_den = info.frame_rate_den,
+        }
+    );
+    if (!opened) {
+        return std::unexpected(opened.error());
+    }
+    return std::optional<IvfWriter>(std::move(*opened));
+}
+
 } // namespace
 
 std::string usage() {
@@ -164,6 +197,12 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
     if (options.input_path.empty()) {
         return std::unexpected("no input file; give one with -i");
     }
+    if (!options.output_path.empty() && options.config.intra_period != 1) {
+        return std::unexpected(
+            "-o needs --keyint 1: every picture is coded as a key frame, so with another interval "
+            "a decoder would show the pictures in decode order"
+        );
+    }
     return options;
 }
 
@@ -181,22 +220,11 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     config.frame_rate_num = info.frame_rate_num;
     config.frame_rate_den = info.frame_rate_den;
 
-    std::optional<IvfWriter> output;
-    if (!options.output_path.empty()) {
-        auto opened = IvfWriter::create(
-            options.output_path,
-            {
-                .width = static_cast<uint16_t>(info.width),
-                .height = static_cast<uint16_t>(info.height),
-                .frame_rate_num = static_cast<uint32_t>(info.frame_rate_num),
-                .frame_rate_den = static_cast<uint32_t>(info.frame_rate_den),
-            }
-        );
-        if (!opened) {
-            return std::unexpected(opened.error());
-        }
-        output.emplace(std::move(*opened));
+    auto stream = open_stream(options.output_path, info);
+    if (!stream) {
+        return std::unexpected(stream.error());
     }
+    std::optional<IvfWriter> output = std::move(*stream);
     std::optional<ReconstructionWriter> writer;
     if (!options.reconstruction_path.empty()) {
         auto opened = ReconstructionWriter::open(options.reconstruction_path, info.bit_depth);

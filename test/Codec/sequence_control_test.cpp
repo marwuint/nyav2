@@ -120,6 +120,13 @@ void rejects_each_bad_setting() {
     );
     rejects(
         [](EncoderConfig& c) {
+            c.bit_depth = nyav2::BitDepth::Twelve;
+        },
+        ConfigError::BitDepth,
+        seen
+    );
+    rejects(
+        [](EncoderConfig& c) {
             c.frame_rate_den = 0;
         },
         ConfigError::FrameRate,

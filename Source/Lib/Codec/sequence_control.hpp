@@ -47,6 +47,7 @@ struct EncoderConfig {
 // Each way a configuration can be wrong has its own value and message.
 enum class ConfigError : uint8_t {
     PictureSize,
+    BitDepth,
     FrameRate,
     Preset,
     Qp,

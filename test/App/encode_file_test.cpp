@@ -182,6 +182,18 @@ void writes_the_stream(std::string const& dir) {
     CHECK(many.has_value());
     CHECK(read_file(second_path) == file);
 
+    // IVF stores the size in 16 bits, so a picture 65536 samples wide cannot be written.
+    std::string const wide = dir + "/encode_file_test_wide.y4m";
+    std::ofstream{wide, std::ios::binary | std::ios::trunc}
+        << "YUV4MPEG2 W65536 H16 F30:1 Ip C420\n";
+    options = options_for(wide, 1);
+    options.output_path = dir + "/encode_file_test_wide.ivf";
+    auto const too_wide = nyav2::encode_file(options);
+    CHECK(!too_wide.has_value());
+    if (!too_wide) {
+        CHECK(too_wide.error() == "65536x16: IVF holds a width and height of at most 65535");
+    }
+
     options.output_path = dir + "/no_such_directory/out.ivf";
     CHECK(!nyav2::encode_file(options).has_value());
 }
@@ -234,6 +246,11 @@ void parses_the_command_line() {
     CHECK(nyav2::parse_options(not_a_number).error() == "--qp: 'abc' is not a valid number");
     std::array<char const*, 2> const no_input{"--qp", "100"};
     CHECK(nyav2::parse_options(no_input).error() == "no input file; give one with -i");
+    // Every picture is a key frame, so a stream is written only for all intra.
+    std::array<char const*, 6> const inter{"-i", "clip.y4m", "-o", "out.ivf", "--keyint", "0"};
+    CHECK(nyav2::parse_options(inter).error().starts_with("-o needs --keyint 1"));
+    std::array<char const*, 4> const no_stream{"-i", "clip.y4m", "--keyint", "0"};
+    CHECK(nyav2::parse_options(no_stream).has_value());
     CHECK(nyav2::usage().contains("--preset"));
 }
 

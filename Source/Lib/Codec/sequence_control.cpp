@@ -57,6 +57,10 @@ constexpr int picture_border = 288;
     if (!size_ok(config.width) || !size_ok(config.height)) {
         return std::unexpected(ConfigError::PictureSize);
     }
+    // bit_depth_idc greater than 1 is reserved (AV2 spec 6.4.1, Table 6.3).
+    if (config.bit_depth != BitDepth::Eight && config.bit_depth != BitDepth::Ten) {
+        return std::unexpected(ConfigError::BitDepth);
+    }
     if (config.frame_rate_num == 0 || config.frame_rate_den == 0) {
         return std::unexpected(ConfigError::FrameRate);
     }
@@ -87,6 +91,8 @@ std::string_view config_error_message(ConfigError error) {
     switch (error) {
     case ConfigError::PictureSize:
         return "picture width and height must be between 16 and 65536";
+    case ConfigError::BitDepth:
+        return "bit depth must be 8 or 10; AV2 reserves 12";
     case ConfigError::FrameRate:
         return "frame rate numerator and denominator must not be zero";
     case ConfigError::Preset:
