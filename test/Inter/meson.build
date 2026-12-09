@@ -5,4 +5,5 @@ module_tests = [
   'inter_types_test',
   'inter_chain_oracle',
   'motion_search_test',
+  'refinement_oracle',
 ]

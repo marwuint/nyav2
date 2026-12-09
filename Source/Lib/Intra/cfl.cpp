@@ -7,7 +7,7 @@
 #include "Intra/cfl.hpp"
 
 #include "Common/bit_math.hpp"
-#include "Intra/divisor.hpp"
+#include "Common/divisor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,11 +18,6 @@
 namespace nyav2 {
 
 namespace {
-
-// AVM: DIV_LUT_BITS, DIV_LUT_PREC_BITS (Intra/divisor.hpp has the table itself).
-using detail::div_lut;
-using detail::div_lut_bits;
-using detail::div_lut_prec_bits;
 
 // AVM: MHCCP_DECIM_BITS, spec MHCCP_BITS.
 constexpr int mhccp_bits = 16;
@@ -205,42 +200,6 @@ void predict_cfl(ConstCflAcView ac, PlaneView dst, int alpha_q3, BitDepth depth)
             out[x] = static_cast<Sample>(std::clamp(scaled + out[x], 0, max));
         }
     }
-}
-
-int resolve_division(int32_t n, int32_t d, int shift) {
-    if (n == 0 || d == 0) {
-        return 0;
-    }
-    bool const negative = n < 0;
-    auto const magnitude_n = static_cast<uint32_t>(negative ? -n : n);
-    auto const magnitude_d = static_cast<uint32_t>(d);
-    int const shift_n = std::bit_width(magnitude_n) - 1;
-    int const shift_d = std::bit_width(magnitude_d) - 1;
-
-    // `value` scaled to `div_lut_bits` bits after its leading one, rounded when it has more.
-    // The denominator drops its leading one first, the numerator keeps it.
-    auto const to_table_bits = [](uint32_t value, int msb) {
-        if (msb > div_lut_bits) {
-            auto const drop = static_cast<unsigned>(msb - div_lut_bits);
-            return static_cast<int>((value + (1U << (drop - 1))) >> drop);
-        }
-        return static_cast<int>(value << static_cast<unsigned>(div_lut_bits - msb));
-    };
-    int const f_d = to_table_bits(magnitude_d - (1U << static_cast<unsigned>(shift_d)), shift_d);
-    int const f_n = to_table_bits(magnitude_n, shift_n);
-
-    int const limit = (2 * pow2(shift)) - 1;
-    int const shift_add = shift_d - shift_n - shift;
-    int result = 0;
-    // The product div_lut[f_d] * f_n is at most 2^(div_lut_prec_bits + div_lut_bits + 1), so a
-    // shift_add above 1 would shift it away entirely.
-    if (shift_add <= 1) {
-        int const total_shift = div_lut_prec_bits + div_lut_bits + shift_add;
-        result = total_shift >= 0 ? (div_lut[static_cast<size_t>(f_d)] * f_n) / pow2(total_shift)
-                                  : limit;
-    }
-    result = std::min(result, limit);
-    return negative ? -result : result;
 }
 
 int derive_linear_parameters_alpha(

@@ -11,7 +11,7 @@
 #include "Intra/intra_directional.hpp"
 
 #include "Common/bit_math.hpp"
-#include "Intra/divisor.hpp"
+#include "Common/divisor.hpp"
 #include "Intra/intra_directional_tables.hpp"
 
 #include <algorithm>

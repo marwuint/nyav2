@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/divisor.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
@@ -144,13 +145,6 @@ void subtract_luma_average(ConstPlaneView src_q3, CflAcView ac, int average_q3) 
 void predict_cfl(ConstCflAcView ac, PlaneView dst, int alpha_q3, BitDepth depth) NY_PRE(
     dst.width > 0 && dst.height > 0 && ac.width == dst.width && ac.height == dst.height
 ) NY_PRE(alpha_q3 >= -cfl_max_alpha && alpha_q3 <= cfl_max_alpha);
-
-// AVM: resolve_divisor_32_CfL. Spec 7.13.3.25, resolve_division. Approximates (n << shift) / d
-// with a table of reciprocals, and limits the magnitude to (2 << shift) - 1. Returns 0 if
-// either `n` or `d` is zero.
-[[nodiscard]] int resolve_division(int32_t n, int32_t d, int shift) NY_PRE(
-    n != std::numeric_limits<int32_t>::min() && d >= 0 && shift >= 0 && shift <= 14
-);
 
 // AVM: derive_linear_parameters_alpha. Spec 7.13.5, implicitAlpha: the slope of the
 // least-squares line y = alpha * x + beta from the sums over `count` points. `shift` is

@@ -7,7 +7,7 @@
 #include "Intra/intra_predictors.hpp"
 
 #include "Common/bit_math.hpp"
-#include "Intra/divisor.hpp"
+#include "Common/divisor.hpp"
 
 #include <algorithm>
 #include <array>
