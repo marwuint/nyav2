@@ -11,6 +11,7 @@ foreach module : [
   'Quant',
   'Intra',
   'Filter',
+  'Inter',
   'Runtime',
   'Kernel',
   'Codec',
