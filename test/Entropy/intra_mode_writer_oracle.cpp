@@ -15,6 +15,7 @@
 #include <optional>
 #include <print>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -262,6 +263,8 @@ struct Scene {
     std::optional<MB_MODE_INFO> chroma_left;
     std::optional<int> cdef_left;
     std::optional<int> cdef_above;
+    std::optional<MB_MODE_INFO> above; // above_mbmi and left_mbmi: the palettes
+    std::optional<MB_MODE_INFO> left;
 };
 
 struct Case {
@@ -277,6 +280,41 @@ MB_MODE_INFO intra_mbmi() {
     return mbmi;
 }
 
+// `size` distinct colors below `levels`, ascending, each taken from `pool` half the time.
+nyav2::Palette random_palette(
+    Rng& rng,
+    int const size,
+    int const levels,
+    std::vector<int> const& pool
+) {
+    std::vector<int> colors;
+    while (std::ssize(colors) < size) {
+        bool const pooled = !pool.empty() && coin(rng);
+        int const color = pooled
+                              ? pool[static_cast<size_t>(below(rng, static_cast<int>(pool.size())))]
+                              : below(rng, levels);
+        if (std::ranges::find(colors, color) == colors.end()) {
+            colors.push_back(color);
+        }
+    }
+    std::ranges::sort(colors);
+    nyav2::Palette p;
+    p.size = size;
+    for (size_t i = 0; i < colors.size(); ++i) {
+        p.colors[i] = static_cast<uint16_t>(colors[i]);
+    }
+    return p;
+}
+
+MB_MODE_INFO palette_mbmi(nyav2::Palette const& palette) {
+    MB_MODE_INFO mbmi = intra_mbmi();
+    mbmi.palette_mode_info.palette_size[0] = static_cast<uint8_t>(palette.size);
+    for (size_t i = 0; i < palette.colors.size(); ++i) {
+        mbmi.palette_mode_info.palette_colors[i] = palette.colors[i];
+    }
+    return mbmi;
+}
+
 IntraFrameTools random_tools(Rng& rng) {
     IntraFrameTools t;
     std::array<BlockSize, 3> const sb_sizes{
@@ -289,7 +327,9 @@ IntraFrameTools random_tools(Rng& rng) {
     auto const format = formats[static_cast<size_t>(below(rng, 3))];
     t.ss_x = format[0];
     t.ss_y = format[1];
+    t.bit_depth = coin(rng) ? nyav2::BitDepth::Eight : nyav2::BitDepth::Ten;
     t.monochrome = coin(rng, 10);
+    t.allow_screen_content_tools = coin(rng);
     t.enable_mrls = coin(rng, 70);
     t.enable_idtx_intra = coin(rng, 70);
     t.enable_cfl_intra = coin(rng, 70);
@@ -506,6 +546,43 @@ Case random_case(Rng& rng, IntraFrameTools const& t) {
         luma.mrl_sec_index = luma.mrl_index > 0 && coin(rng);
     }
 
+    // Palettes: the neighbours' first, so the block's can reuse their colors.
+    int const levels = 1 << nyav2::bit_count(t.bit_depth);
+    auto const neighbour_palette = [&](nyav2::Palette const* const share) {
+        nyav2::Palette p;
+        if (coin(rng, 30)) {
+            return p;
+        }
+        p.size = nyav2::palette_min_size + below(rng, nyav2::palette_max_size - 1);
+        std::vector<int> pool;
+        if (share != nullptr && coin(rng)) {
+            pool.assign(share->colors.begin(), share->colors.begin() + share->size);
+        }
+        p = random_palette(rng, p.size, levels, pool);
+        return p;
+    };
+    if (s.up_available) {
+        b.above_palette = neighbour_palette(nullptr);
+        s.above = palette_mbmi(b.above_palette);
+    }
+    if (s.left_available) {
+        b.left_palette = neighbour_palette(&b.above_palette);
+        s.left = palette_mbmi(b.left_palette);
+    }
+    if (nyav2::palette_allowed(b) && coin(rng)) {
+        nyav2::PaletteCache const cache = nyav2::palette_cache(b);
+        std::vector<int> pool;
+        if (coin(rng, 70)) {
+            pool.assign(cache.colors.begin(), cache.colors.begin() + cache.size);
+        }
+        if (coin(rng, 20)) {
+            pool.push_back(levels - 2);
+            pool.push_back(levels - 1);
+        }
+        int const size = nyav2::palette_min_size + below(rng, nyav2::palette_max_size - 1);
+        b.palette = random_palette(rng, size, levels, pool);
+    }
+
     // Chroma decisions.
     nyav2::ChromaModeSyntax& chroma = b.chroma;
     if (nyav2::codes_chroma(b)) {
@@ -578,13 +655,13 @@ struct Avm {
         return dcb->xd;
     }
 
-    void set_frame(IntraFrameTools const& t, int const bit_depth, FrameContext const& ours) {
+    void set_frame(IntraFrameTools const& t, FrameContext const& ours) {
         AV2_COMMON& c = cm();
         c.current_frame.frame_type = KEY_FRAME;
         c.seq_params.monochrome = t.monochrome ? 1 : 0;
         c.seq_params.subsampling_x = t.ss_x;
         c.seq_params.subsampling_y = t.ss_y;
-        c.seq_params.bit_depth = static_cast<avm_bit_depth_t>(bit_depth);
+        c.seq_params.bit_depth = static_cast<avm_bit_depth_t>(nyav2::bit_count(t.bit_depth));
         c.seq_params.enable_mrls = t.enable_mrls ? 1 : 0;
         c.seq_params.enable_idtx_intra = t.enable_idtx_intra ? 1 : 0;
         c.seq_params.enable_cfl_intra = t.enable_cfl_intra;
@@ -733,8 +810,8 @@ struct Avm {
         x.neighbors[1] = pointer(s.neighbors[1]);
         x.chroma_above_mbmi = pointer(s.chroma_above);
         x.chroma_left_mbmi = pointer(s.chroma_left);
-        x.above_mbmi = nullptr;
-        x.left_mbmi = nullptr;
+        x.above_mbmi = pointer(s.above);
+        x.left_mbmi = pointer(s.left);
         x.current_base_qindex = s.base_qindex;
         std::memset(x.cdef_transmitted, 0, sizeof(x.cdef_transmitted));
         x.cdef_transmitted[av2_get_cdef_transmitted_index(b.mi_row, b.mi_col)] =
@@ -760,6 +837,10 @@ struct Coverage {
     int fsc = 0;
     int mrl = 0;
     int mrl_sec = 0;
+    int palette = 0;
+    int palette_from_cache = 0;
+    int palette_cache_repeat = 0;
+    int palette_zero_bit_delta = 0;
     int chroma = 0;
     int chroma_dpcm = 0;
     int chroma_escape = 0;
@@ -795,6 +876,7 @@ struct Coverage {
             fsc += b.luma.fsc_mode ? 1 : 0;
             mrl += b.luma.mrl_index > 0 ? 1 : 0;
             mrl_sec += b.luma.mrl_sec_index ? 1 : 0;
+            count_palette(b);
         }
         if (nyav2::codes_chroma(b)) {
             ++chroma;
@@ -809,6 +891,36 @@ struct Coverage {
                 chroma_escape += std::ranges::find(list, b.chroma.mode) - list.begin() >= 7 ? 1 : 0;
             }
         }
+    }
+
+    void count_palette(IntraBlockSyntax const& b) {
+        if (b.palette.size == 0) {
+            return;
+        }
+        ++palette;
+        nyav2::PaletteCache const cache = nyav2::palette_cache(b);
+        auto const cached = std::span(cache.colors).first(static_cast<size_t>(cache.size));
+        auto const colors = std::span(b.palette.colors).first(static_cast<size_t>(b.palette.size));
+        auto const in_cache = [&](int const color) {
+            return std::ranges::find(cached, color) != cached.end();
+        };
+        bool any_cached = false;
+        for (uint16_t const color : colors) {
+            any_cached = any_cached || in_cache(color);
+        }
+        palette_from_cache += any_cached ? 1 : 0;
+        for (size_t i = 1; i < cached.size(); ++i) {
+            if (std::ranges::find(cached.first(i), cached[i]) != cached.first(i).end()
+                && in_cache(cached[i]) && std::ranges::find(colors, cached[i]) != colors.end()) {
+                ++palette_cache_repeat;
+                break;
+            }
+        }
+        // Coded after levels - 2, the step to levels - 1 has zero bits.
+        int const levels = 1 << nyav2::bit_count(b.tools.bit_depth);
+        bool const top_two = colors.size() >= 2 && colors[colors.size() - 2] == levels - 2
+                             && colors.back() == levels - 1;
+        palette_zero_bit_delta += top_two && !in_cache(levels - 2) && !in_cache(levels - 1) ? 1 : 0;
     }
 
     void check() const {
@@ -829,7 +941,11 @@ struct Coverage {
                 );
             }
         }
-        std::array<std::pair<char const*, int>, 21> const paths{{
+        std::array<std::pair<char const*, int>, 25> const paths{{
+            {"palette", palette},
+            {"palette color from the cache", palette_from_cache},
+            {"palette color repeated in the cache", palette_cache_repeat},
+            {"zero-bit palette delta", palette_zero_bit_delta},
             {"segment_id", segment_ids},
             {"segment_id >= 8", extended_segment_ids},
             {"use_gdf", gdf},
@@ -910,6 +1026,15 @@ void check_decoded(Avm const& avm, Case const& k, int const index, int const max
         same("fsc_mode", b.luma.fsc_mode ? 1 : 0, m.fsc_mode[PLANE_TYPE_Y], index);
         same("mrl_index", b.luma.mrl_index, m.mrl_index, index);
         same("mrl_sec_index", b.luma.mrl_sec_index ? 1 : 0, m.multi_line_mrl ? 1 : 0, index);
+        same("palette_size", b.palette.size, m.palette_mode_info.palette_size[0], index);
+        for (size_t i = 0; std::cmp_less(i, b.palette.size); ++i) {
+            same(
+                "palette_color",
+                b.palette.colors[i],
+                m.palette_mode_info.palette_colors[i],
+                index
+            );
+        }
     }
     if (nyav2::codes_chroma(b)) {
         nyav2::ChromaModeSyntax const& chroma = b.chroma;
@@ -968,11 +1093,10 @@ bool same_contexts(FrameContext const& ours, FRAME_CONTEXT const& theirs, int co
 // then decoded block by block with AVM's av2_read_mode_info.
 void check_frame(Rng& rng, Avm& avm, Coverage& coverage, int const frame) {
     IntraFrameTools const tools = random_tools(rng);
-    int const bit_depth = coin(rng) ? 8 : 10;
-    int const max_qindex = bit_depth == 8 ? MAXQ_8_BITS : MAXQ_10_BITS;
+    int const max_qindex = tools.bit_depth == nyav2::BitDepth::Eight ? MAXQ_8_BITS : MAXQ_10_BITS;
     FrameContext fc;
     nyav2::init_default(fc, below(rng, nyav2::max_base_qindex + 1), coin(rng));
-    avm.set_frame(tools, bit_depth, fc);
+    avm.set_frame(tools, fc);
 
     int const blocks = 64;
     std::vector<Case> cases;

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Derived from avm: av2/encoder/bitstream.c, av2/common/reconintra.c, av2/common/reconintra.h,
 // av2/common/pred_common.h, av2/common/pred_common.c, av2/common/av2_common_int.h,
-// av2/common/cfl.h
+// av2/common/cfl.h, av2/encoder/palette.c
 
 #pragma once
 
 #include "Common/block_size.hpp"
 #include "Common/prediction_mode.hpp"
+#include "Common/sample.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Globals/contracts.hpp"
@@ -18,15 +19,17 @@
 #include <optional>
 
 // Mode info of a block in an intra frame: AV2 spec 5.20.5.3 (intra_frame_mode_info) and the
-// syntax it calls (5.20.5.5 to 5.20.5.8, 5.20.5.11, 5.20.7.32, 5.20.10.1 to 5.20.10.3), with
+// syntax it calls (5.20.5.5 to 5.20.5.8, 5.20.5.11, 5.20.7.32, 5.20.8.1, 5.20.10.1 to
+// 5.20.10.3), with
 // the CDF selection of 8.3.2.
 //
 // The writer takes the block's decisions and the neighbour values the contexts read in one
 // struct. The neighbour values are what the spec stores per 4x4 unit after a block is decoded
-// (`IntraJointModes`, `FscModes`, `UsesMrls`, `UVCfls`, `SegmentIds`, `cdef_idx`, `CcsoBlks`);
+// (`IntraJointModes`, `FscModes`, `UsesMrls`, `UVCfls`, `SegmentIds`, `cdef_idx`, `CcsoBlks`,
+// `PaletteSizes`, `PaletteColors`);
 // the caller looks them up at the positions 8.3.2 names.
 //
-// Not covered (the writer's preconditions exclude them): intra block copy, palette and DIP.
+// Not covered (the writer's preconditions exclude them): intra block copy and DIP.
 
 namespace nyav2 {
 
@@ -89,10 +92,14 @@ inline constexpr int max_cdef_strengths = 8;
 inline constexpr int min_ccso_unit_log2 = 6;
 inline constexpr int max_ccso_unit_log2 = 8;
 inline constexpr int min_gdf_block_size = 64;
+// AVM: PALETTE_MIN_SIZE and PALETTE_MAX_SIZE.
+inline constexpr int palette_min_size = 2;
+inline constexpr int palette_max_size = 8;
 
 // Sequence and frame header values the syntax reads.
 struct IntraFrameTools {
     BlockSize sb_size = BlockSize::Block128x128; // SbSize
+    BitDepth bit_depth = BitDepth::Eight;
     bool monochrome = false;
     int ss_x = 1; // SubsamplingX
     int ss_y = 1; // SubsamplingY
@@ -137,6 +144,13 @@ struct SegmentNeighbours {
 struct IntraNeighbour {
     bool fsc_mode = false; // FscModes
     int uses_mrl = 0; // UsesMrls: 0, 1 (mrl_index > 0) or 2 (and mrl_sec_index)
+};
+
+// A luma palette: PaletteSizeY colors (palette_colors_y), ascending, distinct and below
+// 1 << BitDepth. Size 0 is no palette.
+struct Palette {
+    int size = 0;
+    std::array<uint16_t, palette_max_size> colors{};
 };
 
 // The luma prediction decision.
@@ -202,6 +216,13 @@ struct IntraBlockSyntax {
     // UVCfls above and left of the chroma block (false where AvailUChroma / AvailLChroma is 0).
     bool chroma_above_cfl = false;
     bool chroma_left_cfl = false;
+    // The block's palette; size 0 unless palette_allowed.
+    Palette palette;
+    // PaletteSizes and PaletteColors above and left of the block's top-left 4x4 unit, which
+    // get_palette_cache merges. Size 0 for the left one where AvailL is 0; the above one is
+    // ignored in the top row of each 64x64 area.
+    Palette above_palette;
+    Palette left_palette;
 };
 
 // IntraJointMode (AVM joint_y_mode_delta_angle) of a luma mode and angle delta: the
@@ -272,6 +293,17 @@ struct SegmentPrediction {
 [[nodiscard]] bool cfl_allowed(IntraBlockSyntax const& block);
 [[nodiscard]] bool mhccp_allowed(IntraBlockSyntax const& block);
 
+// 5.20.5.3 and 5.20.8.1: whether the block codes has_palette_y.
+[[nodiscard]] bool palette_allowed(IntraBlockSyntax const& block);
+
+// 5.20.8.1 get_palette_cache: the above and left colors interleaved, repeats kept.
+struct PaletteCache {
+    int size = 0;
+    std::array<uint16_t, size_t{2} * palette_max_size> colors{};
+};
+
+[[nodiscard]] PaletteCache palette_cache(IntraBlockSyntax const& block);
+
 // Whether the block carries the chroma mode syntax (HasChroma in 5.20.5.3).
 [[nodiscard]] bool codes_chroma(IntraBlockSyntax const& block);
 
@@ -284,11 +316,15 @@ struct SegmentPrediction {
 // Writes every symbol of the block's mode info in an intra frame and adapts the CDFs. The
 // block's decisions must be legal for its size, tree and the frame tools; the contracts check
 // that each coded value is in range.
-void write_intra_frame_mode_info(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) NY_PRE(
-    is_valid(block.size)
-) NY_PRE(!block.tools
-               .allow_intrabc) NY_PRE(!block.tools
-                                            .allow_screen_content_tools) NY_PRE(!block.tools
-                                                                                      .enable_intra_dip);
+void write_intra_frame_mode_info(
+    RangeEncoder& encoder,
+    FrameContext& fc,
+    IntraBlockSyntax const& block
+) NY_PRE(is_valid(block.size)) NY_PRE(!block.tools.allow_intrabc)
+    NY_PRE(!block.tools.enable_intra_dip)
+        NY_PRE(block.palette.size == 0 || palette_allowed(block))
+            NY_PRE(block.palette.size == 0
+                    || (block.palette.size >= palette_min_size
+                        && block.palette.size <= palette_max_size));
 
 } // namespace nyav2

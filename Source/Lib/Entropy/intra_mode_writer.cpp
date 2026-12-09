@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Derived from avm: av2/encoder/bitstream.c, av2/common/reconintra.c, av2/common/reconintra.h,
 // av2/common/pred_common.h, av2/common/pred_common.c, av2/common/av2_common_int.h,
-// av2/common/cfl.h
+// av2/common/cfl.h, av2/encoder/palette.c
 
 #include "Entropy/intra_mode_writer.hpp"
 
 #include "Common/block_size.hpp"
 #include "Common/prediction_mode.hpp"
+#include "Common/sample.hpp"
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
@@ -20,6 +21,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <span>
+#include <utility>
 
 namespace nyav2 {
 
@@ -94,6 +97,9 @@ constexpr int cfl_sign_neg = 1;
 constexpr int cfl_sign_pos = 2;
 constexpr int cfl_sign_count = 3;
 
+// get_palette_cache reads the above palette only inside a 64-row area, in 4x4 units.
+constexpr int palette_cache_rows = 16;
+
 // avm_write_literal: `bits` bits, most significant first, in bypass chunks of at most 8.
 void write_literal(RangeEncoder& encoder, int const value, int bits) NY_PRE(
     bits >= 0 && bits <= 16
@@ -109,6 +115,11 @@ void write_literal(RangeEncoder& encoder, int const value, int bits) NY_PRE(
 
 void write_bool(RangeEncoder& encoder, bool const value, std::span<CdfProb> const cdf) {
     encoder.encode_symbol(value ? 1 : 0, cdf, 2);
+}
+
+// avm_ceil_log2 (spec CeilLog2 for n >= 1).
+[[nodiscard]] int ceil_log2(int const n) {
+    return n < 2 ? 0 : std::bit_width(static_cast<unsigned>(n - 1));
 }
 
 [[nodiscard]] int lossless_segment(IntraBlockSyntax const& block) {
@@ -384,6 +395,82 @@ void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynt
     }
 }
 
+// AV2 spec 5.20.8.1 (AVM write_palette_mode_info, write_palette_colors_y and
+// delta_encode_palette_colors).
+void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (!palette_allowed(block)) {
+        return;
+    }
+    Palette const& palette = block.palette;
+    write_bool(encoder, palette.size > 0, fc.palette_y_mode_cdf);
+    if (palette.size == 0) {
+        return;
+    }
+    encoder.encode_symbol(
+        palette.size - palette_min_size,
+        fc.palette_y_size_cdf,
+        palette_max_size - palette_min_size + 1
+    );
+    int const bit_depth = bit_count(block.tools.bit_depth);
+    int const levels = static_cast<int>(1U << static_cast<unsigned>(bit_depth));
+    std::span<uint16_t const> const colors(
+        palette.colors.data(),
+        static_cast<size_t>(palette.size)
+    );
+    for (size_t i = 0; i < colors.size(); ++i) {
+        NY_ASSERT(colors[i] < levels && (i == 0 || colors[i - 1] < colors[i]));
+    }
+
+    // use_palette_color_cache_y: set on the first copy of each cache color the palette holds,
+    // as AVM's encoder does (av2_index_color_cache).
+    PaletteCache const cache = palette_cache(block);
+    std::span<uint16_t const> const cached(cache.colors.data(), static_cast<size_t>(cache.size));
+    std::array<bool, palette_max_size> from_cache{};
+    int taken = 0;
+    for (size_t i = 0; i < cached.size() && taken < palette.size; ++i) {
+        bool const repeat = std::ranges::find(cached.first(i), cached[i]) != cached.first(i).end();
+        auto const match = std::ranges::find(colors, cached[i]);
+        bool const use = !repeat && match != colors.end();
+        write_literal(encoder, use ? 1 : 0, 1);
+        if (use) {
+            from_cache[static_cast<size_t>(match - colors.begin())] = true;
+            ++taken;
+        }
+    }
+
+    // The other colors, ascending: the first in BitDepth bits, then each step minus one in a
+    // width that starts wide enough for the largest step and narrows to what is left below
+    // 1 << BitDepth.
+    std::array<int, palette_max_size> rest{};
+    size_t count = 0;
+    for (size_t i = 0; i < colors.size(); ++i) {
+        if (!from_cache[i]) {
+            rest[count++] = colors[i];
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    write_literal(encoder, rest[0], bit_depth);
+    if (count == 1) {
+        return;
+    }
+    int max_delta = 0;
+    for (size_t i = 1; i < count; ++i) {
+        max_delta = std::max(max_delta, rest[i] - rest[i - 1]);
+    }
+    int const min_bits = bit_depth - 3;
+    int bits = std::max(ceil_log2(max_delta), min_bits);
+    write_literal(encoder, bits - min_bits, 2);
+    int range = levels - rest[0] - 1;
+    for (size_t i = 1; i < count; ++i) {
+        int const delta = rest[i] - rest[i - 1];
+        write_literal(encoder, delta - 1, bits);
+        range -= delta;
+        bits = std::min(bits, ceil_log2(range));
+    }
+}
+
 } // namespace
 
 int luma_joint_mode(PredictionMode const mode, int const angle_delta) {
@@ -611,6 +698,35 @@ bool mhccp_allowed(IntraBlockSyntax const& block) {
     return (w > 4 || h > 4) && w <= 32 && h <= 32;
 }
 
+// AV2 spec 5.20.5.3: palette_mode_info for MiSize >= BLOCK_8X8 (by enum value) up to 64x64,
+// and has_palette_y in it for luma with YMode DC_PRED.
+bool palette_allowed(IntraBlockSyntax const& block) {
+    return block.tools.allow_screen_content_tools
+           && to_index(block.size) >= to_index(BlockSize::Block8x8) && block_width(block.size) <= 64
+           && block_height(block.size) <= 64 && block.tree != TreeType::Chroma
+           && block.luma.mode == PredictionMode::Dc;
+}
+
+// AV2 spec 5.20.8.1.
+PaletteCache palette_cache(IntraBlockSyntax const& block) {
+    Palette const none;
+    Palette const& above = block.mi_row % palette_cache_rows != 0 ? block.above_palette : none;
+    Palette const& left = block.left_palette;
+    PaletteCache cache;
+    auto const add = [&cache](uint16_t const color) {
+        cache.colors[static_cast<size_t>(cache.size++)] = color;
+    };
+    for (size_t i = 0; std::cmp_less(i, above.size) || std::cmp_less(i, left.size); ++i) {
+        if (std::cmp_less(i, above.size)) {
+            add(above.colors[i]);
+        }
+        if (std::cmp_less(i, left.size)) {
+            add(left.colors[i]);
+        }
+    }
+    return cache;
+}
+
 bool codes_chroma(IntraBlockSyntax const& block) {
     return !block.tools.monochrome && block.tree != TreeType::Luma && block.is_chroma_ref;
 }
@@ -673,6 +789,7 @@ void write_intra_frame_mode_info(
     if (codes_chroma(block)) {
         write_intra_uv_mode(encoder, fc, block);
     }
+    write_palette(encoder, fc, block);
 }
 
 } // namespace nyav2
