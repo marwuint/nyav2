@@ -1,0 +1,195 @@
+#include "Codec/sequence_control.hpp"
+
+#include <algorithm>
+#include <thread>
+#include <utility>
+
+namespace nyav2 {
+
+namespace {
+
+constexpr int max_picture_size = 65536;
+constexpr int min_picture_size = 16;
+constexpr int max_lookahead = 120;
+constexpr int max_threads = 256;
+constexpr int max_tiles_per_axis = 64;
+constexpr int max_coding_states = 8;
+// AVM's AVM_BORDER_IN_PIXELS: a 256-sample superblock plus the interpolation margin.
+constexpr int picture_border = 288;
+
+[[nodiscard]] bool superblock_size_from(int samples, BlockSize& size) {
+    switch (samples) {
+    case 64:
+        size = BlockSize::Block64x64;
+        return true;
+    case 128:
+        size = BlockSize::Block128x128;
+        return true;
+    case 256:
+        size = BlockSize::Block256x256;
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Tiles of equal size in superblocks, the larger ones first.
+[[nodiscard]] std::vector<TileInfo> uniform_tiles(int sb_rows, int sb_cols, int rows, int cols) {
+    std::vector<TileInfo> tiles;
+    tiles.reserve(static_cast<size_t>(rows) * static_cast<size_t>(cols));
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            tiles.push_back({
+                .sb_row_begin = (r * sb_rows) / rows,
+                .sb_row_end = ((r + 1) * sb_rows) / rows,
+                .sb_col_begin = (c * sb_cols) / cols,
+                .sb_col_end = ((c + 1) * sb_cols) / cols,
+            });
+        }
+    }
+    return tiles;
+}
+
+[[nodiscard]] std::expected<void, ConfigError> check_ranges(EncoderConfig const& config) {
+    auto const size_ok = [](int v) {
+        return v >= min_picture_size && v <= max_picture_size;
+    };
+    if (!size_ok(config.width) || !size_ok(config.height)) {
+        return std::unexpected(ConfigError::PictureSize);
+    }
+    if (config.frame_rate_num == 0 || config.frame_rate_den == 0) {
+        return std::unexpected(ConfigError::FrameRate);
+    }
+    if (!is_valid(Preset{config.preset})) {
+        return std::unexpected(ConfigError::Preset);
+    }
+    if (config.qp < 0 || config.qp > max_qp) {
+        return std::unexpected(ConfigError::Qp);
+    }
+    if (config.intra_period < 0) {
+        return std::unexpected(ConfigError::IntraPeriod);
+    }
+    if (config.hierarchical_levels < 0 || config.hierarchical_levels > max_hierarchical_levels) {
+        return std::unexpected(ConfigError::HierarchicalLevels);
+    }
+    if (config.lookahead < -1 || config.lookahead > max_lookahead) {
+        return std::unexpected(ConfigError::Lookahead);
+    }
+    if (config.thread_count < 0 || config.thread_count > max_threads) {
+        return std::unexpected(ConfigError::ThreadCount);
+    }
+    return {};
+}
+
+} // namespace
+
+std::string_view config_error_message(ConfigError error) {
+    switch (error) {
+    case ConfigError::PictureSize:
+        return "picture width and height must be between 16 and 65536";
+    case ConfigError::FrameRate:
+        return "frame rate numerator and denominator must not be zero";
+    case ConfigError::Preset:
+        return "preset must be between 0 and 13";
+    case ConfigError::Qp:
+        return "qp must be between 0 and 255";
+    case ConfigError::IntraPeriod:
+        return "intra period must not be negative";
+    case ConfigError::HierarchicalLevels:
+        return "hierarchical levels must be between 1 and 6, or 0 for the preset's choice";
+    case ConfigError::Lookahead:
+        return "lookahead must be between 0 and 120, or -1 for the preset's choice";
+    case ConfigError::ThreadCount:
+        return "thread count must be between 1 and 256, or 0 for one per hardware thread";
+    case ConfigError::SuperblockSize:
+        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice";
+    case ConfigError::TileCount:
+        return "tile rows and columns must be at least 1 and at most the superblock count";
+    case ConfigError::OutOfMemory:
+        break;
+    }
+    return "out of memory";
+}
+
+std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfig const& config) {
+    if (auto const checked = check_ranges(config); !checked) {
+        return std::unexpected(checked.error());
+    }
+    SequenceControl seq;
+    seq.preset_ = Preset{config.preset};
+    SequenceFeatures const features = derive_sequence_features(seq.preset_);
+
+    seq.width = config.width;
+    seq.height = config.height;
+    seq.format = config.format;
+    seq.bit_depth = config.bit_depth;
+    seq.frame_rate_num = config.frame_rate_num;
+    seq.frame_rate_den = config.frame_rate_den;
+    seq.border = picture_border;
+
+    int const sb_samples =
+        config.superblock_size != 0 ? config.superblock_size : features.superblock_size;
+    if (!superblock_size_from(sb_samples, seq.superblock_size)) {
+        return std::unexpected(ConfigError::SuperblockSize);
+    }
+    seq.superblock_size_mi = block_width_mi(seq.superblock_size);
+    // The coded size is the picture size rounded up to a multiple of 8 samples.
+    seq.mi_rows = ((config.height + 7) / 8) * 2;
+    seq.mi_cols = ((config.width + 7) / 8) * 2;
+    seq.sb_rows = (seq.mi_rows + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
+    seq.sb_cols = (seq.mi_cols + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
+
+    auto const tiles_ok = [](int count, int superblocks) {
+        return count >= 1 && count <= std::min(superblocks, max_tiles_per_axis);
+    };
+    if (!tiles_ok(config.tile_rows, seq.sb_rows) || !tiles_ok(config.tile_columns, seq.sb_cols)) {
+        return std::unexpected(ConfigError::TileCount);
+    }
+    seq.tiles = uniform_tiles(seq.sb_rows, seq.sb_cols, config.tile_rows, config.tile_columns);
+
+    int levels = features.hierarchical_levels;
+    if (config.intra_period == 1) {
+        levels = 1;
+    } else if (config.hierarchical_levels != 0) {
+        levels = config.hierarchical_levels;
+    }
+    seq.structure = PredictionStructure::hierarchical(levels);
+    seq.intra_period = config.intra_period;
+    seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
+    seq.rate_control = {.mode = RateControlMode::Crf, .qp = config.qp};
+    seq.kernels = &select_kernel_table(config.max_cpu_level);
+
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    seq.thread_count = config.thread_count != 0 ? config.thread_count : hardware;
+
+    // The picture decision holds a mini-GOP and the lookahead holds its window before either
+    // lets a picture go on, so the input pool must be larger than both together.
+    seq.coding_state_count =
+        static_cast<size_t>(std::clamp(seq.thread_count, 2, max_coding_states));
+    seq.picture_count =
+        static_cast<size_t>(seq.structure.size() + seq.lookahead) + (2 * seq.coding_state_count);
+    seq.reconstruction_count =
+        static_cast<size_t>(reference_slot_count) + seq.coding_state_count + 1;
+    seq.reference_entry_count = seq.picture_count + static_cast<size_t>(reference_slot_count) + 1;
+    return seq;
+}
+
+PlaneRect SequenceControl::superblock_rect(int plane, int sb_row, int sb_col) const {
+    int const ss_x = plane == 0 ? 0 : subsampling_x(format);
+    int const ss_y = plane == 0 ? 0 : subsampling_y(format);
+    // A subsampling shift is 0 or 1, and every value here is a multiple of 8.
+    int const sb_width = (superblock_size_mi * 4) / (1 + ss_x);
+    int const sb_height = (superblock_size_mi * 4) / (1 + ss_y);
+    int const coded_width = (mi_cols * 4) / (1 + ss_x);
+    int const coded_height = (mi_rows * 4) / (1 + ss_y);
+    int const x = sb_col * sb_width;
+    int const y = sb_row * sb_height;
+    return {
+        .x = x,
+        .y = y,
+        .width = std::min(sb_width, coded_width - x),
+        .height = std::min(sb_height, coded_height - y),
+    };
+}
+
+} // namespace nyav2

@@ -1,0 +1,95 @@
+#pragma once
+
+#include "Codec/block_geometry.hpp"
+#include "Common/block_size.hpp"
+#include "Globals/contracts.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace nyav2 {
+
+// Motion vector in 1/8 sample units.
+struct Mv {
+    int16_t row = 0;
+    int16_t col = 0;
+};
+
+// What the bitstream says about one coded block. Mode decision fills it, entropy coding and
+// the in-loop filters read it, and later blocks read it as neighbour context.
+//
+// The mode fields are raw numbers until the mode enums are ported. Keep the record within one
+// cache line.
+struct BlockModeInfo {
+    uint16_t mi_row = 0;
+    uint16_t mi_col = 0;
+    BlockSize size = BlockSize::Invalid;
+    // How the parent was divided to produce this block.
+    PartitionType partition = PartitionType::None;
+    uint8_t mode = 0;
+    uint8_t uv_mode = 0;
+    uint8_t segment_id = 0;
+    bool skip = false;
+    std::array<int8_t, 2> ref_frame{-1, -1};
+    std::array<Mv, 2> mv{};
+};
+
+static_assert(sizeof(BlockModeInfo) <= 64);
+
+// AV2 codes luma and chroma with separate partition trees in intra pictures (semi-decoupled
+// partitioning). Each tree has its own neighbour context.
+enum class PlaneGroup : uint8_t {
+    Luma,
+    Chroma,
+};
+
+inline constexpr size_t plane_group_count = 2;
+
+// Block records of one picture and the map from a 4x4 position to the block that covers it.
+//
+// A block's record lives at the grid position of its top left corner, so the storage has one
+// record per 4x4 position and needs no allocator. A second array of 32-bit indexes maps every
+// position to the record of its block. Superblocks that are coded at the same time write
+// different positions. A lookup may read any position whose superblock is already coded.
+class ModeInfoGrid {
+  public:
+    ModeInfoGrid(int mi_rows, int mi_cols) NY_PRE(mi_rows > 0 && mi_cols > 0);
+
+    [[nodiscard]] int mi_rows() const {
+        return mi_rows_;
+    }
+
+    [[nodiscard]] int mi_cols() const {
+        return mi_cols_;
+    }
+
+    // Forgets every block.
+    void reset();
+
+    // Registers a block and returns its record, with position and size filled in. The part of
+    // the block outside the picture is ignored.
+    BlockModeInfo& place(PlaneGroup group, BlockRect rect) NY_PRE(is_valid(rect.size)) NY_PRE(
+        rect.mi_row >= 0 && rect.mi_row < mi_rows_ && rect.mi_col >= 0 && rect.mi_col < mi_cols_
+    );
+
+    // The block that covers a position. Null outside the picture and where no block has been
+    // placed since the last reset.
+    [[nodiscard]] BlockModeInfo const* find(PlaneGroup group, int mi_row, int mi_col) const;
+
+  private:
+    static constexpr uint32_t unset = UINT32_MAX;
+
+    [[nodiscard]] size_t cell(int mi_row, int mi_col) const {
+        return (static_cast<size_t>(mi_row) * static_cast<size_t>(mi_cols_))
+               + static_cast<size_t>(mi_col);
+    }
+
+    int mi_rows_;
+    int mi_cols_;
+    std::array<std::vector<BlockModeInfo>, plane_group_count> records_;
+    std::array<std::vector<uint32_t>, plane_group_count> owner_;
+};
+
+} // namespace nyav2

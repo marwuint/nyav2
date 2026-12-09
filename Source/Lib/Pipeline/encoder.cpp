@@ -1,0 +1,72 @@
+#include "Pipeline/encoder.hpp"
+
+#include <utility>
+
+namespace nyav2 {
+
+std::expected<std::unique_ptr<Encoder>, ConfigError> Encoder::create(EncoderConfig const& config) {
+    auto sequence = SequenceControl::create(config);
+    if (!sequence) {
+        return std::unexpected(sequence.error());
+    }
+    auto pools = EncoderPools::create(*sequence);
+    if (!pools) {
+        return std::unexpected(pools.error());
+    }
+    return std::unique_ptr<Encoder>(new Encoder(std::move(*sequence), std::move(*pools)));
+}
+
+Encoder::Encoder(SequenceControl sequence, std::unique_ptr<EncoderPools> pools)
+    : sequence_(std::move(sequence))
+    , pools_(std::move(pools))
+    , tasks_(sequence_.thread_count)
+    , pipeline_(tasks_, sequence_.picture_count) {
+    install_stages({
+        .sequence = sequence_,
+        .pools = *pools_,
+        .pipeline = pipeline_,
+        .output = output_,
+    });
+    // The picture manager waits for these two pools.
+    pools_->coding_states.set_release_listener([this] {
+        pipeline_.wake(StageId::PictureManager);
+    });
+    pools_->reconstructions.set_release_listener([this] {
+        pipeline_.wake(StageId::PictureManager);
+    });
+}
+
+Encoder::~Encoder() {
+    if (!finished_) {
+        finish();
+    }
+    while (!drained_) {
+        static_cast<void>(next_packet());
+    }
+    // The last tasks still use the stages and the pools.
+    tasks_.shutdown();
+}
+
+PicturePtr Encoder::acquire_picture() {
+    return pools_->pictures.acquire();
+}
+
+void Encoder::submit(PicturePtr picture) {
+    picture->display_order = submitted_++;
+    pipeline_.push(std::move(picture));
+}
+
+void Encoder::finish() {
+    finished_ = true;
+    pipeline_.end_of_stream(submitted_);
+}
+
+std::optional<Packet> Encoder::next_packet() {
+    std::optional<Packet> packet = output_.pop();
+    if (!packet) {
+        drained_ = true;
+    }
+    return packet;
+}
+
+} // namespace nyav2

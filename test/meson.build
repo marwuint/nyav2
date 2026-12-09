@@ -41,6 +41,10 @@ foreach module : [
   'Quant',
   'Intra',
   'Filter',
+  'Runtime',
+  'Kernel',
+  'Codec',
+  'Pipeline',
   'App',
 ]
   subdir(module)

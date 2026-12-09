@@ -1,4 +1,4 @@
-nyav2app_sources = files('ivf_writer.cpp', 'y4m_reader.cpp')
+nyav2app_sources = files('encode_file.cpp', 'ivf_writer.cpp', 'y4m_reader.cpp')
 nyav2app = static_library(
   'nyav2app',
   nyav2app_sources,
@@ -14,4 +14,10 @@ executable(
   'nyav2enc',
   files('main.cpp'),
   dependencies: nyav2app_dep,
+)
+
+executable(
+  'nyav2-kernel-bench',
+  files('kernel_bench.cpp'),
+  dependencies: nyav2_dep,
 )

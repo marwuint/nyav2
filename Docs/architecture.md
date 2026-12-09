@@ -1,0 +1,240 @@
+# Encoder architecture
+
+How the encoder is put together: stages, threads, kernels, presets, rate control, mode decision and the builds used to measure it. A behaviour that one header already states is named here and not copied. [porting-guide.md](porting-guide.md) is how to add a ported piece. [verification.md](verification.md) is sanitizers, coverage and lint. [avm-spec-divergences.md](avm-spec-divergences.md) is where AVM and the AV2 specification disagree. [../STYLE.md](../STYLE.md) is the kernel conventions.
+
+The encoder writes a stream that `avmdec` decodes. `EncDec` searches each superblock. The in-loop filters run. `EntropyCoding` writes the temporal unit.
+
+## Modules
+
+`tools/lint.py` `LAYERS` is the list of who may include whom. `Source/Lib/meson.build` lists the same modules. Search, rate control, prediction structure and the tile writer live in `Codec`, not in modules of their own. `Kernel` holds the dispatch table, because the table names every kernel module.
+
+## Pipeline
+
+`StageId` in `Pipeline/stage.hpp` gives the pipeline order and the default scheduling priority (`Runtime/task_pool.hpp`). There are 22 stages. The ordered ones, which see pictures in a fixed order, are `ResourceCoordination`, `PictureDecision`, `InitialRateControl`, `PictureManager` and `Packetization`. The others are parallel. `PictureManager` is the stage that also wakes when a buffer returns, a reconstruction is published, or saved CDFs are published. After reconstruction publication the digest reads the immutable coded samples in parallel with tile writing. Both finish before `EntropyCoding` mixes in the coded bytes.
+
+The in-loop filter order is the spec order: deblock, CDEF, CCSO, loop restoration, GDF. CCSO reads luma as it was after deblocking. GDF classifies from `CdefFrame` luma, which is after CDEF and CCSO, and adds its correction to the restored luma. Each filter stage starts when the stage before it has finished the picture. There is no row chaining between filter stages.
+
+`Codec/loop_filter.hpp` is the buffer chain. The reconstruction is the spec's `CurrFrame`. Each coding state also holds `CdefFrame`. A filter that is off still copies where a later stage reads that buffer. Deblocking's horizontal pass is the `TwoPass` dependency: the horizontal edges of row r wait for the vertical edges of rows r and r - 1. The row counts are `deblock_rows_read_above` (7 luma, 3 chroma) and `deblock_rows_written_above` (6 and 2) in `Filter/deblock_frame.hpp`. Restoration and GDF run in stripes of 64 luma rows offset by 8 (`Filter/restoration_frame.hpp`, `Filter/gdf_frame.hpp`). Restoration keeps two saved rows above a stripe and two below. GDF keeps `gdf_boundary_rows` (2) and repeats the nearer of those rows past that.
+
+A searched filter has its own stage in front of the filter (`FilterSearchPass`). `measure` runs a row on any worker and writes only that row's statistics. `decide` runs once after the last row. The pass does not write the reconstruction. `--deblock-delta-q`, `--cdef-strengths` and `--cdef-damping` turn that filter's search off and use the given parameters.
+
+`PictureFeatures` in `Codec/speed_features.hpp` is what each level searches. The ladders in `speed_features.cpp` are the preset values: deblocking search is off, CDEF search is level 1, and CCSO, restoration and GDF are off. `filter_levels` turns level 1 of CCSO, restoration and GDF into 0 on a picture that is not a reference, and caps the value at 3. A non-zero CCSO, restoration or GDF level turns that tool on in the sequence header.
+
+| Feature | Levels |
+|---|---|
+| `deblock_level` | 0 uses the configured offsets. 1 to 4 search more pictures, rows and offsets (`preset_deblock_plan`). |
+| `cdef_level` | 0 uses the configured strengths. 1 to 5 search more strengths (`preset_cdef_plan`). |
+| `ccso_level` | 1 is axial edges. 2 adds diagonals. 3 is every support. |
+| `restoration_level` | 1 is one class. 2 is up to four. 3 is up to sixteen. |
+| `gdf_level` | 1 is two quantizer classes. 2 is all four. The maximum is 2. |
+
+With `--sb-size 256`, spec 5.18.2 requires 128x128 superblocks on intra pictures and 256x256 on inter pictures. `SequenceControl::for_frame` selects the grid once the picture type is known. Analysis, before the type is known, uses the base grid.
+
+## Threading
+
+One `TaskPool` owns the workers and one priority queue. A task does not wait. A stage that cannot proceed returns, and an event schedules it again. Workers take the latest stage first, then the oldest picture, then the earlier submission. A worker releasing a dependent into an empty queue can take that task itself on its next iteration. Additional ready work wakes a sleeper. Every task competes by priority.
+
+Above eight workers the picture manager through encode-decode share a priority. Run the manager first so a ready picture can start, then prefer lower temporal layers because these pictures unlock more descendants. Within a layer, prepare pictures first and favor the earliest ready wavefront step `2 * row + column`. Smaller pools keep the default order to avoid touching additional coding states.
+
+The output does not depend on the thread count:
+
+- A stage's output is a function of the picture and its published references. No stage reads the clock, the thread count or another picture that is not held for it.
+- State that outlives a picture lives in an ordered stage.
+- A unit reads neighbours only through the dependency its `WorkShape` declares.
+- A pooled object runs `recycle()` on return.
+- `PictureManager` applies reference-slot updates in decode order when it admits a picture, and it admits one only while fewer than `decode_window` admitted pictures are unfinished. Among those it may start any whose inputs are published.
+- Rate control with feedback reads coded sizes only at `rate_decision_at`. The manager admits such a picture only once every picture before it has finished.
+
+`coding_state_count` is `clamp(thread_count, 2, 8)`. `decode_window` is twice that. Reference entries and reconstructions are 8 slots plus `decode_window`. The picture pool is the mini-GOP, the larger of the coding lookahead and the rate lookahead, the scene horizon, and twice the coding-state count (`SequenceControl::create`).
+
+A stage reads another picture's source only while that picture is still held. `MotionEstimation` analyses a picture against references that `PictureDecision` attached and that `InitialRateControl` has not released. The temporal filter (`Codec/temporal_filter.hpp`) and the dependency model (`Codec/tpl.hpp`) read that same window. The filter replaces the source of a key, a base-layer picture and, in a structure of four layers or more, a layer 1 picture. `temporal_filter_enabled` requires the tool, a positive lookahead and a key interval other than 1. `--tf 0` turns it off. A source below `filter_noise_floor_q8` is not filtered. Presets 12 and 13 have no lookahead, so they do not filter.
+
+### Worker trace
+
+For a short encode, build with `python3 tools/builds.py setup timing build-trace --option=-Dcpp_args=-DNYAV2_TRACE` and run `NYAV2_TRACE_FILE=run.trace build-trace/Source/App/nyav2enc ...`. Use a fresh process for each stream. Each thread buffers its events until shutdown. A normal build has no trace code. Run `python3 tools/worker_trace.py run.trace --timeline run.csv` for the summary and the time series, or use `--json` for the per-picture critical path costs and the time between successive filter joins. The CSV names each worker's queue state or stage with display picture, row and column. The decision and lookahead counts include pictures from their ordered call to emission. In the JSON, `admission_ms` splits a picture's wait after admission into reconstruction, any further wait for saved CDFs, and remaining dispatch or pool delay. Picture waits can overlap. Run `python3 tools/worker_trace_test.py` to check the accounting and path model on synthetic traces.
+
+From first input to last stage end, runnable means outside the pool wait and queue lock acquisition, including preemption. This estimates available work, not scheduled CPU time. A sleeping worker owns no picture. Charge up to one sleeper per queued task to dispatch delay, then attribute the rest to the frontier in `cause` in the tool. A wavefront with other pictures blocked at the manager appears separately. These are overlapping constraints counted once, not predicted savings. A pool observation lasts until the manager retries. Reader gaps include caller work. The path model starts at rate control and uses the traced reconstruction and CDF sources, unit durations and joins, omitting input, admission, worker and queue limits. Publication is approximated by the end of the publishing stage. Use the one-worker trace to estimate the bound without contention.
+
+## Data model
+
+| Level | Type | Lifetime |
+|---|---|---|
+| Sequence | `SequenceControl` | Built once from `EncoderConfig`, then immutable. |
+| Picture | `PictureControl` | Pooled, from acquire until the packet. |
+| Picture being coded | `CodingState` | Pooled, from `PictureManager` through `EntropyCoding`. Holds `ModeInfoGrid` and `LoopFilterState`. |
+| Reference | `ReferenceEntry` | Pooled and reference-counted. Reconstruction and motion field after `publish_reconstruction`, saved CDFs after `publish_entropy`. |
+
+References are display orders until `PictureManager` resolves them through `ReferenceManager`. The decoded picture buffer holds 8 of the 16 slots the spec allows. `ModeInfoGrid` has one record array and two 4x4 index grids, luma and chroma, because the trees can differ. `place` records a luma block as intra. `record_motion` writes the inter choice once the block is coded. Later blocks read that record.
+
+AV2 partition types apply at every level, up to 256x256, and a non-square block can be split again. The reachable set is not a static table. `partition_children` returns the children of one type and size. A block is a `BlockRect`, not a table index.
+
+## Kernel dispatch
+
+`KernelTable` is a struct of function pointers. `cpu_levels` in `Kernel/cpu_features.hpp` describes each level: name, architecture, base and required features. The name is the namespace (`nyav2::avx2`), the file suffix, the source list `nyav2_<level>_sources` and the library. `simd_levels` in `Source/Lib/meson.build` holds the compiler flags. `kernel_table_test` fails when the two lists differ.
+
+| Architecture | Level | Base | Needs |
+|---|---|---|---|
+| x86_64 | `avx2` | scalar | x86-64-v3 |
+| x86_64 | `avx512` | `avx2` | x86-64-v4 |
+| aarch64 | `neon` | scalar | Advanced SIMD |
+| aarch64 | `sve2` | `neon` | SVE2 |
+| riscv64 | `rvv` | scalar | V 1.0 |
+
+A level's table starts as a copy of its base and replaces the entries it has variants for. `select_kernels` reads the CPU once. The table is stored on the sequence. There is no mutable global. `NYAV2_CPU_LEVEL` caps the level (`scalar` if the name is unknown). `NYAV2_CPU_TUNING` forces a tuning, or `none`. Of two caps, the lower one wins. Caps of two architectures leave scalar. Compare levels with `cpu_level_includes`, not with `<`.
+
+The AArch64 and RISC-V levels have no variant files. Their tables are the scalar table. A scalable-vector level has no width in the signature or the table entry.
+
+### Tuning
+
+A `KernelTuning` replaces single entries of one level for one vendor, family and model range. It never raises the level. The x86-64, AArch64 and RISC-V registration files each have an empty tuning list. A tuning replaces a whole entry, so it cannot fix a kernel that is slower only at narrow blocks. The AVX-512 table does not replace `variance`; that entry stays the AVX2 variant. `kernel_table_test` runs a tuning's table through the variant tests and fails a tuning that changes nothing.
+
+`-Dsimd=false` builds the `none` files: every level is scalar. `tools/lint.py portability` keeps ISA headers, target macros and CPU detection in the files named for that architecture. How to write a variant is [../STYLE.md](../STYLE.md). The scalar kernel is what the variant is tested against.
+
+To add a level on an architecture that already has levels: a `CpuLevel` and a `CpuLevelInfo` in `cpu_features.hpp`, the feature bit in `detect_cpu`, the flags in `simd_levels`, and a table in `kernel_table_<arch>.cpp`. Then one `<file>_<level>.cpp`, one source-list line, the declaration beside the scalar kernel, and one assignment in the level's table. To add an architecture, also add a `CpuArch`, `cpu_features_<arch>.cpp`, `kernel_table_<arch>.cpp`, and the ISA headers and macros in `tools/lint.py`. There is no cross file in the tree. `kernel_table_test` checks selection with made-up `CpuDescription` values.
+
+A variant file defines its helpers in an anonymous namespace or in `nyav2::<level>`. An inline from a shared header, emitted out of line in the variant library, can be the copy the linker keeps, and that copy may use instructions the host does not have. `simd_symbols_<level>` fails when the library defines a symbol outside its namespace. The tests pass at `-O1` and above and fail at `-O0`, where those inlines are emitted.
+
+Encoder code calls kernels through the table. Tests may call the functions. The entries are the members of `KernelTable`. `compound_average` has AVX2 and AVX-512 variants.
+
+## Presets
+
+A preset is a number from 0 to 13, slowest first. Search code does not read it. `lint` allows `Preset` only in `Codec/speed_features` and `Codec/sequence_control`. Each feature is a ladder, one column per preset. `derive_picture_features` stores a `PictureFeatures` on the picture. Stages read the levels.
+
+`--speed-feature name[@intra|@inter]=level` overrides a public level. The last match wins. `feature_options()` is the name and the inclusive range for parsing, the API and `--help`. A level can only narrow a search the sequence still allows.
+
+## Rate control and prediction structure
+
+`assign_qp` maps `--qp` to a quantizer index: `qindex = qp + 24 * (bit_depth - 8) + picture_offset`, then clamped. The offsets are `layer_offsets` in `Codec/rate_control.cpp`, one row per structure and layer count. `PictureManager` calls it, in decode order, because the frame header carries `base_q_idx`.
+
+With TPL in constant-quality random access, presets 6 through 9 use a 32-picture lookahead for their five-layer structure. A base picture closes one 16-picture mini-GOP and predicts into the next. The model sees both. `--lookahead` still sets the window explicitly. For a window longer than one mini-GOP in this configuration, `assign_qp` floors the retained share at 1/16. This limits the model's reduction of the quantizer step to a factor of four even when many pictures repeat the same content. The layer table can still select a finer quantizer.
+
+With a lookahead, `Codec/tpl.hpp` may move a picture's index. The model may code a picture finer than the table and never coarser (`std::min(table, modelled)` in `rate_control.cpp`). `--tpl 0` turns the model off. `--tpl-sb 1` also gives key and base-layer superblocks an offset, or a lambda scale when `--delta-q 0`. That part is off by default.
+
+`StructurePlanner` turns display order into `PicturePlan`s: random access with 1 to 6 levels, or low delay, a key interval, open or closed GOP, and up to 7 references. A plan names references by display order. Four random-access levels give the decode order 8, 4, 2, 1, 3, 6, 5, 7. A forced key is placed like a key of the interval. A scene cut is a closed key that no mini-GOP crosses. Every frame is shown. A picture coded before one that precedes it in display order, and every open key, is output implicitly.
+
+### Lambda factors
+
+`LambdaTable` in `Codec/rd_cost.hpp` is 128 for every class and every factor. That leaves the quantizer's lambda as it is. `--lambda-mode`, `--lambda-motion`, `--lambda-trellis-luma`, `--lambda-trellis-chroma` and `--layer-qp-offsets` replace entries for a measurement. An empty entry keeps the table.
+
+The cost is the formula in `rd_cost.hpp`: `(R * rdmult >> 9) + (D << 7)`, with `R` in 1/512 bit and `D` equal to 16 times the pixel SSE. A 10-bit cost is not scaled down, so it is 16 times avm-enc's and the candidates stay in the same order.
+
+Delta q (`Codec/delta_q.hpp`) codes a quantizer index per superblock from the decision map or from the superblock priors. Without either, or with `--delta-q 0`, the frame has none. A superblock coded as one skipped block of its size reads no delta (spec 5.20.5.11). `settle_delta_q` gives it the previous superblock's index. Its edges are deblocked at that index. Its samples do not depend on the quantizer.
+
+`--aq 1` adds variance offsets to the lookahead priors. The offsets sum to zero on a four-index lattice. `--aq-segments auto` compares the segment map with delta q. `--qm 1` selects predefined matrices. `--chroma-q` and `--q-deltas` set the plane offsets.
+
+The first pass (`Codec/first_pass.hpp`) runs on the smallest luma pyramid level before the picture is planned. Scene detection (`Codec/scene_detection.hpp`) can start a new mini-GOP or, outside `--min-keyint`, a closed key. `--scd 0` turns detection off. `--scd-horizon` is how many following pictures one-pass random access waits for (1 to 16, default 3). Low delay waits for one. `--stats-in` can use up to 16 saved records and keeps one live successor.
+
+`RateController` lives in `PictureManager` and chooses a `--qp` base in decode order. `assign_qp` turns that base into the picture index. `--rc vbr` plans a window from the listed mini-GOP and lookahead, then pictures like them, out to the end of the stream, the key interval or four seconds. `--stats` writes one tab-separated line per picture. `--stats-in` is the second pass of VBR and needs the same clip and picture count. The statistics path and `--stats-in` must differ. `--rc cbr` is low delay and uses the decoder buffer (`--buf-sz`, `--buf-initial-sz`, `--buf-optimal-sz`). `--mbr` caps constant quality or sets the VBR peak. The modes and the model are `Codec/rate_control.hpp`.
+
+## Mode decision
+
+`EncDec` searches one superblock at a time. The search reads only superblocks to the left, above and above right. The candidate policy (`Codec/candidate_policy.hpp`) returns the list, `exact_count`, `refine_count` and the early-exit hint. The search removes only candidates the syntax cannot carry. If none remain, it uses the first legal candidate. One exception: on an inter picture, when `intra_after_inter` is set, a block whose `refine_margin` leaves no luma mode does not search intra, because the inter candidates are already legal.
+
+Each candidate stops when its cost passes the best so far. A cost below the bound is exact. A cost above it is `infeasible_cost`. Order changes how much work is skipped and which equal cost wins. It does not change a cost that is below the bound.
+
+The rate model is `EstimatedRateModel` unless `--rate-model exact`. Every query of one superblock uses the entropy state the superblock started from. After the search, the chosen tree is coded again from that state and the symbols are committed. The cost of that final pass must equal the cost the search stored.
+
+`quantizer_level` is 0 rounding, 1 the block search, 2 the fast trellis and 3 the full trellis. The ladder is 3 at presets 0 to 3 and 1 at presets 4 to 13. `--quantizer` overrides it. `--coefficient-tool` is `tcq` by default, or `parity-hiding`, or `none`. The syntax allows one coefficient tool.
+
+A cached inter leaf is coded again where the neighbours may differ from the search. `settle_inter` derives the skip-mode pair and the motion-vector stacks again, and the mode info, the motion record, the prediction and the syntax all take that settled choice. A stale mode info there desynchronises the decoder.
+
+Screen tools, warp, compound weights, wedges, refine-MV and the other inter switches are the `--help` text and the search files under `Codec/`. These are not searched, and the sequence header leaves them off: optical-flow refinement (`OpflRefine::None`, no switch) and the difference-weighted mask (`diff_weight_mask` has no caller in `Codec`). Film grain, BRU, bridge frames, RAS frames and reference scaling stay off (`Codec/stream_headers.hpp`). The encoder rejects 12-bit input (`ConfigError::BitDepth`). Scalar kernels still accept 12-bit samples. Forward transforms reject 12-bit with a side of 64.
+
+`primary_ref_search` is 0 at every preset. Levels 1 to 3 are the comment on `PictureFeatures::primary_ref_search`. Level 3 signals another reference even when the derived one is smaller, so tests can reach that header.
+
+## Learned and external decision priors
+
+The policies are `FullPolicy` (`--policy full`), `PresetPolicy` (`--policy preset`, the default) and `MapPolicy` (`--policy map`, which `--decision-map-in` selects). A caller may also set `DecisionConfig::custom_policy`. Preset rules read `PictureFeatures` fields, including the integer transform-type networks and the partition MLP (`Codec/learned_models.hpp`). `tx_type_net_inter` and `tx_type_net_intra` are 1 at presets 4 to 7. `partition_none_stop` is 1 for intra pictures at presets 12 and 13, and 0 for inter pictures at every preset. A policy with no models answers as level 0.
+
+The preset policy also prunes before the costly stages: luma modes by rank after SATD and by plain-transform cost, transform types against the remaining RD budget, secondary transforms by the winning primary and its EOB, partition shapes by the luma gradient direction, depth refinement on sparse blocks with uniform quadrant errors, and motion references by pre-search SAD. Each rule is a `PictureFeatures` level whose 0 turns it off.
+
+### Two reproducibility classes
+
+`Reproducibility` is `Reproducible` when the answers are a function of the inputs on every machine, and `NonReproducible` otherwise. The three built-in policies are reproducible. Integer `Nn` models are reproducible. Float and external models are not. The app prints the class of the run. Determinism tests and `encoder_conformance` run reproducible policies only. A file of decision maps is reproducible: the stream follows from the file and the pictures.
+
+A decision map (`Codec/decision_map.hpp`) has a coarse grid and exact answers. The file starts with `SVTDMAP2`. Replaying a recorded map produces the recorded stream at any thread count and with either fallback, because each decision point the search reaches has its recorded answer. A stale, partial or garbled map changes choices, not legality. `--decision-log` writes one tab-separated line per decision point. The columns are `decision_log_columns()`.
+
+`--full-search-per-mille` searches that many superblocks per thousand with `FullPolicy`. The sample is a hash of the seed, the display order and the superblock index.
+
+`Nn/nn_model.hpp` is the model file. Integer inference rounds halves toward +infinity and proves that no channel can overflow int32, so a SIMD sum in any order matches the scalar kernel. `run_integer` and `run_float` are separate. `tools/nn_export.py` writes both kinds and reads AVM's decision models. `Nn/tensor_file.hpp` (`.svnt`) carries named tensors from another process. The decision-map file does not use that container.
+
+## Verification and benchmarking
+
+`avmdec` is the reference decoder. `dav2d` is the second. A stream passes when both decode it and both reconstructions match the encoder's, by SHA-256. `dav2d` reads `disable_loopfilters_across_tiles` and does not apply it, so a stream with independent tiles and in-loop filters is judged by `avmdec` alone. The case list is the docstring of `test/App/encoder_conformance.py`. `tools/conformance.py` is the comparison. How to run the suites is [verification.md](verification.md).
+
+### Builds
+
+The checked `build` enforces contracts and is the only build whose results count as tests. `tools/builds.py` creates the others. Timing and release builds turn contracts off. Do not time the checked build, and do not mix kinds in one comparison.
+
+| Directory | Contracts | Hardening | LTO, PGO | Use |
+|---|---|---|---|---|
+| `build` | enforce | on | no | tests, lint, correctness |
+| `build-timing` | off | on | no | before/after timing inside the project |
+| `build-profile` | off | on | no, `-O3 -g` | `perf record`, `perf annotate` |
+| `build-release` | off | off | LTO | speed against another encoder |
+| `build-release-pgo` | off | off | LTO and PGO | the same, after training |
+
+`tools/builds.py check-streams` encodes a short clip with each directory and compares the stream and the reconstruction with the checked build. A build is fit to time while that reports identical. No build uses `-march`. Each SIMD level has its own flags.
+
+`setup release-pgo` instruments, runs `TRAINING` in `tools/builds.py`, then rebuilds with the profile. The training clips are not the benchmark clips. Retrain after a change that moves hot paths. An old profile still links. Its counts describe other branches.
+
+Without hardening, GCC 17 reports `-Wnull-dereference` and `-Warray-bounds` on two paths that cannot happen, in `decision_inter.cpp` and in `SuperblockSearch::prepare_cfl`. Both are `[[assume]]` in the builds that do not assert. No warning is disabled globally.
+
+### Counters
+
+`tools/bench.py` is the runner. It wraps each encode in `perf stat -e instructions:u,cycles:u`. Instructions repeat for a deterministic encoder. Cycles are the number to compare across encoders. CPU time moves with the clock, and the clock moves with the load, so time ratios come from one batch. `tools/cores.py` claims one physical core, both SMT threads, with a lock under `$XDG_RUNTIME_DIR/nyav2-cores-<uid>`. `--cpu auto` leaves the last three cores free. `AV2_BENCH_CORES` changes how many cores a batch may claim.
+
+Reference encoders, from a checkout next to this one:
+
+```sh
+AVM=../av2-ref/avm/build
+tools/bench.py run --name avm-s6 --extension obu \
+  --encoder "$AVM/avmenc --cpu-used=6 --end-usage=q --qp={qp} --limit={frames} --threads=1 --obu -o {output} {input}" \
+  --decoder "$AVM/avmdec -o {output} {input}"
+
+SVT=../av2-ref/svt-av1/Bin/Release
+tools/bench.py run --name svtav1-p6 --qps 23 31 39 47 \
+  --encoder "$SVT/SvtAv1EncApp -i {input} -b {output} --preset 6 --crf {qp} --lp 1 -n {frames} --keyint -1" \
+  --decoder "dav1d -i {input} -o {output}"
+```
+
+`avmenc` honours `--qp` only with `--end-usage=q`. SVT-AV1's `--qps` are CRF values and must overlap the reference quality range. The default points for this encoder are `--qp` 110, 145, 180 and 210, one thread, pinned. Clips are `test/Sources`, or `NYAV2_TEST_SOURCES`. Size is payload bytes, without the container. BD-rate uses PCHIP on log(bytes).
+
+### Quality metrics
+
+`tools/metrics.py` is the backends. `status` lists which can run. `compare` prints `n/a` when two results used different backends.
+
+| Axis | Higher is better | Default backend |
+|---|---|---|
+| `psnr_y`, `ssim_y_db` | yes | ffmpeg |
+| `ssimulacra2` | yes | Vship (Vulkan) |
+| `butteraugli_3norm` | no | Vship (Vulkan) |
+| `xpsnr` | yes | ffmpeg `xpsnr` |
+| `vmaf` | yes | libvmaf `vmaf` |
+
+Vship is the default because it is much faster than libjxl. On eight 1080p frames (frame 0 of `blue_sky`, `crowd_run` and `old_town_cross`, frame 47 of `sintel_trailer`, each encoded by SVT-AV1 preset 8 at CRF 38 and 58), Vship's SSIMULACRA2 averaged 1.4 points below libjxl and was at most 4.3 below. Butteraugli's 3-norm differed by at most 0.12. The tools then were ffmpeg 8.1.3, libjxl `00f73b0`, Vship 5.1.2 `91d03ec`, libvmaf 3.2.0 `69c81c9` and fssimu2 0.2.0 `9883fc8`. `fssimu2` truncates to 8 bits and is the last SSIMULACRA2 fallback, not a 10-bit substitute. Pass `--backend ssimulacra2=libjxl --backend butteraugli=libjxl` for the reference values. `tools/metrics.py validate` reprints the per-frame comparison.
+
+The tools live under `AV2_REF_TOOLS` (default `~/git/av2-ref/tools`). Nothing is installed on the system.
+
+```sh
+T=../av2-ref/tools
+git clone --depth 1 https://github.com/libjxl/libjxl $T/libjxl
+cmake -S $T/libjxl -B $T/libjxl/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DJPEGXL_ENABLE_TOOLS=ON -DJPEGXL_ENABLE_DEVTOOLS=ON -DJPEGXL_ENABLE_BENCHMARK=OFF \
+  -DJPEGXL_ENABLE_EXAMPLES=OFF -DJPEGXL_ENABLE_MANPAGES=OFF -DJPEGXL_ENABLE_SJPEG=OFF \
+  -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_PLUGINS=OFF -DJPEGXL_ENABLE_VIEWERS=OFF \
+  -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_JNI=OFF -DJPEGXL_ENABLE_TRANSCODE_JPEG=OFF \
+  -DJPEGXL_ENABLE_SKCMS=OFF -DJPEGXL_FORCE_SYSTEM_HWY=ON -DJPEGXL_FORCE_SYSTEM_BROTLI=ON \
+  -DJPEGXL_FORCE_SYSTEM_LCMS2=ON
+ninja -C $T/libjxl/build ssimulacra2 butteraugli_main
+git clone --depth 1 https://github.com/Netflix/vmaf $T/vmaf
+meson setup $T/vmaf/build $T/vmaf/libvmaf --buildtype=release -Dbuilt_in_models=true \
+  -Denable_tests=false -Denable_docs=false
+ninja -C $T/vmaf/build
+git clone --depth 1 https://codeberg.org/Line-fr/Vship $T/vship
+make -C $T/vship build BACKEND=Vulkan
+git clone --depth 1 https://github.com/gianni-rosato/fssimu2 $T/fssimu2
+(cd $T/fssimu2 && ZIG_GLOBAL_CACHE_DIR=$PWD/.zig-global-cache zig build -Doptimize=ReleaseFast)
+```
+
+Zig 0.17 removed `Build.install_prefix` and rejects `" " ** 60` without parentheses. `build.zig` needs `const prefix = "/unused";` and `src/main.zig` needs 60 literal spaces in place of that expression. Vship's CUDA, HIP and `FFVship` builds are not required. `metrics.py` calls `libvship.so`. `VSHIP_GPU` selects the Vulkan device. `AV2_GPU_JOBS` (default 4) is how many processes may use the GPU at once.

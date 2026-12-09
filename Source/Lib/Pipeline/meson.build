@@ -1,0 +1,6 @@
+nyav2_sources += files('analysis_stages.cpp')
+nyav2_sources += files('coding_stages.cpp')
+nyav2_sources += files('encoder.cpp')
+nyav2_sources += files('picture_manager.cpp')
+nyav2_sources += files('pipeline.cpp')
+nyav2_sources += files('stages.cpp')
