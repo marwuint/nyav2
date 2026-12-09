@@ -85,8 +85,7 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
         }
         note.candidates(values, answer);
     }
-    ExactRate const luma_only =
-        mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+    Rate const luma_only = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
     for (size_t i = 0; i < out.modes.size(); ++i) {
         out.rates[i] = mode_info_rate(mode_syntax(block, luma, out.modes[i], true)) - luma_only;
     }

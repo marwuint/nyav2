@@ -178,7 +178,7 @@ struct ModeDecisionScratch::Buffers {
             }
         }
 
-        [[nodiscard]] ExactRate const* find(uint64_t key) const {
+        [[nodiscard]] Rate const* find(uint64_t key) const {
             size_t i = home(key);
             for (int probe = 0; probe < max_probes; ++probe, i = (i + 1) & (capacity - 1)) {
                 Slot const& slot = slots_[i];
@@ -192,7 +192,7 @@ struct ModeDecisionScratch::Buffers {
             return nullptr;
         }
 
-        void insert(uint64_t key, ExactRate rate) {
+        void insert(uint64_t key, Rate rate) {
             size_t i = home(key);
             for (int probe = 0; probe < max_probes; ++probe, i = (i + 1) & (capacity - 1)) {
                 Slot& slot = slots_[i];
@@ -213,7 +213,7 @@ struct ModeDecisionScratch::Buffers {
         struct Slot {
             uint64_t key = 0;
             uint32_t stamp = 0;
-            ExactRate rate;
+            Rate rate;
         };
 
         [[nodiscard]] static size_t home(uint64_t key) {
@@ -477,23 +477,23 @@ class SuperblockSearch {
     // ---- Rates: queried with the frozen state while searching; in the final pass also
     // committed to the row's state.
 
-    [[nodiscard]] ExactRate partition_rate(PartitionSyntax const& syntax);
+    [[nodiscard]] Rate partition_rate(PartitionSyntax const& syntax);
 
     // The tools the search codes with (`tools_`) leave out every per-block flag that depends on
     // the block's position (filters, delta q, segmentation, palette), so the mode info rate is
     // a function of the block size, the modes and the neighbours' modes.
-    [[nodiscard]] ExactRate mode_info_estimate(IntraBlockSyntax const& syntax);
+    [[nodiscard]] Rate mode_info_estimate(IntraBlockSyntax const& syntax);
 
-    [[nodiscard]] ExactRate mode_info_rate(IntraBlockSyntax const& syntax);
+    [[nodiscard]] Rate mode_info_rate(IntraBlockSyntax const& syntax);
 
-    [[nodiscard]] ExactRate tx_size_rate(BlockTxSyntax const& syntax);
+    [[nodiscard]] Rate tx_size_rate(BlockTxSyntax const& syntax);
 
-    [[nodiscard]] ExactCoeffRate coefficient_rate(
+    [[nodiscard]] TxBlockRate coefficient_rate(
         CoeffBlock const& block,
         std::optional<TxTypeSyntax> const& type
     );
 
-    [[nodiscard]] RdCost cost(ExactRate rate, int64_t sse) const;
+    [[nodiscard]] RdCost cost(Rate rate, int64_t sse) const;
 
     // ---- Syntax.
 
@@ -626,7 +626,7 @@ class SuperblockSearch {
         PartitionBlock const& block,
         BlockFeatures const& features,
         LumaMode luma,
-        ExactRate mode_rate,
+        Rate mode_rate,
         RdCost bound,
         bool& saved
     );
@@ -659,7 +659,7 @@ class SuperblockSearch {
     struct LumaShortlist {
         std::inplace_vector<LumaMode, luma_joint_mode_count> modes;
         // The mode info rate of each mode, with DC chroma and no chroma syntax.
-        std::array<ExactRate, luma_joint_mode_count> rates{};
+        std::array<Rate, luma_joint_mode_count> rates{};
         // Indices into `modes`, in the order the search tries them.
         std::inplace_vector<size_t, luma_joint_mode_count> order;
     };
@@ -696,7 +696,7 @@ class SuperblockSearch {
     struct ChromaShortlist {
         std::inplace_vector<UvPredictionMode, chroma_candidate_capacity> modes;
         // What each mode adds to the luma-only mode info rate.
-        std::array<ExactRate, chroma_candidate_capacity> rates{};
+        std::array<Rate, chroma_candidate_capacity> rates{};
         // Indices into `modes`, in the order the search tries them.
         std::inplace_vector<size_t, chroma_candidate_capacity> order;
     };
@@ -797,8 +797,8 @@ class SuperblockSearch {
     std::vector<DecisionEntry>* answers_ = nullptr;
     // The final pass: code the chosen tree, record it and commit its symbols.
     bool final_ = false;
-    ExactRate estimated_;
-    ExactRate committed_;
+    Rate estimated_;
+    Rate committed_;
 };
 
 } // namespace decision

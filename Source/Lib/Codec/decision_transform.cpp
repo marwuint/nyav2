@@ -280,8 +280,8 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
             type_syntax = TxTypeSyntax{.context = type_context, .tx_type = coded_type};
         }
         // In the final pass only the chosen type is coded, once, and its rate committed.
-        ExactCoeffRate const rate = final_ ? coefficient_rate(coeff_block, type_syntax)
-                                           : buffers_.rates.coefficients(coeff_block, type_syntax);
+        TxBlockRate const rate = final_ ? coefficient_rate(coeff_block, type_syntax)
+                                        : buffers_.rates.coefficients(coeff_block, type_syntax);
         RdCost const total = cost(rate.rate, reconstruct(place, coded_type, eob));
         if (note != nullptr && !final_) {
             note->cost(static_cast<uint8_t>(type), total);

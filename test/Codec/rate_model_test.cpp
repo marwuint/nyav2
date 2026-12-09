@@ -17,7 +17,6 @@ using nyav2::BlockSize;
 using nyav2::BlockTxSyntax;
 using nyav2::CoeffBlock;
 using nyav2::EncoderConfig;
-using nyav2::ExactCoeffRate;
 using nyav2::ExactRateModel;
 using nyav2::FrameContext;
 using nyav2::IntraBlockSyntax;
@@ -29,6 +28,7 @@ using nyav2::PartitionType;
 using nyav2::PredictionMode;
 using nyav2::SequenceControl;
 using nyav2::SymbolCounter;
+using nyav2::TxBlockRate;
 using nyav2::TxPartition;
 using nyav2::TxSize;
 using nyav2::TxType;
@@ -292,8 +292,8 @@ void exact_model_equals_fresh_writers() {
             break;
         default:
             if (auto const block = queries.coefficients()) {
-                ExactCoeffRate const estimate = model.coefficients(block->first, block->second);
-                ExactCoeffRate const written =
+                TxBlockRate const estimate = model.coefficients(block->first, block->second);
+                TxBlockRate const written =
                     counter.coefficients(*fresh, block->first, block->second);
                 CHECK(estimate.rate == written.rate);
                 CHECK(estimate.context == written.context);

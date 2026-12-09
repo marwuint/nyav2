@@ -132,7 +132,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
     PartitionBlock const& block,
     BlockFeatures const& features,
     LumaMode luma,
-    ExactRate mode_rate,
+    Rate mode_rate,
     RdCost bound,
     bool& saved
 ) {
@@ -174,7 +174,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
             restore_checkpoint();
         }
         first = false;
-        ExactRate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, partition));
+        Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, partition));
         RdCost const header = cost(rate, 0);
         RdCost const limit = std::min(bound, best.cost);
         if (header >= limit) {
@@ -273,7 +273,7 @@ void SuperblockSearch::plain_stage(
     size_t refine,
     DecisionNote& note
 ) {
-    ExactRate const plain_size = tx_size_rate(tx_syntax(block.size, TxPartition::None));
+    Rate const plain_size = tx_size_rate(tx_syntax(block.size, TxPartition::None));
     std::array<TxType, max_tx_partition_blocks> plain{};
     plain.fill(TxType::DctDct);
     std::array<RdCost, luma_joint_mode_count> costs{};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Codec/rd_cost.hpp"
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
@@ -37,10 +38,11 @@
 // own result, `round_levels` and the all-zero block, and return the cheapest. So a search never
 // costs more than plain rounding under the same rate model, by construction.
 //
-// Cost. `rd_cost` is avm-enc's RDCOST: `rate * rdmult / 512` (rounded) plus 128 times the
-// distortion, with the distortion `sum(((coeff - dqcoeff) << log_scale)^2)` at the native bit
-// depth (avm-enc `get_coeff_dist`). `rdmult` is avm-enc's per-plane multiplier
-// (`av2_compute_rdmult_for_plane`), which carries the 4^(bit depth - 8) factor.
+// Cost. `rd_cost` (Codec/rd_cost.hpp) is avm-enc's RDCOST: `rate * rdmult / 512` (rounded) plus
+// 128 times the distortion, with the distortion `sum(((coeff - dqcoeff) << log_scale)^2)` at the
+// native bit depth (avm-enc `get_coeff_dist`). avm-enc passes its per-plane multiplier
+// (`av2_compute_rdmult_for_plane`, which carries the 4^(bit depth - 8) factor); mode decision
+// passes `rdoq_multiplier` of its own.
 //
 // Range. Coefficients are forward transform output: |coeff| < 2^(bit depth + 8). The costs are
 // int64 and do not overflow for 8 and 10 bits. At 12 bits they hold for |coeff| < 2^19.
@@ -57,15 +59,6 @@
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
-
-// AVM RDDIV_BITS: the distortion weight of `rd_cost`.
-inline constexpr int rd_dist_shift = 7;
-
-// avm-enc RDCOST(rdmult, rate, dist).
-[[nodiscard]] constexpr int64_t rd_cost(int64_t const rdmult, Rate const rate, int64_t const dist) {
-    int64_t const r = (int64_t{rate.value} * rdmult) + (int64_t{1} << (rate_shift - 1));
-    return (r >> rate_shift) + (dist << rd_dist_shift);
-}
 
 // The cost `round_levels` reports for levels the syntax cannot carry.
 inline constexpr int64_t rdoq_no_cost = int64_t{1} << 61;

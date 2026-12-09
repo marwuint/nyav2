@@ -27,11 +27,11 @@
 
 namespace nyav2 {
 
-// The rate of one transform block's coefficients syntax, and the context byte the coefficients
-// writer returns for it (`write_coefficients`), which goes above and left of the block for the
-// blocks after it.
-struct ExactCoeffRate {
-    ExactRate rate;
+// The rate of one transform block's coefficients syntax (with its transform type syntax), and
+// the context byte the coefficients writer returns for it (`write_coefficients`), which goes
+// above and left of the block for the blocks after it.
+struct TxBlockRate {
+    Rate rate;
     uint8_t context = 0;
 };
 
@@ -48,15 +48,15 @@ class RateModel {
     // meanwhile.
     virtual void set_context(FrameContext const& fc) = 0;
     // The partition symbols of a block (none when the partition is inferred).
-    [[nodiscard]] virtual ExactRate partition(PartitionSyntax const& syntax) = 0;
+    [[nodiscard]] virtual Rate partition(PartitionSyntax const& syntax) = 0;
     // The mode info of a block of an intra frame.
-    [[nodiscard]] virtual ExactRate intra_mode_info(IntraBlockSyntax const& syntax) = 0;
+    [[nodiscard]] virtual Rate intra_mode_info(IntraBlockSyntax const& syntax) = 0;
     // The transform size and partition symbols of a block.
-    [[nodiscard]] virtual ExactRate tx_size(BlockTxSyntax const& syntax) = 0;
+    [[nodiscard]] virtual Rate tx_size(BlockTxSyntax const& syntax) = 0;
     // The coefficients syntax of one transform block: all_zero, end of block, the transform
     // type syntax `tx_type` describes (luma only; empty for chroma, which codes none with
     // cross-chroma transforms off), levels, signs and escapes.
-    [[nodiscard]] virtual ExactCoeffRate coefficients(
+    [[nodiscard]] virtual TxBlockRate coefficients(
         CoeffBlock const& block,
         std::optional<TxTypeSyntax> const& tx_type
     ) = 0;
@@ -67,11 +67,11 @@ class RateModel {
 // the bytes are never used.
 class SymbolCounter {
   public:
-    [[nodiscard]] ExactRate partition(FrameContext& fc, PartitionSyntax const& syntax);
-    [[nodiscard]] ExactRate intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax);
-    [[nodiscard]] ExactRate tx_size(FrameContext& fc, BlockTxSyntax const& syntax);
+    [[nodiscard]] Rate partition(FrameContext& fc, PartitionSyntax const& syntax);
+    [[nodiscard]] Rate intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax);
+    [[nodiscard]] Rate tx_size(FrameContext& fc, BlockTxSyntax const& syntax);
 
-    [[nodiscard]] ExactCoeffRate coefficients(
+    [[nodiscard]] TxBlockRate coefficients(
         FrameContext& fc,
         CoeffBlock const& block,
         std::optional<TxTypeSyntax> const& tx_type
@@ -80,7 +80,7 @@ class SymbolCounter {
   private:
     // Restarts the coder; keeps the capacity of its byte buffer.
     void reset();
-    [[nodiscard]] ExactRate since_reset() const;
+    [[nodiscard]] Rate since_reset() const;
 
     RangeEncoder encoder_;
     RangeEncoder const empty_;
@@ -94,10 +94,10 @@ class ExactRateModel final : public RateModel {
     ExactRateModel();
 
     void set_context(FrameContext const& fc) override;
-    [[nodiscard]] ExactRate partition(PartitionSyntax const& syntax) override;
-    [[nodiscard]] ExactRate intra_mode_info(IntraBlockSyntax const& syntax) override;
-    [[nodiscard]] ExactRate tx_size(BlockTxSyntax const& syntax) override;
-    [[nodiscard]] ExactCoeffRate coefficients(
+    [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
+    [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
+    [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
+    [[nodiscard]] TxBlockRate coefficients(
         CoeffBlock const& block,
         std::optional<TxTypeSyntax> const& tx_type
     ) override;

@@ -432,8 +432,8 @@ void SuperblockSearch::cache(PartitionBlock const& block, CacheNode const& node)
     buffers_.nodes.push_back(node);
 }
 
-ExactRate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
-    ExactRate const estimate = buffers_.rates.partition(syntax);
+Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
+    Rate const estimate = buffers_.rates.partition(syntax);
     if (final_) {
         estimated_ += estimate;
         committed_ += buffers_.counter.partition(running(), syntax);
@@ -441,7 +441,7 @@ ExactRate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
     return estimate;
 }
 
-ExactRate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
+Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
     uint64_t const key =
         (uint64_t{1} << 40U) | (static_cast<uint64_t>(to_index(syntax.size)) << 32U)
         | (static_cast<uint64_t>(syntax.is_chroma_ref) << 31U)
@@ -449,16 +449,16 @@ ExactRate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
         | (static_cast<uint64_t>(to_index(syntax.chroma.mode)) << 16U)
         | (static_cast<uint64_t>(syntax.left_joint_mode) << 8U)
         | static_cast<uint64_t>(syntax.above_joint_mode);
-    if (ExactRate const* const known = buffers_.memo.find(key)) {
+    if (Rate const* const known = buffers_.memo.find(key)) {
         return *known;
     }
-    ExactRate const rate = buffers_.rates.intra_mode_info(syntax);
+    Rate const rate = buffers_.rates.intra_mode_info(syntax);
     buffers_.memo.insert(key, rate);
     return rate;
 }
 
-ExactRate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
-    ExactRate const estimate = mode_info_estimate(syntax);
+Rate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
+    Rate const estimate = mode_info_estimate(syntax);
     if (final_) {
         estimated_ += estimate;
         committed_ += buffers_.counter.intra_mode_info(running(), syntax);
@@ -466,12 +466,12 @@ ExactRate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
     return estimate;
 }
 
-ExactRate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
+Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
     uint64_t const key = (uint64_t{2} << 40U)
                          | (static_cast<uint64_t>(to_index(syntax.block_size)) << 8U)
                          | static_cast<uint64_t>(to_index(syntax.partition));
-    ExactRate const* const known = buffers_.memo.find(key);
-    ExactRate const estimate = known != nullptr ? *known : buffers_.rates.tx_size(syntax);
+    Rate const* const known = buffers_.memo.find(key);
+    Rate const estimate = known != nullptr ? *known : buffers_.rates.tx_size(syntax);
     if (known == nullptr) {
         buffers_.memo.insert(key, estimate);
     }
@@ -482,11 +482,11 @@ ExactRate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
     return estimate;
 }
 
-ExactCoeffRate SuperblockSearch::coefficient_rate(
+TxBlockRate SuperblockSearch::coefficient_rate(
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& type
 ) {
-    ExactCoeffRate const estimate = buffers_.rates.coefficients(block, type);
+    TxBlockRate const estimate = buffers_.rates.coefficients(block, type);
     if (final_) {
         estimated_ += estimate.rate;
         committed_ += buffers_.counter.coefficients(running(), block, type).rate;
@@ -494,8 +494,8 @@ ExactCoeffRate SuperblockSearch::coefficient_rate(
     return estimate;
 }
 
-RdCost SuperblockSearch::cost(ExactRate rate, int64_t sse) const {
-    return rd_cost(rdmult_, rate, sse);
+RdCost SuperblockSearch::cost(Rate rate, int64_t sse) const {
+    return rd_cost(rdmult_, rate, pixel_distortion(sse));
 }
 
 PartitionSyntax SuperblockSearch::partition_syntax(
@@ -592,10 +592,10 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
     // The same split of the mode info rate as the search's, so the costs agree to the unit:
     // the luma part with the transform size, then what chroma adds.
     bool const chroma = planes_ > 1;
-    ExactRate const mode_info = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, chroma));
-    ExactRate const luma_only =
+    Rate const mode_info = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, chroma));
+    Rate const luma_only =
         chroma ? mode_info_estimate(mode_syntax(block, leaf.luma, leaf.uv, false)) : mode_info;
-    ExactRate const tx_size = tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
+    Rate const tx_size = tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
     BlockFeatures const no_features{};
     LumaOutcome const luma = code_luma_blocks(
         block,

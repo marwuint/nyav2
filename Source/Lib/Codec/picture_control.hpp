@@ -84,9 +84,9 @@ struct SuperblockState {
     // entropy state adapting symbol by symbol, as the tile writer codes it, filter syntax
     // left out. The tile writer adds what it wrote, filter syntax included.
     RdCost cost = 0;
-    ExactRate estimated_rate;
-    ExactRate committed_rate;
-    ExactRate written_rate;
+    Rate estimated_rate;
+    Rate committed_rate;
+    Rate written_rate;
     // Skeleton only: a hash of what each stage did to this superblock.
     uint64_t digest = 0;
 };
@@ -170,7 +170,7 @@ struct PictureControl {
     PoolRef<ReferenceEntry> reference;
     std::inplace_vector<PoolRef<ReferenceEntry const>, max_references> references;
 
-    // ExactRate control.
+    // Rate control.
     int qindex = 0;
     // Mode decision configuration: the quantizer and lambda of `qindex`, and the picture's
     // decision map, null for none.

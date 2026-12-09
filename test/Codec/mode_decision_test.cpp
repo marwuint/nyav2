@@ -424,8 +424,8 @@ void a_wider_partition_set_never_costs_more() {
 
 // |a - b| <= share_q8 / 256 of `of`, plus `bits`.
 [[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
-    // `bits` in q16, times 256.
-    return std::abs(a - b) * 256 <= (of * share_q8) + (bits * 65536 * 256);
+    // `bits` in 1/512 bit, times 256.
+    return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
 }
 
 // Three rates per superblock: what the search estimated with the entropy state the superblock
@@ -449,12 +449,12 @@ void the_rates_agree_with_the_writer() {
             int64_t written = 0;
             int outliers = 0;
             for (SuperblockRates const& superblock : picture.superblocks) {
-                int64_t const c = superblock.committed.q16;
-                estimated += superblock.estimated.q16;
+                int64_t const c = superblock.committed.value;
+                estimated += superblock.estimated.value;
                 committed += c;
-                written += superblock.written.q16;
-                bool const close = within(superblock.written.q16, c, c, 10, 8)
-                                   && within(superblock.estimated.q16, c, c, 41, 8);
+                written += superblock.written.value;
+                bool const close = within(superblock.written.value, c, c, 10, 8)
+                                   && within(superblock.estimated.value, c, c, 41, 8);
                 outliers += close ? 0 : 1;
             }
             CHECK(!picture.superblocks.empty());

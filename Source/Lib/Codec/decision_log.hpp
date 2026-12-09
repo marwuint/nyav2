@@ -80,11 +80,11 @@ struct SuperblockRates {
     // D + lambda * R of the chosen tree.
     RdCost cost = 0;
     // Its rate with the entropy state the superblock started from, as the search estimated it.
-    ExactRate estimated;
+    Rate estimated;
     // Its rate with the entropy state adapting symbol by symbol, filter syntax left out.
-    ExactRate committed;
+    Rate committed;
     // What the tile writer wrote, filter syntax included.
-    ExactRate written;
+    Rate written;
 };
 
 // What one picture's search leaves for the sink.
