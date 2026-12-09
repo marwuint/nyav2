@@ -58,10 +58,12 @@ AXES = {
     "xpsnr": ("xpsnr", True),
 }
 
-# Backend to use for a metric when `--backends` does not say. The order is accuracy first.
+# Backend to use for a metric when `--backend` does not say. Speed comes first: Vship on the GPU
+# is 19 to 40 times faster than libjxl's reference tools and scores slightly lower (see
+# Docs/architecture.md), which cancels in a BD-rate as long as both sides use the same backend.
 DEFAULT_BACKENDS = {
-    "ssimulacra2": "libjxl",
-    "butteraugli": "libjxl",
+    "ssimulacra2": "vship-vulkan",
+    "butteraugli": "vship-vulkan",
 }
 
 # The viewing condition of an SDR display, in nits; libjxl's butteraugli uses the same.
