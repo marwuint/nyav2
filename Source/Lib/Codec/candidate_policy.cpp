@@ -1,5 +1,7 @@
 #include "Codec/candidate_policy.hpp"
 
+#include "Intra/intra_block.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 #include <numeric>
@@ -14,8 +16,6 @@
 namespace nyav2 {
 
 namespace {
-
-using enum PartitionType;
 
 constexpr std::array non_directional{
     PredictionMode::Dc,
@@ -41,16 +41,16 @@ constexpr std::array<int8_t, 7> delta_order{0, -1, 1, -2, 2, -3, 3};
 
 // The order partitions are tried in by both policies.
 constexpr std::array partition_order{
-    None,
-    Split,
-    Horz,
-    Vert,
-    Horz3,
-    Vert3,
-    Horz4A,
-    Horz4B,
-    Vert4A,
-    Vert4B,
+    PartitionType::None,
+    PartitionType::Split,
+    PartitionType::Horz,
+    PartitionType::Vert,
+    PartitionType::Horz3,
+    PartitionType::Vert3,
+    PartitionType::Horz4A,
+    PartitionType::Horz4B,
+    PartitionType::Vert4A,
+    PartitionType::Vert4B,
 };
 
 constexpr std::array chroma_order{
@@ -94,7 +94,7 @@ constexpr std::array chroma_order{
 }
 
 [[nodiscard]] bool has_bit(uint16_t mask, size_t bit) {
-    return ((mask >> bit) & 1U) != 0;
+    return ((unsigned{mask} >> bit) & 1U) != 0;
 }
 
 // Directional modes ordered by how much of the block's gradient energy lies along their
@@ -128,6 +128,13 @@ struct DirectionScores {
 }
 
 } // namespace
+
+PredictionMode intra_dir(LumaMode luma, TxSize size) {
+    if (!is_directional_mode(luma.mode)) {
+        return luma.mode;
+    }
+    return intra_direction(luma.mode, luma.angle_delta, 0, tx_width(size), tx_height(size)).mode;
+}
 
 int joint_index(LumaMode luma) {
     return luma_joint_mode(luma.mode, luma.angle_delta);
@@ -323,10 +330,17 @@ SuperblockPrior PresetPolicy::superblock(SuperblockFeatures const& /*features*/)
 }
 
 PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) const {
+    using enum PartitionType;
     PictureFeatures const& speed = features.block.picture->speed;
     PartitionCandidates out;
-    bool const square = block_width(features.block.rect.size)
-                        == block_height(features.block.rect.size);
+    int const width = block_width(features.block.rect.size);
+    int const height = block_height(features.block.rect.size);
+    bool const square = width == height;
+    // The split of a rectangle's long side, which leads back towards squares.
+    auto const squarer = [&](PartitionType p) {
+        return (p == Vert && width > height) || (p == Horz && height > width);
+    };
+    int const level = speed.rect_partition_level;
     for (PartitionType const p : partition_order) {
         if (!features.legal.contains(p)) {
             continue;
@@ -334,11 +348,17 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
         bool const rect = p == Horz || p == Vert;
         bool const three_way = p == Horz3 || p == Vert3;
         bool const four_way = p == Horz4A || p == Horz4B || p == Vert4A || p == Vert4B;
-        if (rect && !square && features.rect_depth >= speed.rect_partition_level) {
-            continue;
-        }
         if ((three_way && speed.ext_partition_level < 1)
             || (four_way && speed.ext_partition_level < 2)) {
+            continue;
+        }
+        if (level == 0) {
+            // A quadtree: a square is coded whole or split by HORZ, and a rectangle only splits
+            // into squares. VERT would reach the same squares in another order.
+            if (square ? p == Vert : (p == None || (rect && !squarer(p)))) {
+                continue;
+            }
+        } else if (rect && !square && !squarer(p) && level < 4 && features.rect_depth > level - 1) {
             continue;
         }
         out.items.push_back(p);
@@ -382,6 +402,7 @@ LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) co
         }
     }
     out.exact_count = speed.intra_luma_exact_count;
+    out.refine_count = speed.intra_luma_refine_count;
     return out;
 }
 
@@ -412,12 +433,11 @@ TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& fea
         if (!has_bit(features.legal, p)) {
             continue;
         }
-        bool const keep = speed.tx_partition_level >= 3
-                          || partition == TxPartition::None
-                          || (speed.tx_partition_level >= 1 && partition == TxPartition::Split)
-                          || (speed.tx_partition_level >= 2
-                              && (partition == TxPartition::Horz
-                                  || partition == TxPartition::Vert));
+        bool const keep =
+            speed.tx_partition_level >= 3 || partition == TxPartition::None
+            || (speed.tx_partition_level >= 1 && partition == TxPartition::Split)
+            || (speed.tx_partition_level >= 2
+                && (partition == TxPartition::Horz || partition == TxPartition::Vert));
         if (keep) {
             out.items.push_back(partition);
         }
@@ -428,7 +448,7 @@ TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& fea
 TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
     PictureFeatures const& speed = features.block.picture->speed;
     TxTypeCandidates out;
-    auto add = [&](TxType type) {
+    auto const add = [&](TxType type) {
         if (has_bit(features.legal, to_index(type))
             && std::ranges::find(out.items, type) == out.items.end()) {
             out.items.push_back(type);

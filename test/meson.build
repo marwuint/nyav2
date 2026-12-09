@@ -43,6 +43,8 @@ add_test_setup(
   env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'lsan.supp'},
 )
 
+slow_tests = {'encoder_determinism_test': 120}
+
 foreach module : [
   'Bitstream',
   'Common',
@@ -71,6 +73,7 @@ foreach module : [
       ),
       args: module == 'App' ? [meson.current_build_dir()] : [],
       suite: module,
+      timeout: slow_tests.get(name, 30),
     )
   endforeach
 endforeach

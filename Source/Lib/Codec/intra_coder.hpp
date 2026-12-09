@@ -5,8 +5,8 @@
 #include "Common/block_size.hpp"
 #include "Entropy/partition_writer.hpp"
 
-// Mode decision and reconstruction of an all-intra picture, without a search: a fixed
-// partition rule, DC_PRED for luma and chroma, and the largest transform of each block.
+// The fixed partition rule mode decision falls back to where no candidate it searched can be
+// coded, the per-picture quantizer setup, and the coded area's padding.
 
 namespace nyav2 {
 
@@ -26,21 +26,6 @@ inline constexpr int intra_leaf_size = 16;
 void prepare_intra_picture(SequenceControl const& sequence, PictureControl& picture) NY_PRE(
     picture.qindex > 0
 );
-
-// Codes superblock (sb_row, sb_col) of `picture`: walks its partition tree with
-// `choose_intra_partition`, predicts every block with DC_PRED, transforms, quantizes with
-// `picture.quantizer` and reconstructs it into `picture.reconstruction`, block after block in
-// coding order. Records the partitions and the quantized coefficients in the superblock's
-// `SuperblockState` and places each block in the mode info grid.
-//
-// Reads the reconstruction of the superblocks to the left, above and above right in the same
-// tile, which the wavefront order has finished.
-void code_intra_superblock(
-    SequenceControl const& sequence,
-    PictureControl& picture,
-    int sb_row,
-    int sb_col
-) NY_PRE(sb_row >= 0 && sb_row < sequence.sb_rows && sb_col >= 0 && sb_col < sequence.sb_cols);
 
 // Copies the visible samples of each plane of `picture` into the rest of its coded area, the
 // last column to the right and the last row downward, so the coded area holds no stale data.

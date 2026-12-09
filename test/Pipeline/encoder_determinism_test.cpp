@@ -121,7 +121,7 @@ void identical_for_every_thread_count(char const* name, EncoderConfig const& con
 }
 
 EncoderConfig small() {
-    return {.width = 328, .height = 200, .preset = 6, .superblock_size = 64};
+    return {.width = 328, .height = 200, .preset = 13, .superblock_size = 64};
 }
 
 EncoderConfig all_intra() {
@@ -212,15 +212,15 @@ void output_depends_on_input() {
     }
     CHECK(reached);
     // The preset reaches the stages through the feature levels.
-    EncoderConfig faster = config;
-    faster.preset = 12;
-    faster.superblock_size = 64;
-    faster.hierarchical_levels = 4;
-    faster.lookahead = 6;
-    std::vector<Packet> const fast = encode(faster, 4, {.picture_count = count});
-    CHECK(!fast.empty());
+    EncoderConfig other = config;
+    other.preset = 12;
+    other.superblock_size = 64;
+    other.hierarchical_levels = 4;
+    other.lookahead = 6;
+    std::vector<Packet> const changed = encode(other, 4, {.picture_count = count});
+    CHECK(!changed.empty());
     CHECK(!clean.empty());
-    CHECK(fast.back().digest != clean.back().digest);
+    CHECK(changed.back().digest != clean.back().digest);
 }
 
 // The hierarchical structure reorders: pictures leave in decode order, not display order.

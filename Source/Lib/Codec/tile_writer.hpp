@@ -4,7 +4,7 @@
 #include "Codec/sequence_control.hpp"
 
 // The tile data of an all-intra picture: AV2 spec 5.20.2 (decode_tile) from the encoder's
-// side, for the decisions `code_intra_superblock` records.
+// side, for the decisions `decide_superblock` records.
 
 namespace nyav2 {
 

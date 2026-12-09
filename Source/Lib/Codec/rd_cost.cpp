@@ -4,6 +4,10 @@
 
 #include <bit>
 
+// Shifts here scale non-negative costs, rates and sample counts, where the signed operation is
+// well defined.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
 namespace nyav2 {
 
 namespace {
@@ -46,3 +50,5 @@ int64_t satd_multiplier_q8(int64_t rdmult) {
 }
 
 } // namespace nyav2
+
+// NOLINTEND(bugprone-signed-bitwise)

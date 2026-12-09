@@ -24,11 +24,12 @@ constexpr Ladder<uint8_t> ext_partitions_ladder{       1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> uneven_4way_ladder{          1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 
 constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> rect_partition_ladder{       3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> rect_partition_ladder{       4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> partition_exit_ladder{       0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
+constexpr Ladder<uint8_t> luma_refine_ladder{        255, 255,   6,   4,   3,   3,   2,   2,   2,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> chroma_level_ladder{         2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   4,   3,   3,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -70,6 +71,7 @@ PictureFeatures derive_picture_features(Preset preset, PictureTraits traits) {
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],
+        .intra_luma_refine_count = luma_refine_ladder[p],
         .intra_chroma_level = chroma_level_ladder[p],
         .intra_chroma_exact_count = chroma_exact_ladder[p],
         .tx_partition_level = tx_partition_ladder[p],

@@ -24,6 +24,7 @@ void ladder_is_monotonic() {
             CHECK(fast.rect_partition_level <= slow.rect_partition_level);
             CHECK(fast.intra_angle_delta_level <= slow.intra_angle_delta_level);
             CHECK(fast.intra_luma_exact_count <= slow.intra_luma_exact_count);
+            CHECK(fast.intra_luma_refine_count <= slow.intra_luma_refine_count);
             CHECK(fast.intra_chroma_level <= slow.intra_chroma_level);
             CHECK(fast.intra_chroma_exact_count <= slow.intra_chroma_exact_count);
             CHECK(fast.tx_partition_level <= slow.tx_partition_level);
@@ -64,6 +65,8 @@ void traits_change_the_levels() {
         CHECK(reference.motion_search_level >= 1);
         CHECK(fast.tx_type_level <= reference.tx_type_level);
         CHECK(fast.intra_luma_exact_count >= 1);
+        CHECK(fast.intra_luma_refine_count >= 1);
+        CHECK(fast.intra_luma_refine_count <= fast.intra_luma_exact_count);
         CHECK(fast.intra_chroma_exact_count >= 1);
     }
 }

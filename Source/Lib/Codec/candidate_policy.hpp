@@ -62,11 +62,14 @@ enum class EarlyExit : uint8_t {
 
 // An ordered candidate list. The search tries `items` in this order (after ranking the first
 // stage by prediction cost where the decision has one) and evaluates the first `exact_count`
-// exactly.
+// exactly. A luma mode is evaluated exactly with the plain transform first (one transform of
+// the largest size, DCT_DCT); the best `refine_count` of those then search their transform
+// partitions and types. The other kinds ignore `refine_count`.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;
     uint8_t exact_count = all_candidates;
+    uint8_t refine_count = all_candidates;
     EarlyExit early_exit = EarlyExit::None;
 
     friend constexpr bool operator==(Candidates const&, Candidates const&) = default;
@@ -85,6 +88,12 @@ struct LumaMode {
            && luma.angle_delta <= max_angle_delta
            && (is_directional_mode(luma.mode) || luma.angle_delta == 0);
 }
+
+// Spec intraDir: the mode the transform type syntax of a luma transform of `size` reads, the
+// luma mode after wide angle mapping.
+[[nodiscard]] PredictionMode intra_dir(LumaMode luma, TxSize size) NY_PRE(is_valid(luma)) NY_PRE(
+    is_valid(size)
+);
 
 // IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use.
 [[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));
@@ -224,7 +233,9 @@ class CandidatePolicy {
 
     [[nodiscard]] virtual Reproducibility reproducibility() const = 0;
     [[nodiscard]] virtual SuperblockPrior superblock(SuperblockFeatures const& features) const = 0;
-    [[nodiscard]] virtual PartitionCandidates partitions(PartitionFeatures const& features) const = 0;
+    [[nodiscard]] virtual PartitionCandidates partitions(
+        PartitionFeatures const& features
+    ) const = 0;
     [[nodiscard]] virtual LumaModeCandidates luma_modes(LumaModeFeatures const& features) const = 0;
     [[nodiscard]] virtual ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features

@@ -52,8 +52,10 @@ struct PictureFeatures {
     // Extended partition types to test: 0 none, 1 adds the 3-way types, 2 adds the 4-way types.
     // Only where the sequence turns them on.
     uint8_t ext_partition_level = 0;
-    // HORZ and VERT: 0 only on square blocks, 1 also one level below a rectangular block, 2
-    // two levels, 3 at every level.
+    // HORZ and VERT, the only way down the tree below 128x128. 0: a quadtree (a square is
+    // coded whole or split by HORZ into rectangles that split into squares). From 1 a
+    // rectangle may be coded whole, and the split that makes it thinner is tried 1 never, 2
+    // one level below a square block, 3 two levels, 4 at every level.
     uint8_t rect_partition_level = 1;
     // 1: stop trying partitions of a block once PARTITION_NONE codes no coefficient.
     uint8_t partition_early_exit = 0;
@@ -65,6 +67,9 @@ struct PictureFeatures {
     uint8_t intra_gradient_pruning = 1;
     // Luma modes that reach the exact stage after the prediction-cost stage; 255 for all.
     uint8_t intra_luma_exact_count = 4;
+    // Of those, the modes that search transform partitions and types after the plain
+    // transform ranked them; 255 for all.
+    uint8_t intra_luma_refine_count = 2;
     // Chroma modes: 0 DC and the luma mode, 1 adds V, H, SMOOTH and PAETH, 2 every mode.
     uint8_t intra_chroma_level = 1;
     // Chroma modes that reach the exact stage; 255 for all.

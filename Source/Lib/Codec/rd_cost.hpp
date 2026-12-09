@@ -17,6 +17,10 @@
 // stream's bit depth, so a 10-bit cost is 16 times avm-enc's, which orders candidates the same
 // way without losing the low bits of small errors.
 
+// Shifts here scale non-negative costs, rates and sample counts, where the signed operation is
+// well defined.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
 namespace nyav2 {
 
 // A rate in 1/65536 bit, the unit of the range coder's `tell_frac`.
@@ -57,7 +61,7 @@ inline constexpr RdCost infeasible_cost = std::numeric_limits<RdCost>::max() / 4
 [[nodiscard]] constexpr int64_t scaled_rd_multiplier(int64_t rdmult, int scale_q4) NY_PRE(
     scale_q4 > 0
 ) {
-    int64_t const scaled = (rdmult * scale_q4 + 8) >> 4;
+    int64_t const scaled = ((rdmult * scale_q4) + 8) >> 4;
     return scaled > 0 ? scaled : 1;
 }
 
@@ -80,3 +84,5 @@ inline constexpr RdCost infeasible_cost = std::numeric_limits<RdCost>::max() / 4
 }
 
 } // namespace nyav2
+
+// NOLINTEND(bugprone-signed-bitwise)

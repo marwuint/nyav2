@@ -1,5 +1,8 @@
 #include "encode_file.hpp"
 
+#include "Codec/candidate_policy.hpp"
+#include "Codec/decision_log.hpp"
+#include "Codec/decision_map.hpp"
 #include "Pipeline/encoder.hpp"
 #include "ivf_writer.hpp"
 #include "reconstruction_writer.hpp"
@@ -11,6 +14,8 @@
 #include <chrono>
 #include <cstdint>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <print>
@@ -334,6 +339,233 @@ constexpr std::array filter_options{
     },
 };
 
+[[nodiscard]] bool parse_policy(std::string_view text, PolicyKind& policy) {
+    constexpr std::array<std::pair<std::string_view, PolicyKind>, 3> names{
+        {
+            {"full", PolicyKind::Full},
+            {"preset", PolicyKind::Preset},
+            {"map", PolicyKind::Map},
+        },
+    };
+    auto const* const it =
+        std::ranges::find(names, text, &std::pair<std::string_view, PolicyKind>::first);
+    if (it == names.end()) {
+        return false;
+    }
+    policy = it->second;
+    return true;
+}
+
+// Mode decision's options: they fill `EncoderConfig::decisions` and the decision file paths.
+struct DecisionOption {
+    std::string_view name;
+    std::string_view value;
+    bool (*parse)(std::string_view, EncodeOptions&);
+    std::string_view help;
+};
+
+constexpr std::array decision_options{
+    DecisionOption{
+        .name = "--policy",
+        .value = "<name>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_policy(text, options.config.decisions.policy);
+            },
+        .help = "mode decision candidates: full, preset (default) or map",
+    },
+    DecisionOption{
+        .name = "--map-fallback",
+        .value = "<name>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                PolicyKind& fallback = options.config.decisions.map_fallback;
+                return parse_policy(text, fallback) && fallback != PolicyKind::Map;
+            },
+        .help = "what the map policy uses where a map has no answer: full or preset (default)",
+    },
+    DecisionOption{
+        .name = "--decision-map-in",
+        .value = "<path>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.decision_map_input = text;
+                options.config.decisions.policy = PolicyKind::Map;
+                return true;
+            },
+        .help = "search with these decision maps (sets --policy map)",
+    },
+    DecisionOption{
+        .name = "--decision-map-out",
+        .value = "<path>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.decision_map_output = text;
+                return true;
+            },
+        .help = "write the policy's answers as decision maps, which --decision-map-in replays",
+    },
+    DecisionOption{
+        .name = "--decision-log",
+        .value = "<path>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.decision_log_path = text;
+                return true;
+            },
+        .help = "write every decision's features, candidates and costs as tab-separated text",
+    },
+    DecisionOption{
+        .name = "--full-search-per-mille",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                int& value = options.config.decisions.full_search_per_mille;
+                return parse_number(text, value) && value >= 0 && value <= 1000;
+            },
+        .help = "superblocks per thousand searched with the full policy, 0 to 1000",
+    },
+    DecisionOption{
+        .name = "--full-search-seed",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.decisions.full_search_seed);
+            },
+        .help = "seed of the superblocks --full-search-per-mille picks",
+    },
+};
+
+// Writes what mode decision reports: the decision maps of --decision-map-out and the log of
+// --decision-log. The encoder calls it from one thread at a time.
+class DecisionFiles final : public DecisionSink {
+  public:
+    [[nodiscard]] static std::expected<std::unique_ptr<DecisionFiles>, std::string> open(
+        std::string const& map_path,
+        std::string const& log_path
+    ) {
+        auto files = std::make_unique<DecisionFiles>();
+        if (!map_path.empty()) {
+            files->map_path_ = map_path;
+            files->map_.open(map_path, std::ios::binary | std::ios::trunc);
+            std::vector<uint8_t> const header = decision_map_file_header();
+            DecisionFiles::write(files->map_, header);
+        }
+        if (!log_path.empty()) {
+            files->log_path_ = log_path;
+            files->log_.open(log_path, std::ios::trunc);
+            files->log_ << decision_log_columns() << '\n';
+        }
+        if (auto const done = files->check(); !done) {
+            return std::unexpected(done.error());
+        }
+        return files;
+    }
+
+    void picture(PictureDecisions&& decisions) override {
+        if (map_.is_open() && decisions.map) {
+            std::vector<uint8_t> bytes;
+            append_picture_map(
+                bytes,
+                {.display_order = decisions.display_order, .map = std::move(*decisions.map)}
+            );
+            write(map_, bytes);
+        }
+        if (log_.is_open()) {
+            for (DecisionRecord const& record : decisions.log) {
+                log_ << format_decision_record(decisions.display_order, record) << '\n';
+            }
+        }
+    }
+
+    [[nodiscard]] std::expected<void, std::string> close() {
+        if (map_.is_open()) {
+            map_.close();
+        }
+        if (log_.is_open()) {
+            log_.close();
+        }
+        return check();
+    }
+
+  private:
+    static void write(std::ofstream& file, std::span<uint8_t const> bytes) {
+        file.write(
+            reinterpret_cast<char const*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size())
+        );
+    }
+
+    [[nodiscard]] std::expected<void, std::string> check() const {
+        if (!map_path_.empty() && map_.fail()) {
+            return std::unexpected(std::format("{}: cannot write the decision maps", map_path_));
+        }
+        if (!log_path_.empty() && log_.fail()) {
+            return std::unexpected(std::format("{}: cannot write the decision log", log_path_));
+        }
+        return {};
+    }
+
+    std::string map_path_;
+    std::string log_path_;
+    std::ofstream map_;
+    std::ofstream log_;
+};
+
+// The decision maps of `path`.
+[[nodiscard]] std::expected<std::unique_ptr<StoredDecisionMaps>, std::string> read_decision_maps(
+    std::string const& path
+) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        return std::unexpected(std::format("{}: cannot open the decision maps", path));
+    }
+    std::vector<uint8_t> const bytes{
+        std::istreambuf_iterator<char>(file),
+        std::istreambuf_iterator<char>()
+    };
+    auto parsed = parse_decision_maps(bytes);
+    if (!parsed) {
+        return std::unexpected(std::format("{}: {}", path, parsed.error()));
+    }
+    return std::make_unique<StoredDecisionMaps>(std::move(*parsed));
+}
+
+// The decision maps a run reads and the files it reports to. Both outlive the encoder.
+struct DecisionIo {
+    std::unique_ptr<StoredDecisionMaps> maps;
+    std::unique_ptr<DecisionFiles> files;
+};
+
+// Opens what `options` names and points `decisions` at it.
+[[nodiscard]] std::expected<DecisionIo, std::string> open_decision_io(
+    EncodeOptions const& options,
+    DecisionConfig& decisions
+) {
+    DecisionIo out;
+    if (!options.decision_map_input.empty()) {
+        auto read = read_decision_maps(options.decision_map_input);
+        if (!read) {
+            return std::unexpected(read.error());
+        }
+        out.maps = std::move(*read);
+        decisions.maps = out.maps.get();
+        // The maps are data the run reads, like the pictures: the stream follows from them.
+        decisions.maps_reproducible = true;
+    }
+    if (!options.decision_map_output.empty() || !options.decision_log_path.empty()) {
+        auto opened = DecisionFiles::open(options.decision_map_output, options.decision_log_path);
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        out.files = std::move(*opened);
+        decisions.sink = out.files.get();
+        decisions.record = !options.decision_map_output.empty();
+        decisions.log = !options.decision_log_path.empty();
+    }
+    return out;
+}
+
 [[nodiscard]] char const* packet_type_name(FrameType type) {
     return type == FrameType::Key ? "key" : "inter";
 }
@@ -405,6 +637,13 @@ std::string usage() {
             option.help
         );
     }
+    for (DecisionOption const& option : decision_options) {
+        text += std::format(
+            "  {:<25} {}\n",
+            std::format("{} {}", option.name, option.value),
+            option.help
+        );
+    }
     return text;
 }
 
@@ -458,6 +697,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                 parsed = true;
             }
         }
+        for (DecisionOption const& option : decision_options) {
+            if (name == option.name) {
+                if (!option.parse(value, options)) {
+                    return std::unexpected(
+                        std::format("{}: '{}' is not a valid {}", name, value, option.value)
+                    );
+                }
+                known = true;
+                parsed = true;
+            }
+        }
         if (!known) {
             return std::unexpected(std::format("unknown option {}", name));
         }
@@ -467,6 +717,9 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
     }
     if (options.input_path.empty()) {
         return std::unexpected("no input file; give one with -i");
+    }
+    if (options.config.decisions.policy == PolicyKind::Map && options.decision_map_input.empty()) {
+        return std::unexpected("--policy map needs --decision-map-in");
     }
     if (!options.output_path.empty() && options.config.intra_period != 1) {
         return std::unexpected(
@@ -490,6 +743,11 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     config.bit_depth = info.bit_depth;
     config.frame_rate_num = info.frame_rate_num;
     config.frame_rate_den = info.frame_rate_den;
+
+    auto decision_io = open_decision_io(options, config.decisions);
+    if (!decision_io) {
+        return std::unexpected(decision_io.error());
+    }
 
     auto stream = open_stream(options.output_path, info);
     if (!stream) {
@@ -538,7 +796,10 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     }
     encoder->finish();
 
-    EncodeSummary summary{.thread_count = encoder->sequence().thread_count};
+    EncodeSummary summary{
+        .thread_count = encoder->sequence().thread_count,
+        .reproducible = encoder->sequence().reproducibility() == Reproducibility::Reproducible,
+    };
     while (auto const packet = encoder->next_packet()) {
         if (options.verbose) {
             std::println(
@@ -563,6 +824,11 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     }
     if (output) {
         if (auto const done = output->close(); !done) {
+            return std::unexpected(done.error());
+        }
+    }
+    if (decision_io->files) {
+        if (auto const done = decision_io->files->close(); !done) {
             return std::unexpected(done.error());
         }
     }

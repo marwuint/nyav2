@@ -1,6 +1,7 @@
 #include "Codec/tile_writer.hpp"
 
 #include "Codec/block_walk.hpp"
+#include "Codec/candidate_policy.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
 #include "Common/tx_size.hpp"
@@ -239,15 +240,17 @@ class TileWriter {
     }
 
     void write_superblock(int sb_row, int sb_col) {
-        SuperblockState const& superblock =
+        SuperblockState& superblock =
             picture_.coding
                 ->superblocks[static_cast<size_t>(sequence_.superblock_index(sb_row, sb_col))];
+        uint64_t const start = encoder_.tell_frac();
         sb_top_mi_ = sb_row * sequence_.superblock_size_mi;
         int const mi_col = sb_col * sequence_.superblock_size_mi;
         clear_cdef(sb_top_mi_, mi_col);
         write_restoration_units(sb_top_mi_, mi_col);
         size_t next_partition = 0;
         coefficients_ = superblock.coefficients;
+        tx_types_ = superblock.tx_types;
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
             PartitionNeighbours const neighbours = partition_neighbours(
@@ -277,6 +280,8 @@ class TileWriter {
             leaf
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
+        NY_ASSERT(tx_types_.empty());
+        superblock.written_rate = {static_cast<int64_t>(encoder_.tell_frac() - start)};
     }
 
     // IntraJointModes at (mi_row, mi_col), DC_PRED outside the tile (spec get_joint_mode).
@@ -287,10 +292,7 @@ class TileWriter {
         BlockModeInfo const* const info =
             picture_.coding->mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
         NY_ASSERT(info != nullptr);
-        auto const mode = static_cast<PredictionMode>(info->mode);
-        // Every block is coded without an angle delta.
-        NY_ASSERT(!is_directional_mode(mode));
-        return luma_joint_mode(mode, 0);
+        return luma_joint_mode(static_cast<PredictionMode>(info->mode), info->angle_delta);
     }
 
     // AV2 spec 5.20.4.1, decode_block, for a block of an intra frame.
@@ -298,8 +300,15 @@ class TileWriter {
         NY_ASSERT(is_coded_block(partition_picture_, block));
         int const r = block.mi_row;
         int const c = block.mi_col;
-        // DC_PRED for luma and chroma. No block uses forward skip coding, MRL, DIP, intra block
-        // copy, CfL or a palette, so the neighbour values the contexts read are all zero.
+        BlockModeInfo const* const info = picture_.coding->mode_info.find(PlaneGroup::Luma, r, c);
+        NY_ASSERT(info != nullptr && info->mi_row == r && info->mi_col == c);
+        LumaMode const luma{
+            .mode = static_cast<PredictionMode>(info->mode),
+            .angle_delta = info->angle_delta,
+        };
+        auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
+        // No block uses forward skip coding, MRL, DIP, intra block copy, CfL or a palette, so
+        // the neighbour values the contexts read are all zero.
         IntraBlockSyntax syntax;
         syntax.tools = tools_;
         syntax.size = block.size;
@@ -307,24 +316,35 @@ class TileWriter {
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block);
+        syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta};
+        syntax.chroma.mode = static_cast<UvPredictionMode>(info->uv_mode);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
         write_intra_frame_mode_info(encoder_, *fc_, syntax);
-        write_block_tx_size(encoder_, *fc_, {.block_size = block.size});
+        write_block_tx_size(
+            encoder_,
+            *fc_,
+            {.block_size = block.size, .tx_mode_select = true, .partition = tx_partition}
+        );
         update_partition_context(
             std::span{above_sizes_}.subspan(static_cast<size_t>(c)),
             std::span{left_sizes_}.subspan(static_cast<size_t>(r - sb_top_mi_)),
             block.size
         );
         int eob_u = 0;
-        for_each_tx_block(partition_picture_, block, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, place, eob_u);
+        for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
+            eob_u = write_tx_block(block, luma, place, eob_u);
         });
     }
 
     // AV2 spec 5.20.7.27, coeffs, and the context arrays it updates. Returns the coded end of
     // block of a U block, else `eob_u`.
-    int write_tx_block(PartitionBlock const& block, TxBlockPlace const& place, int eob_u) {
+    int write_tx_block(
+        PartitionBlock const& block,
+        LumaMode luma,
+        TxBlockPlace const& place,
+        int eob_u
+    ) {
         auto const plane = static_cast<size_t>(place.plane);
         int const ss_x = place.plane == 0 ? 0 : partition_picture_.ss_x;
         int const ss_y = place.plane == 0 ? 0 : partition_picture_.ss_y;
@@ -338,10 +358,16 @@ class TileWriter {
         auto const h4 = static_cast<size_t>(tx_height_unit(place.size));
         std::span<uint8_t> const above = std::span{above_contexts_[plane]}.subspan(x4, w4);
         std::span<uint8_t> const left = std::span{left_contexts_[plane]}.subspan(y4, h4);
+        // Chroma is DCT_DCT: the sequence sets enable_chroma_dctonly.
+        TxType tx_type = TxType::DctDct;
+        if (place.plane == 0) {
+            tx_type = tx_types_.front();
+            tx_types_ = tx_types_.subspan(1);
+        }
         CoeffBlock const coeff_block{
             .coeffs = coeffs,
             .tx_size = place.size,
-            .tx_type = TxType::DctDct,
+            .tx_type = tx_type,
             .plane = place.plane,
             .plane_bsize = subsampled_size(block.size, ss_x, ss_y),
             .neighbours = {.above = above, .left = left},
@@ -351,8 +377,8 @@ class TileWriter {
         uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, [&](int eob) {
             if (place.plane == 0) {
                 TxTypeSyntax const type{
-                    .context = {.tx_size = place.size, .intra_mode = PredictionMode::Dc},
-                    .tx_type = TxType::DctDct,
+                    .context = {.tx_size = place.size, .intra_mode = intra_dir(luma, place.size)},
+                    .tx_type = tx_type,
                 };
                 write_transform_type(encoder_, *fc_, type, eob);
             }
@@ -387,8 +413,9 @@ class TileWriter {
     std::vector<int8_t> cdef_state_;
     // The Wiener filters the tile's restoration units signalled.
     WienerNsBank bank_;
-    // The coefficients of the current superblock not written yet.
+    // The coefficients and luma transform types of the current superblock not written yet.
     std::span<Coeff const> coefficients_;
+    std::span<TxType const> tx_types_;
 };
 
 } // namespace

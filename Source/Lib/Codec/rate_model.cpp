@@ -1,5 +1,12 @@
 #include "Codec/rate_model.hpp"
 
+#include "Globals/contracts.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <type_traits>
+
 namespace nyav2 {
 
 void SymbolCounter::reset() {
@@ -30,47 +37,136 @@ Rate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
     return since_reset();
 }
 
-SymbolCounter::CoeffResult SymbolCounter::coefficients(
+CoeffRate SymbolCounter::coefficients(
     FrameContext& fc,
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& tx_type
 ) {
     reset();
-    int coded = 0;
     uint8_t const context = write_coefficients(encoder_, fc, block, [&](int eob) {
-        coded = eob;
         if (tx_type) {
             write_transform_type(encoder_, fc, *tx_type, eob);
         }
     });
-    return {.rate = since_reset(), .context = context, .eob = coded};
+    return {.rate = since_reset(), .context = context};
 }
+
+namespace {
+
+static_assert(
+    std::is_trivially_copyable_v<FrameContext> && std::is_standard_layout_v<FrameContext>
+);
+
+struct ByteRange {
+    size_t begin = 0;
+    size_t end = 0;
+};
+
+// What the coefficients and transform type writers adapt: the coefficient CDFs lead the
+// struct, and the transform type CDFs sit together further on (rate_model_test checks that a
+// coefficients query changes nothing else).
+constexpr std::array<ByteRange, 2> coefficient_state{
+    {
+        {.begin = 0, .end = offsetof(FrameContext, inter_single_mode_cdf)},
+        {
+            .begin = offsetof(FrameContext, intra_ext_tx_cdf),
+            .end = offsetof(FrameContext, cctx_type_cdf) + sizeof(FrameContext::cctx_type_cdf),
+        },
+    },
+};
+
+// The members `write_partition` adapts.
+void restore_partition(FrameContext& to, FrameContext const& from) {
+    to.do_split_cdf = from.do_split_cdf;
+    to.do_square_split_cdf = from.do_square_split_cdf;
+    to.rect_type_cdf = from.rect_type_cdf;
+    to.do_ext_partition_cdf = from.do_ext_partition_cdf;
+    to.do_uneven_4way_partition_cdf = from.do_uneven_4way_partition_cdf;
+}
+
+// The members `write_intra_frame_mode_info` adapts.
+void restore_mode_info(FrameContext& to, FrameContext const& from) {
+    to.seg = from.seg;
+    to.intrabc_cdf = from.intrabc_cdf;
+    to.gdf_cdf = from.gdf_cdf;
+    to.cdef_cdf = from.cdef_cdf;
+    to.cdef_strength_index0_cdf = from.cdef_strength_index0_cdf;
+    to.ccso_cdf = from.ccso_cdf;
+    to.delta_q_cdf = from.delta_q_cdf;
+    to.y_mode_set_cdf = from.y_mode_set_cdf;
+    to.y_mode_idx_cdf = from.y_mode_idx_cdf;
+    to.y_mode_idx_offset_cdf = from.y_mode_idx_offset_cdf;
+    to.uv_mode_cdf = from.uv_mode_cdf;
+    to.cfl_cdf = from.cfl_cdf;
+    to.cfl_alpha_cdf = from.cfl_alpha_cdf;
+    to.cfl_index_cdf = from.cfl_index_cdf;
+    to.cfl_mhccp_cdf = from.cfl_mhccp_cdf;
+    to.cfl_sign_cdf = from.cfl_sign_cdf;
+    to.mrl_index_cdf = from.mrl_index_cdf;
+    to.multi_line_mrl_cdf = from.multi_line_mrl_cdf;
+    to.fsc_mode_cdf = from.fsc_mode_cdf;
+    to.dpcm_cdf = from.dpcm_cdf;
+    to.dpcm_vert_horz_cdf = from.dpcm_vert_horz_cdf;
+    to.dpcm_uv_cdf = from.dpcm_uv_cdf;
+    to.dpcm_uv_vert_horz_cdf = from.dpcm_uv_vert_horz_cdf;
+    to.filter_dir_cdf = from.filter_dir_cdf;
+    to.intra_dip_cdf = from.intra_dip_cdf;
+    to.intra_dip_mode_n6_cdf = from.intra_dip_mode_n6_cdf;
+    to.palette_y_mode_cdf = from.palette_y_mode_cdf;
+    to.palette_y_size_cdf = from.palette_y_size_cdf;
+}
+
+// The members `write_block_tx_size` adapts.
+void restore_tx_size(FrameContext& to, FrameContext const& from) {
+    to.txfm_do_partition_cdf = from.txfm_do_partition_cdf;
+    to.txfm_4way_partition_type_cdf = from.txfm_4way_partition_type_cdf;
+    to.txfm_2or3_way_partition_type_cdf = from.txfm_2or3_way_partition_type_cdf;
+    to.lossless_tx_size_cdf = from.lossless_tx_size_cdf;
+}
+
+} // namespace
 
 ExactRateModel::ExactRateModel()
     : scratch_(std::make_unique<FrameContext>()) {}
 
-Rate ExactRateModel::partition(FrameContext const& fc, PartitionSyntax const& syntax) {
+void ExactRateModel::set_context(FrameContext const& fc) {
+    source_ = &fc;
     *scratch_ = fc;
-    return counter_.partition(*scratch_, syntax);
 }
 
-Rate ExactRateModel::intra_mode_info(FrameContext const& fc, IntraBlockSyntax const& syntax) {
-    *scratch_ = fc;
-    return counter_.intra_mode_info(*scratch_, syntax);
+Rate ExactRateModel::partition(PartitionSyntax const& syntax) {
+    NY_ASSERT(source_ != nullptr);
+    Rate const rate = counter_.partition(*scratch_, syntax);
+    restore_partition(*scratch_, *source_);
+    return rate;
 }
 
-Rate ExactRateModel::tx_size(FrameContext const& fc, BlockTxSyntax const& syntax) {
-    *scratch_ = fc;
-    return counter_.tx_size(*scratch_, syntax);
+Rate ExactRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
+    NY_ASSERT(source_ != nullptr);
+    Rate const rate = counter_.intra_mode_info(*scratch_, syntax);
+    restore_mode_info(*scratch_, *source_);
+    return rate;
 }
 
-Rate ExactRateModel::coefficients(
-    FrameContext const& fc,
+Rate ExactRateModel::tx_size(BlockTxSyntax const& syntax) {
+    NY_ASSERT(source_ != nullptr);
+    Rate const rate = counter_.tx_size(*scratch_, syntax);
+    restore_tx_size(*scratch_, *source_);
+    return rate;
+}
+
+CoeffRate ExactRateModel::coefficients(
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& tx_type
 ) {
-    *scratch_ = fc;
-    return counter_.coefficients(*scratch_, block, tx_type).rate;
+    NY_ASSERT(source_ != nullptr);
+    CoeffRate const rate = counter_.coefficients(*scratch_, block, tx_type);
+    auto const* const from = reinterpret_cast<std::byte const*>(source_);
+    auto* const to = reinterpret_cast<std::byte*>(scratch_.get());
+    for (ByteRange const range : coefficient_state) {
+        std::memcpy(to + range.begin, from + range.begin, range.end - range.begin);
+    }
+    return rate;
 }
 
 } // namespace nyav2

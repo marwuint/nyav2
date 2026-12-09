@@ -23,6 +23,14 @@ struct EncodeOptions {
     // Write the reconstruction of every picture here, in display order, as raw planar frames:
     // 8-bit samples as bytes, other depths as 16-bit little-endian. Empty: do not write it.
     std::string reconstruction_path;
+    // Decision maps to search with (the `map` policy), in the format of
+    // `Codec/decision_map.hpp`. Empty: none.
+    std::string decision_map_input;
+    // Write the policy's answers here as decision maps, which `decision_map_input` replays.
+    // Empty: do not record them.
+    std::string decision_map_output;
+    // Write the decision log here as tab-separated text. Empty: do not write it.
+    std::string decision_log_path;
 };
 
 struct EncodeSummary {
@@ -33,6 +41,8 @@ struct EncodeSummary {
     int64_t bytes = 0;
     // Hash over every packet. Equal for every thread count.
     uint64_t stream_digest = 0;
+    // Whether the stream is a function of the input and the options on every machine.
+    bool reproducible = true;
 };
 
 // Parses the command line, without the program name. The error is a message for the user.
