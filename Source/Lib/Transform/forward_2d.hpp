@@ -37,8 +37,8 @@ struct ForwardTransformParams {
 
 // True when `forward_transform_2d` accepts these arguments: valid enums, a residual view of
 // the transform's size within the bit depth's range, an output buffer that holds the coded
-// block, and, unless lossless, kernels that exist for the size and type. A lossless call needs
-// a 4x4 DCT_DCT transform.
+// block, and, unless lossless, kernels that exist for the size and type and, at 12 bits, no
+// side of 64 (the passes would overflow `int`). A lossless call needs a 4x4 DCT_DCT transform.
 [[nodiscard]] bool forward_transform_args_valid(
     ConstResidualView residual,
     size_t coeffs_length,

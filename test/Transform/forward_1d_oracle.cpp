@@ -159,6 +159,9 @@ int main() {
 
     for (Case const& c : cases) {
         for (int const bd : bit_depths) {
+            if (bd == 12 && c.size == 64) {
+                continue; // Sums overflow `int` in AVM too; forward_transform_2d rejects it.
+            }
             // The column pass sees residuals of bd + 1 bits; the row pass sees coefficients
             // clamped to bd + 8 bits at most. Cover the larger range for both.
             int const lo = -(1 << (bd + 7));

@@ -37,6 +37,12 @@ if test_sources == ''
   test_sources = meson.project_source_root() / 'test/Sources'
 endif
 
+add_test_setup(
+  'sanitize',
+  timeout_multiplier: 10,
+  env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'lsan.supp'},
+)
+
 foreach module : [
   'Bitstream',
   'Common',

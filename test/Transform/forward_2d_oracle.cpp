@@ -143,6 +143,9 @@ void run_pair(int const size, int const type, std::mt19937& rng) {
         return std::uniform_int_distribution<int>(lo, hi)(rng);
     };
     for (BitDepth const depth : bit_depths) {
+        if (depth == BitDepth::Twelve && (width == 64 || height == 64)) {
+            continue; // Overflows `int` in AVM too; the contract rejects it.
+        }
         int const limit = nyav2::max_sample(depth);
         for (bool const use_ddt : {false, true}) {
             Residual r = make_residual(width, height, rng);

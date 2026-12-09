@@ -45,6 +45,12 @@ if get_option('contracts') != 'off'
   ]
   add_project_link_arguments('-fcontracts', language: 'cpp')
 endif
+if get_option('b_sanitize') != 'none'
+  cpp_flags += ['-Wno-error=maybe-uninitialized', '-Wno-error=stringop-overflow']
+endif
+if get_option('b_coverage')
+  cpp_flags += ['-fprofile-update=atomic']
+endif
 add_project_arguments(cxx.get_supported_arguments(cpp_flags), language: 'cpp')
 
 subdir('Source/Lib')

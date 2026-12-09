@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <print>
 #include <random>
@@ -108,6 +109,14 @@ struct AvmBlock {
     MB_MODE_INFO* mi = &mbmi;
 
     AvmBlock() {
+        xd->mi = &mi;
+    }
+
+    // Back to the zeroed state in place. A fresh allocation per case costs mmap and page faults
+    // for every one of the thousands of cases, which a sanitizer makes far worse.
+    void reset() {
+        std::memset(xd.get(), 0, sizeof(MACROBLOCKD));
+        mbmi = MB_MODE_INFO{};
         xd->mi = &mi;
     }
 };
@@ -264,8 +273,9 @@ std::vector<Output> avm_subsample(
         }
     }
     // cfl_store, which picks the kernel and handles blocks wider than 64.
+    AvmBlock block;
     for (int const type : {filter_type, filter == CflFilter::Default ? 3 : filter_type}) {
-        AvmBlock block;
+        block.reset();
         CFL_CTX* cfl = &block.xd->cfl;
         cfl->subsampling_x = sub_x;
         cfl->subsampling_y = sub_y;
@@ -490,13 +500,14 @@ int test_predict(std::mt19937& rng) {
                     average
                 );
 
+                AvmBlock block;
                 auto const run = [&](int cfl_idx,
                                      int alpha_idx,
                                      int joint_sign,
                                      int implicit_alpha,
                                      int plane,
                                      int alpha_q3_ours) {
-                    AvmBlock block;
+                    block.reset();
                     CFL_CTX* cfl = &block.xd->cfl;
                     std::copy(recon.begin(), recon.end(), cfl->recon_buf_q3);
                     cfl->buf_width = s.w;

@@ -38,7 +38,8 @@ namespace nyav2 {
 // like a `size` x `line` row-major block whose columns are transformed. Output `k` of vector
 // `i` lands in `dst[i * size + k]`, so the result is the transpose of that layout. Rounding
 // adds `1 << (shift - 1)` before the arithmetic right shift by `shift` (nothing is added when
-// `shift` is 0). Unlike the inverse, nothing is clamped.
+// `shift` is 0). Unlike the inverse, nothing is clamped, so the 64-point sums can overflow `int`
+// for 12-bit input (`forward_transform_args_valid` keeps callers out of that range).
 struct Forward1dParams {
     int shift;
     int line;

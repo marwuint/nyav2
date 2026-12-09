@@ -140,7 +140,11 @@ bool forward_transform_args_valid(
                                                   * static_cast<size_t>(coded_tx_height(size));
     bool const type_ok = params.lossless ? size == TxSize::Tx4x4 && params.tx_type == TxType::DctDct
                                          : forward_transform_supported(size, params.tx_type);
-    return shape_ok && type_ok && residual_in_range(residual, params.bit_depth);
+    // At 12 bits a 64-point pass overflows `int` for residuals near the range limit, in AVM too
+    // (Docs/avm-spec-divergences.md). The spec has no 12-bit stream, so we do not define it.
+    bool const no_overflow = params.lossless || params.bit_depth != BitDepth::Twelve
+                             || (tx_width(size) < 64 && tx_height(size) < 64);
+    return shape_ok && type_ok && no_overflow && residual_in_range(residual, params.bit_depth);
 }
 
 void forward_transform_2d(

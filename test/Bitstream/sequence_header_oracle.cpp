@@ -1011,7 +1011,7 @@ std::vector<uint8_t> our_payload(Header const& h) {
 
 size_t first_differing_bit(std::span<uint8_t const> const a, std::span<uint8_t const> const b) {
     for (size_t bit = 0; bit < 8 * std::min(a.size(), b.size()); ++bit) {
-        if (((a[bit / 8] ^ b[bit / 8]) >> (7 - bit % 8) & 1U) != 0) {
+        if (((static_cast<unsigned>(a[bit / 8] ^ b[bit / 8]) >> (7 - bit % 8)) & 1U) != 0) {
             return bit;
         }
     }
