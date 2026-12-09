@@ -92,8 +92,9 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
     return static_cast<int8_t>((unit_row + unit_col) % strengths);
 }
 
+// The first unit of each plane is on, so a picture of one unit is filtered too.
 [[nodiscard]] uint8_t ccso_unit_flag(int plane, int unit_row, int unit_col) {
-    return (unit_row + unit_col + plane) % 3 != 2 ? 1 : 0;
+    return (unit_row + (2 * unit_col) + plane) % 4 != 3 ? 1 : 0;
 }
 
 [[nodiscard]] uint8_t gdf_block_flag(int block_row, int block_col) {
