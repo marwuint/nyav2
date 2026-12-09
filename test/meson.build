@@ -53,6 +53,7 @@ foreach module : [
   'Intra',
   'Filter',
   'Inter',
+  'Nn',
   'Runtime',
   'Kernel',
   'Codec',
