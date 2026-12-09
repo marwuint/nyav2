@@ -296,7 +296,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "Inter": ("Globals", "Common", "Dsp"),
     "Nn": ("Globals", "Common", "Dsp"),
     "Runtime": ("Globals",),
-    "Kernel": ("Globals", "Common", "Dsp", "Transform", "Quant", "Intra", "Filter", "Inter"),
+    "Kernel": ("Globals", "Common", "Dsp", "Transform", "Quant", "Intra", "Filter", "Inter", "Nn"),
     "Codec": (
         "Globals",
         "Common",
