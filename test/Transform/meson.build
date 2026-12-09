@@ -4,4 +4,5 @@ module_tests = [
   'inverse_1d_oracle',
   'inverse_2d_oracle',
   'secondary_oracle',
+  'secondary_block_oracle',
 ]
