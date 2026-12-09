@@ -8,6 +8,13 @@ entropymv.h), expands AVM_CDFn / AVM_PARAn exactly as avm_dsp/prob.h does, and w
     Source/Lib/Entropy/default_cdfs.cpp
     test/Entropy/default_cdfs_oracle.cpp
 
+and, from AVM's FRAME_CONTEXT struct and its three init functions (av2_default_coef_probs,
+init_mode_probs, av2_init_mv_probs),
+
+    Source/Lib/Entropy/frame_context.hpp
+    Source/Lib/Entropy/frame_context.cpp
+    test/Entropy/frame_context_oracle.cpp
+
 Array dimensions are macro or enum expressions in AVM, so the script compiles a small C
 program against the AVM headers to evaluate them. It needs a C compiler (`cc`) and
 clang-format on PATH.
@@ -143,15 +150,18 @@ def array_tables(header: str, text: str) -> list[Table]:
 
 
 def struct_fields(text: str, struct: str) -> list[tuple[str, str, list[str]]]:
-    """(type, name, dims) of each member of `typedef struct { ... } struct;`."""
-    m = re.search(r"typedef\s+struct\s*\{([^{}]*)\}\s*" + struct + r"\s*;", text)
+    """(type, name, dims) of each member of `typedef struct [tag] { ... } struct;` or
+    `struct struct { ... };`. A member declared `struct T x` has type `T`."""
+    m = re.search(r"typedef\s+struct\s*\w*\s*\{([^{}]*)\}\s*" + struct + r"\s*;", text)
+    m = m or re.search(r"\bstruct\s+" + struct + r"\s*\{([^{}]*)\}\s*;", text)
     assert m, struct
+    body = re.sub(r"^\s*#[^\n]*$", "", m.group(1), flags=re.M)
     fields = []
-    for decl in m.group(1).split(";"):
+    for decl in body.split(";"):
         decl = " ".join(decl.split())
         if not decl:
             continue
-        fm = re.fullmatch(r"(\w+)\s+(\w+)\s*((?:\[[^\]]*\]\s*)*)", decl)
+        fm = re.fullmatch(r"(?:struct\s+)?(\w+)\s+(\w+)\s*((?:\[[^\]]*\]\s*)*)", decl)
         assert fm, decl
         dims = [" ".join(d.split()) for d in re.findall(r"\[([^\]]*)\]", fm.group(3))]
         fields.append((fm.group(1), fm.group(2), dims))
@@ -442,6 +452,805 @@ def emit_oracle(tables: list[Table]) -> str:
     )
 
 
+# FRAME_CONTEXT ---------------------------------------------------------------------------------
+#
+# The struct is read from the AVM headers, and the default initialisation from the bodies of the
+# three AVM init functions: each `av2_copy` becomes one C++ assignment. The counter reset is not
+# translated from av2_reset_cdf_symbol_counters; it reduces the counter of every CDF the defaults
+# fill, at the alphabet size the default table gives that slot (AV2 spec 7.5). The oracle checks
+# both against AVM.
+
+# (header, AVM struct as C names it, C++ name), inner structs first.
+STRUCTS = (
+    ("av2/common/entropymv.h", "nmv_component", "NmvComponent"),
+    ("av2/common/entropymv.h", "nmv_context", "NmvContext"),
+    ("av2/common/seg_common.h", "segmentation_probs", "SegmentationProbs"),
+    ("av2/common/entropymode.h", "FRAME_CONTEXT", "FrameContext"),
+)
+C_TYPE = {"segmentation_probs": "struct segmentation_probs"}
+NOT_CDFS = {("FRAME_CONTEXT", "initialized")}  # AVM bookkeeping, not ported
+# (source, AVM function, our function)
+INIT_FUNCTIONS = (
+    ("av2/common/entropy.c", "av2_default_coef_probs", "init_coeff_cdfs"),
+    ("av2/common/entropymode.c", "init_mode_probs", "init_non_coeff_cdfs"),
+    ("av2/common/entropymv.c", "av2_init_mv_probs", "init_non_coeff_cdfs"),
+)
+FC_LICENSE = LICENSE.replace("2024", "2021")
+FC_DERIVED = (
+    "// Derived from avm: av2/common/entropymode.h, av2/common/entropymv.h,"
+    " av2/common/seg_common.h,\n"
+    "// av2/common/entropymode.c, av2/common/entropy.c, av2/common/entropymv.c\n"
+)
+
+
+@dataclass
+class Member:
+    ctype: str  # `avm_cdf_prob` or the AVM name of a struct in STRUCTS
+    avm_name: str
+    dims_text: list[str]  # for a CDF array, the last one is the CDF_SIZE slot
+    dims: list[int] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return self.avm_name.lower()
+
+    @property
+    def is_cdf(self) -> bool:
+        return self.ctype == "avm_cdf_prob"
+
+    @property
+    def slots(self) -> int:
+        """Number of CDF slots (for a CDF array) or struct elements."""
+        n = 1
+        for d in self.dims[:-1] if self.is_cdf else self.dims:
+            n *= d
+        return n
+
+
+@dataclass
+class Copy:
+    function: str  # ours
+    dst: list[str]  # member path from FRAME_CONTEXT, AVM names
+    dst_idx: list[int]
+    src: str  # our table name, or `default_nmv_context`
+    src_idx: list[object]  # ints, or "q" for the coefficient q context
+    reduced: bool  # only when reduced_tx_part_set is 1
+    loops: list[str] = field(default_factory=list)  # enclosing `for`s, as "var=bound"
+
+
+def c_eval(avm: pathlib.Path, decls: list[str], exprs: list[str]) -> list[int]:
+    """Values of integer C expressions, compiled against the AVM headers."""
+    lines = ['#include "av2/common/av2_common_int.h"', "#include <stdio.h>", *decls]
+    lines.append("int main(void) {")
+    lines += [f'  printf("%lld\\n", (long long)({e}));' for e in exprs]
+    lines += ["  return 0;", "}"]
+    with tempfile.TemporaryDirectory() as tmp:
+        src = pathlib.Path(tmp) / "eval.c"
+        exe = pathlib.Path(tmp) / "eval"
+        src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cc = os.environ.get("CC", "cc")
+        subprocess.run(
+            [cc, "-w", "-I", str(avm), "-I", str(avm / "build"), str(src), "-o", str(exe)],
+            check=True,
+        )
+        out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
+    values = [int(v) for v in out.split()]
+    assert len(values) == len(exprs)
+    return values
+
+
+def read_structs(avm: pathlib.Path) -> dict[str, list[Member]]:
+    structs: dict[str, list[Member]] = {}
+    for header, struct, _ in STRUCTS:
+        text = strip_comments((avm / header).read_text(encoding="utf-8"))
+        members = [Member(t, n, d) for t, n, d in struct_fields(text, struct)]
+        for m in members:
+            assert m.is_cdf or m.ctype in structs or (struct, m.avm_name) in NOT_CDFS, m
+        structs[struct] = [m for m in members if (struct, m.avm_name) not in NOT_CDFS]
+    for struct, members in structs.items():
+        names = [m.name for m in members]
+        assert len(set(names)) == len(names), f"{struct}: names collide in lower case"
+    decls = [f"static {C_TYPE.get(s, s)} v_{s};" for _, s, _ in STRUCTS]
+    exprs = []
+    for struct, members in structs.items():
+        for m in members:
+            for k in range(len(m.dims_text)):
+                outer = f"v_{struct}.{m.avm_name}" + "[0]" * k
+                exprs.append(f"sizeof({outer}) / sizeof({outer}[0])")
+    values = iter(c_eval(avm, decls, exprs))
+    for members in structs.values():
+        for m in members:
+            m.dims = [next(values) for _ in m.dims_text]
+    return structs
+
+
+def function_body(text: str, name: str) -> str:
+    m = re.search(r"\b" + name + r"\s*\([^)]*\)\s*\{", text)
+    assert m, name
+    start = m.end() - 1
+    body = text[start + 1:matching_brace(text, start) - 1]
+    return re.sub(r"#if[^\n]*\n.*?#endif[^\n]*", "", body, flags=re.S)
+
+
+STATEMENT = re.compile(
+    r"""\s*(?:
+      (?P<loop>for\s*\(\s*int\s+(?P<var>\w+)\s*=\s*0\s*;\s*(?P=var)\s*<\s*(?P<bound>[^;]+?)\s*;
+               \s*(?P=var)\s*\+\+\s*\)\s*\{)
+    | (?P<reduced>if\s*\(\s*seq_params->reduced_tx_part_set\s*\)\s*\{)
+    | (?P<close>\})
+    | av2_copy\s*\(\s*(?P<copy_dst>[^,]+?)\s*,\s*(?P<copy_src>[^)]+?)\s*\)\s*;
+    | (?P<assign_dst>cm->fc->\w+)\s*=\s*(?P<assign_src>\w+)\s*;
+    | (?P<ignored>\(void\)\s*seq_params\s*;
+        | const\s+int\s+index\s*=\s*get_q_ctx\(\s*cm->quant_params\.base_qindex\s*\)\s*;)
+    )""",
+    re.X,
+)
+
+
+def parse_init_copies(avm: pathlib.Path, names: set[str]) -> tuple[list[Copy], list[str]]:
+    """The copies the AVM init functions make, with loop variables still in the indices, and
+    the loop bounds to evaluate."""
+    copies: list[Copy] = []
+    for source, function, ours in INIT_FUNCTIONS:
+        body = function_body(strip_comments((avm / source).read_text(encoding="utf-8")), function)
+        pos = 0
+        scopes: list[tuple[str, str]] = []  # ("loop", "var=bound") or ("reduced", "")
+        while body[pos:].strip():
+            m = STATEMENT.match(body, pos)
+            assert m, f"{function}: cannot parse {body[pos:pos + 60]!r}"
+            pos = m.end()
+            if m["loop"]:
+                scopes.append(("loop", f"{m['var']}={m['bound']}"))
+            elif m["reduced"]:
+                scopes.append(("reduced", ""))
+            elif m["close"]:
+                scopes.pop()
+            elif m["ignored"]:
+                continue
+            else:
+                dst = m["copy_dst"] or m["assign_dst"]
+                src = m["copy_src"] or m["assign_src"]
+                dm = re.fullmatch(r"(?:cm->)?fc->([\w.]+)((?:\[\w+\])*)", dst)
+                sm = re.fullmatch(r"(\w+)((?:\[\w+\])*)", src)
+                assert dm and sm, (dst, src)
+                table = sm[1] if sm[1] == "default_nmv_context" else snake_name(sm[1])
+                assert table in names or table == "default_nmv_context", table
+                copies.append(
+                    Copy(
+                        ours,
+                        dm[1].split("."),
+                        re.findall(r"\[(\w+)\]", dm[2]),
+                        table,
+                        re.findall(r"\[(\w+)\]", sm[2]),
+                        any(kind == "reduced" for kind, _ in scopes),
+                        [v for kind, v in scopes if kind == "loop"],
+                    )
+                )
+        assert not scopes, function
+    bounds = sorted({v.split("=", 1)[1] for c in copies for v in c.loops})
+    return copies, bounds
+
+
+def resolve(structs: dict[str, list[Member]], path: list[str]) -> tuple[str, Member]:
+    struct = "FRAME_CONTEXT"
+    for i, name in enumerate(path):
+        member = next(m for m in structs[struct] if m.avm_name == name)
+        if i + 1 < len(path):
+            assert not member.is_cdf and not member.dims, path
+            struct = member.ctype
+    return struct, member
+
+
+def flat_range(dims: list[int], idx: list[int]) -> range:
+    """The slots of `dims` (slot dimension excluded) under the leading indices `idx`."""
+    size = 1
+    for d in dims:
+        size *= d
+    start = 0
+    for i, d in zip(idx, dims):
+        assert 0 <= i < d
+        size //= d
+        start += i * size
+    return range(start, start + size)
+
+
+def resolve_copies(
+    avm: pathlib.Path, structs: dict[str, list[Member]], tables: dict[str, Table]
+) -> list[Copy]:
+    """Drops loop variables that run over a whole dimension, and checks every index."""
+    names = set(tables)
+    copies, bounds = parse_init_copies(avm, names)
+    bound_value = dict(zip(bounds, c_eval(avm, [], bounds)))
+    for c in copies:
+        loops = {v.split("=", 1)[0]: bound_value[v.split("=", 1)[1]] for v in c.loops}
+        _, member = resolve(structs, c.dst)
+        for var, bound in loops.items():
+            # `for (v = 0; v < n; v++) av2_copy(x[v], y[v])` over all of x is `x = y`.
+            assert c.dst_idx[-1] == var and c.src_idx[-1] == var, c
+            assert member.dims[len(c.dst_idx) - 1] == bound, (c, bound)
+            c.dst_idx.pop()
+            c.src_idx.pop()
+        c.dst_idx = [int(i) for i in c.dst_idx]
+        c.src_idx = ["q" if i == "index" else int(i) for i in c.src_idx]
+        assert "q" not in c.src_idx[1:], c
+        assert ("q" in c.src_idx) == (c.function == "init_coeff_cdfs"), c
+        assert len(c.dst_idx) <= len(member.dims), c
+    return copies
+
+
+def check_coverage(
+    structs: dict[str, list[Member]], copies: list[Copy], tables: dict[str, Table]
+) -> None:
+    """Every FRAME_CONTEXT member is written in full, and every default table is read."""
+    written: dict[str, set[int]] = {}
+    for c in copies:
+        if c.reduced:
+            continue
+        _, member = resolve(structs, c.dst)
+        dims = member.dims[:-1] if member.is_cdf else member.dims
+        key = ".".join(c.dst)
+        written.setdefault(key, set()).update(flat_range(dims, c.dst_idx))
+    for m in structs["FRAME_CONTEXT"]:
+        if written.get(m.avm_name) == set(range(m.slots)):
+            continue
+        # A struct member may be written member by member (`seg`).
+        assert not m.is_cdf and not m.dims, f"{m.avm_name} is not initialised in full"
+        for inner in structs[m.ctype]:
+            key = f"{m.avm_name}.{inner.avm_name}"
+            assert written.get(key) == set(range(inner.slots)), f"{key} is not initialised in full"
+    used = {c.src for c in copies}
+    nmv = {n for n in tables if n.startswith("nmv_context_")}
+    assert used | nmv == set(tables) | {"default_nmv_context"}, set(tables) - used - nmv
+
+
+def table_alphabets(t: Table, meta: list[int], idx: list[object]) -> list[int]:
+    """Alphabet sizes of the slots `t[idx...]`; a q index must not change them."""
+    dims = t.dims[:-1]
+    if idx and idx[0] == "q":
+        per_q = [[meta[s] for s in flat_range(dims, [q, *idx[1:]])] for q in range(dims[0])]
+        assert all(a == per_q[0] for a in per_q), f"{t.name}: alphabets depend on q"
+        return per_q[0]
+    return [meta[s] for s in flat_range(dims, idx)]
+
+
+def member_alphabets(
+    structs: dict[str, list[Member]],
+    copies: list[Copy],
+    tables: dict[str, Table],
+    meta: dict[str, list[int]],
+) -> dict[tuple[str, str], list[int]]:
+    """(struct, member) -> the alphabet size of each CDF slot after default initialisation."""
+    alphabets: dict[tuple[str, str], list[int]] = {}
+    for c in copies:
+        if c.src == "default_nmv_context":
+            continue
+        struct, member = resolve(structs, c.dst)
+        slots = alphabets.setdefault((struct, member.avm_name), [-1] * member.slots)
+        src = table_alphabets(tables[c.src], meta[c.src], c.src_idx)
+        dst = flat_range(member.dims[:-1], c.dst_idx)
+        assert len(src) == len(dst), c
+        for s, a in zip(dst, src):
+            assert not c.reduced or slots[s] == a, f"{c}: reduced table changes alphabets"
+            slots[s] = a
+    for t in tables.values():
+        if not t.name.startswith("nmv_context_"):
+            continue
+        if t.split:
+            cname = t.split[0].rsplit(".", 1)[1]
+            per = [table_alphabets(t, meta[t.name], [k]) for k in range(len(t.split))]
+            assert all(p == per[0] for p in per), t.name
+            alphabets[("nmv_component", cname)] = per[0]
+        else:
+            alphabets[("nmv_context", t.avm_name.split(".", 1)[1])] = meta[t.name]
+    for struct, members in structs.items():
+        for m in members:
+            if m.is_cdf:
+                a = alphabets[(struct, m.avm_name)]
+                assert len(a) == m.slots and -1 not in a, (struct, m.avm_name)
+    return alphabets
+
+
+def cpp_member_type(m: Member, cpp_names: dict[str, str]) -> str:
+    if m.is_cdf:
+        ty = f"Cdf<{m.dims[-1] - 4}>"
+        dims = m.dims[:-1]
+    else:
+        ty = cpp_names[m.ctype]
+        dims = m.dims
+    for d in reversed(dims):
+        ty = f"std::array<{ty}, {d}>"
+    return ty
+
+
+def padded_note(m: Member, alphabets: list[int]) -> str:
+    declared = m.dims[-1] - 4
+    short = sorted({n for n in alphabets if n != declared})
+    if not short:
+        return ""
+    sizes = [str(n) for n in short if n != 0]
+    sizes = ", ".join(sizes[:-1]) + " or " + sizes[-1] if len(sizes) > 1 else sizes[0]
+    none = "; some hold none" if 0 in short else ""
+    return f"    // Some slots hold a CDF of {sizes} symbols, laid out as CDF_SIZE(n){none}.\n"
+
+
+def emit_fc_header(structs, alphabets, cpp_names) -> str:
+    out = [FC_LICENSE, FC_DERIVED, GENERATED, "\n#pragma once\n\n"]
+    out.append('#include "Entropy/cdf.hpp"\n#include "Globals/contracts.hpp"\n\n')
+    out.append("#include <array>\n\nnamespace nyav2 {\n\n")
+    for _, struct, cpp in STRUCTS:
+        out.append(f"// AVM: {struct}. Members keep AVM's names (lower case), order and layout.\n")
+        if struct == "FRAME_CONTEXT":
+            out.append(FC_STRUCT_COMMENT)
+        out.append(f"struct {cpp} {{\n")
+        for m in structs[struct]:
+            dims = "".join(f"[{d}]" for d in m.dims_text)
+            out.append(f"    // {m.avm_name}{dims}\n")
+            if m.is_cdf:
+                out.append(padded_note(m, alphabets[(struct, m.avm_name)]))
+            out.append(f"    {cpp_member_type(m, cpp_names)} {m.name};\n")
+        out.append("};\n\n")
+    out.append(FC_API)
+    out.append("} // namespace nyav2\n")
+    return "".join(out)
+
+
+FC_STRUCT_COMMENT = """\
+// Every adaptive CDF of a frame. AVM's `int initialized` is not ported. Copying the struct is
+// av2_setup_frame_contexts and the spec's save_cdfs / load_cdfs.
+"""
+
+FC_API = """\
+// Largest base_q_idx (MAXQ, reached at 12 bits).
+inline constexpr int max_base_qindex = 351;
+
+// AV2 spec 6.17.2, init_coeff_cdfs: which of the TOKEN_CDF_Q_CTXS default coefficient tables a
+// frame with this base_q_idx starts from.
+[[nodiscard]] constexpr int coeff_cdf_q_ctx(int const base_qindex)
+    NY_PRE(base_qindex >= 0 && base_qindex <= max_base_qindex) {
+    if (base_qindex <= 90) {
+        return 0;
+    }
+    if (base_qindex <= 140) {
+        return 1;
+    }
+    if (base_qindex <= 190) {
+        return 2;
+    }
+    return 3;
+}
+
+// AV2 spec 6.17.2, init_coeff_cdfs (AVM av2_default_coef_probs): the CDFs coeffs() uses.
+void init_coeff_cdfs(FrameContext& fc, int base_qindex)
+    NY_PRE(base_qindex >= 0 && base_qindex <= max_base_qindex);
+
+// AV2 spec 6.17.2, init_non_coeff_cdfs (AVM init_mode_probs and av2_init_mv_probs): every other
+// CDF. `reduced_tx_part_set` is the sequence header flag.
+void init_non_coeff_cdfs(FrameContext& fc, bool reduced_tx_part_set);
+
+// Both of the above (AVM av2_set_default_frame_contexts without the copy to
+// default_frame_context).
+void init_default(FrameContext& fc, int base_qindex, bool reduced_tx_part_set)
+    NY_PRE(base_qindex >= 0 && base_qindex <= max_base_qindex);
+
+// AV2 spec 7.5 (AVM av2_reset_cdf_symbol_counters): the symbol count of every CDF becomes
+// (3 * count) >> 2.
+void reset_symbol_counters(FrameContext& fc);
+
+"""
+
+FC_SOURCE_HEAD = """\
+namespace nyav2 {
+
+namespace {
+
+// AV2 spec 7.5: slot `nsymbs` of a CDF holds its symbol count, which becomes (3 * count) >> 2.
+template<size_t M>
+void reduce_counter(std::array<CdfProb, M>& cdf, size_t const nsymbs) {
+    NY_ASSERT(cdf_size(static_cast<int>(nsymbs)) <= M);
+    cdf[nsymbs] = static_cast<CdfProb>((3U * cdf[nsymbs]) >> 2U);
+}
+
+// A CDF array whose CDFs all have the alphabet size their slot is declared for.
+template<size_t M>
+void reduce_counters(std::array<CdfProb, M>& cdf) {
+    reduce_counter(cdf, M - 4);
+}
+
+template<class T, size_t K>
+void reduce_counters(std::array<T, K>& cdfs) {
+    for (T& cdf : cdfs) {
+        reduce_counters(cdf);
+    }
+}
+
+// A CDF array with narrower CDFs in some slots: `alphabets` gives each slot's alphabet size in
+// memory order, 0 for a slot that holds no CDF.
+template<size_t M>
+void reduce_next(std::array<CdfProb, M>& cdf, std::span<uint8_t const>& alphabets) {
+    if (alphabets.front() != 0) {
+        reduce_counter(cdf, alphabets.front());
+    }
+    alphabets = alphabets.subspan(1);
+}
+
+template<class T, size_t K>
+void reduce_next(std::array<T, K>& cdfs, std::span<uint8_t const>& alphabets) {
+    for (T& cdf : cdfs) {
+        reduce_next(cdf, alphabets);
+    }
+}
+
+template<class T, size_t K, size_t S>
+void reduce_counters(std::array<T, K>& cdfs, std::array<uint8_t, S> const& alphabets) {
+    std::span<uint8_t const> rest = alphabets;
+    reduce_next(cdfs, rest);
+    NY_ASSERT(rest.empty());
+}
+
+"""
+
+FC_SOURCE_TAIL = """\
+void init_default(FrameContext& fc, int const base_qindex, bool const reduced_tx_part_set) {
+    init_coeff_cdfs(fc, base_qindex);
+    init_non_coeff_cdfs(fc, reduced_tx_part_set);
+}
+
+} // namespace nyav2
+"""
+
+
+def cpp_index(idx: list[object]) -> str:
+    return "".join(f"[{i}]" for i in idx)
+
+
+def emit_fc_source(structs, copies, tables, alphabets, cpp_names) -> str:
+    out = [FC_LICENSE, FC_DERIVED, GENERATED, '\n#include "Entropy/frame_context.hpp"\n\n']
+    out.append('#include "Entropy/cdf.hpp"\n#include "Entropy/default_cdfs.hpp"\n')
+    out.append('#include "Globals/contracts.hpp"\n\n')
+    out.append("#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <span>\n\n")
+    out.append(FC_SOURCE_HEAD)
+    # The reset, one function per struct; the alphabet lists of padded members first.
+    for _, struct, cpp in STRUCTS:
+        var = "fc" if struct == "FRAME_CONTEXT" else "s"
+        body = []
+        for m in structs[struct]:
+            if not m.is_cdf:
+                if m.dims:
+                    assert len(m.dims) == 1, m
+                    item = cpp_names[m.ctype]
+                    body.append(f"    for ({item}& item : {var}.{m.name}) {{")
+                    body.append("        reduce_counters(item);\n    }")
+                else:
+                    body.append(f"    reduce_counters({var}.{m.name});")
+                continue
+            slots = alphabets[(struct, m.avm_name)]
+            if all(a == m.dims[-1] - 4 for a in slots):
+                body.append(f"    reduce_counters({var}.{m.name});")
+                continue
+            name = f"{struct.lower()}_{m.name}_alphabets"
+            values = "".join(f"{a}," for a in slots)
+            out.append(f"constexpr std::array<uint8_t, {len(slots)}> {name}{{{values}}};\n\n")
+            body.append(f"    reduce_counters({var}.{m.name}, {name});")
+        if struct == "FRAME_CONTEXT":
+            continue
+        out.append(f"void reduce_counters({cpp}& {var}) {{\n" + "\n".join(body) + "\n}\n\n")
+    fc_reset = body
+    # default_nmv_context, assembled from the per-field tables.
+    out.append("NmvContext default_nmv_context() {\n    NmvContext nmv{};\n")
+    for t in tables.values():
+        if not t.name.startswith("nmv_context_"):
+            continue
+        if t.split:
+            for k, ref in enumerate(t.split):
+                path = ref.removeprefix("default_nmv_context.")
+                out.append(f"    nmv.{path} = {t.name}[{k}];\n")
+        else:
+            out.append(f"    nmv.{t.avm_name.removeprefix('default_nmv_context.')} = {t.name};\n")
+    out.append("    return nmv;\n}\n\n} // namespace\n\n")
+    out.append(
+        "// AV2 spec 6.17.2, init_coeff_cdfs and init_non_coeff_cdfs: one assignment per av2_copy in\n"
+        "// AVM's av2_default_coef_probs, init_mode_probs and av2_init_mv_probs, in their order.\n"
+    )
+    # The init functions, one statement per AVM copy.
+    for function in ("init_coeff_cdfs", "init_non_coeff_cdfs"):
+        if function == "init_coeff_cdfs":
+            out.append("void init_coeff_cdfs(FrameContext& fc, int const base_qindex) {\n")
+            out.append("    auto const q = static_cast<size_t>(coeff_cdf_q_ctx(base_qindex));\n")
+        else:
+            out.append(
+                "void init_non_coeff_cdfs(FrameContext& fc, bool const reduced_tx_part_set) {\n"
+            )
+        for c in copies:
+            if c.function != function:
+                continue
+            dst = "fc." + ".".join(p.lower() for p in c.dst) + cpp_index(c.dst_idx)
+            src = c.src + ("()" if c.src == "default_nmv_context" else "") + cpp_index(c.src_idx)
+            if c.reduced:
+                out.append(f"    if (reduced_tx_part_set) {{\n        {dst} = {src};\n    }}\n")
+            else:
+                out.append(f"    {dst} = {src};\n")
+        out.append("}\n\n")
+    out.append(
+        "// AV2 spec 7.5. Each CDF's alphabet size is the one its default table gives it.\n"
+    )
+    out.append("void reset_symbol_counters(FrameContext& fc) {\n" + "\n".join(fc_reset) + "\n}\n\n")
+    out.append(FC_SOURCE_TAIL)
+    return "".join(out)
+
+
+FC_ORACLE_TEMPLATE = """\
+{generated}
+#include "Entropy/cdf.hpp"
+#include "Entropy/frame_context.hpp"
+#include "check.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <print>
+#include <random>
+#include <regex>
+#include <string>
+
+extern "C" {{
+#include "av2/common/av2_common_int.h"
+#include "av2/common/entropy.h"
+#include "av2/common/entropymode.h"
+}}
+
+namespace {{
+
+using nyav2::CdfProb;
+using nyav2::FrameContext;
+
+// Same members at the same offsets: a FrameContext and a FRAME_CONTEXT hold the same bytes.
+{layout}
+
+// The number of members FRAME_CONTEXT declares, read from the header.
+size_t avm_frame_context_members() {{
+    std::ifstream file(std::string(NY_AVM_DIR) + "/av2/common/entropymode.h");
+    CHECK(file.good());
+    std::string const text{{std::istreambuf_iterator<char>(file), {{}}}};
+    std::regex const body(R"(typedef\\s+struct\\s+frame_contexts\\s*\\{{([^}}]*)\\}}\\s*FRAME_CONTEXT\\s*;)");
+    std::smatch match;
+    if (!std::regex_search(text, match, body)) {{
+        return 0;
+    }}
+    std::regex const comment(R"(/\\*[\\s\\S]*?\\*/|//[^\\n]*)");
+    std::string const decls = std::regex_replace(match[1].str(), comment, "");
+    return static_cast<size_t>(std::ranges::count(decls, ';'));
+}}
+
+// FRAME_CONTEXT is the CDFs, then `int initialized`. A member added anywhere changes the count;
+// the sizes catch a changed member type.
+void check_layout() {{
+    size_t const cdf_bytes = (sizeof(FrameContext) + alignof(int) - 1) / alignof(int) * alignof(int);
+    bool const same = avm_frame_context_members() == {members}
+                      && offsetof(FRAME_CONTEXT, initialized) == cdf_bytes
+                      && sizeof(FRAME_CONTEXT) == cdf_bytes + sizeof(int);
+    if (!same) {{
+        std::println(stderr, "FRAME_CONTEXT changed; rerun tools/gen_default_cdfs.py");
+    }}
+    CHECK(same);
+}}
+
+template<class Ours, class Ref>
+void check_member(std::string const& what, char const* name, Ours const& ours, Ref const& ref) {{
+    static_assert(sizeof(Ours) == sizeof(Ref));
+    std::array<CdfProb, sizeof(Ours) / sizeof(CdfProb)> a{{}};
+    std::array<CdfProb, sizeof(Ours) / sizeof(CdfProb)> b{{}};
+    std::memcpy(a.data(), &ours, sizeof(Ours));
+    std::memcpy(b.data(), &ref, sizeof(Ref));
+    auto const [ia, ib] = std::ranges::mismatch(a, b);
+    if (ia != a.end()) {{
+        std::println(
+            stderr,
+            "{{}}: {{}} slot {{}} is {{}}, AVM has {{}}",
+            what,
+            name,
+            std::distance(a.begin(), ia),
+            *ia,
+            *ib
+        );
+    }}
+    CHECK(ia == a.end());
+}}
+
+// Every CDF of every member.
+void check_context(std::string const& what, FrameContext const& ours, FRAME_CONTEXT const& ref) {{
+{compares}
+}}
+
+// Random values in every slot that holds a CDF (is not all zero), so that a reset touching the
+// wrong slot, or missing one, shows.
+template<size_t M>
+void fill_live(std::array<CdfProb, M>& cdf, std::mt19937& rng) {{
+    if (std::ranges::any_of(cdf, [](CdfProb const v) {{ return v != 0; }})) {{
+        for (CdfProb& v : cdf) {{
+            v = static_cast<CdfProb>(rng());
+        }}
+    }}
+}}
+
+template<class T, size_t K>
+void fill_live(std::array<T, K>& cdfs, std::mt19937& rng) {{
+    for (T& cdf : cdfs) {{
+        fill_live(cdf, rng);
+    }}
+}}
+
+void fill_live(FrameContext& fc, std::mt19937& rng) {{
+{fills}
+}}
+
+struct FreeDeleter {{
+    void operator()(void* p) const {{
+        std::free(p);
+    }}
+}};
+
+template<class T>
+std::unique_ptr<T, FreeDeleter> zeroed() {{
+    return std::unique_ptr<T, FreeDeleter>(static_cast<T*>(std::calloc(1, sizeof(T))));
+}}
+
+// A zeroed AV2_COMMON with only what av2_set_default_frame_contexts reads.
+struct Avm {{
+    std::unique_ptr<AV2_COMMON, FreeDeleter> cm = zeroed<AV2_COMMON>();
+    std::unique_ptr<FRAME_CONTEXT, FreeDeleter> fc = zeroed<FRAME_CONTEXT>();
+    std::unique_ptr<FRAME_CONTEXT, FreeDeleter> saved = zeroed<FRAME_CONTEXT>();
+
+    void init(int const base_qindex, bool const reduced_tx_part_set) {{
+        std::memset(cm.get(), 0, sizeof(AV2_COMMON));
+        std::memset(fc.get(), 0, sizeof(FRAME_CONTEXT));
+        std::memset(saved.get(), 0, sizeof(FRAME_CONTEXT));
+        cm->fc = fc.get();
+        cm->default_frame_context = saved.get();
+        cm->quant_params.base_qindex = base_qindex;
+        cm->seq_params.reduced_tx_part_set = reduced_tx_part_set ? 1 : 0;
+        av2_set_default_frame_contexts(cm.get());
+    }}
+}};
+
+// Every q context, its edges, and both partition sets. Ours starts from garbage, AVM from zero,
+// so a member either side leaves unwritten shows.
+void check_init(Avm& avm) {{
+    for (int const q : {{0, 1, 90, 91, 140, 141, 190, 191, 255, 303, nyav2::max_base_qindex}}) {{
+        for (bool const reduced : {{false, true}}) {{
+            avm.init(q, reduced);
+            CHECK(avm.fc->initialized == 1);
+            std::string const what = std::format("q {{}} reduced {{}}", q, reduced);
+            auto ours = std::make_unique<FrameContext>();
+            std::memset(ours.get(), 0xa5, sizeof(FrameContext));
+            nyav2::init_default(*ours, q, reduced);
+            check_context(what, *ours, *avm.fc);
+            check_context(what + " (default_frame_context)", *ours, *avm.saved);
+            // The spec's two halves write disjoint members.
+            auto split = std::make_unique<FrameContext>();
+            std::memset(split.get(), 0x5a, sizeof(FrameContext));
+            nyav2::init_non_coeff_cdfs(*split, reduced);
+            nyav2::init_coeff_cdfs(*split, q);
+            check_context(what + " (non-coeff, then coeff)", *split, *avm.fc);
+            CHECK(nyav2::coeff_cdf_q_ctx(q) == (q <= 90 ? 0 : q <= 140 ? 1 : q <= 190 ? 2 : 3));
+        }}
+    }}
+}}
+
+void check_reset(Avm& avm) {{
+    std::mt19937 rng(21);
+    auto ours = std::make_unique<FrameContext>();
+    // Every live slot random, counters included.
+    for (int round = 0; round < 8; ++round) {{
+        int const q = round * 47;
+        bool const reduced = (round & 1) != 0;
+        avm.init(q, reduced);
+        nyav2::init_default(*ours, q, reduced);
+        fill_live(*ours, rng);
+        std::memcpy(avm.fc.get(), ours.get(), sizeof(FrameContext));
+        av2_reset_cdf_symbol_counters(avm.fc.get());
+        nyav2::reset_symbol_counters(*ours);
+        check_context(std::format("reset round {{}}", round), *ours, *avm.fc);
+    }}
+    // Adapted the way coding adapts them, including narrow CDFs in wide slots.
+    avm.init(100, false);
+    nyav2::init_default(*ours, 100, false);
+    for (int i = 0; i < 40; ++i) {{
+        nyav2::update_cdf(ours->txb_skip_cdf[0][1][3], static_cast<int>(rng() % 2), 2);
+        nyav2::update_cdf(ours->palette_y_color_index_cdf[3][2], static_cast<int>(rng() % 5), 5);
+        nyav2::update_cdf(ours->cdef_cdf[2], static_cast<int>(rng() % 4), 4);
+        nyav2::update_cdf(ours->intra_ext_tx_cdf[1][2], static_cast<int>(rng() % 7), 7);
+        nyav2::update_cdf(ours->seg.tree_cdf, static_cast<int>(rng() % 8), 8);
+        if (i < 9) {{
+            nyav2::update_cdf(
+                ours->nmvc.joint_shell_class_cdf_0[0],
+                static_cast<int>(rng() % 5),
+                5
+            );
+        }}
+    }}
+    std::memcpy(avm.fc.get(), ours.get(), sizeof(FrameContext));
+    av2_reset_cdf_symbol_counters(avm.fc.get());
+    nyav2::reset_symbol_counters(*ours);
+    check_context("reset after update_cdf", *ours, *avm.fc);
+}}
+
+}} // namespace
+
+int main() {{
+    check_layout();
+    Avm avm;
+    check_init(avm);
+    check_reset(avm);
+    return check_result();
+}}
+"""
+
+
+def leaves(structs, struct: str, ours: str, ref: str):
+    """(our path, AVM path) of every CDF member under `struct`, inner structs expanded."""
+    for m in structs[struct]:
+        o, r = f"{ours}{m.name}", f"{ref}{m.avm_name}"
+        if m.is_cdf:
+            yield o, r
+        elif m.dims:
+            for k in range(m.dims[0]):
+                yield from leaves(structs, m.ctype, f"{o}[{k}].", f"{r}[{k}].")
+        else:
+            yield from leaves(structs, m.ctype, f"{o}.", f"{r}.")
+
+
+def emit_fc_oracle(structs: dict[str, list[Member]]) -> str:
+    layout = []
+    for _, struct, cpp in STRUCTS:
+        c_type = C_TYPE.get(struct, struct)
+        if struct != "FRAME_CONTEXT":  # whose `initialized` we leave out; see check_layout
+            layout.append(f"static_assert(sizeof(nyav2::{cpp}) == sizeof({c_type}));")
+        for m in structs[struct]:
+            layout.append(
+                f"static_assert(offsetof(nyav2::{cpp}, {m.name}) =="
+                f" offsetof({c_type}, {m.avm_name}));"
+            )
+    compares = [
+        f'    check_member(what, "{r}", ours.{o}, ref.{r});'
+        for o, r in leaves(structs, "FRAME_CONTEXT", "", "")
+    ]
+    fills = [f"    fill_live(fc.{o}, rng);" for o, _ in leaves(structs, "FRAME_CONTEXT", "", "")]
+    return FC_ORACLE_TEMPLATE.format(
+        generated=GENERATED,
+        layout="\n".join(layout),
+        compares="\n".join(compares),
+        fills="\n".join(fills),
+        members=len(structs["FRAME_CONTEXT"]) + len(NOT_CDFS),
+    )
+
+
+def frame_context_outputs(
+    avm: pathlib.Path, tables: list[Table], meta: dict[str, list[int]]
+) -> dict[pathlib.Path, str]:
+    structs = read_structs(avm)
+    by_name = {t.name: t for t in tables}
+    copies = resolve_copies(avm, structs, by_name)
+    check_coverage(structs, copies, by_name)
+    alphabets = member_alphabets(structs, copies, by_name, meta)
+    cpp_names = {struct: cpp for _, struct, cpp in STRUCTS}
+    return {
+        ROOT / "Source/Lib/Entropy/frame_context.hpp": emit_fc_header(
+            structs, alphabets, cpp_names
+        ),
+        ROOT / "Source/Lib/Entropy/frame_context.cpp": emit_fc_source(
+            structs, copies, by_name, alphabets, cpp_names
+        ),
+        ROOT / "test/Entropy/frame_context_oracle.cpp": emit_fc_oracle(structs),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--avm-dir", type=pathlib.Path, default=ROOT.parent / "av2-ref" / "avm")
@@ -472,6 +1281,7 @@ def main() -> int:
         ROOT / "Source/Lib/Entropy/default_cdfs.hpp": emit_header(tables, meta),
         ROOT / "Source/Lib/Entropy/default_cdfs.cpp": emit_source(tables, data),
         ROOT / "test/Entropy/default_cdfs_oracle.cpp": emit_oracle(tables),
+        **frame_context_outputs(avm, tables, meta),
     }
     for path, text in outputs.items():
         path.write_text(text, encoding="utf-8")
