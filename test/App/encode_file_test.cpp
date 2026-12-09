@@ -4,9 +4,11 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Files are written under the directory passed as argv[1] (the meson build directory).
 
@@ -18,18 +20,30 @@ constexpr int width = 96;
 constexpr int height = 72;
 constexpr int frames = 21;
 
-// An 8-bit 4:2:0 clip whose samples follow a formula.
-std::string write_clip(std::string const& dir) {
-    std::string const path = dir + "/encode_file_test.y4m";
+constexpr int superblock = 64;
+
+// The sample of a clip at a place. Eight bits stay below 251, ten bits below 1021.
+unsigned clip_sample(int frame, int x, int y, bool ten_bit) {
+    return static_cast<unsigned>(((x * 3) + (y * 5) + (frame * 11)) % (ten_bit ? 1021 : 251));
+}
+
+// A 4:2:0 clip whose samples follow a formula: 8-bit, or 10-bit with two bytes per sample.
+std::string write_clip(std::string const& dir, bool ten_bit) {
+    std::string const path = dir + (ten_bit ? "/encode_file_test10.y4m" : "/encode_file_test.y4m");
     std::ofstream out{path, std::ios::binary | std::ios::trunc};
-    out << "YUV4MPEG2 W" << width << " H" << height << " F30:1 Ip C420\n";
+    out << "YUV4MPEG2 W" << width << " H" << height << " F30:1 Ip "
+        << (ten_bit ? "C420p10" : "C420") << "\n";
     for (int frame = 0; frame < frames; ++frame) {
         out << "FRAME\n";
         // Luma, then two chroma planes of half the size.
         for (int const divisor : {1, 2, 2}) {
             for (int y = 0; y < height / divisor; ++y) {
                 for (int x = 0; x < width / divisor; ++x) {
-                    out.put(static_cast<char>(((x * 3) + (y * 5) + (frame * 11)) % 251));
+                    unsigned const value = clip_sample(frame, x, y, ten_bit);
+                    out.put(static_cast<char>(value & 0xFFU));
+                    if (ten_bit) {
+                        out.put(static_cast<char>(value >> 8U));
+                    }
                 }
             }
         }
@@ -68,6 +82,83 @@ void encodes_the_file(std::string const& path) {
     CHECK(five->stream_digest != one->stream_digest);
 }
 
+std::vector<unsigned char> read_file(std::string const& path) {
+    std::ifstream in{path, std::ios::binary};
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// The stub stages reconstruct the source and then change the first luma sample of each
+// superblock, so a reconstruction equals the clip everywhere else. That checks the file
+// layout, the sample width and the display order without a real reconstruction.
+void checks_the_reconstruction(
+    std::vector<unsigned char> const& file,
+    bool ten_bit,
+    int expected_frames
+) {
+    size_t const bytes = ten_bit ? 2U : 1U;
+    constexpr size_t frame_samples = (width * height) + (2U * (width / 2) * (height / 2));
+    CHECK(file.size() == static_cast<size_t>(expected_frames) * frame_samples * bytes);
+    if (file.size() != static_cast<size_t>(expected_frames) * frame_samples * bytes) {
+        return;
+    }
+    size_t offset = 0;
+    int different_luma = 0;
+    int wrong = 0;
+    for (int frame = 0; frame < expected_frames; ++frame) {
+        for (int const divisor : {1, 2, 2}) {
+            for (int y = 0; y < height / divisor; ++y) {
+                for (int x = 0; x < width / divisor; ++x) {
+                    unsigned value = file[offset];
+                    if (ten_bit) {
+                        value |= static_cast<unsigned>(file[offset + 1]) << 8U;
+                    }
+                    offset += bytes;
+                    if (value == clip_sample(frame, x, y, ten_bit)) {
+                        continue;
+                    }
+                    bool const origin = divisor == 1 && x % superblock == 0 && y % superblock == 0;
+                    different_luma += origin ? 1 : 0;
+                    wrong += origin ? 0 : 1;
+                }
+            }
+        }
+    }
+    CHECK(wrong == 0);
+    // Every picture's first superblock origin is changed by the filters, which add 1 to 5.
+    CHECK(different_luma > 0);
+}
+
+void writes_the_reconstruction(std::string const& dir) {
+    for (bool const ten_bit : {false, true}) {
+        std::string const clip = write_clip(dir, ten_bit);
+        std::string const first_path = dir + "/encode_file_test.recon";
+        EncodeOptions options = options_for(clip, 1);
+        options.reconstruction_path = first_path;
+        auto const one = nyav2::encode_file(options);
+        CHECK(one.has_value());
+        checks_the_reconstruction(read_file(first_path), ten_bit, frames);
+
+        // The same clip on more threads gives the same reconstruction.
+        std::string const second_path = dir + "/encode_file_test2.recon";
+        options = options_for(clip, 6);
+        options.reconstruction_path = second_path;
+        auto const many = nyav2::encode_file(options);
+        CHECK(many.has_value());
+        CHECK(read_file(first_path) == read_file(second_path));
+
+        // A frame limit cuts the reconstruction as well.
+        options.frame_limit = 5;
+        auto const five = nyav2::encode_file(options);
+        CHECK(five.has_value());
+        checks_the_reconstruction(read_file(second_path), ten_bit, 5);
+    }
+
+    EncodeOptions unwritable = options_for(write_clip(dir, false), 1);
+    unwritable.reconstruction_path = dir + "/no_such_directory/recon.yuv";
+    auto const failed = nyav2::encode_file(unwritable);
+    CHECK(!failed.has_value());
+}
+
 void reports_errors(std::string const& path) {
     auto const missing = nyav2::encode_file(options_for(path + ".missing", 1));
     CHECK(!missing.has_value());
@@ -79,7 +170,7 @@ void reports_errors(std::string const& path) {
 }
 
 void parses_the_command_line() {
-    std::array<char const*, 9> const arguments{
+    std::array<char const*, 11> const arguments{
         "-i",
         "clip.y4m",
         "--preset",
@@ -89,6 +180,8 @@ void parses_the_command_line() {
         "--frames",
         "8",
         "--verbose",
+        "--recon",
+        "out.yuv",
     };
     auto const options = nyav2::parse_options(arguments);
     CHECK(options.has_value());
@@ -98,6 +191,7 @@ void parses_the_command_line() {
         CHECK(options->config.qp == 110);
         CHECK(options->frame_limit == 8);
         CHECK(options->verbose);
+        CHECK(options->reconstruction_path == "out.yuv");
     }
     // Each mistake has its own message.
     std::array<char const*, 2> const unknown{"--bogus", "1"};
@@ -118,8 +212,9 @@ int main(int argc, char** argv) {
     if (arguments.size() < 2) {
         return EXIT_FAILURE;
     }
-    std::string const path = write_clip(arguments[1]);
+    std::string const path = write_clip(arguments[1], false);
     encodes_the_file(path);
+    writes_the_reconstruction(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
     return check_result();

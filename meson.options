@@ -11,3 +11,9 @@ option(
   value: '',
   description: 'Built AVM checkout for oracle tests (default: ../av2-ref/avm)',
 )
+option(
+  'test_sources',
+  type: 'string',
+  value: '',
+  description: 'Directory of test clips (default: <source root>/test/Sources). NYAV2_TEST_SOURCES overrides it at run time.',
+)

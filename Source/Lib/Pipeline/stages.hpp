@@ -5,6 +5,7 @@
 #include "Common/picture.hpp"
 #include "Pipeline/packet.hpp"
 #include "Pipeline/pipeline.hpp"
+#include "Pipeline/reconstruction.hpp"
 #include "Pipeline/stage.hpp"
 #include "Runtime/object_pool.hpp"
 
@@ -39,6 +40,8 @@ struct StageContext {
     EncoderPools& pools;
     Pipeline& pipeline;
     PacketQueue& output;
+    // Where the last in-loop filter copies each reconstruction. Null: nobody asked for them.
+    ReconstructionQueue* reconstructions;
 };
 
 // Builds every stage and installs it in `context.pipeline`.
