@@ -1,0 +1,201 @@
+#include "encode_file.hpp"
+
+#include "Pipeline/encoder.hpp"
+#include "y4m_reader.hpp"
+
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <format>
+#include <memory>
+#include <print>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace nyav2 {
+
+namespace {
+
+struct IntOption {
+    std::string_view name;
+    int EncoderConfig::* field;
+    std::string_view help;
+};
+
+constexpr std::array int_options{
+    IntOption{
+        .name = "--preset",
+        .field = &EncoderConfig::preset,
+        .help = "speed preset, 0 (slow) to 13",
+    },
+    IntOption{
+        .name = "--qp",
+        .field = &EncoderConfig::qp,
+        .help = "quality, 0 (best) to 255",
+    },
+    IntOption{
+        .name = "--threads",
+        .field = &EncoderConfig::thread_count,
+        .help = "worker threads, 0 for one per hardware thread",
+    },
+    IntOption{
+        .name = "--keyint",
+        .field = &EncoderConfig::intra_period,
+        .help = "pictures between key pictures, 0 for the first only, 1 for all intra",
+    },
+    IntOption{
+        .name = "--hierarchical-levels",
+        .field = &EncoderConfig::hierarchical_levels,
+        .help = "temporal layers, 1 to 6, 0 for the preset's choice",
+    },
+    IntOption{
+        .name = "--lookahead",
+        .field = &EncoderConfig::lookahead,
+        .help = "pictures of lookahead, -1 for the preset's choice",
+    },
+    IntOption{
+        .name = "--sb-size",
+        .field = &EncoderConfig::superblock_size,
+        .help = "superblock size: 64, 128 or 256, 0 for the preset's choice",
+    },
+    IntOption{
+        .name = "--tile-columns",
+        .field = &EncoderConfig::tile_columns,
+        .help = "tile columns",
+    },
+    IntOption{
+        .name = "--tile-rows",
+        .field = &EncoderConfig::tile_rows,
+        .help = "tile rows",
+    },
+};
+
+template<typename T>
+[[nodiscard]] bool parse_number(std::string_view text, T& value) {
+    auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
+[[nodiscard]] char const* packet_type_name(FrameType type) {
+    return type == FrameType::Key ? "key" : "inter";
+}
+
+} // namespace
+
+std::string usage() {
+    std::string text = "usage: nyav2enc -i <input.y4m> [options]\n"
+                       "  -i <path>                 input file, YUV4MPEG2\n"
+                       "  --frames <n>              stop after n pictures\n"
+                       "  --verbose                 print one line per packet\n";
+    for (IntOption const& option : int_options) {
+        text += std::format("  {:<25} {}\n", std::format("{} <n>", option.name), option.help);
+    }
+    return text;
+}
+
+std::expected<EncodeOptions, std::string> parse_options(std::span<char const* const> arguments) {
+    EncodeOptions options;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        std::string_view const name = arguments[i];
+        if (name == "--verbose") {
+            options.verbose = true;
+            continue;
+        }
+        if (i + 1 == arguments.size()) {
+            return std::unexpected(std::format("{} needs a value", name));
+        }
+        std::string_view const value = arguments[++i];
+        if (name == "-i") {
+            options.input_path = value;
+            continue;
+        }
+        bool known = false;
+        bool parsed = false;
+        if (name == "--frames") {
+            known = true;
+            parsed = parse_number(value, options.frame_limit) && options.frame_limit >= 0;
+        }
+        for (IntOption const& option : int_options) {
+            if (name == option.name) {
+                known = true;
+                parsed = parse_number(value, options.config.*option.field);
+            }
+        }
+        if (!known) {
+            return std::unexpected(std::format("unknown option {}", name));
+        }
+        if (!parsed) {
+            return std::unexpected(std::format("{}: '{}' is not a valid number", name, value));
+        }
+    }
+    if (options.input_path.empty()) {
+        return std::unexpected("no input file; give one with -i");
+    }
+    return options;
+}
+
+std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& options) {
+    auto reader = Y4mReader::open(options.input_path);
+    if (!reader) {
+        return std::unexpected(reader.error());
+    }
+    Y4mInfo const& info = reader->info();
+    EncoderConfig config = options.config;
+    config.width = info.width;
+    config.height = info.height;
+    config.format = info.chroma_format;
+    config.bit_depth = info.bit_depth;
+    config.frame_rate_num = info.frame_rate_num;
+    config.frame_rate_den = info.frame_rate_den;
+
+    auto created = Encoder::create(config);
+    if (!created) {
+        return std::unexpected(std::string(config_error_message(created.error())));
+    }
+    std::unique_ptr<Encoder> const encoder = std::move(*created);
+    auto const start = std::chrono::steady_clock::now();
+
+    int64_t submitted = 0;
+    while (options.frame_limit == 0 || submitted < options.frame_limit) {
+        PicturePtr picture = encoder->acquire_picture();
+        Picture& source = picture->source;
+        bool const mono = source.plane_count() == 1;
+        auto const more = reader->read_frame(
+            source.plane(0),
+            mono ? PlaneView{} : source.plane(1),
+            mono ? PlaneView{} : source.plane(2)
+        );
+        if (!more) {
+            return std::unexpected(more.error());
+        }
+        if (!*more) {
+            break;
+        }
+        encoder->submit(std::move(picture));
+        ++submitted;
+    }
+    encoder->finish();
+
+    EncodeSummary summary{.thread_count = encoder->sequence().thread_count};
+    while (auto const packet = encoder->next_packet()) {
+        if (options.verbose) {
+            std::println(
+                "packet {:5}  picture {:5}  {:5}  layer {}  qindex {:3}  digest {:016x}",
+                packet->decode_order,
+                packet->display_order,
+                packet_type_name(packet->type),
+                packet->temporal_layer,
+                packet->qindex,
+                packet->digest
+            );
+        }
+        ++summary.pictures;
+        summary.stream_digest = packet->digest;
+    }
+    summary.seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return summary;
+}
+
+} // namespace nyav2

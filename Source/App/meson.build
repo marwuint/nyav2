@@ -1,4 +1,4 @@
-nyav2app_sources = files('ivf_writer.cpp', 'y4m_reader.cpp')
+nyav2app_sources = files('encode_file.cpp', 'ivf_writer.cpp', 'y4m_reader.cpp')
 nyav2app = static_library(
   'nyav2app',
   nyav2app_sources,

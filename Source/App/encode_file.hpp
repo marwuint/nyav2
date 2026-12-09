@@ -1,0 +1,41 @@
+#pragma once
+
+#include "Codec/sequence_control.hpp"
+
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string>
+
+namespace nyav2 {
+
+// What `nyav2enc` was asked to do.
+struct EncodeOptions {
+    std::string input_path;
+    // Size, format, bit depth and frame rate come from the input file, not from here.
+    EncoderConfig config;
+    // Stop after this many pictures. 0: encode the whole file.
+    int64_t frame_limit = 0;
+    // Print one line per packet.
+    bool verbose = false;
+};
+
+struct EncodeSummary {
+    int64_t pictures = 0;
+    double seconds = 0.0;
+    int thread_count = 0;
+    // Hash over every packet, in place of a bitstream. Equal for every thread count.
+    uint64_t stream_digest = 0;
+};
+
+// Parses the command line, without the program name. The error is a message for the user.
+[[nodiscard]] std::expected<EncodeOptions, std::string> parse_options(
+    std::span<char const* const> arguments
+);
+
+[[nodiscard]] std::string usage();
+
+// Reads a Y4M file and pushes every picture through the encoder.
+[[nodiscard]] std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& options);
+
+} // namespace nyav2
