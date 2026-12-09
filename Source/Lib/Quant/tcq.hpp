@@ -11,8 +11,9 @@
 
 namespace nyav2 {
 
-// Numeric values equal AVM's TCQ mode enum. Only the 8-state scheme exists.
-enum class TcqMode : uint8_t {
+// Which trellis the quantizer runs; numeric values equal AVM's TCQ mode enum. Only the 8-state
+// scheme exists. The sequence header's TcqMode (enable_tcq) is a separate type.
+enum class TcqScheme : uint8_t {
     Disable, // tcq off
     EightState, // tcq on for every frame
     EightStateKeyAltref, // tcq on for key/altref frames
@@ -30,7 +31,7 @@ inline constexpr int tcq_state_mask = 0xFF;
     return abs_level & 1;
 }
 
-[[nodiscard]] constexpr int tcq_init_state(TcqMode mode) {
+[[nodiscard]] constexpr int tcq_init_state(TcqScheme mode) {
     return static_cast<int>(mode) << tcq_mode_shift;
 }
 
@@ -43,7 +44,7 @@ inline constexpr int tcq_state_mask = 0xFF;
     int state = cur_state & tcq_state_mask;
     int const next_mode = mode << tcq_mode_shift;
 
-    if (mode != static_cast<int>(TcqMode::EightState)) {
+    if (mode != static_cast<int>(TcqScheme::EightState)) {
         return next_mode;
     }
 

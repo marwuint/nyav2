@@ -213,7 +213,9 @@ void check_frame_update() {
 void check_tcq() {
     constexpr std::array<int, 12> levels = {0, 1, 2, 3, 4, 5, 62, 63, 255, 256, 65535, INT32_MAX};
     for (int mode = 0; mode < 4; ++mode) {
-        CHECK(nyav2::tcq_init_state(static_cast<nyav2::TcqMode>(mode)) == tcq_init_state(mode));
+        CHECK(
+            nyav2::tcq_init_state(static_cast<nyav2::TcqScheme>(mode)) == tcq_init_state(mode)
+        );
         for (int state = 0; state < 256; ++state) {
             int const cur = (mode << 8) | state;
             for (int level : levels) {
