@@ -10,10 +10,10 @@ tools/conformance.py that both decoders output the encoder's reconstruction, fra
 Two more encodes cover 64x64 superblocks and 256x256 superblocks with 2x2 tiles. These use the
 default in-loop filters, deblocking and CDEF.
 
-The in-loop filters get cases of their own, at both sizes: 176x144 at 10 bits in one tile and
-202x118 at 8 bits in 2x2 tiles. Each picture is encoded with every filter off, with each filter
-alone in each of its modes, and with all of them, and each filtered reconstruction must differ
-from the unfiltered one. One more encode runs every filter inside 2x2 independent tiles
+The in-loop filters get cases of their own, at both sizes and both bit depths, each in one
+tile and in 2x2 tiles. Each of these pictures is encoded with every filter off, with each
+filter alone in each of its modes, and with all of them, and each filtered reconstruction must
+differ from the unfiltered one. One more encode runs every filter inside 2x2 independent tiles
 (disable_loopfilters_across_tiles); only avmdec judges it, because dav2d does not implement
 that flag.
 
@@ -70,12 +70,10 @@ FILTER_SETS = {
     "lr pc-wiener": [*NO_FILTER, "--lr", "1", "--lr-types", "pc-wiener,none,wiener"],
     "all": ALL_FILTERS,
 }
-# The pictures the filter sets are checked on: a size, a bit depth and the tiles. At this qp
-# deblocking and GDF change many samples; at 63 they change few or none.
-FILTER_PICTURES = (
-    ((176, 144), 10, ["--sb-size", "128"]),
-    ((202, 118), 8, ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]),
-)
+# The pictures the filter sets are checked on: every size and bit depth, in one tile and in
+# 2x2 tiles. At this qp deblocking and GDF change many samples; at 63 they change few or none.
+TILINGS = (["--sb-size", "128"], ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"])
+FILTER_PICTURES = tuple((size, depth, tiles) for size in SIZES for depth in (8, 10) for tiles in TILINGS)
 FILTER_QP = 150
 BOTH = ("avmdec", "dav2d")
 
@@ -104,7 +102,7 @@ def cases() -> list[Case]:
             matrix.append(
                 Case(size, depth, FILTER_QP, [*tiles, *options], unfiltered=None if name == "off" else unfiltered)
             )
-    size, depth, tiles = FILTER_PICTURES[1]
+    size, depth, tiles = (202, 118), 8, TILINGS[1]
     matrix.append(Case(size, depth, FILTER_QP, [*tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",)))
     return matrix
 
