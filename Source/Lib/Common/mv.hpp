@@ -25,6 +25,14 @@ enum class MvPrecision : uint8_t {
 // NUM_MV_PRECISIONS.
 inline constexpr int mv_precision_count = 7;
 
+// DrlReorder, Table 6.4: when the nearest candidates of a motion vector list are sorted by
+// weight. AVM DRL_REORDER_* with the same values.
+enum class DrlReorder : uint8_t {
+    Disabled,
+    Constrained,
+    Always,
+};
+
 [[nodiscard]] constexpr int to_int(MvPrecision const precision) {
     return static_cast<int>(precision);
 }
