@@ -115,6 +115,21 @@ void RangeEncoder::encode_bypass_bool(bool const value) {
     encode_bypass(value ? 1U : 0U, 1);
 }
 
+void RangeEncoder::encode_literal(uint32_t const value, int bits) {
+    while (bits > 0) {
+        int const n = std::min(bits, 8);
+        bits -= n;
+        encode_bypass(
+            (value >> static_cast<unsigned>(bits)) & ((1U << static_cast<unsigned>(n)) - 1U),
+            n
+        );
+    }
+}
+
+void RangeEncoder::encode_flag(bool const value, std::span<CdfProb> const cdf) {
+    encode_symbol(value ? 1 : 0, cdf, 2);
+}
+
 int RangeEncoder::tell() const {
     return (cnt_ + 10) + (static_cast<int>(precarry_.size()) * 8);
 }

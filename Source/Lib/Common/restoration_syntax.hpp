@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/bit_math.hpp"
 #include "Common/restoration_type.hpp"
 #include "Globals/contracts.hpp"
 
@@ -62,11 +63,6 @@ inline constexpr std::array<std::array<std::array<uint8_t, wiener_ns_chroma_coef
             {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
         }),
 };
-
-// 2^k for a non-negative k.
-[[nodiscard]] constexpr int pow2(int const k) NY_PRE(k >= 0 && k < 31) {
-    return static_cast<int>(1U << static_cast<unsigned>(k));
-}
 
 [[nodiscard]] constexpr int wiener_ns_min(bool const chroma, int const j) {
     return wiener_ns_taps_min[chroma ? 1U : 0U][static_cast<size_t>(j)];

@@ -4,6 +4,8 @@
 // Derived from avm: avm_dsp/loopfilter.c, avm_dsp/loopfilter.h
 #include "Filter/deblock_kernels.hpp"
 
+#include "Common/bit_math.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -21,12 +23,6 @@ inline constexpr int deblock_df_8_thresh = 3;
 inline constexpr int deblock_filt_8_thresh_divisor = 8;
 inline constexpr int deblock_df_q_thresh_scale = 16;
 inline constexpr int deblock_end_dir_divisor = 16;
-
-// Arithmetic right shift. C++20 defines `>>` on negative values as an arithmetic shift, as
-// AVM relies on.
-constexpr int asr(int value, int shift) {
-    return value >> shift; // NOLINT(bugprone-signed-bitwise)
-}
 
 // ROUND_POWER_OF_TWO on a signed value, for a shift of at least 1.
 constexpr int round_power_of_two(int value, int shift) {

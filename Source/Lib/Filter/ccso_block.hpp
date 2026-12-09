@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
@@ -24,7 +25,6 @@ namespace nyav2 {
 // kernels here read at most 2 columns and 1 row beyond the luma block they filter.
 inline constexpr int ccso_padding_size = 5;
 inline constexpr int ccso_band_num = 64; // CCSO_BAND_NUM
-inline constexpr int ccso_input_interval = 3; // CCSO_INPUT_INTERVAL: classes per neighbour
 inline constexpr int ccso_filter_support_count = 7; // ccso_ext_filter is in [0, 7)
 
 // CCSO_Quant_Sz[ccso_scale_idx][ccso_quant_idx]. Zero means the classifier is flat.

@@ -1,5 +1,7 @@
 #include "Filter/ccso_frame.hpp"
 
+#include "Common/bit_math.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -11,18 +13,9 @@ namespace nyav2 {
 
 namespace {
 
-// Shifts of non-negative values, as divisions and products, which `clang-tidy` accepts.
-constexpr int shr(int value, int shift) {
-    return value / ccso_pow2(shift);
-}
-
-constexpr int shl(int value, int shift) {
-    return value * ccso_pow2(shift);
-}
-
 // The tile that holds `mi` (a column or row in units of 4 samples) as {start, end}, or the
 // whole picture `{0, mi_count}` when tiles are off.
-std::array<int, 2> tile_span(std::span<int const> starts, int mi, int mi_count) {
+std::array<int, 2> ccso_tile_span(std::span<int const> starts, int mi, int mi_count) {
     if (starts.empty()) {
         return {0, mi_count};
     }
@@ -176,7 +169,7 @@ bool ccso_rows_args_valid(
         int const sub_y = index == 0 ? 0 : g.sub_y;
         CcsoBlockParams const& params = plane.filter.params;
         if (params.sub_x != sub_x || params.sub_y != sub_y || params.depth != g.depth
-            || !has_size(cdef_frame[index], shr(g.mi_cols * 4, sub_x), shr(g.mi_rows * 4, sub_y))
+            || !has_size(cdef_frame[index], asr(g.mi_cols * 4, sub_x), asr(g.mi_rows * 4, sub_y))
             || !has_size(plane.unit_flags, ccso_unit_cols(g), ccso_unit_rows(g))
             || (plane.lossless && !has_size(*plane.lossless, g.mi_cols, g.mi_rows))) {
             return false;
@@ -204,7 +197,7 @@ void ccso_filter_rows(
         int const y0 = shl(sb_row, g.sb_log2);
         int const y1 = std::min(y0 + sb_side, luma_height);
         // Tile starts are in units of 4 samples.
-        auto const tile_rows = tile_span(g.tile_row_starts, y0 / 4, g.mi_rows);
+        auto const tile_rows = ccso_tile_span(g.tile_row_starts, y0 / 4, g.mi_rows);
         for (int sb_col = 0; sb_col < sb_cols; ++sb_col) {
             if (std::optional<BasicPlaneView<uint8_t const>> const& active = frame.sb_active;
                 active && active->data[(sb_row * active->stride) + sb_col] == 0) {
@@ -212,8 +205,8 @@ void ccso_filter_rows(
             }
             int const x0 = shl(sb_col, g.sb_log2);
             int const x1 = std::min(x0 + sb_side, luma_width);
-            int const unit_row = shr(y0, g.unit_log2);
-            int const unit_col = shr(x0, g.unit_log2);
+            int const unit_row = asr(y0, g.unit_log2);
+            int const unit_col = asr(x0, g.unit_log2);
             bool const any =
                 std::ranges::any_of(frame.planes, [&](std::optional<CcsoPlane> const& maybe) {
                     return maybe && unit_used(*maybe, unit_row, unit_col);
@@ -221,7 +214,7 @@ void ccso_filter_rows(
             if (!any) {
                 continue;
             }
-            auto const tile_cols = tile_span(g.tile_col_starts, x0 / 4, g.mi_cols);
+            auto const tile_cols = ccso_tile_span(g.tile_col_starts, x0 / 4, g.mi_cols);
             Rect const clamp{
                 .x0 = tile_cols[0] * 4,
                 .y0 = tile_rows[0] * 4,
@@ -239,10 +232,10 @@ void ccso_filter_rows(
                 CcsoBlockParams const& params = plane.filter.params;
                 // x0 and y0 are multiples of 64 and x1, y1 are even, so the shifts are exact.
                 PlaneView const dst = cdef_frame[index].subview(
-                    shr(x0, params.sub_x),
-                    shr(y0, params.sub_y),
-                    shr(x1 - x0, params.sub_x),
-                    shr(y1 - y0, params.sub_y)
+                    asr(x0, params.sub_x),
+                    asr(y0, params.sub_y),
+                    asr(x1 - x0, params.sub_x),
+                    asr(y1 - y0, params.sub_y)
                 );
                 if (plane.lossless) {
                     BasicPlaneView<uint8_t const> const map =

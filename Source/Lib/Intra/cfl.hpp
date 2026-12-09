@@ -2,6 +2,7 @@
 
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
 #include <cstdint>
@@ -45,7 +46,6 @@ inline constexpr int cfl_add_bits_alpha = 5;
 inline constexpr int cfl_luma_fraction_bits = 3;
 
 // AVM: CFL_ALPHABET_SIZE: the magnitudes of an explicit alpha, 1 to 8.
-inline constexpr int cfl_alphabet_size = 8;
 
 // AVM: CFL_JOINT_SIGNS: the values of cfl_alpha_signs. Zero signs for both planes is excluded.
 inline constexpr int cfl_joint_sign_count = 8;

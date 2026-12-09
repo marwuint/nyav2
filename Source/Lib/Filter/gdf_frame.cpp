@@ -15,7 +15,7 @@ namespace nyav2 {
 namespace {
 
 // AV2 spec 7.20.1: the picture or tile extent that filtering may read, inclusive.
-struct Extent {
+struct GdfExtent {
     int start = 0;
     int end = 0;
 };
@@ -30,8 +30,8 @@ struct Stripe {
     // The luma row that selects the GdfBlks row (stripeRow * MI_SIZE).
     int anchor = 0;
     // LumaStartY and LumaEndY, LumaStripeStartY and LumaStripeEndY.
-    Extent limit;
-    Extent stripe;
+    GdfExtent limit;
+    GdfExtent stripe;
 };
 
 // Where get_source_sample finds a row.
@@ -103,8 +103,8 @@ void for_each_stripe(
             }
             // stripeRow of 7.20.1: the stripe's 64-row anchor, held inside the tile.
             stripe.anchor = std::min(bottom - 4, top + (k * gdf_stripe_height));
-            stripe.limit = params.across_tiles_disabled ? Extent{.start = top, .end = bottom - 1}
-                                                        : Extent{.start = 0, .end = height - 1};
+            stripe.limit = params.across_tiles_disabled ? GdfExtent{.start = top, .end = bottom - 1}
+                                                        : GdfExtent{.start = 0, .end = height - 1};
             stripe.stripe = {
                 .start = std::max(stripe.limit.start, unclipped_start),
                 .end = std::min(stripe.limit.end, unclipped_end - 1),
@@ -122,11 +122,11 @@ constexpr int max_group = gdf_unit_width / 2;
 struct UnitColumns {
     int x = 0;
     int width = 0;
-    Extent across;
+    GdfExtent across;
 };
 
 // Working memory of one unit: its window, the features and the expected error.
-struct Scratch {
+struct GdfScratch {
     std::array<Sample, static_cast<size_t>(max_window) * max_window> window{};
     std::array<std::array<Sample, static_cast<size_t>(max_group) * max_group>, gdf_num_dirs> lap{};
     std::array<uint8_t, static_cast<size_t>(max_group) * max_group> cls{};
@@ -139,7 +139,7 @@ void fill_window(
     GdfPicture const& picture,
     Stripe const& stripe,
     UnitColumns const& unit,
-    Scratch& scratch
+    GdfScratch& scratch
 ) {
     int const width = unit.width;
     int const height = stripe.end_row - stripe.first_row;
@@ -199,7 +199,7 @@ void filter_unit(
     GdfPicture const& picture,
     Stripe const& stripe,
     UnitColumns const& columns,
-    Scratch& scratch
+    GdfScratch& scratch
 ) {
     int const x = columns.x;
     int const width = columns.width;
@@ -369,7 +369,7 @@ void gdf_filter_rows(
     int first_sb_row,
     int sb_row_count
 ) {
-    Scratch scratch;
+    GdfScratch scratch;
     for_each_stripe(
         params,
         picture.tiles,
@@ -381,9 +381,9 @@ void gdf_filter_rows(
             for (size_t tile_col = 0; tile_col + 1 < cols.size(); ++tile_col) {
                 int const left = cols[tile_col];
                 int const right = cols[tile_col + 1];
-                Extent const across = params.across_tiles_disabled
-                                          ? Extent{.start = left, .end = right - 1}
-                                          : Extent{.start = 0, .end = picture.luma.width - 1};
+                GdfExtent const across = params.across_tiles_disabled
+                                             ? GdfExtent{.start = left, .end = right - 1}
+                                             : GdfExtent{.start = 0, .end = picture.luma.width - 1};
                 for (int x = left; x < right; x += gdf_unit_width) {
                     filter_unit(
                         params,

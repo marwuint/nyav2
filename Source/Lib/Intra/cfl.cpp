@@ -6,6 +6,7 @@
 
 #include "Intra/cfl.hpp"
 
+#include "Common/bit_math.hpp"
 #include "Intra/divisor.hpp"
 
 #include <algorithm>
@@ -35,21 +36,6 @@ constexpr int div_pow2_shift = 8;
 constexpr std::array<int, 8> pow2_w = {214, 153, 113, 86, 67, 53, 43, 35};
 constexpr std::array<int, 8> pow2_o = {4822, 5952, 6624, 6792, 6408, 5424, 3792, 1466};
 constexpr std::array<int, 8> pow2_b = {12784, 12054, 11670, 11583, 11764, 12195, 12870, 13782};
-
-[[nodiscard]] constexpr int pow2(int bits) {
-    return static_cast<int>(1U << static_cast<unsigned>(bits));
-}
-
-// Arithmetic right shift: floor(value / 2^bits), also for negative values.
-[[nodiscard]] constexpr int shift_right(int value, int bits) {
-    return value >> bits; // NOLINT(bugprone-signed-bitwise)
-}
-
-// AVM: ROUND_POWER_OF_TWO_SIGNED. Spec: Round2Signed.
-[[nodiscard]] constexpr int round_shift_signed(int value, int bits) {
-    int const half = pow2(bits) / 2;
-    return value < 0 ? -((-value + half) / pow2(bits)) : (value + half) / pow2(bits);
-}
 
 // Spec: `lumaX % 64 == 0` (clampX) and `lumaY % 64 == 0` (clampY); `index` counts from the start of
 // the region.
@@ -180,7 +166,7 @@ void subtract_block_average(ConstPlaneView src_q3, CflAcView ac) {
             sum += v;
         }
     }
-    int const average = shift_right(sum, std::countr_zero(static_cast<unsigned>(count)));
+    int const average = asr(sum, std::countr_zero(static_cast<unsigned>(count)));
     subtract_luma_average(src_q3, ac, average);
 }
 
@@ -323,7 +309,7 @@ DivisionScale get_division_scale_shift(uint32_t denom) {
     int const offset = norm_diff - pow2_o[index];
     int const scale =
         ((pow2_w[index] * ((offset * offset) / pow2(div_prec_bits))) / pow2(div_pow2_shift))
-        - shift_right(offset, 1) + pow2_b[index];
+        - asr(offset, 1) + pow2_b[index];
     return {.scale = scale * pow2(mhccp_bits - div_prec_bits), .shift = shift};
 }
 
@@ -338,7 +324,7 @@ int32_t mul_fixed32_adapt(int32_t a, int32_t b, int shift) {
     int const drop_a = need / 2;
     int const drop_b = need - drop_a;
     int const adjusted_shift = shift - (drop_a + drop_b);
-    int32_t const product = shift_right(a, drop_a) * shift_right(b, drop_b);
+    int32_t const product = asr(a, drop_a) * asr(b, drop_b);
     if (adjusted_shift <= 0) {
         return product;
     }

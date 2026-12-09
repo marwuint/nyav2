@@ -8,6 +8,7 @@
 
 #include "Intra/intra_block.hpp"
 
+#include "Common/syntax_limits.hpp"
 #include "Intra/intra_edge.hpp"
 #include "Intra/intra_predictors.hpp"
 
@@ -38,7 +39,6 @@ constexpr std::array<WideAngleThreshold, 4> wide_angle_thresholds = {
 constexpr std::array<int, max_mrl_index + 1> mrl_index_to_delta = {0, 1, -1, 0};
 
 // Units of a 4x4 block in samples, and of the 64x64 and 128x128 blocks in 4x4 units.
-constexpr int mi_size = 4;
 constexpr int mi_64 = 16;
 constexpr int mi_128 = 32;
 

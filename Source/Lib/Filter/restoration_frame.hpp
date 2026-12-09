@@ -3,6 +3,7 @@
 #include "Common/picture.hpp"
 #include "Common/restoration_type.hpp"
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Filter/restoration_kernels.hpp"
 #include "Globals/contracts.hpp"
 
@@ -31,7 +32,6 @@ namespace nyav2 {
 // units. Units never cross a tile (spec check_ru_size) and their rows start at stripe
 // boundaries, so each stripe of a tile splits into whole units across.
 
-inline constexpr int restoration_tilesize_max = 512; // RESTORATION_TILESIZE_MAX
 inline constexpr int lr_stripe_height = 64; // luma rows; RESTORATION_PROC_UNIT_SIZE in AVM
 inline constexpr int lr_stripe_offset = 8; // luma rows; RESTORATION_UNIT_OFFSET in AVM
 inline constexpr int wienerns_classes = 16; // WIENER_NS_CLASSES

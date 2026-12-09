@@ -5,6 +5,7 @@
 #include "Entropy/palette_tokens.hpp"
 
 #include "Common/block_size.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
@@ -76,7 +77,6 @@ OnscreenSize onscreen_size(
     int const mi_rows,
     int const mi_cols
 ) {
-    constexpr int mi_size = 4;
     return {
         .width = std::min(block_width(size), (mi_cols - mi_col) * mi_size),
         .height = std::min(block_height(size), (mi_rows - mi_row) * mi_size),

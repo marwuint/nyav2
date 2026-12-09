@@ -6,6 +6,7 @@
 
 #include "Transform/secondary.hpp"
 
+#include "Common/bit_math.hpp"
 #include "Common/sample.hpp"
 
 #include <algorithm>
@@ -17,16 +18,7 @@ namespace nyav2 {
 
 namespace {
 
-constexpr unsigned shift = 7;
-constexpr unsigned half = (1U << shift) >> 1U;
-
-// ROUND_POWER_OF_TWO_SIGNED: rounds the magnitude, so ties go away from zero.
-[[nodiscard]] int round_shift_signed(int const value) {
-    if (value < 0) {
-        return -static_cast<int>((static_cast<unsigned>(-value) + half) >> shift);
-    }
-    return static_cast<int>((static_cast<unsigned>(value) + half) >> shift);
-}
+constexpr int kernel_shift = 7;
 
 // clamp_value(value, 8 + bd): a signed range of bd + 8 bits.
 [[nodiscard]] int clamp_to_coefficient_range(int const value, BitDepth const bit_depth) {
@@ -65,7 +57,7 @@ void forward_secondary_transform(
                     * kernel[extent(j, reduced_width) + static_cast<size_t>(i)];
         }
         dst[static_cast<size_t>(j)] =
-            clamp_to_coefficient_range(round_shift_signed(coef), bit_depth);
+            clamp_to_coefficient_range(round_shift_signed(coef, kernel_shift), bit_depth);
     }
 }
 
@@ -87,7 +79,7 @@ void inverse_secondary_transform(
                     * kernel[extent(i, reduced_width) + static_cast<size_t>(j)];
         }
         dst[static_cast<size_t>(j)] =
-            clamp_to_coefficient_range(round_shift_signed(resi), bit_depth);
+            clamp_to_coefficient_range(round_shift_signed(resi, kernel_shift), bit_depth);
     }
 }
 

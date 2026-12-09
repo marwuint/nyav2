@@ -7,6 +7,7 @@
 
 #include "Common/block_size.hpp"
 #include "Common/prediction_mode.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
@@ -50,12 +51,12 @@ constexpr std::array<uint8_t, block_size_count> tx_type_group_vert_or_horz{
 };
 
 // Size_Group (AVM size_group_lookup).
-constexpr std::array<uint8_t, block_size_count> size_group{
+constexpr std::array<uint8_t, block_size_count> lossless_size_group{
     0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2,
 };
 
 // Size_Class (AVM av2_size_class), by TxSize.
-constexpr std::array<uint8_t, tx_size_count> size_class{
+constexpr std::array<uint8_t, tx_size_count> stx_size_class{
     0, 1, 2, 3, 3, 0, 0, 1, 1, 3, 3, 3, 3, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
 };
 
@@ -368,12 +369,7 @@ constexpr int inter_tx_type_offset1_count = 8;
 constexpr int inter_tx_type_offset2_count = 4;
 constexpr int long_side_type_count = 4;
 constexpr int stx_type_count = 4; // AVM: STX_TYPES
-constexpr int ist_set_size = 7; // AVM: IST_SET_SIZE
-constexpr int ist_reduced_set_size = 4; // AVM: IST_REDUCED_SET_SIZE
 // eobLim of spec transform_type (AVM IST_4x4_HEIGHT, IST_8x8_HEIGHT_RED, IST_8x8_HEIGHT).
-constexpr int ist_4x4_height = 8;
-constexpr int ist_8x8_height_red = 20;
-constexpr int ist_8x8_height = 32;
 
 template<size_t N>
 [[nodiscard]] int index_of(std::span<TxType const, N> const table, TxType const type) {
@@ -408,7 +404,7 @@ template<size_t N>
     TxSize const size,
     PredictionMode const intra_mode
 ) {
-    return md_idx_to_type[size_class[to_index(size)]][to_index(intra_mode)];
+    return md_idx_to_type[stx_size_class[to_index(size)]][to_index(intra_mode)];
 }
 
 // Spec transform_type: true when the primary type has syntax (anything but the inferred
@@ -776,7 +772,8 @@ void write_block_tx_size(RangeEncoder& enc, FrameContext& fc, BlockTxSyntax cons
     if (lossless_tx_size_coded(block)) {
         enc.encode_symbol(
             block.lossless_tx_size ? 1 : 0,
-            fc.lossless_tx_size_cdf[size_group[to_index(block.block_size)]][block.is_inter ? 1 : 0],
+            fc.lossless_tx_size_cdf[lossless_size_group[to_index(block.block_size)]]
+                                   [block.is_inter ? 1 : 0],
             2
         );
     } else if (tx_partition_coded(block)) {

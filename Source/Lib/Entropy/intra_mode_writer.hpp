@@ -72,7 +72,6 @@ inline constexpr int mrl_line_count = 4;
 // AVM: MHCCP_MODE_NUM; values of cfl_mh_dir.
 inline constexpr int mhccp_direction_count = 3;
 // AVM: CFL_ALPHABET_SIZE; largest |CflAlphaU| and |CflAlphaV|.
-inline constexpr int cfl_alphabet_size = 8;
 // AVM: MAX_SEGMENTS_8.
 inline constexpr int segment_id_alphabet_size = 8;
 // AVM: DELTA_Q_SMALL.

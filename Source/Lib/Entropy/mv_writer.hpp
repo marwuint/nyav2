@@ -2,6 +2,7 @@
 
 #include "Common/mv.hpp"
 #include "Common/prediction_mode.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Globals/contracts.hpp"
@@ -45,7 +46,6 @@ inline constexpr std::array<int32_t, max_amvd_index> amvd_index_to_mvd{
 };
 
 // MAX_REF_BV_STACK_SIZE: max_bvp_drl_bits_minus_1 + 1 is at most this minus one.
-inline constexpr int max_ref_bv_stack_size = 4;
 
 // Number of shell classes at a precision, 11 + MvPrecision (AVM get_default_num_shell_class).
 // A difference whose scaled |row| + |col| is below 1 << classes is codable.

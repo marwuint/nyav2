@@ -100,23 +100,6 @@ constexpr int cfl_sign_count = 3;
 // get_palette_cache reads the above palette only inside a 64-row area, in 4x4 units.
 constexpr int palette_cache_rows = 16;
 
-// avm_write_literal: `bits` bits, most significant first, in bypass chunks of at most 8.
-void write_literal(RangeEncoder& encoder, int const value, int bits) NY_PRE(
-    bits >= 0 && bits <= 16
-) NY_PRE(value >= 0 && value < (1 << bits)) {
-    auto data = static_cast<uint32_t>(value);
-    while (bits > 0) {
-        int const n = bits >= 8 ? 8 : bits;
-        encoder.encode_bypass(data >> static_cast<unsigned>(bits - n), n);
-        bits -= n;
-        data &= (1U << static_cast<unsigned>(bits)) - 1U;
-    }
-}
-
-void write_bool(RangeEncoder& encoder, bool const value, std::span<CdfProb> const cdf) {
-    encoder.encode_symbol(value ? 1 : 0, cdf, 2);
-}
-
 // avm_ceil_log2 (spec CeilLog2 for n >= 1).
 [[nodiscard]] int ceil_log2(int const n) {
     return n < 2 ? 0 : std::bit_width(static_cast<unsigned>(n - 1));
@@ -146,7 +129,7 @@ void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax 
     auto const ctx = static_cast<size_t>(prediction.context);
     bool const extended = coded_id >= segment_id_alphabet_size;
     if (tools.enable_ext_seg) {
-        write_bool(encoder, extended, fc.seg.seg_id_ext_flag_cdf[ctx]);
+        encoder.encode_flag(extended, fc.seg.seg_id_ext_flag_cdf[ctx]);
     } else {
         NY_ASSERT(!extended);
     }
@@ -164,13 +147,13 @@ void write_use_intrabc(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax
         return;
     }
     auto const ctx = static_cast<size_t>(intrabc_context(block.neighbours));
-    write_bool(encoder, false, fc.intrabc_cdf[ctx]);
+    encoder.encode_flag(false, fc.intrabc_cdf[ctx]);
 }
 
 // AV2 spec 5.20.10.3 (AVM write_gdf).
 void write_gdf(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (gdf_flag_coded(block)) {
-        write_bool(encoder, block.filters.use_gdf, fc.gdf_cdf);
+        encoder.encode_flag(block.filters.use_gdf, fc.gdf_cdf);
     }
 }
 
@@ -188,7 +171,7 @@ void write_cdef(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const&
     }
     auto const ctx =
         static_cast<size_t>(cdef_index0_context(block.filters.cdef_left, block.filters.cdef_above));
-    write_bool(encoder, index == 0, fc.cdef_strength_index0_cdf[ctx]);
+    encoder.encode_flag(index == 0, fc.cdef_strength_index0_cdf[ctx]);
     if (index != 0 && strengths > 2) {
         encoder.encode_symbol(
             index - 1,
@@ -207,7 +190,7 @@ void write_ccso(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const&
         auto const p = static_cast<size_t>(plane);
         if (block.tools.ccso_planes[p]) {
             auto const ctx = static_cast<size_t>(ccso_context(block.filters.ccso_left[p]));
-            write_bool(encoder, block.filters.ccso_blk[p], fc.ccso_cdf[p][ctx]);
+            encoder.encode_flag(block.filters.ccso_blk[p], fc.ccso_cdf[p][ctx]);
         }
     }
 }
@@ -229,11 +212,11 @@ void write_delta_qindex(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynta
         // delta_q_abs = delta_q_abs_bits + (1 << delta_q_rem_bits) + DELTA_Q_SMALL - 2.
         auto const above = static_cast<unsigned>(abs - (delta_q_small - 2));
         int const rem_bits = std::bit_width(above) - 1;
-        write_literal(encoder, rem_bits - 1, 3);
-        write_literal(encoder, static_cast<int>(above - std::bit_floor(above)), rem_bits);
+        encoder.encode_literal(static_cast<uint32_t>(rem_bits - 1), 3);
+        encoder.encode_literal(above - std::bit_floor(above), rem_bits);
     }
     if (abs > 0) {
-        write_literal(encoder, delta < 0 ? 1 : 0, 1);
+        encoder.encode_literal(delta < 0 ? 1U : 0U, 1);
     }
 }
 
@@ -261,9 +244,10 @@ void write_luma_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax c
             );
         }
     } else {
-        write_literal(
-            encoder,
-            mode_idx - first_mode_count - ((mode_set - 1) * second_mode_count),
+        encoder.encode_literal(
+            static_cast<uint32_t>(
+                mode_idx - first_mode_count - ((mode_set - 1) * second_mode_count)
+            ),
             4
         );
     }
@@ -274,20 +258,20 @@ void write_intra_y_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynta
     LumaModeSyntax const& luma = block.luma;
     bool const lossless = lossless_segment(block) != 0;
     if (lossless) {
-        write_bool(encoder, luma.dpcm != Dpcm::Off, fc.dpcm_cdf);
+        encoder.encode_flag(luma.dpcm != Dpcm::Off, fc.dpcm_cdf);
     } else {
         NY_ASSERT(luma.dpcm == Dpcm::Off);
     }
     if (luma.dpcm != Dpcm::Off) {
         NY_ASSERT(luma.mode == (luma.dpcm == Dpcm::Horizontal ? H : V) && luma.angle_delta == 0);
-        write_bool(encoder, luma.dpcm == Dpcm::Horizontal, fc.dpcm_vert_horz_cdf);
+        encoder.encode_flag(luma.dpcm == Dpcm::Horizontal, fc.dpcm_vert_horz_cdf);
     } else {
         write_luma_mode(encoder, fc, block);
     }
     if (fsc_allowed(block.tools, block.size)) {
         auto const ctx = static_cast<size_t>(fsc_mode_context(block.neighbours));
         auto const group = static_cast<size_t>(fsc_size_group(block.size));
-        write_bool(encoder, luma.fsc_mode, fc.fsc_mode_cdf[ctx][group]);
+        encoder.encode_flag(luma.fsc_mode, fc.fsc_mode_cdf[ctx][group]);
     } else {
         NY_ASSERT(!luma.fsc_mode);
     }
@@ -297,7 +281,7 @@ void write_intra_y_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynta
         encoder.encode_symbol(luma.mrl_index, fc.mrl_index_cdf[ctx], mrl_line_count);
         if (luma.mrl_index > 0) {
             auto const sec_ctx = static_cast<size_t>(mrl_sec_index_context(block.neighbours));
-            write_bool(encoder, luma.mrl_sec_index, fc.multi_line_mrl_cdf[sec_ctx]);
+            encoder.encode_flag(luma.mrl_sec_index, fc.multi_line_mrl_cdf[sec_ctx]);
         } else {
             NY_ASSERT(!luma.mrl_sec_index);
         }
@@ -318,7 +302,7 @@ void write_cfl_alphas(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax 
     ChromaModeSyntax const& chroma = block.chroma;
     if (mhccp_allowed(block)) {
         if (block.tools.enable_cfl_intra) {
-            write_bool(encoder, chroma.cfl_type == CflType::MultiHypothesis, fc.cfl_mhccp_cdf);
+            encoder.encode_flag(chroma.cfl_type == CflType::MultiHypothesis, fc.cfl_mhccp_cdf);
         } else {
             NY_ASSERT(chroma.cfl_type == CflType::MultiHypothesis);
         }
@@ -367,13 +351,13 @@ void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynt
     ChromaModeSyntax const& chroma = block.chroma;
     NY_ASSERT(is_valid(chroma.mode));
     if (lossless_segment(block) != 0) {
-        write_bool(encoder, chroma.dpcm != Dpcm::Off, fc.dpcm_uv_cdf);
+        encoder.encode_flag(chroma.dpcm != Dpcm::Off, fc.dpcm_uv_cdf);
         if (chroma.dpcm != Dpcm::Off) {
             NY_ASSERT(
                 chroma.mode
                 == (chroma.dpcm == Dpcm::Horizontal ? UvPredictionMode::H : UvPredictionMode::V)
             );
-            write_bool(encoder, chroma.dpcm == Dpcm::Horizontal, fc.dpcm_uv_vert_horz_cdf);
+            encoder.encode_flag(chroma.dpcm == Dpcm::Horizontal, fc.dpcm_uv_vert_horz_cdf);
             return;
         }
     } else {
@@ -382,7 +366,7 @@ void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynt
     if (cfl_allowed(block) || mhccp_allowed(block)) {
         auto const ctx =
             static_cast<size_t>(is_cfl_context(block.chroma_above_cfl, block.chroma_left_cfl));
-        write_bool(encoder, chroma.mode == UvPredictionMode::Cfl, fc.cfl_cdf[ctx]);
+        encoder.encode_flag(chroma.mode == UvPredictionMode::Cfl, fc.cfl_cdf[ctx]);
         if (chroma.mode == UvPredictionMode::Cfl) {
             write_cfl_alphas(encoder, fc, block);
             return;
@@ -400,7 +384,7 @@ void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynt
     int const low = uv_mode < chroma_mode_index_count - 1 ? uv_mode : chroma_mode_index_count - 1;
     encoder.encode_symbol(low, fc.uv_mode_cdf[ctx], chroma_mode_index_count);
     if (low == chroma_mode_index_count - 1) {
-        write_literal(encoder, uv_mode - low, 3);
+        encoder.encode_literal(static_cast<uint32_t>(uv_mode - low), 3);
     }
 }
 
@@ -411,7 +395,7 @@ void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax con
         return;
     }
     Palette const& palette = block.palette;
-    write_bool(encoder, palette.size > 0, fc.palette_y_mode_cdf);
+    encoder.encode_flag(palette.size > 0, fc.palette_y_mode_cdf);
     if (palette.size == 0) {
         return;
     }
@@ -440,7 +424,7 @@ void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax con
         bool const repeat = std::ranges::find(cached.first(i), cached[i]) != cached.first(i).end();
         auto const match = std::ranges::find(colors, cached[i]);
         bool const use = !repeat && match != colors.end();
-        write_literal(encoder, use ? 1 : 0, 1);
+        encoder.encode_literal(use ? 1 : 0, 1);
         if (use) {
             from_cache[static_cast<size_t>(match - colors.begin())] = true;
             ++taken;
@@ -460,7 +444,7 @@ void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax con
     if (count == 0) {
         return;
     }
-    write_literal(encoder, rest[0], bit_depth);
+    encoder.encode_literal(static_cast<uint32_t>(rest[0]), bit_depth);
     if (count == 1) {
         return;
     }
@@ -470,11 +454,11 @@ void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax con
     }
     int const min_bits = bit_depth - 3;
     int bits = std::max(ceil_log2(max_delta), min_bits);
-    write_literal(encoder, bits - min_bits, 2);
+    encoder.encode_literal(static_cast<uint32_t>(bits - min_bits), 2);
     int range = levels - rest[0] - 1;
     for (size_t i = 1; i < count; ++i) {
         int const delta = rest[i] - rest[i - 1];
-        write_literal(encoder, delta - 1, bits);
+        encoder.encode_literal(static_cast<uint32_t>(delta - 1), bits);
         range -= delta;
         bits = std::min(bits, ceil_log2(range));
     }
@@ -488,9 +472,9 @@ void write_dip(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& 
     }
     LumaModeSyntax const& luma = block.luma;
     auto const ctx = static_cast<size_t>(dip_context(block.neighbours));
-    write_bool(encoder, luma.use_dip, fc.intra_dip_cdf[ctx]);
+    encoder.encode_flag(luma.use_dip, fc.intra_dip_cdf[ctx]);
     if (luma.use_dip) {
-        write_literal(encoder, luma.dip_transpose ? 1 : 0, 1);
+        encoder.encode_literal(luma.dip_transpose ? 1 : 0, 1);
         encoder.encode_symbol(luma.dip_mode, fc.intra_dip_mode_n6_cdf, dip_mode_count);
     }
 }

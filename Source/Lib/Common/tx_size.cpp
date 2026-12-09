@@ -4,6 +4,7 @@
 
 #include "Common/tx_size.hpp"
 
+#include "Common/bit_math.hpp"
 #include "Common/block_size.hpp"
 
 #include <algorithm>
@@ -13,15 +14,9 @@ namespace nyav2 {
 
 namespace {
 
-// True when `value` is exactly two to the power `log2`.
-constexpr bool is_power_of_two(int value, int log2) {
-    return value > 0 && std::has_single_bit(static_cast<unsigned>(value))
-           && std::countr_zero(static_cast<unsigned>(value)) == log2;
-}
-
 // The tables are independent copies of AVM data. These checks tie them to each other and to
 // the block size tables, so a transcription slip fails the build before the oracle test runs.
-constexpr bool tables_are_consistent() {
+constexpr bool tx_size_tables_are_consistent() {
     for (size_t i = 0; i < tx_size_count; ++i) {
         TxSize const size{static_cast<uint8_t>(i)};
         int const wide = tx_width(size);
@@ -68,7 +63,7 @@ constexpr bool tables_are_consistent() {
     return true;
 }
 
-static_assert(tables_are_consistent());
+static_assert(tx_size_tables_are_consistent());
 
 } // namespace
 

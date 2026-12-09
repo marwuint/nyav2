@@ -4,6 +4,9 @@
 // write_* functions it calls), av2/common/tile_common.{c,h} (tile limits and scaling factors)
 #include "Bitstream/frame_header.hpp"
 
+#include "Common/qindex.hpp"
+#include "Common/syntax_limits.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cstddef>
@@ -16,18 +19,13 @@ namespace {
 
 using Error = std::unexpected<std::string_view>;
 
-constexpr int mi_size = 4; // MI_SIZE
-constexpr uint32_t restoration_tilesize_max = 512; // RESTORATION_TILESIZE_MAX
 constexpr uint32_t gdf_min_size = 128; // GDF_MIN_SIZE
-constexpr int ccso_input_interval = 3; // CCSO_INPUT_INTERVAL
 constexpr int ccso_offset_idx_max = 7; // tu(7)
 constexpr uint32_t max_tile_width = 4096; // MAX_TILE_WIDTH
 constexpr uint32_t max_tile_area = 4096 * 2304; // MAX_TILE_AREA
-constexpr int max_ref_bv_stack_size = 4; // MAX_REF_BV_STACK_SIZE
 constexpr int max_long_term_refs = 7; // num_key_ref_frames is f(3)
 constexpr int delta_q_bits = 7; // su(7) of read_delta_q
 constexpr int8_t max_delta_q = 63;
-constexpr int alt_q_bits = 9; // Segmentation_Feature_Bits[SEG_LVL_ALT_Q]
 
 // Tile_Width_Scaling_Factor and Tile_Area_Scaling_Factor [seq_tier][seq_level_idx] for the
 // defined levels 0..21 (AVM av2_tile_width_scaling_factor, av2_tile_area_scaling_factor).
@@ -83,12 +81,6 @@ int frame_sb_mi_log2(SequenceHeader const& sequence) {
     return std::min(seq_sb_mi_log2(sequence), 5);
 }
 
-int max_q(SequenceHeader const& sequence) {
-    constexpr int maxq_8_bits = 255;
-    constexpr int maxq_offset = 24;
-    return sequence.bit_depth == BitDepth::Eight ? maxq_8_bits : maxq_8_bits + (2 * maxq_offset);
-}
-
 uint32_t mi_count(uint32_t const samples) {
     return 2 * ((samples + 7) >> 3U);
 }
@@ -123,7 +115,7 @@ bool segment_is_lossless(SequenceHeader const& sequence, FrameHeader const& fram
         std::optional<int16_t> const alt_q =
             frame.segmentation->segments[static_cast<size_t>(id)].alt_q;
         if (alt_q) {
-            qindex = std::clamp(qindex + *alt_q, 0, max_q(sequence));
+            qindex = std::clamp(qindex + *alt_q, 0, max_qindex(sequence.bit_depth));
         }
     }
     TransformQuantEntropyTools const& base = sequence.transform_quant_entropy;
@@ -463,7 +455,7 @@ bool restoration_shift_allowed(SequenceHeader const& sequence, uint8_t const shi
     }
 }
 
-int ccso_offset_count(CcsoPlaneParams const& params) {
+int ccso_used_offset_count(CcsoPlaneParams const& params) {
     int const intervals = params.bo_only ? 1 : ccso_input_interval - (params.edge_clf ? 1 : 0);
     return intervals * intervals * static_cast<int>(1U << params.max_band_log2);
 }
@@ -1220,7 +1212,7 @@ void write_ccso_plane(BitWriter& writer, CcsoPlaneParams const& params) {
         }
     }
     writer.put_literal(params.max_band_log2, params.bo_only ? 3 : 2);
-    for (size_t i = 0; std::cmp_less(i, ccso_offset_count(params)); ++i) {
+    for (size_t i = 0; std::cmp_less(i, ccso_used_offset_count(params)); ++i) {
         // tu(7): the index in unary, without the terminating zero at the maximum.
         uint8_t const index = params.offset_idx[i];
         for (uint8_t k = 0; k < ccso_offset_idx_max; ++k) {
@@ -1686,8 +1678,10 @@ std::expected<void, std::string_view> validate_gdf_cdef(
 
 // check_ru_size() of 6.17.7.7: restoration units do not cross inner tile boundaries.
 bool restoration_units_fit_tiles(FrameHeader const& frame, TileLayout const& layout) {
-    uint32_t const luma = restoration_tilesize_max >> frame.restoration.luma_unit_shift;
-    uint32_t const chroma = restoration_tilesize_max >> frame.restoration.chroma_unit_shift;
+    uint32_t const luma =
+        static_cast<uint32_t>(restoration_tilesize_max) >> frame.restoration.luma_unit_shift;
+    uint32_t const chroma =
+        static_cast<uint32_t>(restoration_tilesize_max) >> frame.restoration.chroma_unit_shift;
     uint32_t const ru = std::max(luma, chroma);
     for (size_t i = 0; std::cmp_less(i + 1, layout.cols); ++i) {
         if (((layout.mi_col_starts[i + 1] - layout.mi_col_starts[i]) * mi_size) % ru != 0) {
@@ -1745,9 +1739,9 @@ std::expected<void, std::string_view> validate_restoration(
         || (chroma && !restoration_shift_allowed(sequence, lr.chroma_unit_shift))) {
         return Error{"restoration unit size not expressible for this superblock size"};
     }
-    uint32_t const chroma_size =
-        (restoration_tilesize_max >> static_cast<unsigned>(max_chroma_subsampling(sequence)))
-        >> lr.chroma_unit_shift;
+    uint32_t const chroma_size = (static_cast<uint32_t>(restoration_tilesize_max)
+                                  >> static_cast<unsigned>(max_chroma_subsampling(sequence)))
+                                 >> lr.chroma_unit_shift;
     if (chroma && chroma_size < (64U >> static_cast<unsigned>(subsampling_y(sequence)))) {
         return Error{"chroma restoration units must be at least 64 >> SubsamplingY"};
     }
@@ -1774,7 +1768,7 @@ std::expected<void, std::string_view> validate_ccso_plane(CcsoPlaneParams const&
     }
     for (size_t i = 0; i < p.offset_idx.size(); ++i) {
         if (p.offset_idx[i] > ccso_offset_idx_max
-            || (std::cmp_greater_equal(i, ccso_offset_count(p)) && p.offset_idx[i] != 0)) {
+            || (std::cmp_greater_equal(i, ccso_used_offset_count(p)) && p.offset_idx[i] != 0)) {
             return Error{"ccso_offset_idx is tu(7), 0 beyond the coded offsets"};
         }
     }

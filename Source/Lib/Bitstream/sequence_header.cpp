@@ -4,6 +4,8 @@
 // write_sequence_*_tool_flags group)
 #include "Bitstream/sequence_header.hpp"
 
+#include "Common/syntax_limits.hpp"
+
 #include <cstddef>
 
 namespace nyav2 {
@@ -184,7 +186,6 @@ void write_partition_config(BitWriter& writer, SequenceHeader const& header) {
 
 // AV2 spec 5.4.4 and 5.4.9
 void write_segment_config(BitWriter& writer, SegmentTools const& tools) {
-    constexpr int alt_q_bits = 9; // Segmentation_Feature_Bits[SEG_LVL_ALT_Q]
     writer.put_bit(tools.enable_ext_seg);
     writer.put_bit(tools.seg_info.has_value());
     if (!tools.seg_info) {
@@ -224,7 +225,6 @@ void write_drl_reorder(BitWriter& writer, DrlReorder const reorder) {
 }
 
 void write_bvp_drl_bits(BitWriter& writer, InterTools const& tools) {
-    constexpr uint32_t max_ref_bv_stack_size = 4; // MAX_REF_BV_STACK_SIZE
     writer.put_ns(max_ref_bv_stack_size - 1, tools.max_bvp_drl_bits - 1U);
     writer.put_bit(tools.allow_frame_max_bvp_drl_bits);
 }

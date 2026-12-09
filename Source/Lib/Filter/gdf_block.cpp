@@ -36,9 +36,9 @@ inline constexpr int gdf_err_precision = 12;
 
 // Samples of a unit and its margin. `at(0, 0)` is the unit's top-left sample, and `y` and `x`
 // may reach `gdf_border` samples outside the unit.
-class Window {
+class GdfWindow {
   public:
-    explicit Window(ConstPlaneView window)
+    explicit GdfWindow(ConstPlaneView window)
         : data_(window.data)
         , stride_(window.stride) {}
 
@@ -53,7 +53,7 @@ class Window {
 
 // Curvature |2 * b - a - c| of direction `dir` at the sample (y, x), where a and c are the
 // neighbours on each side (spec `grad[d]`).
-[[nodiscard]] int curvature(Window const& rec, int dir, int y, int x) {
+[[nodiscard]] int curvature(GdfWindow const& rec, int dir, int y, int x) {
     int dy = 0;
     int dx = 0;
     if (dir == gdf_vertical) {
@@ -138,7 +138,7 @@ std::span<int8_t const> gdf_error(int ref_dst_idx, int qp_idx) {
 
 // AV2 spec 7.20.5, the grad and gdfCls derivation.
 void gdf_set_lap_and_cls_unit(ConstPlaneView window, BitDepth depth, GdfFeatures const& out) {
-    Window const rec(window);
+    GdfWindow const rec(window);
     int const unit_width = window.width - (2 * gdf_border);
     int const unit_height = window.height - (2 * gdf_border);
     // The sums keep 16 bits at 10 and 12 bits, and fewer at 8 bits (AVM's `clip_mask`).
@@ -179,7 +179,7 @@ void gdf_inference_unit(
     ConstGdfFeatures const& features,
     ResidualView err
 ) {
-    Window const rec(window);
+    GdfWindow const rec(window);
     int const unit_width = window.width - (2 * gdf_border);
     int const unit_height = window.height - (2 * gdf_border);
     int const input_scale = static_cast<int>(1U << static_cast<unsigned>(pixel_shift(depth)));

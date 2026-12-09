@@ -56,8 +56,8 @@ KernelTable const& kernel_table(CpuLevel level) {
     return *tables[static_cast<size_t>(level)];
 }
 
-KernelTable const& select_kernel_table(CpuLevel max_level) {
-    return kernel_table(std::min(detect_cpu_level(), max_level));
+KernelTable const& select_kernel_table(CpuLevel limit) {
+    return kernel_table(std::min(detect_cpu_level(), limit));
 }
 
 } // namespace nyav2

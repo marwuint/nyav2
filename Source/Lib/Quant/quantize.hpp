@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
 #include "Quant/qmatrix.hpp"
@@ -18,7 +19,6 @@
 namespace nyav2 {
 
 // Fractional bits of every quantizer step (AVM QUANT_TABLE_BITS, spec QUANT_TABLE_BITS).
-inline constexpr int quant_table_bits = 3;
 // Fractional bits of a quantization matrix weight (AVM AVM_QM_BITS).
 inline constexpr int qm_weight_bits = 5;
 // Weight of a position that has no quantization matrix.

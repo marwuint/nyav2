@@ -1,7 +1,9 @@
 #include "Codec/loop_filter.hpp"
 
 #include "Codec/picture_control.hpp"
+#include "Common/bit_math.hpp"
 #include "Common/restoration_syntax.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Filter/ccso_frame.hpp"
 #include "Filter/gdf_frame.hpp"
 #include "Quant/quantizer.hpp"
@@ -15,21 +17,6 @@
 namespace nyav2 {
 
 namespace {
-
-constexpr int mi_size = 4;
-
-// value >> shift and value << shift of a non-negative value.
-[[nodiscard]] constexpr int shr(int value, int shift) {
-    return static_cast<int>(static_cast<unsigned>(value) >> static_cast<unsigned>(shift));
-}
-
-[[nodiscard]] constexpr int shl(int value, int shift) {
-    return static_cast<int>(static_cast<unsigned>(value) << static_cast<unsigned>(shift));
-}
-
-[[nodiscard]] size_t area(int rows, int cols) {
-    return static_cast<size_t>(rows) * static_cast<size_t>(cols);
-}
 
 [[nodiscard]] int plane_ss_x(ChromaFormat format, int plane) {
     return plane == 0 ? 0 : subsampling_x(format);
@@ -69,8 +56,8 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
         int const ss_y = plane_ss_y(from.format(), plane);
         ConstPlaneView const src = from.coded_plane(plane);
         PlaneView const dst = to.coded_plane(plane);
-        int const end = std::min(shr(rows.end, ss_y), src.height);
-        for (int y = shr(rows.begin, ss_y); y < end; ++y) {
+        int const end = std::min(asr(rows.end, ss_y), src.height);
+        for (int y = asr(rows.begin, ss_y); y < end; ++y) {
             std::ranges::copy(src.row(y), dst.row(y).begin());
         }
     }
@@ -200,9 +187,9 @@ struct RestorationShifts {
     // use_quarter_size exists for 64x64 superblocks only.
     uint8_t const max_shift = sequence.superblock_size == BlockSize::Block64x64 ? 3 : 2;
     int const max_ss = std::max(subsampling_x(sequence.format), subsampling_y(sequence.format));
-    int const min_chroma = shr(64, subsampling_y(sequence.format));
+    int const min_chroma = asr(64, subsampling_y(sequence.format));
     uint8_t chroma = max_shift;
-    while (shr(shr(restoration_tilesize_max, max_ss), chroma) < min_chroma) {
+    while (asr(asr(restoration_tilesize_max, max_ss), chroma) < min_chroma) {
         --chroma;
     }
     return {.luma = max_shift, .chroma = chroma};
@@ -235,8 +222,8 @@ void choose_restoration(
         plane_params.frame_type = type;
         plane_params.frame_filters_on = false;
         plane_params.unit_size = plane == 0
-                                     ? shr(restoration_tilesize_max, shifts.luma)
-                                     : shr(shr(restoration_tilesize_max, max_ss), shifts.chroma);
+                                     ? asr(restoration_tilesize_max, shifts.luma)
+                                     : asr(asr(restoration_tilesize_max, max_ss), shifts.chroma);
     }
     bool const luma = params.restoration.types[0] != RestorationType::None;
     bool const chroma = params.restoration.types[1] != RestorationType::None
@@ -421,8 +408,8 @@ LoopFilterFacts::LoopFilterFacts(SequenceControl const& sequence)
     , tx_skip(area(sequence.mi_rows, sequence.mi_cols)) {
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         deblock_tx[static_cast<size_t>(plane)].resize(area(
-            shr(sequence.mi_rows, plane_ss_y(sequence.format, plane)),
-            shr(sequence.mi_cols, plane_ss_x(sequence.format, plane))
+            asr(sequence.mi_rows, plane_ss_y(sequence.format, plane)),
+            asr(sequence.mi_cols, plane_ss_x(sequence.format, plane))
         ));
     }
 }
@@ -648,8 +635,8 @@ void record_filter_tx(
     // store_tx_info: TxRowBase and TxColBase are luma 4x4 positions.
     auto const row = static_cast<uint16_t>(shl(y, ss_y) / mi_size);
     auto const col = static_cast<uint16_t>(shl(x, ss_x) / mi_size);
-    int const plane_rows = shr(sequence.mi_rows, ss_y);
-    int const plane_cols = shr(sequence.mi_cols, ss_x);
+    int const plane_rows = asr(sequence.mi_rows, ss_y);
+    int const plane_cols = asr(sequence.mi_cols, ss_x);
     // A transform block can reach past the coded picture; the grids stop at it.
     int const rows = std::min(tx_height(size) / mi_size, plane_rows - (y / mi_size));
     int const cols = std::min(tx_width(size) / mi_size, plane_cols - (x / mi_size));

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Format and lint driver, run through `meson compile -C build lint|format`."""
+import concurrent.futures
 import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -52,11 +54,8 @@ def format_files(write: bool) -> int:
     return run([exe, "-i", *files] if write else [exe, "--dry-run", "-Werror", *files])
 
 
-def tidy() -> int:
-    exe = shutil.which("clang-tidy")
-    if exe is None:
-        print("clang-tidy not found", file=sys.stderr)
-        return 1
+def tidy_database() -> pathlib.Path:
+    """Write the compile database without the flags clang does not know; return its directory."""
     db = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
     for entry in db:
         entry["command"] = " ".join(
@@ -65,14 +64,222 @@ def tidy() -> int:
     out = BUILD / "tidy"
     out.mkdir(exist_ok=True)
     (out / "compile_commands.json").write_text(json.dumps(db, indent=1), encoding="utf-8")
-    # Oracle tests include AVM's C headers, which are not tidy-clean. Generated table files
-    # are thousands of literals; tidy spends minutes on them and has nothing to say.
-    files = [
+    return out
+
+
+def checked_sources() -> list[str]:
+    """The files clang tools read. Oracle tests include AVM's C headers, which are not clean.
+    Generated table files are thousands of literals; the tools spend minutes on them and have
+    nothing to say."""
+    return [
         f
         for f in sources(("*.cpp",))
         if not f.endswith("_oracle.cpp") and not is_generated(f)
     ]
-    return run([exe, "-p", str(out), "--quiet", "--extra-arg=-Wno-unknown-warning-option", *files])
+
+
+def tidy() -> int:
+    """clang-tidy over every checked file, one process per file. A header diagnostic repeats in
+    every file that includes it, so each message prints once."""
+    exe = shutil.which("clang-tidy")
+    if exe is None:
+        print("clang-tidy not found", file=sys.stderr)
+        return 1
+    out = tidy_database()
+    base = [exe, "-p", str(out), "--quiet", "--extra-arg=-Wno-unknown-warning-option"]
+
+    def one(name: str) -> tuple[int, str]:
+        done = subprocess.run(
+            [*base, name], capture_output=True, text=True, check=False
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        results = list(pool.map(one, checked_sources()))
+    seen: set[str] = set()
+    for _, text in results:
+        for block in re.split(r"(?m)^(?=\S+:\d+:\d+: (?:warning|error): )", text):
+            if block.strip() and block not in seen:
+                seen.add(block)
+                print(block, end="", file=sys.stderr)
+    return 1 if any(code != 0 for code, _ in results) else 0
+
+
+# Clang Static Analyzer checkers that clang-tidy does not expose (its `clang-analyzer-*` group
+# leaves out everything still marked alpha), so `analyze` drives `clang --analyze` itself. These
+# are silent on this code today and catch a regression. `tools/analyzer_seeds.cpp` holds one
+# defect for each, and `analyze` fails if a checker does not report its seed.
+#
+# Left out because they report valid code here: alpha.cplusplus.IteratorRange (every range-for),
+# alpha.cplusplus.MismatchedIterator (two `span::first` temporaries) and
+# alpha.deadcode.UnreachableCode (ternary arms, `std::clamp`). Left out because they do not apply
+# to this code: alpha.core.BoolAssignment (C and Objective-C `BOOL`) and
+# alpha.core.StackAddressAsyncEscape (Grand Central Dispatch). The other alpha.cplusplus checkers
+# did not report a simple seed.
+ANALYZER_CHECKERS = (
+    "alpha.core.Conversion",
+    "alpha.core.PointerArithm",
+    "alpha.core.StoreToImmutable",
+    "alpha.core.TestAfterDivZero",
+    "alpha.cplusplus.DeleteWithNonVirtualDtor",
+    "alpha.cplusplus.InvalidatedIterator",
+    "alpha.security.ReturnPtrRange",
+    "alpha.unix.cstring.BufferOverlap",
+    "alpha.unix.cstring.OutOfBounds",
+)
+# The iterator checkers refuse to start without this.
+ANALYZER_CONFIG = ("aggressive-binary-operation-simplification=true",)
+# Text on stderr; the default writes a .plist file into the working directory.
+ANALYZER_OUTPUT = ["-Xclang", "-analyzer-output=text"]
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def analyzer_commands(
+    files: list[str], checkers: tuple[str, ...], config: tuple[str, ...]
+) -> list[tuple[list[str], str]]:
+    """One `clang++ --analyze` command line and working directory for each file."""
+    clang = shutil.which("clang++")
+    if clang is None:
+        print("clang++ not found", file=sys.stderr)
+        sys.exit(1)
+    database = {
+        os.path.normpath(os.path.join(e["directory"], e["file"])): e
+        for e in json.loads((tidy_database() / "compile_commands.json").read_text("utf-8"))
+    }
+    commands = []
+    for name in files:
+        entry = database[os.path.normpath(name)]
+        words = shlex.split(entry["command"])
+        # Drop the launcher and compiler, then what only a compile needs.
+        words = words[next(i for i, w in enumerate(words) if w.endswith("c++")) + 1 :]
+        flags: list[str] = []
+        skip = False
+        for word in words:
+            if skip:
+                skip = False
+            elif word in ("-o", "-MQ", "-MF"):
+                skip = True
+            elif word not in ("-c", "-MD", entry["file"]):
+                flags.append(word)
+        analyzer = ANALYZER_OUTPUT + ["-Xclang", "-analyzer-checker=" + ",".join(checkers)]
+        for option in config:
+            analyzer += ["-Xclang", "-analyzer-config", "-Xclang", option]
+        line = [clang, "--analyze", "-Wno-unknown-warning-option", *analyzer, *flags, name]
+        commands.append((line, entry["directory"]))
+    return commands
+
+
+def analyze_all(checkers: tuple[str, ...], config: tuple[str, ...]) -> list[str]:
+    """Analyzer output of every checked file, ANSI colours removed, repeats dropped."""
+    commands = analyzer_commands(checked_sources(), checkers, config)
+
+    def one(command: tuple[list[str], str]) -> str:
+        line, directory = command
+        done = subprocess.run(line, cwd=directory, capture_output=True, text=True, check=False)
+        return ANSI.sub("", done.stderr)
+
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        outputs = list(pool.map(one, commands))
+    # A header diagnostic repeats in every file that includes it.
+    seen: set[str] = set()
+    blocks: list[str] = []
+    for text in outputs:
+        for block in re.split(r"(?m)^(?=\S+:\d+:\d+: (?:warning|error): )", text):
+            if re.match(r"\S+:\d+:\d+: (?:warning|error): ", block) and block not in seen:
+                seen.add(block)
+                blocks.append(block)
+    return blocks
+
+
+def analyze() -> int:
+    """Run the experimental analyzer checkers; any diagnostic, or a checker that cannot start,
+    fails. The seeded defects run first: a checker that misses its seed fails the run too."""
+    seeds = pathlib.Path(__file__).with_name("analyzer_seeds.cpp")
+    seed_run = subprocess.run(
+        [
+            shutil.which("clang++") or "clang++",
+            "--analyze",
+            "-std=c++26",
+            *ANALYZER_OUTPUT,
+            "-Xclang",
+            "-analyzer-checker=" + ",".join(ANALYZER_CHECKERS),
+            *[a for c in ANALYZER_CONFIG for a in ("-Xclang", "-analyzer-config", "-Xclang", c)],
+            str(seeds),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    reported = set(re.findall(r"\[(alpha\.[^\]]+)\]", ANSI.sub("", seed_run.stderr)))
+    silent = [c for c in ANALYZER_CHECKERS if c not in reported]
+    for checker in silent:
+        print(f"{seeds}: {checker} did not report its seeded defect", file=sys.stderr)
+    blocks = analyze_all(ANALYZER_CHECKERS, ANALYZER_CONFIG)
+    for block in blocks:
+        print(block, end="", file=sys.stderr)
+    return 1 if blocks or silent else 0
+
+
+def clones(minimum_complexity: int) -> int:
+    """List similar code in one file (alpha.clone.CloneChecker). It compares within a translation
+    unit only, so a copy in another file is invisible to it, and a template instance or a macro
+    shows up as a clone of itself; both are left out. Informational: the exit status is 0."""
+    blocks = analyze_all(
+        ("alpha.clone.CloneChecker",),
+        (f"alpha.clone.CloneChecker:MinimumCloneComplexity={minimum_complexity}",),
+    )
+    groups: set[tuple[str, tuple[str, ...]]] = set()
+    for block in blocks:
+        head = re.match(r"(\S+:\d+):\d+: warning: Duplicate code", block)
+        if head:
+            others = tuple(re.findall(r"^(\S+:\d+):\d+: note: Similar code here", block, re.M))
+            if any(o != head.group(1) for o in others):
+                groups.add((head.group(1), others))
+    for first, others in sorted(groups):
+        print(f"{first} is similar to {', '.join(others)}")
+    print(f"{len(groups)} groups at complexity {minimum_complexity} or more", file=sys.stderr)
+    return 0
+
+
+def compile_flags(entry: dict[str, str]) -> list[str]:
+    """What a compile command passes besides the compiler, the file and its outputs."""
+    words = shlex.split(entry["command"])
+    words = words[next(i for i, w in enumerate(words) if w.endswith("c++")) + 1 :]
+    flags: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in ("-o", "-MQ", "-MF"):
+            skip = True
+        elif word not in ("-c", "-MD", entry["file"]):
+            flags.append(word)
+    return flags
+
+
+def jumbo() -> int:
+    """Compile every library file as one translation unit, as a unity build would. A name that
+    two files each define in an anonymous namespace, or a file-local name that shadows a
+    public one, stops compiling there: one definition belongs in a shared header."""
+    lib = ROOT / "Source" / "Lib"
+    database = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
+    entry = next(e for e in database if e["file"].endswith("Globals/version.cpp"))
+    out = BUILD / "jumbo"
+    out.mkdir(exist_ok=True)
+    unit = out / "jumbo.cpp"
+    unit.write_text(
+        "".join(f'#include "{p}"\n' for p in sorted(str(p) for p in lib.rglob("*.cpp"))),
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        ["c++", "-fsyntax-only", *compile_flags(entry), str(unit)],
+        cwd=entry["directory"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    print(done.stderr, end="", file=sys.stderr)
+    return done.returncode
 
 
 # Module -> modules it may include. Add a module here when you create its directory.
@@ -85,7 +292,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "Transform": ("Globals", "Common", "Dsp"),
     "Quant": ("Globals", "Common", "Dsp"),
     "Intra": ("Globals", "Common", "Dsp"),
-    "Filter": ("Globals", "Common", "Dsp"),
+    "Filter": ("Globals", "Common", "Dsp", "Quant"),
     "Inter": ("Globals", "Common", "Dsp"),
     "Runtime": ("Globals",),
     "Kernel": ("Globals", "Common", "Dsp", "Transform", "Quant", "Intra", "Filter", "Inter"),
@@ -184,7 +391,21 @@ def main() -> int:
         return provenance()
     if mode == "presets":
         return presets()
-    return layers() or provenance() or presets() or format_files(write=False) or tidy()
+    if mode == "jumbo":
+        return jumbo()
+    if mode == "analyze":
+        return analyze()
+    if mode == "clones":
+        return clones(int(sys.argv[2]) if len(sys.argv) > 2 else 50)
+    return (
+        layers()
+        or provenance()
+        or presets()
+        or format_files(write=False)
+        or jumbo()
+        or tidy()
+        or analyze()
+    )
 
 
 if __name__ == "__main__":

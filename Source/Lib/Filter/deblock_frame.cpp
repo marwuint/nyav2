@@ -4,6 +4,11 @@
 // Derived from avm: av2/common/av2_loopfilter.c
 #include "Filter/deblock_frame.hpp"
 
+#include "Common/bit_math.hpp"
+#include "Common/qindex.hpp"
+#include "Common/syntax_limits.hpp"
+#include "Quant/quantizer.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -13,16 +18,8 @@ namespace nyav2 {
 
 namespace {
 
-inline constexpr int mi_size = 4;
 inline constexpr int df_delta_scale = 8; // DF_DELTA_SCALE
 inline constexpr int sub_pu_threshold_divisor = 8; // 1 << SUB_PU_THR_SHIFT
-inline constexpr int quant_table_bits = 3; // QUANT_TABLE_BITS
-
-// Ac_Qlookup (spec 7.14.2).
-inline constexpr std::array<int, 25> ac_qlookup{
-    64, 40, 41, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55,
-    57, 59, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78,
-};
 
 // Side_Thresholds (MAX_SIDE_TABLE entries). The spec takes it from side_thresholds.h, which is
 // not part of our copy of the specification; this is AVM's `side_thresholds`.
@@ -54,39 +51,12 @@ inline constexpr std::array<int, 296> side_thresholds{
 };
 // clang-format on
 
-// MaxQ (spec Table 6.3; 12 bits is reserved there, AVM's MAXQ).
-constexpr int max_q(BitDepth depth) {
-    return 255 + (24 * (bit_count(depth) - 8));
-}
-
-constexpr int pow2(int n) {
-    return static_cast<int>(1U << static_cast<unsigned>(n));
-}
-
-// Round2 of the spec for a non-negative value.
-constexpr int round2(int value, int shift) {
-    return (value + pow2(shift - 1)) / pow2(shift);
-}
-
-// qlookup and get_q( qindex, 0 ) of spec 7.14.2.
-int get_q(int const qindex, BitDepth const depth) {
-    if (qindex == 0) {
-        return ac_qlookup[0];
-    }
-    int const q = std::clamp(qindex, 1, max_q(depth));
-    if (q < 25) {
-        return ac_qlookup[static_cast<size_t>(q)];
-    }
-    auto const index = static_cast<size_t>(((q - 1) % 24) + 1);
-    return ac_qlookup[index] * pow2((q - 1) / 24);
-}
-
 // q_clamped of spec 7.17.6.
 int q_clamped(int const qindex, int const delta, BitDepth const depth) {
     if (qindex == 0 && delta <= 0) {
         return 0;
     }
-    return std::clamp(qindex + delta, 1, max_q(depth));
+    return std::clamp(qindex + delta, 1, max_qindex(depth));
 }
 
 int pass_dim(TxSize const size, int const pass) {
@@ -381,8 +351,10 @@ class EdgeRules {
 
 DeblockThresholds deblock_thresholds(int const lvl, BitDepth const depth) {
     int const bits = bit_count(depth);
-    // Round2( get_q( lvl, 0 ), QUANT_TABLE_BITS ) >> 6, of a positive value.
-    int const q = round2(get_q(lvl, depth), quant_table_bits) / 64;
+    // Round2( get_q( lvl, 0 ), QUANT_TABLE_BITS ) >> 6, of a positive value. get_q clamps a
+    // non-zero index to [1, MaxQ].
+    int const qindex = lvl == 0 ? 0 : std::clamp(lvl, 1, max_qindex(depth));
+    int const q = round_shift(ac_quant(qindex, 0, 0, depth), quant_table_bits) / 64;
     int const index =
         std::clamp(lvl - (24 * (bits - 8)), 0, static_cast<int>(side_thresholds.size()) - 1);
     // Max( Side_Thresholds[ index ] + ( 1 << ( 12 - BitDepth ) ), 0 ) >> ( 13 - BitDepth ).

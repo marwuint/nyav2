@@ -4,21 +4,17 @@
 
 #include "Common/block_size.hpp"
 
+#include "Common/bit_math.hpp"
+
 #include <bit>
 
 namespace nyav2 {
 
 namespace {
 
-// True when `value` is exactly two to the power `log2`.
-constexpr bool is_power_of_two(int value, int log2) {
-    return value > 0 && std::has_single_bit(static_cast<unsigned>(value))
-           && std::countr_zero(static_cast<unsigned>(value)) == log2;
-}
-
 // The tables are independent copies of AVM data. These checks tie them to each other, so a
 // transcription slip in one of them fails the build before the oracle test runs.
-constexpr bool tables_are_consistent() {
+constexpr bool block_size_tables_are_consistent() {
     for (size_t i = 0; i < block_size_count; ++i) {
         BlockSize const size{static_cast<uint8_t>(i)};
         int const wide = block_width_mi(size);
@@ -44,7 +40,7 @@ constexpr bool tables_are_consistent() {
     return true;
 }
 
-static_assert(tables_are_consistent());
+static_assert(block_size_tables_are_consistent());
 
 } // namespace
 

@@ -79,4 +79,9 @@ using ConstResidualView = BasicPlaneView<Residual const>;
 // 32 bits wide in every build, so the width is fixed here and not left to `int`.
 using Coeff = int32_t;
 
+// Number of samples in a `width` by `height` block.
+[[nodiscard]] constexpr size_t area(int const width, int const height) {
+    return static_cast<size_t>(width) * static_cast<size_t>(height);
+}
+
 } // namespace nyav2

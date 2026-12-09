@@ -4,6 +4,8 @@
 // Derived from avm: av2/common/cdef_block.c, av2/common/cdef.h
 #include "Filter/cdef_block.hpp"
 
+#include "Common/bit_math.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -13,12 +15,6 @@
 namespace nyav2 {
 
 namespace {
-
-// Arithmetic right shift. C++20 defines `>>` on negative values as an arithmetic shift, as
-// AVM relies on.
-constexpr int asr(int value, int shift) {
-    return value >> shift; // NOLINT(bugprone-signed-bitwise)
-}
 
 constexpr auto very_large = static_cast<int16_t>(cdef_very_large);
 

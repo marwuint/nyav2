@@ -5,6 +5,9 @@
 // av2/common/pc_wiener_filters.h
 #include "Filter/restoration_kernels.hpp"
 
+#include "Common/bit_math.hpp"
+#include "Common/syntax_limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -129,25 +132,6 @@ NonsepFilterConfig pc_wiener_filter_config() {
 
 namespace {
 
-// Arithmetic right shift. C++20 defines `>>` on negative values as one, as AVM relies on.
-constexpr int32_t asr(int32_t value, int shift) {
-    return value >> shift; // NOLINT(bugprone-signed-bitwise)
-}
-
-constexpr int32_t power_of_two(int shift) {
-    return static_cast<int32_t>(1U << static_cast<unsigned>(shift));
-}
-
-// AVM ROUND_POWER_OF_TWO: adds half before the shift.
-constexpr int32_t round_shift(int32_t value, int bits) {
-    return asr(value + (power_of_two(bits) / 2), bits);
-}
-
-// AVM ROUND_POWER_OF_TWO_SIGNED: rounds half away from zero.
-constexpr int32_t round_shift_signed(int32_t value, int bits) {
-    return value < 0 ? -round_shift(-value, bits) : round_shift(value, bits);
-}
-
 constexpr Sample clip_sample(int32_t value, BitDepth depth) {
     return static_cast<Sample>(std::clamp(value, 0, static_cast<int32_t>(max_sample(depth))));
 }
@@ -195,7 +179,7 @@ void convolve_nonsep_dual(
 ) {
     for (int r = 0; r < src.height; ++r) {
         for (int c = 0; c < src.width; ++c) {
-            int32_t sum = sample_at(src, r, c) * power_of_two(config.prec_bits);
+            int32_t sum = sample_at(src, r, c) * pow2(config.prec_bits);
             sum += filter_plane(src, config.taps, filter, config.subtract_center, {r, c});
             if (!config.taps2.empty()) {
                 sum += filter_plane(src2, config.taps2, filter, config.subtract_center, {r, c});
@@ -362,7 +346,6 @@ int decode_num_filter_classes(int code) {
 PcWienerQvalLut make_pc_wiener_qval_lut(int qstep, BitDepth depth) {
     // Spec get_qval_given_tskip: the step has `quant_table_bits` of fraction and a gain of
     // 2^10 over the 8-bit sample range once it is scaled to 8 bits.
-    constexpr int quant_table_bits = 3;
     constexpr int qstep_shift = quant_table_bits + 10;
     constexpr int tskip_shift = 8;
     constexpr int diff_shift = qstep_shift - tskip_shift;
@@ -372,7 +355,7 @@ PcWienerQvalLut make_pc_wiener_qval_lut(int qstep, BitDepth depth) {
     }
     PcWienerQvalLut lut;
     for (int tskip = 0; tskip < 256; ++tskip) {
-        int32_t const shifted = tskip * power_of_two(diff_shift);
+        int32_t const shifted = tskip * pow2(diff_shift);
         int32_t const product = round_shift_signed(tskip * qstep, tskip_shift);
         for (size_t i = 0; i < pc_wiener_num_features; ++i) {
             auto const& weights = pc_wiener_mode_weights[i];
@@ -434,7 +417,7 @@ uint8_t classify_block(BoxFeatures const& box, PcWienerQvalLut const& lut, BitDe
         int32_t const feature = round_shift(box.sum[i] * pc_wiener_normalizer[i], depth_shift);
         int32_t const qval =
             round_shift_signed(feature + lut.value[skip][i], pc_wiener_prec_feature);
-        lut_input += asr(std::clamp(qval, 0, 255), 5) * power_of_two(3 * (3 - static_cast<int>(i)));
+        lut_input += asr(std::clamp(qval, 0, 255), 5) * pow2(3 * (3 - static_cast<int>(i)));
     }
     return pc_wiener_lut_to_class[static_cast<size_t>(lut_input)];
 }

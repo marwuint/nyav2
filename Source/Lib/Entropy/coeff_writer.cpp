@@ -67,15 +67,6 @@ int eob_pos_token(int const eob) {
     return std::bit_width(static_cast<unsigned>(eob - 1)) + 1;
 }
 
-// avm_write_literal(): `bits` bypass bits, most significant first, at most 8 per call.
-void write_literal(RangeEncoder& enc, uint32_t const value, int bits) {
-    while (bits > 0) {
-        int const n = std::min(bits, 8);
-        bits -= n;
-        enc.encode_bypass((value >> static_cast<unsigned>(bits)) & ((1U << n) - 1U), n);
-    }
-}
-
 // Inverse of spec 5.20.7.28 `read_quant` from `predLevel` on: the escape `x` in adaptive
 // Golomb-Rice coding. AVM: write_adaptive_hr, write_truncated_rice, write_exp_golomb.
 void write_escape(RangeEncoder& enc, int const x, int const pred_level) {
@@ -85,17 +76,17 @@ void write_escape(RangeEncoder& enc, int const x, int const pred_level) {
     int const c_max = std::min(m + 4, 6);
     int const q = x >> m;
     if (q < c_max) {
-        write_literal(enc, 0, q);
-        write_literal(enc, 1, 1);
-        write_literal(enc, static_cast<uint32_t>(x) & ((1U << m) - 1U), m);
+        enc.encode_literal(0, q);
+        enc.encode_literal(1, 1);
+        enc.encode_literal(static_cast<uint32_t>(x) & ((1U << m) - 1U), m);
         return;
     }
-    write_literal(enc, 0, c_max);
+    enc.encode_literal(0, c_max);
     // Exp-Golomb of order k: `length - 1 - k` zeros, then `value` in `length` bits.
     auto const value = static_cast<uint32_t>(x - (c_max << m) + (1 << k));
     int const length = std::bit_width(value);
-    write_literal(enc, 0, length - 1 - k);
-    write_literal(enc, value, length);
+    enc.encode_literal(0, length - 1 - k);
+    enc.encode_literal(value, length);
 }
 
 // A level split into what `coeff_base` and `coeff_br` carry (spec `Level`) and the escape
@@ -219,7 +210,7 @@ void write_eob(RangeEncoder& enc, FrameContext& fc, int const eob, CoeffBlock co
             enc.encode_symbol(low, fc.eob_flag_cdf1024[ctx], 8);
         }
         if (low == eob_pt_index_count - 1) {
-            write_literal(enc, static_cast<uint32_t>(pt - 1 - low), multisize == 4 ? 1 : 2);
+            enc.encode_literal(static_cast<uint32_t>(pt - 1 - low), multisize == 4 ? 1 : 2);
         }
         break;
     }
@@ -228,8 +219,7 @@ void write_eob(RangeEncoder& enc, FrameContext& fc, int const eob, CoeffBlock co
     if (offset_bits > 0) {
         int const extra = eob - eob_group_start[static_cast<size_t>(pt)];
         enc.encode_symbol((extra >> (offset_bits - 1)) & 1, fc.eob_extra_cdf, 2);
-        write_literal(
-            enc,
+        enc.encode_literal(
             static_cast<uint32_t>(extra) & ((1U << (offset_bits - 1)) - 1U),
             offset_bits - 1
         );
@@ -475,7 +465,7 @@ int write_reverse_signs(
         } else if (rs.plane == 0 && dc_horz_vert) {
             enc.encode_symbol(sign, fc.dc_sign_cdf[0][hidden_idx][0], 2);
         } else {
-            write_literal(enc, static_cast<uint32_t>(sign), 1);
+            enc.encode_literal(static_cast<uint32_t>(sign), 1);
         }
         int const level = abs_level(coeff);
         sum += level;

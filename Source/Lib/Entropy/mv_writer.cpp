@@ -35,23 +35,6 @@ constexpr int col_mv_index_contexts = 4;
 // The 8.3.2 pb_mv_precision CDF row for FrameMvPrecision HalfPel.
 constexpr int pb_mv_precision_symbols = 3;
 
-void write_bit(RangeEncoder& encoder, bool const bit) {
-    encoder.encode_bypass(bit ? 1U : 0U, 1);
-}
-
-// L(n), most significant bit first, in bypass chunks of at most 8 (avm_write_literal).
-void write_literal(RangeEncoder& encoder, uint32_t const value, int bits) NY_PRE(
-    bits >= 0 && bits <= 16
-) NY_PRE(value < (uint32_t{1} << static_cast<unsigned>(bits))) {
-    uint32_t data = value;
-    while (bits > 0) {
-        int const n = std::min(bits, 8);
-        encoder.encode_bypass(data >> static_cast<unsigned>(bits - n), n);
-        bits -= n;
-        data &= (uint32_t{1} << static_cast<unsigned>(bits)) - 1U;
-    }
-}
-
 // NS(n) (4.10.10): `value` below `n`.
 void write_ns(RangeEncoder& encoder, uint32_t const n, uint32_t const value) NY_PRE(
     n >= 1
@@ -59,15 +42,11 @@ void write_ns(RangeEncoder& encoder, uint32_t const n, uint32_t const value) NY_
     int const w = std::bit_width(n); // FloorLog2( n ) + 1
     uint32_t const m = (uint32_t{1} << static_cast<unsigned>(w)) - n;
     if (value < m) {
-        write_literal(encoder, value, w - 1);
+        encoder.encode_literal(value, w - 1);
         return;
     }
-    write_literal(encoder, m + ((value - m) >> 1U), w - 1);
-    write_bit(encoder, ((value - m) & 1U) != 0);
-}
-
-void write_bool(RangeEncoder& encoder, bool const value, std::span<CdfProb> const cdf) {
-    encoder.encode_symbol(value ? 1 : 0, cdf, 2);
+    encoder.encode_literal(m + ((value - m) >> 1U), w - 1);
+    encoder.encode_bypass_bool(((value - m) & 1U) != 0);
 }
 
 [[nodiscard]] NmvContext& nmv_context(FrameContext& fc, MvContext const context) {
@@ -106,11 +85,11 @@ void write_shell_class(
     int const classes = shell_class_count(precision);
     int const first_set = classes >> 1; // (11 + MvPrecision) >> 1
     if (shell_class < first_set) {
-        write_bool(encoder, false, ctx.joint_shell_set_cdf);
+        encoder.encode_flag(false, ctx.joint_shell_set_cdf);
         encoder.encode_symbol(shell_class, ctx.joint_shell_class_cdf_0[p], first_set);
         return;
     }
-    write_bool(encoder, true, ctx.joint_shell_set_cdf);
+    encoder.encode_flag(true, ctx.joint_shell_set_cdf);
     int const second_set = classes - first_set;
     if (precision != MvPrecision::EighthPel) {
         encoder.encode_symbol(shell_class - first_set, ctx.joint_shell_class_cdf_1[p], second_set);
@@ -121,8 +100,7 @@ void write_shell_class(
     int const coded = std::min(shell_class - first_set, last_shared);
     encoder.encode_symbol(coded, ctx.joint_shell_class_cdf_1[p], second_set - 1);
     if (coded == last_shared) {
-        write_bool(
-            encoder,
+        encoder.encode_flag(
             shell_class - first_set > last_shared,
             ctx.joint_shell_last_two_classes_cdf
         );
@@ -138,8 +116,7 @@ void write_shell_offset(
     int const offset
 ) {
     if (shell_class < 2) {
-        write_bool(
-            encoder,
+        encoder.encode_flag(
             offset != 0,
             ctx.shell_offset_low_class_cdf[static_cast<size_t>(shell_class)]
         );
@@ -147,15 +124,14 @@ void write_shell_offset(
     }
     if (shell_class == 2) {
         // Truncated unary over 0 to 3: the first bin adaptive, the rest bypass.
-        write_bool(encoder, offset != 0, ctx.shell_offset_class2_cdf);
+        encoder.encode_flag(offset != 0, ctx.shell_offset_class2_cdf);
         for (int i = 1; i < 3 && offset >= i; ++i) {
-            write_bit(encoder, offset != i);
+            encoder.encode_bypass_bool(offset != i);
         }
         return;
     }
     for (int i = 0; i < shell_class; ++i) {
-        write_bool(
-            encoder,
+        encoder.encode_flag(
             ((offset >> i) & 1) != 0,
             ctx.shell_offset_other_class_cdf[0][static_cast<size_t>(i)]
         );
@@ -176,7 +152,7 @@ void write_col(
         int const coded = std::min(pair, max_col_truncated_unary);
         int const bins = std::min(max_pair, max_col_truncated_unary);
         for (int i = 0; i < bins; ++i) {
-            write_bool(encoder, coded != i, ctx.col_mv_greater_flags_cdf[static_cast<size_t>(i)]);
+            encoder.encode_flag(coded != i, ctx.col_mv_greater_flags_cdf[static_cast<size_t>(i)]);
             if (coded == i) {
                 break;
             }
@@ -193,7 +169,7 @@ void write_col(
     if (!skip_col_bit) {
         auto const ctx_index =
             static_cast<size_t>(std::min(shell_class, col_mv_index_contexts - 1));
-        write_bool(encoder, col > max_pair, ctx.col_mv_index_cdf[ctx_index]);
+        encoder.encode_flag(col > max_pair, ctx.col_mv_index_cdf[ctx_index]);
     }
 }
 
@@ -324,7 +300,7 @@ void write_mv_differences(RangeEncoder& encoder, FrameContext& fc, MvdSyntax con
             if (derived && derived->list == i && derived->component == comp) {
                 continue;
             }
-            write_bit(encoder, components[static_cast<size_t>(comp)] < 0); // mv_sign
+            encoder.encode_bypass_bool(components[static_cast<size_t>(comp)] < 0); // mv_sign
         }
     }
 }
@@ -428,8 +404,7 @@ void write_use_amvd(
     bool const use_amvd,
     int const context
 ) {
-    write_bool(
-        encoder,
+    encoder.encode_flag(
         use_amvd,
         fc.amvd_mode_cdf[static_cast<size_t>(amvd_cdf_index(mode))][static_cast<size_t>(context)]
     );
@@ -512,7 +487,7 @@ void write_mv_precision(
 ) {
     bool const most_probable = precision == frame;
     auto const mpp_ctx = static_cast<size_t>(most_probable_precision_context(neighbours));
-    write_bool(encoder, most_probable, fc.pb_mv_mpp_flag_cdf[mpp_ctx]);
+    encoder.encode_flag(most_probable, fc.pb_mv_mpp_flag_cdf[mpp_ctx]);
     if (most_probable) {
         return;
     }
@@ -554,16 +529,15 @@ bool intrabc_syntax_codable(IntrabcSyntax const& block) {
 
 void write_intrabc_info(RangeEncoder& encoder, FrameContext& fc, IntrabcSyntax const& block) {
     IntrabcTools const& tools = block.tools;
-    write_bool(encoder, block.intrabc_mode, fc.intrabc_mode_cdf);
+    encoder.encode_flag(block.intrabc_mode, fc.intrabc_mode_cdf);
     for (int idx = 0; idx < tools.max_bvp_drl_bits; ++idx) {
-        write_bit(encoder, block.ref_mv_idx != idx); // intrabc_drl_mode
+        encoder.encode_bypass_bool(block.ref_mv_idx != idx); // intrabc_drl_mode
         if (block.ref_mv_idx == idx) {
             break;
         }
     }
     if (!block.intrabc_mode && !tools.force_integer_mv) {
-        write_bool(
-            encoder,
+        encoder.encode_flag(
             block.precision == MvPrecision::QuarterPel,
             fc.intrabc_bv_precision_cdf[0]
         );
@@ -580,8 +554,7 @@ void write_intrabc_info(RangeEncoder& encoder, FrameContext& fc, IntrabcSyntax c
         write_mv_differences(encoder, fc, syntax);
     }
     if (tools.morph_pred_allowed) {
-        write_bool(
-            encoder,
+        encoder.encode_flag(
             block.morph_pred,
             fc.morph_pred_cdf[static_cast<size_t>(block.morph_context)]
         );

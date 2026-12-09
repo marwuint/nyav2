@@ -8,6 +8,7 @@
 
 #include "Transform/forward_1d.hpp"
 #include "Transform/inverse_1d.hpp"
+#include "Transform/sqrt2.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,10 +22,8 @@ namespace {
 
 // AVM: MAX_TX_SQUARE.
 constexpr size_t max_tx_area = size_t{64} * 64;
-// AVM: NewSqrt2 (2^12 * sqrt(2)) and NewSqrt2Bits, with the rounding term 1 << (bits - 1).
-constexpr int64_t sqrt2_scale = 5793;
+// The rounding term of the scale by sqrt(2): 1 << (sqrt2_bits - 1).
 constexpr int64_t sqrt2_rounding = 2048;
-constexpr int sqrt2_bits = 12;
 // AVM: UNIT_QUANT_FACTOR.
 constexpr int wht_unit_quant_factor = 8;
 // Transform sides above this are coded with 32 coefficients.
@@ -71,7 +70,7 @@ constexpr std::array<int, tx_size_count> row_shifts{
 constexpr std::array<int, 3> lossless_idtx_multiplier = {8, 4, 2};
 
 // Arithmetic right shift by one (floor division by two), as upstream.
-[[nodiscard]] int64_t half(int64_t const value) {
+[[nodiscard]] int64_t halve(int64_t const value) {
     // NOLINTNEXTLINE(bugprone-signed-bitwise)
     return value >> 1;
 }
@@ -178,7 +177,7 @@ void forward_wht4x4(ConstResidualView const residual, std::span<Coeff> const coe
 
         a1 += b1;
         d1 = d1 - c1;
-        int64_t const e1 = half(a1 - d1);
+        int64_t const e1 = halve(a1 - d1);
         b1 = e1 - b1;
         c1 = e1 - c1;
         a1 -= c1;
@@ -196,7 +195,7 @@ void forward_wht4x4(ConstResidualView const residual, std::span<Coeff> const coe
 
         a1 += b1;
         d1 -= c1;
-        int64_t const e1 = half(a1 - d1);
+        int64_t const e1 = halve(a1 - d1);
         b1 = e1 - b1;
         c1 = e1 - c1;
         a1 -= c1;

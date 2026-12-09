@@ -126,7 +126,7 @@ struct KernelTable {
 // The table of one level. Valid for the whole program.
 [[nodiscard]] KernelTable const& kernel_table(CpuLevel level);
 
-// The table of the highest level this machine runs, capped at `max_level`.
-[[nodiscard]] KernelTable const& select_kernel_table(CpuLevel max_level = CpuLevel::Avx512);
+// The table of the highest level this machine runs, capped at `limit`.
+[[nodiscard]] KernelTable const& select_kernel_table(CpuLevel limit = CpuLevel::Avx512);
 
 } // namespace nyav2

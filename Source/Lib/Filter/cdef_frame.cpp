@@ -32,20 +32,20 @@ struct Region {
 };
 
 // The tile that contains `mi_pos`, as [start, end) in mode info units. `starts` is ascending.
-struct Span {
+struct TileSpan {
     int start = 0;
     int end = 0;
 };
 
-Span tile_span(std::span<int const> starts, int mi_pos, int mi_size) {
+TileSpan cdef_tile_span(std::span<int const> starts, int mi_pos, int mi_limit) {
     if (starts.empty()) {
-        return {.start = 0, .end = mi_size};
+        return {.start = 0, .end = mi_limit};
     }
-    Span span{.start = 0, .end = mi_size};
+    TileSpan span{.start = 0, .end = mi_limit};
     for (size_t i = 0; i < starts.size(); ++i) {
         if (starts[i] <= mi_pos) {
             span.start = starts[i];
-            span.end = i + 1 < starts.size() ? starts[i + 1] : mi_size;
+            span.end = i + 1 < starts.size() ? starts[i + 1] : mi_limit;
         }
     }
     return span;
@@ -55,9 +55,9 @@ Span tile_span(std::span<int const> starts, int mi_pos, int mi_size) {
 // around the block, taken from `src` where the position is inside the region and
 // `cdef_very_large` where it is not. The kernel treats that value as "not available", which is
 // the spec's CdefAvailable = 0. Columns beyond the two the taps reach stay `cdef_very_large`.
-class Window {
+class CdefWindow {
   public:
-    Window() {
+    CdefWindow() {
         samples_.fill(cdef_very_large);
     }
 
@@ -141,7 +141,7 @@ void filter_block(
     CdefDestination const& dst,
     CdefStrengths const& strength,
     BlockPos pos,
-    Window& window
+    CdefWindow& window
 ) {
     CdefFrameParams const& p = input.params;
     BlockSkips const skips = block_skips(input, pos);
@@ -163,8 +163,8 @@ void filter_block(
             int const y0 = cdef_shr(pos.r * 4, sub_y);
             int const width = cdef_shr(8, sub_x);
             int const height = cdef_shr(8, sub_y);
-            Span const rows = tile_span(p.tile_mi_row_starts, pos.r, p.mi_rows);
-            Span const cols = tile_span(p.tile_mi_col_starts, pos.c, p.mi_cols);
+            TileSpan const rows = cdef_tile_span(p.tile_mi_row_starts, pos.r, p.mi_rows);
+            TileSpan const cols = cdef_tile_span(p.tile_mi_col_starts, pos.c, p.mi_cols);
             Region const region{
                 .top = cdef_shr(rows.start * 4, sub_y),
                 .bottom = cdef_shr(rows.end * 4, sub_y),
@@ -231,7 +231,7 @@ void cdef_filter_unit_rows(
     }
 
     int const unit_cols = cdef_unit_cols(p.mi_cols);
-    Window window;
+    CdefWindow window;
     for (int unit_row = first_unit_row; unit_row < first_unit_row + unit_row_count; ++unit_row) {
         for (int unit_col = 0; unit_col < unit_cols; ++unit_col) {
             int8_t const unit =

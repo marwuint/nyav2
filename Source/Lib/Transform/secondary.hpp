@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
@@ -14,16 +15,11 @@ namespace nyav2 {
 // coefficients of a block that the primary transform produced. Sizes are those of
 // av2/common/enums.h.
 inline constexpr int stx_kernels_per_set = 3; // STX_TYPES - 1
-inline constexpr int ist_set_size = 7; // DCT_DCT sets, and 4x4 ADST_ADST sets
-inline constexpr int ist_reduced_set_size = 4; // 8x8 ADST_ADST sets
 inline constexpr int ist_4x4_set_count = ist_set_size + ist_set_size;
 inline constexpr int ist_8x8_set_count = ist_set_size + ist_reduced_set_size;
 inline constexpr int ist_4x4_width = 16;
-inline constexpr int ist_4x4_height = 8;
 inline constexpr int ist_4x4_rows = 16; // rows the 4x4 kernel table stores per kernel
 inline constexpr int ist_8x8_width = 48;
-inline constexpr int ist_8x8_height = 32;
-inline constexpr int ist_8x8_height_red = 20;
 inline constexpr int ist_8x8_rows = 32; // rows the 8x8 kernel table stores per kernel
 inline constexpr int ist_adst_nz_count = 20;
 inline constexpr int ist_8x8_width_max = 64;

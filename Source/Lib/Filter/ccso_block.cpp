@@ -4,6 +4,8 @@
 // Derived from avm: av2/common/ccso.c
 #include "Filter/ccso_block.hpp"
 
+#include "Common/bit_math.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -12,15 +14,6 @@
 namespace nyav2 {
 
 namespace {
-
-// Shifts of signed values. C++20 defines them as arithmetic shifts, as AVM relies on.
-constexpr int shl(int value, int shift) {
-    return value << shift; // NOLINT(bugprone-signed-bitwise)
-}
-
-constexpr int asr(int value, int shift) {
-    return value >> shift; // NOLINT(bugprone-signed-bitwise)
-}
 
 // Filters the samples [x0, x1) x [y0, y1) of `dst`. Shared by both block kernels, which
 // differ only in which samples they visit.

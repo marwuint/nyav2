@@ -42,6 +42,15 @@ class RangeEncoder {
     // od_ec_encode_bool_bypass().
     void encode_bypass_bool(bool value);
 
+    // avm_write_literal(): `bits` bypass bits, most significant first, at most 8 per bypass
+    // call. `value` has no bit set at or above `bits`.
+    void encode_literal(uint32_t value, int bits) NY_PRE(bits >= 0 && bits <= 32) NY_PRE(
+        bits == 32 || value < (uint32_t{1} << bits)
+    );
+
+    // avm_write_symbol() of a two-symbol alphabet: the flag, coded with the adaptive `cdf`.
+    void encode_flag(bool value, std::span<CdfProb> cdf) NY_PRE(cdf.size() >= cdf_size(2));
+
     // avm_od_ec_enc_tell(): whole bits used so far, rounded up, including the terminating bit.
     [[nodiscard]] int tell() const;
 

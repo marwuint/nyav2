@@ -6,6 +6,7 @@
 #include "Transform/inverse_2d.hpp"
 
 #include "Transform/inverse_1d.hpp"
+#include "Transform/sqrt2.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,9 +20,6 @@ namespace {
 
 // AVM: UNIT_QUANT_SHIFT. Lossless coefficients carry three extra bits.
 constexpr int unit_quant_shift = 3;
-// AVM: NewInvSqrt2 and NewSqrt2Bits. Rectangular 2:1 blocks scale by 1/sqrt(2).
-constexpr int64_t inv_sqrt2 = 2896;
-constexpr int sqrt2_bits = 12;
 // AVM: MAX_TX_SQUARE, the coded 32x32 coefficient area.
 constexpr size_t max_coded_area = 1024;
 
@@ -235,8 +233,9 @@ void inverse_transform_2d_add(
         int value = coeffs[i];
         if (sqrt2) {
             // round_shift((int64_t)value * NewInvSqrt2, NewSqrt2Bits)
-            value =
-                static_cast<int>(round_shift(static_cast<int64_t>(value) * inv_sqrt2, sqrt2_bits));
+            value = static_cast<int>(
+                round_shift(static_cast<int64_t>(value) * inv_sqrt2_scale, sqrt2_bits)
+            );
         }
         block[i] = std::clamp(value, row_min, row_max);
     }

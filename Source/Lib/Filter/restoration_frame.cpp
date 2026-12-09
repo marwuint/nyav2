@@ -1,5 +1,8 @@
 #include "Filter/restoration_frame.hpp"
 
+#include "Common/bit_math.hpp"
+#include "Common/syntax_limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -13,7 +16,6 @@ namespace nyav2 {
 
 namespace {
 
-constexpr int mi_size = 4;
 // Rows and columns a region reads around itself: the luma Wiener taps reach 4.
 constexpr int region_border = 4;
 // Luma samples at chroma resolution the cross-component taps read around a chroma region.
@@ -31,26 +33,13 @@ bool is_power_of_two(int value) {
     return value > 0 && std::has_single_bit(static_cast<unsigned>(value));
 }
 
-// Shifts of sample positions and sizes by a subsampling or a size log2.
-constexpr int shift_right(int value, int shift) {
-    return value >> shift; // NOLINT(bugprone-signed-bitwise)
-}
-
-constexpr int shift_left(int value, int shift) {
-    return value << shift; // NOLINT(bugprone-signed-bitwise)
-}
-
-size_t area(int width, int height) {
-    return static_cast<size_t>(width) * static_cast<size_t>(height);
-}
-
 // AV2 spec 5.20.10.4: the units of a plane are the units of each tile, placed at the tile's
 // lrRowOffset and lrColOffset. Tiles inside the picture hold whole units, so the grid ends with
 // the units of the last tile.
 int unit_count(std::span<int const> tile_starts, int unit_size, int sub) {
     size_t const last = tile_starts.size() - 2;
-    int const start = shift_right(tile_starts[last] * mi_size, sub);
-    int const size = shift_right((tile_starts[last + 1] - tile_starts[last]) * mi_size, sub);
+    int const start = asr(tile_starts[last] * mi_size, sub);
+    int const size = asr((tile_starts[last + 1] - tile_starts[last]) * mi_size, sub);
     return (start / unit_size) + lr_count_units(unit_size, size);
 }
 
@@ -128,19 +117,16 @@ bool lr_frame_params_valid(
             return false;
         }
         int const sub_y = plane_sub_y(format, plane);
-        int const smallest = plane == 0 ? 64
-                                        : std::max(
-                                              shift_right(restoration_tilesize_max, 3 + max_sub),
-                                              shift_right(64, sub_y)
-                                          );
-        int const largest = shift_right(restoration_tilesize_max, plane == 0 ? 0 : max_sub);
+        int const smallest =
+            plane == 0 ? 64 : std::max(asr(restoration_tilesize_max, 3 + max_sub), asr(64, sub_y));
+        int const largest = asr(restoration_tilesize_max, plane == 0 ? 0 : max_sub);
         if (!is_power_of_two(p.unit_size) || p.unit_size < smallest || p.unit_size > largest) {
             return false;
         }
         if (plane > 0 && p.frame_type == RestorationType::PcWiener) {
             return false;
         }
-        max_unit = std::max(max_unit, shift_left(p.unit_size, plane == 0 ? 0 : max_sub));
+        max_unit = std::max(max_unit, shl(p.unit_size, plane == 0 ? 0 : max_sub));
     }
     if (!tiles_valid(params.tile_mi_row_starts, mi_rows, max_unit)
         || !tiles_valid(params.tile_mi_col_starts, mi_cols, max_unit)) {
@@ -169,7 +155,7 @@ namespace {
 
 // The plane row of stripe boundary `k` (luma row 64 * (k + 1) - 8).
 int boundary_row(int k, int sub_y) {
-    return shift_right(((k + 1) * lr_stripe_height) - lr_stripe_offset, sub_y);
+    return asr(((k + 1) * lr_stripe_height) - lr_stripe_offset, sub_y);
 }
 
 constexpr int boundary_rows = 4; // two above the boundary, two from it down
@@ -180,8 +166,8 @@ LrStripeBoundaries::LrStripeBoundaries(ChromaFormat format, int coded_width, int
     : planes_used_(plane_count(format)) {
     for (int plane = 0; plane < planes_used_; ++plane) {
         Plane& p = planes_[static_cast<size_t>(plane)];
-        p.width = shift_right(coded_width, plane_sub_x(format, plane));
-        p.height = shift_right(coded_height, plane_sub_y(format, plane));
+        p.width = asr(coded_width, plane_sub_x(format, plane));
+        p.height = asr(coded_height, plane_sub_y(format, plane));
         p.sub_y = plane_sub_y(format, plane);
         // Boundaries at luma rows 64 * k - 8 for k >= 1 inside the picture.
         p.boundaries = (coded_height + lr_stripe_offset - 1) / lr_stripe_height;
@@ -195,8 +181,8 @@ void LrStripeBoundaries::save(Picture const& deblocked, int luma_row_begin, int 
         Plane& p = planes_[static_cast<size_t>(plane)];
         ConstPlaneView const src = deblocked.coded_plane(plane);
         NY_ASSERT(src.width == p.width && src.height == p.height);
-        int const begin = shift_right(luma_row_begin, p.sub_y);
-        int const end = std::min(shift_right(luma_row_end, p.sub_y), p.height);
+        int const begin = asr(luma_row_begin, p.sub_y);
+        int const end = std::min(asr(luma_row_end, p.sub_y), p.height);
         for (int k = 0; k < p.boundaries; ++k) {
             int const first = boundary_row(k, p.sub_y) - 2;
             for (int slot = 0; slot < boundary_rows; ++slot) {
@@ -217,8 +203,8 @@ void LrStripeBoundaries::save(Picture const& deblocked, int luma_row_begin, int 
 
 std::span<Sample const> LrStripeBoundaries::row(int plane, int y) const {
     Plane const& p = planes_[static_cast<size_t>(plane)];
-    int const stripe = shift_right(lr_stripe_height, p.sub_y);
-    int const offset = shift_right(lr_stripe_offset, p.sub_y);
+    int const stripe = asr(lr_stripe_height, p.sub_y);
+    int const offset = asr(lr_stripe_offset, p.sub_y);
     int const k = ((y + offset + 2) / stripe) - 1;
     int const slot = y - boundary_row(k, p.sub_y) + 2;
     NY_ASSERT(k >= 0 && k < p.boundaries && slot >= 0 && slot < boundary_rows);
@@ -235,7 +221,7 @@ namespace {
 
 // The luma rows and columns a block may read (spec LumaStartX, LumaEndX, LumaStartY, LumaEndY,
 // LumaStripeStartY and LumaStripeEndY; the ends are inclusive).
-struct Extent {
+struct RestorationExtent {
     int start_x = 0;
     int end_x = 0;
     int start_y = 0;
@@ -251,12 +237,12 @@ Sample const* source_row(
     LrStripeBoundaries const& boundaries,
     int plane,
     int sub_y,
-    Extent const& extent,
+    RestorationExtent const& extent,
     int y
 ) {
-    y = std::clamp(y, shift_right(extent.start_y, sub_y), shift_right(extent.end_y, sub_y));
-    int const stripe_start = shift_right(extent.stripe_start_y, sub_y);
-    int const stripe_end = shift_right(extent.stripe_end_y, sub_y);
+    y = std::clamp(y, asr(extent.start_y, sub_y), asr(extent.end_y, sub_y));
+    int const stripe_start = asr(extent.stripe_start_y, sub_y);
+    int const stripe_end = asr(extent.stripe_end_y, sub_y);
     if (y < stripe_start) {
         return boundaries.row(plane, std::max(stripe_start - 2, y)).data();
     }
@@ -286,13 +272,13 @@ struct Plane {
     PlaneView lr;
 };
 
-struct Scratch {
+struct RestorationScratch {
     std::vector<Sample> source;
     std::vector<Sample> luma;
     std::vector<uint8_t> classes;
 };
 
-struct FrameContext {
+struct RestorationFrameContext {
     LrFrameParams const& params;
     LrBlockInfo const& blocks;
     LrStripeBoundaries const& boundaries;
@@ -307,12 +293,12 @@ void fetch_region(
     PlaneView buffer,
     Plane const& plane,
     LrStripeBoundaries const& boundaries,
-    Extent const& extent,
+    RestorationExtent const& extent,
     int x0,
     int y0
 ) {
-    int const first_x = shift_right(extent.start_x, plane.sub_x);
-    int const last_x = shift_right(extent.end_x, plane.sub_x);
+    int const first_x = asr(extent.start_x, plane.sub_x);
+    int const last_x = asr(extent.end_x, plane.sub_x);
     for (int r = -region_border; r < buffer.height + region_border; ++r) {
         Sample const* const src =
             source_row(plane.cdef, boundaries, plane.index, plane.sub_y, extent, y0 + r);
@@ -326,9 +312,9 @@ void fetch_region(
 // Spec get_luma_sample for a chroma region and `luma_border` around it.
 void fetch_luma(
     PlaneView buffer,
-    FrameContext const& frame,
+    RestorationFrameContext const& frame,
     Plane const& plane,
-    Extent const& extent,
+    RestorationExtent const& extent,
     std::pair<int, int> origin
 ) {
     auto const [x0, y0] = origin;
@@ -342,13 +328,13 @@ void fetch_luma(
     }
     bool const average = plane.sub_x == 1 && plane.sub_y == 1 && filter_index <= 1;
     for (int r = -luma_border; r < buffer.height + luma_border; ++r) {
-        int const y = std::clamp(shift_left(y0 + r, plane.sub_y), 0, last_y);
+        int const y = std::clamp(shl(y0 + r, plane.sub_y), 0, last_y);
         Sample const* const top = source_row(luma_cdef, boundaries, 0, 0, extent, y);
         Sample const* const bottom =
             average ? source_row(luma_cdef, boundaries, 0, 0, extent, y + 1) : top;
         Sample* const dst = buffer.data + (static_cast<ptrdiff_t>(r) * buffer.stride);
         for (int c = -luma_border; c < buffer.width + luma_border; ++c) {
-            int const x = std::clamp(shift_left(x0 + c, plane.sub_x), extent.start_x, last_x);
+            int const x = std::clamp(shl(x0 + c, plane.sub_x), extent.start_x, last_x);
             int value = top[x];
             if (average) {
                 // Wiener_Filters_420: weights 1, 1, 1, 1 for filter 0 and 2, 0, 2, 0 for 1.
@@ -370,8 +356,8 @@ void copy_block(PlaneView dst, ConstPlaneView src) {
 // classifier works on the 64-sample columns of the plane (BlockStartX), clamping the
 // transform-skip reads to the column and the region, which is the stripe inside its tile.
 ByteView classify_region(
-    FrameContext const& frame,
-    Scratch& scratch,
+    RestorationFrameContext const& frame,
+    RestorationScratch& scratch,
     ConstPlaneView source,
     std::pair<int, int> origin
 ) {
@@ -421,12 +407,12 @@ void restore_lossless(
     if (lossless.data == nullptr) {
         return;
     }
-    int const block_w = shift_right(mi_size, plane.sub_x);
-    int const block_h = shift_right(mi_size, plane.sub_y);
+    int const block_w = asr(mi_size, plane.sub_x);
+    int const block_h = asr(mi_size, plane.sub_y);
     for (int y = y0; y < y0 + height; y += block_h) {
-        int const mi_row = shift_left(y, plane.sub_y) / mi_size;
+        int const mi_row = shl(y, plane.sub_y) / mi_size;
         for (int x = x0; x < x0 + width; x += block_w) {
-            int const mi_col = shift_left(x, plane.sub_x) / mi_size;
+            int const mi_col = shl(x, plane.sub_x) / mi_size;
             if (lossless.data[(static_cast<ptrdiff_t>(mi_row) * lossless.stride) + mi_col] != 0) {
                 copy_block(
                     plane.lr.subview(x, y, block_w, block_h),
@@ -439,11 +425,11 @@ void restore_lossless(
 
 // Spec 7.20.1 for one region: a stripe inside its tile, across one restoration unit.
 void restore_region(
-    FrameContext const& frame,
-    Scratch& scratch,
+    RestorationFrameContext const& frame,
+    RestorationScratch& scratch,
     Plane const& plane,
     LrUnit const& unit,
-    Extent const& extent,
+    RestorationExtent const& extent,
     std::array<int, 4> rect
 ) {
     auto const [x0, y0, width, height] = rect;
@@ -529,8 +515,8 @@ void restore_region(
 // The stripes of tile row `tile_row` that lie in luma rows [row_begin, row_end), each split
 // into the units of every tile column.
 void restore_tile_row(
-    FrameContext const& frame,
-    Scratch& scratch,
+    RestorationFrameContext const& frame,
+    RestorationScratch& scratch,
     Plane const& plane,
     int tile_row,
     std::pair<int, int> rows
@@ -540,14 +526,14 @@ void restore_tile_row(
     LrPlaneParams const& plane_params = params.planes[static_cast<size_t>(plane.index)];
     int const unit_size = plane_params.unit_size;
     bool const within_tile = params.disable_loopfilters_across_tiles;
-    int const picture_w = shift_left(plane.cdef.width, plane.sub_x);
-    int const picture_h = shift_left(plane.cdef.height, plane.sub_y);
+    int const picture_w = shl(plane.cdef.width, plane.sub_x);
+    int const picture_h = shl(plane.cdef.height, plane.sub_y);
     auto const& row_starts = params.tile_mi_row_starts;
     auto const& col_starts = params.tile_mi_col_starts;
     int const top = row_starts[static_cast<size_t>(tile_row)] * mi_size;
     int const bottom = row_starts[static_cast<size_t>(tile_row) + 1] * mi_size;
-    int const tile_unit_rows = lr_count_units(unit_size, shift_right(bottom - top, plane.sub_y));
-    int const unit_row_offset = shift_right(top, plane.sub_y) / unit_size;
+    int const tile_unit_rows = lr_count_units(unit_size, asr(bottom - top, plane.sub_y));
+    int const unit_row_offset = asr(top, plane.sub_y) / unit_size;
 
     for (int k = 0;; ++k) {
         int const unclipped = top + (k * lr_stripe_height) - lr_stripe_offset;
@@ -560,19 +546,18 @@ void restore_tile_row(
             continue;
         }
         NY_ASSERT(stripe_top >= row_begin && stripe_bottom <= row_end);
-        int const unit_row =
-            unit_row_offset
-            + std::min(
-                tile_unit_rows - 1,
-                shift_right((stripe_top - top) + lr_stripe_offset, plane.sub_y) / unit_size
-            );
-        int const y0 = shift_right(stripe_top, plane.sub_y);
-        int const height = shift_right(stripe_bottom, plane.sub_y) - y0;
+        int const unit_row = unit_row_offset
+                             + std::min(
+                                 tile_unit_rows - 1,
+                                 asr((stripe_top - top) + lr_stripe_offset, plane.sub_y) / unit_size
+                             );
+        int const y0 = asr(stripe_top, plane.sub_y);
+        int const height = asr(stripe_bottom, plane.sub_y) - y0;
 
         for (size_t tile_col = 0; tile_col + 1 < col_starts.size(); ++tile_col) {
             int const left = col_starts[tile_col] * mi_size;
             int const right = col_starts[tile_col + 1] * mi_size;
-            Extent extent;
+            RestorationExtent extent;
             extent.start_x = within_tile ? left : 0;
             extent.end_x = (within_tile ? right : picture_w) - 1;
             extent.start_y = within_tile ? top : 0;
@@ -580,8 +565,8 @@ void restore_tile_row(
             extent.stripe_start_y = std::max(extent.start_y, unclipped);
             extent.stripe_end_y = std::min(extent.end_y, unclipped + lr_stripe_height - 1);
 
-            int const x_begin = shift_right(left, plane.sub_x);
-            int const x_end = shift_right(right, plane.sub_x);
+            int const x_begin = asr(left, plane.sub_x);
+            int const x_end = asr(right, plane.sub_x);
             int const tile_unit_cols = lr_count_units(unit_size, x_end - x_begin);
             int const unit_col_offset = x_begin / unit_size;
             for (int j = 0; j < tile_unit_cols; ++j) {
@@ -628,7 +613,7 @@ void loop_restore_sb_rows(
     int const row_end = y1 == picture_h ? picture_h : y1 - lr_stripe_offset;
 
     PcWienerQvalLut const lut = make_pc_wiener_qval_lut(params.ac_qstep, params.depth);
-    FrameContext const frame{
+    RestorationFrameContext const frame{
         .params = params,
         .blocks = blocks,
         .boundaries = boundaries,
@@ -636,7 +621,7 @@ void loop_restore_sb_rows(
         .lut = lut,
         .set_index = pc_wiener_filter_set_index(params.base_q_idx),
     };
-    Scratch scratch;
+    RestorationScratch scratch;
     for (int index = 0; index < cdef.plane_count(); ++index) {
         Plane const plane{
             .index = index,
@@ -646,8 +631,8 @@ void loop_restore_sb_rows(
             .lr = lr.coded_plane(index),
         };
         if (params.planes[static_cast<size_t>(index)].frame_type == RestorationType::None) {
-            int const top = shift_right(row_begin, plane.sub_y);
-            int const bottom = shift_right(row_end, plane.sub_y);
+            int const top = asr(row_begin, plane.sub_y);
+            int const bottom = asr(row_end, plane.sub_y);
             copy_block(
                 plane.lr.subview(0, top, plane.lr.width, bottom - top),
                 plane.cdef.subview(0, top, plane.cdef.width, bottom - top)

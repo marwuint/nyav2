@@ -10,6 +10,7 @@
 
 #include "Intra/intra_directional.hpp"
 
+#include "Common/bit_math.hpp"
 #include "Intra/divisor.hpp"
 #include "Intra/intra_directional_tables.hpp"
 
@@ -28,21 +29,6 @@ constexpr int interp_filter_bits = 7;
 
 // AVM: the sample scale of positions, 1 << frac_bits.
 constexpr int frac_scale = 64;
-
-[[nodiscard]] constexpr int pow2(int bits) {
-    return static_cast<int>(1U << static_cast<unsigned>(bits));
-}
-
-// AVM's `value >> bits` on int: floor(value / 2^bits), also for negative values.
-[[nodiscard]] constexpr int shift_right(int value, int bits) {
-    int const divisor = pow2(bits);
-    return value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
-}
-
-// AVM: ROUND_POWER_OF_TWO.
-[[nodiscard]] constexpr int round_shift(int value, int bits) {
-    return shift_right(value + (pow2(bits) / 2), bits);
-}
 
 [[nodiscard]] constexpr int derivative(int angle) {
     return dr_intra_derivative[static_cast<size_t>(angle)];
@@ -112,7 +98,7 @@ constexpr IbpWeights ibp_weight_table = make_ibp_weights();
 
 // AVM: `position >> frac_bits`, the whole samples of a position.
 [[nodiscard]] int whole(int position) {
-    return shift_right(position, frac_bits);
+    return asr(position, frac_bits);
 }
 
 // AVM: `(position & 0x3F) >> 1`, the 1/32 sample phase of a position.

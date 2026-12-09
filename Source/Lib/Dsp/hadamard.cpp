@@ -4,6 +4,8 @@
 
 #include "Dsp/hadamard.hpp"
 
+#include "Common/bit_math.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -48,12 +50,6 @@ template<typename T>
         static_cast<T>(c1 - c5),
         static_cast<T>(c1 + c5),
     };
-}
-
-// Arithmetic right shift. C++20 defines `>>` on negative values as an arithmetic shift, as
-// AVM relies on.
-constexpr int asr(int value, int shift) {
-    return value >> shift; // NOLINT(bugprone-signed-bitwise)
 }
 
 // Butterfly across the four quadrants of `coeff`, each `quarter` entries long. Position i

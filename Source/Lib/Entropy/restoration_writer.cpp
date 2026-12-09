@@ -1,5 +1,6 @@
 #include "Entropy/restoration_writer.hpp"
 
+#include "Common/syntax_limits.hpp"
 #include "Entropy/cdf.hpp"
 
 #include <algorithm>
@@ -216,7 +217,6 @@ RestorationUnitRange restoration_units_in_superblock(
     int const mi_col,
     int const sb_size_mi
 ) {
-    constexpr int mi_size = 4;
     int const unit = area.unit_size;
     // count_units_in_frame of the tile's size in the plane.
     auto const count = [unit](int const samples) {

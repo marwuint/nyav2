@@ -6,6 +6,7 @@
 
 #include "Intra/intra_predictors.hpp"
 
+#include "Common/bit_math.hpp"
 #include "Intra/divisor.hpp"
 
 #include <algorithm>
@@ -25,20 +26,8 @@ constexpr int blend_weight_max = 32;
 constexpr int blend_max_log2 = 5;
 constexpr int blend_max_shift = 6;
 
-// AVM: divide_round(value, bits). Rounds half up; right shift of a negative value is
-// arithmetic.
-[[nodiscard]] constexpr int pow2(int bits) {
-    return static_cast<int>(1U << static_cast<unsigned>(bits));
-}
-
-// Arithmetic right shift: floor(value / 2^bits), also for negative values.
-[[nodiscard]] constexpr int shift_right(int value, int bits) {
-    int const divisor = pow2(bits);
-    return value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
-}
-
 [[nodiscard]] constexpr int divide_round(int value, int bits) {
-    return shift_right(value + pow2(bits - 1), bits);
+    return asr(value + pow2(bits - 1), bits);
 }
 
 // AVM: blk_size_log2[] for the power-of-two sizes used here.
@@ -50,7 +39,7 @@ constexpr int blend_max_shift = 6;
 [[nodiscard]] constexpr int blend_weight(int pos, int scale) {
     auto const shifted = (pos * 2) / pow2(scale);
     int const shift = std::min(blend_max_shift, static_cast<int>(shifted));
-    return shift_right(blend_weight_max, shift);
+    return asr(blend_weight_max, shift);
 }
 
 [[nodiscard]] constexpr int signed_diff(Sample a, Sample b) {
@@ -100,7 +89,7 @@ void dc_rect(
         resolve_divisor_32(static_cast<uint32_t>(dst.width + dst.height), shift)
     );
     auto const rounding = static_cast<uint16_t>(pow2(shift) / 2);
-    int const expected_dc = clip_to_depth(shift_right((sum * scale) + rounding, shift), depth);
+    int const expected_dc = clip_to_depth(asr((sum * scale) + rounding, shift), depth);
     fill_rows(dst, expected_dc);
 }
 
