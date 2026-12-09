@@ -1,1 +1,1 @@
-nyav2_sources += files()
+nyav2_sources += files('intra_predictors.cpp')
