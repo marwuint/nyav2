@@ -7,16 +7,20 @@
 
 `run` encodes every clip at every QP on one pinned core and writes `NAME.json`. For each
 encode it records the CPU time of the encoder process, the payload bytes of the bitstream
-(the IVF container excluded), and PSNR, SSIM and VMAF of the decoded pictures against the
-source. A template is a command line with the fields `{input}`, `{output}`, `{qp}` and
-`{frames}`; the decoder template reads the bitstream as `{input}` and must write a Y4M file to
-`{output}`. The encoder command must itself ask for one thread.
+(the IVF container excluded), and these scores of the decoded pictures against the source:
+PSNR and SSIM from ffmpeg, then SSIMULACRA2, Butteraugli, XPSNR and VMAF from
+`tools/metrics.py`. Metrics whose tool is missing are skipped, with the reason on standard
+error; `--metrics` and `--backend` choose among them. A template is a command line with the
+fields `{input}`, `{output}`, `{qp}` and `{frames}`; the decoder template reads the bitstream
+as `{input}` and must write a Y4M file to `{output}`. The encoder command must itself ask for
+one thread.
 
 `compare` prints one row per clip and one for all clips: the encode time relative to the
-reference and the BD-rate for each metric. BD-rate is the mean difference in bitrate at equal
-quality, in percent, negative when the test encoder needs fewer bits. Each rate-quality curve
-is a PCHIP interpolant of log(bytes) over the metric, integrated over the quality range that
-both curves cover.
+reference and the BD-rate for each metric. A metric that two results measured with different
+backends prints `n/a`, because the backends' scores differ. BD-rate is the mean difference in
+bitrate at equal quality, in percent, negative when the test encoder needs fewer bits. Each
+rate-quality curve is a PCHIP interpolant of log(bytes) over the metric, integrated over the
+quality range that both curves cover.
 
 `selftest` checks the interpolation and the BD-rate arithmetic on constructed curves.
 Docs/architecture.md gives the command lines for the reference encoders.
@@ -30,16 +34,17 @@ import math
 import os
 import re
 import shlex
-import shutil
 import statistics
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import metrics
+
 ROOT = Path(__file__).resolve().parent.parent
 QPS = (110, 145, 180, 210)
-METRICS = ("psnr_y", "ssim_y_db", "vmaf")
+METRICS = tuple(metrics.AXES)
 
 
 # ---- Rate-quality curves -------------------------------------------------------------------
@@ -97,7 +102,10 @@ def pchip_integral(x: list[float], y: list[float], lo: float, hi: float) -> floa
 
 
 def bd_rate(reference: list[tuple[float, float]], test: list[tuple[float, float]]) -> float:
-    """BD-rate in percent of `test` against `reference`; each a list of (bytes, quality)."""
+    """BD-rate in percent of `test` against `reference`; each a list of (bytes, quality).
+
+    Quality must increase with bytes, so a metric where lower is better enters negated.
+    """
 
     def curve(points: list[tuple[float, float]]) -> tuple[list[float], list[float]]:
         ordered = sorted(points, key=lambda p: p[1])
@@ -197,7 +205,7 @@ def timed(command: list[str]) -> tuple[float, float]:
 
 
 def quality(source: Path, decoded: Path, frames: int) -> dict[str, float]:
-    """PSNR and SSIM from ffmpeg, and VMAF when the `vmaf` program is installed."""
+    """PSNR and SSIM from ffmpeg."""
     # ffmpeg pairs pictures by timestamp and repeats the last picture of the shorter input.
     # Both would pair the wrong pictures: a decoder may write no frame rate (avmdec writes
     # F0:0), and the source is longer than a partial encode. So both inputs get one frame
@@ -218,22 +226,12 @@ def quality(source: Path, decoded: Path, frames: int) -> dict[str, float]:
     ssim = re.search(r"SSIM Y:[\d.]+ \(([\d.]+|inf)\)", log)
     if not psnr or not ssim:
         raise SystemExit(f"no PSNR or SSIM in the ffmpeg output:\n{log}")
-    result = {
+    return {
         "psnr_y": float(psnr[1]),
         "psnr_u": float(psnr[2]),
         "psnr_v": float(psnr[3]),
         "ssim_y_db": float(ssim[1]),
     }
-    if shutil.which("vmaf"):
-        report = decoded.with_suffix(".vmaf.json")
-        subprocess.run(
-            ["vmaf", "--reference", str(source), "--distorted", str(decoded)]
-            + ["--frame_cnt", str(frames), "--json", "--output", str(report), "--quiet"],
-            check=True,
-        )
-        result["vmaf"] = json.loads(report.read_text())["pooled_metrics"]["vmaf"]["mean"]
-        report.unlink()
-    return result
 
 
 def run(args: argparse.Namespace) -> int:
@@ -242,8 +240,14 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit("no clips given and none in test/Sources")
     work = args.out / args.name
     work.mkdir(parents=True, exist_ok=True)
-    if not shutil.which("vmaf"):
-        print("no `vmaf` program on PATH: results will carry PSNR and SSIM only", file=sys.stderr)
+    chosen = tuple(args.metrics.split(","))
+    if unknown := set(chosen) - set(metrics.METRICS):
+        raise SystemExit(f"unknown metrics {sorted(unknown)}; choose from {metrics.METRICS}")
+    preferred = dict(item.split("=", 1) for item in args.backend)
+    backends, skipped = metrics.plan(chosen, preferred)
+    for note in skipped:
+        print(f"skipped {note}", file=sys.stderr)
+    print("metrics:", ", ".join(f"{b.metric}/{b.name}" for b in backends), file=sys.stderr)
     points = []
     for clip in clips:
         frames = min(args.frames or sys.maxsize, y4m_frame_count(clip))
@@ -257,6 +261,7 @@ def run(args: argparse.Namespace) -> int:
             subprocess.run(decode, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if y4m_frame_count(decoded) != frames:
                 raise SystemExit(f"{decoded}: {y4m_frame_count(decoded)} frames, expected {frames}")
+            scores = metrics.measure(backends, clip, decoded, frames)
             point = {
                 "clip": clip.stem,
                 "qp": qp,
@@ -266,16 +271,21 @@ def run(args: argparse.Namespace) -> int:
                 "cpu_seconds_range": [min(cpu for cpu, _ in runs), max(cpu for cpu, _ in runs)],
                 "wall_seconds": statistics.median(wall for _, wall in runs),
                 **quality(clip, decoded, frames),
+                **scores.pooled,
+                "metric_seconds": scores.seconds,
+                "per_frame": scores.frames,
             }
             decoded.unlink()
             points.append(point)
-            print(json.dumps(point), flush=True)
+            print(json.dumps({k: v for k, v in point.items() if k != "per_frame"}), flush=True)
     result = {
         "name": args.name,
         "encoder": args.encoder,
         "decoder": args.decoder,
         "cpu": args.cpu,
         "runs": args.runs,
+        "backends": {b.metric: b.name for b in backends},
+        "skipped": skipped,
         "points": points,
     }
     target = args.out / f"{args.name}.json"
@@ -292,6 +302,13 @@ def by_clip(result: dict) -> dict[str, list[dict]]:
     for point in result["points"]:
         clips.setdefault(point["clip"], []).append(point)
     return clips
+
+
+def different_backends(reference: dict, test: dict, metric: str) -> bool:
+    """True when the two results scored `metric` with different backends."""
+    group = metrics.AXES[metric][0]
+    used = [r.get("backends", {}).get(group) for r in (reference, test)]
+    return bool(group) and used[0] != used[1]
 
 
 def compare(args: argparse.Namespace) -> int:
@@ -319,9 +336,13 @@ def compare(args: argparse.Namespace) -> int:
                 if metric not in ref_points[0] or metric not in test_points[0]:
                     cells.append("n/a")
                     continue
+                if different_backends(reference, test, metric):
+                    cells.append("n/a")
+                    continue
+                sign = 1 if metrics.AXES[metric][1] else -1
                 rate = bd_rate(
-                    [(p["bytes"], p[metric]) for p in ref_points],
-                    [(p["bytes"], p[metric]) for p in test_points],
+                    [(p["bytes"], sign * p[metric]) for p in ref_points],
+                    [(p["bytes"], sign * p[metric]) for p in test_points],
                 )
                 rates[metric].append(rate)
                 cells.append(f"{rate:+.2f}")
@@ -346,6 +367,18 @@ def main() -> int:
     run_parser.add_argument("--extension", default="ivf", help="bitstream file extension")
     run_parser.add_argument("--cpu", type=int, default=os.cpu_count() // 2, help="core to pin to")
     run_parser.add_argument("--runs", type=int, default=1, help="encodes per point; median time")
+    run_parser.add_argument(
+        "--metrics",
+        default=",".join(metrics.METRICS),
+        help="comma-separated metrics besides PSNR and SSIM (default: all)",
+    )
+    run_parser.add_argument(
+        "--backend",
+        action="append",
+        default=[],
+        metavar="METRIC=NAME",
+        help="backend for a metric, for example ssimulacra2=vship-vulkan; repeatable",
+    )
     run_parser.add_argument("--out", type=Path, default=ROOT / "out" / "bench")
     run_parser.add_argument("clips", nargs="*", help="Y4M files (default: test/Sources/*.y4m)")
     run_parser.set_defaults(function=run)
