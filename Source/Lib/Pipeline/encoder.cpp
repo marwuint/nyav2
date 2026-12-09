@@ -4,7 +4,10 @@
 
 namespace nyav2 {
 
-std::expected<std::unique_ptr<Encoder>, ConfigError> Encoder::create(EncoderConfig const& config) {
+std::expected<std::unique_ptr<Encoder>, ConfigError> Encoder::create(
+    EncoderConfig const& config,
+    ReconstructionOutput reconstruction_output
+) {
     auto sequence = SequenceControl::create(config);
     if (!sequence) {
         return std::unexpected(sequence.error());
@@ -13,10 +16,16 @@ std::expected<std::unique_ptr<Encoder>, ConfigError> Encoder::create(EncoderConf
     if (!pools) {
         return std::unexpected(pools.error());
     }
-    return std::unique_ptr<Encoder>(new Encoder(std::move(*sequence), std::move(*pools)));
+    return std::unique_ptr<Encoder>(
+        new Encoder(std::move(*sequence), std::move(*pools), reconstruction_output)
+    );
 }
 
-Encoder::Encoder(SequenceControl sequence, std::unique_ptr<EncoderPools> pools)
+Encoder::Encoder(
+    SequenceControl sequence,
+    std::unique_ptr<EncoderPools> pools,
+    ReconstructionOutput reconstruction_output
+)
     : sequence_(std::move(sequence))
     , pools_(std::move(pools))
     , tasks_(sequence_.thread_count)
@@ -26,6 +35,8 @@ Encoder::Encoder(SequenceControl sequence, std::unique_ptr<EncoderPools> pools)
         .pools = *pools_,
         .pipeline = pipeline_,
         .output = output_,
+        .reconstructions =
+            reconstruction_output == ReconstructionOutput::Enabled ? &reconstructions_ : nullptr,
     });
     // The picture manager waits for these two pools.
     pools_->coding_states.set_release_listener([this] {
@@ -67,6 +78,10 @@ std::optional<Packet> Encoder::next_packet() {
         drained_ = true;
     }
     return packet;
+}
+
+std::optional<ReconstructedPicture> Encoder::next_reconstruction() {
+    return reconstructions_.try_pop();
 }
 
 } // namespace nyav2

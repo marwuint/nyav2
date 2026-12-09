@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <inplace_vector>
+#include <iterator>
 #include <utility>
 
 // The stages that code a picture, from rate control to packetization. They are stubs: each
@@ -295,11 +296,15 @@ class Gdf final : public InLoopFilter {
   public:
     explicit Gdf(StageContext const& context)
         : InLoopFilter(context.sequence, StageId::Gdf)
-        , pipeline_(context.pipeline) {}
+        , pipeline_(context.pipeline)
+        , reconstructions_(context.reconstructions) {}
 
     void finish(PictureControl& picture) const override {
         for (SuperblockState const& superblock : picture.coding->superblocks) {
             picture.digest = digest_mix(picture.digest, superblock.digest);
+        }
+        if (reconstructions_ != nullptr) {
+            reconstructions_->push(copy_visible(picture));
         }
         extend_borders(*picture.reconstruction);
         picture.reference->publish(std::move(picture.reconstruction), picture.digest);
@@ -307,7 +312,20 @@ class Gdf final : public InLoopFilter {
     }
 
   private:
+    [[nodiscard]] static ReconstructedPicture copy_visible(PictureControl const& picture) {
+        ReconstructedPicture copy{.display_order = picture.display_order, .samples = {}};
+        Picture const& reconstruction = *picture.reconstruction;
+        for (int plane = 0; plane < reconstruction.plane_count(); ++plane) {
+            ConstPlaneView const view = reconstruction.plane(plane);
+            for (int y = 0; y < view.height; ++y) {
+                std::ranges::copy(view.row(y), std::back_inserter(copy.samples));
+            }
+        }
+        return copy;
+    }
+
     Pipeline& pipeline_;
+    ReconstructionQueue* reconstructions_;
 };
 
 // Writes the tile data, one tile per unit. It runs after the filters because their parameters

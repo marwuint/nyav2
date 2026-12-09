@@ -1,6 +1,7 @@
 #include "encode_file.hpp"
 
 #include "Pipeline/encoder.hpp"
+#include "reconstruction_writer.hpp"
 #include "y4m_reader.hpp"
 
 #include <array>
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <format>
 #include <memory>
+#include <optional>
 #include <print>
 #include <string_view>
 #include <system_error>
@@ -81,13 +83,30 @@ template<typename T>
     return type == FrameType::Key ? "key" : "inter";
 }
 
+// Hands every reconstruction the encoder has finished to the writer, if there is one.
+[[nodiscard]] std::expected<void, std::string> write_reconstructions(
+    Encoder& encoder,
+    std::optional<ReconstructionWriter>& writer
+) {
+    while (auto picture = encoder.next_reconstruction()) {
+        if (!writer) {
+            continue;
+        }
+        if (auto const done = writer->add(std::move(*picture)); !done) {
+            return done;
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 std::string usage() {
     std::string text = "usage: nyav2enc -i <input.y4m> [options]\n"
                        "  -i <path>                 input file, YUV4MPEG2\n"
                        "  --frames <n>              stop after n pictures\n"
-                       "  --verbose                 print one line per packet\n";
+                       "  --verbose                 print one line per packet\n"
+                       "  --recon <path>            write the reconstruction as raw frames\n";
     for (IntOption const& option : int_options) {
         text += std::format("  {:<25} {}\n", std::format("{} <n>", option.name), option.help);
     }
@@ -108,6 +127,10 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
         std::string_view const value = arguments[++i];
         if (name == "-i") {
             options.input_path = value;
+            continue;
+        }
+        if (name == "--recon") {
+            options.reconstruction_path = value;
             continue;
         }
         bool known = false;
@@ -149,7 +172,18 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     config.frame_rate_num = info.frame_rate_num;
     config.frame_rate_den = info.frame_rate_den;
 
-    auto created = Encoder::create(config);
+    std::optional<ReconstructionWriter> writer;
+    if (!options.reconstruction_path.empty()) {
+        auto opened = ReconstructionWriter::open(options.reconstruction_path, info.bit_depth);
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        writer.emplace(std::move(*opened));
+    }
+    auto created = Encoder::create(
+        config,
+        writer ? ReconstructionOutput::Enabled : ReconstructionOutput::Disabled
+    );
     if (!created) {
         return std::unexpected(std::string(config_error_message(created.error())));
     }
@@ -174,6 +208,9 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         }
         encoder->submit(std::move(picture));
         ++submitted;
+        if (auto const done = write_reconstructions(*encoder, writer); !done) {
+            return std::unexpected(done.error());
+        }
     }
     encoder->finish();
 
@@ -192,6 +229,15 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         }
         ++summary.pictures;
         summary.stream_digest = packet->digest;
+    }
+    if (writer) {
+        // Every packet is out, so every reconstruction is in the queue.
+        if (auto const done = write_reconstructions(*encoder, writer); !done) {
+            return std::unexpected(done.error());
+        }
+        if (auto const done = writer->finish(); !done) {
+            return std::unexpected(done.error());
+        }
     }
     summary.seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

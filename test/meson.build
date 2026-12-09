@@ -32,6 +32,11 @@ else
   message('AVM oracle tests disabled: no ' + avm_lib)
 endif
 
+test_sources = get_option('test_sources')
+if test_sources == ''
+  test_sources = meson.project_source_root() / 'test/Sources'
+endif
+
 foreach module : [
   'Bitstream',
   'Common',

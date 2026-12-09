@@ -4,6 +4,7 @@
 #include "Globals/contracts.hpp"
 #include "Pipeline/packet.hpp"
 #include "Pipeline/pipeline.hpp"
+#include "Pipeline/reconstruction.hpp"
 #include "Pipeline/stage.hpp"
 #include "Pipeline/stages.hpp"
 #include "Runtime/task_pool.hpp"
@@ -25,7 +26,8 @@ namespace nyav2 {
 class Encoder {
   public:
     [[nodiscard]] static std::expected<std::unique_ptr<Encoder>, ConfigError> create(
-        EncoderConfig const& config
+        EncoderConfig const& config,
+        ReconstructionOutput reconstruction_output = ReconstructionOutput::Disabled
     );
 
     Encoder(Encoder const&) = delete;
@@ -54,12 +56,22 @@ class Encoder {
     // of a finished stream.
     [[nodiscard]] std::optional<Packet> next_packet();
 
+    // The next reconstructed picture, in the order the pictures finished, which is not display
+    // order. Does not block: empty when none is ready. After `next_packet` has returned empty,
+    // every reconstruction is ready. Always empty unless `create` was asked for them.
+    [[nodiscard]] std::optional<ReconstructedPicture> next_reconstruction();
+
   private:
-    Encoder(SequenceControl sequence, std::unique_ptr<EncoderPools> pools);
+    Encoder(
+        SequenceControl sequence,
+        std::unique_ptr<EncoderPools> pools,
+        ReconstructionOutput reconstruction_output
+    );
 
     SequenceControl sequence_;
     std::unique_ptr<EncoderPools> pools_;
     PacketQueue output_;
+    ReconstructionQueue reconstructions_;
     TaskPool tasks_;
     Pipeline pipeline_;
     int64_t submitted_ = 0;

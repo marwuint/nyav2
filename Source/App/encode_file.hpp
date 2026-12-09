@@ -18,6 +18,9 @@ struct EncodeOptions {
     int64_t frame_limit = 0;
     // Print one line per packet.
     bool verbose = false;
+    // Write the reconstruction of every picture here, in display order, as raw planar frames:
+    // 8-bit samples as bytes, other depths as 16-bit little-endian. Empty: do not write it.
+    std::string reconstruction_path;
 };
 
 struct EncodeSummary {
