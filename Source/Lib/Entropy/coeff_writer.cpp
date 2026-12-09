@@ -4,6 +4,7 @@
 
 #include "Entropy/coeff_writer.hpp"
 
+#include "Entropy/rate_estimator.hpp"
 #include "Entropy/scan.hpp"
 
 #include <algorithm>
@@ -23,57 +24,14 @@ namespace nyav2 {
 
 namespace {
 
-// AVM: LF_BASE_SYMBOLS, BR_CDF_SIZE, PHTHRESH, EOB_PT_INDEX_COUNT.
-constexpr int lf_base_symbols = 6;
-constexpr int br_cdf_size = 4;
-constexpr int ph_thresh = 4;
-constexpr int eob_pt_index_count = 8;
-// Spec: the largest value `coeff_base` plus `coeff_br` reaches outside the low-frequency
-// region (MAX_BASE_BR_RANGE), and the cap the parity sum applies to each level.
-constexpr int max_base_br_range = num_base_levels + coeff_base_range + 1;
-
-// Spec 5.20.7.27 `Tcq_Next_State`.
-constexpr std::array<std::array<uint8_t, 2>, 8> tcq_next_state{
-    {
-        {0, 4},
-        {4, 0},
-        {1, 5},
-        {5, 1},
-        {6, 2},
-        {2, 6},
-        {7, 3},
-        {3, 7},
-    },
-};
-
-// Spec `txSzCtx`. AVM: get_txsize_entropy_ctx.
-int tx_size_ctx(TxSize const size) {
-    auto const sqr = static_cast<int>(to_index(square_tx_size(size)));
-    auto const sqr_up = static_cast<int>(to_index(square_up_tx_size(size)));
-    return (sqr + sqr_up + 1) >> 1;
-}
-
-// Spec `Min(TX_16X16, txSzCtx)`, the size context of the forward skip coding CDFs.
-int fsc_size_ctx(TxSize const size) {
-    return std::min(tx_size_ctx(size), static_cast<int>(to_index(TxSize::Tx16x16)));
-}
-
-// Spec `eobPt`: the group of the end of block. Group `t` starts at `eob_group_start[t]`.
-// AVM: get_eob_pos_token (by table).
-int eob_pos_token(int const eob) {
-    if (eob <= 2) {
-        return eob;
-    }
-    return std::bit_width(static_cast<unsigned>(eob - 1)) + 1;
-}
-
 // Inverse of spec 5.20.7.28 `read_quant` from `predLevel` on: the escape `x` in adaptive
 // Golomb-Rice coding. AVM: write_adaptive_hr, write_truncated_rice, write_exp_golomb.
-void write_escape(RangeEncoder& enc, int const x, int const pred_level) {
-    // m = Clip3(1, 6, GetMsb(predLevel)); GetMsb(0) clips to 1 as well.
-    int const m = std::clamp(std::bit_width(static_cast<unsigned>(pred_level)) - 1, 1, 6);
+template<class Encoder>
+void write_escape(Encoder& enc, int const x, int const pred_level) {
+    EscapeParams const params = escape_params(pred_level);
+    int const m = params.m;
     int const k = m + 1;
-    int const c_max = std::min(m + 4, 6);
+    int const c_max = params.c_max;
     int const q = x >> m;
     if (q < c_max) {
         enc.encode_literal(0, q);
@@ -87,26 +45,6 @@ void write_escape(RangeEncoder& enc, int const x, int const pred_level) {
     int const length = std::bit_width(value);
     enc.encode_literal(0, length - 1 - k);
     enc.encode_literal(value, length);
-}
-
-// A level split into what `coeff_base` and `coeff_br` carry (spec `Level`) and the escape
-// `read_quant` adds. `max_level` is the spec's `maxLevel`. With TCQ the escape counts in steps
-// of 2 and starts one below `max_level`, so the coded part keeps the parity of the level.
-struct SplitLevel {
-    int coded;
-    int escape; // -1 when there is none
-};
-
-SplitLevel split_level(int const level, int const max_level, bool const tcq) {
-    int const start = max_level - static_cast<int>(tcq);
-    if (level < start) {
-        return {.coded = level, .escape = -1};
-    }
-    int const over = level - start;
-    if (tcq) {
-        return {.coded = start + (over & 1), .escape = over >> 1};
-    }
-    return {.coded = start, .escape = over};
 }
 
 int abs_level(int32_t const coeff) {
@@ -131,62 +69,16 @@ BlockGeometry geometry(TxSize const size) {
     };
 }
 
-// One past the last non-zero coefficient in scan order, and the first non-zero one.
-struct NonZeroRange {
-    int first;
-    int end;
-};
-
-NonZeroRange non_zero_range(std::span<int32_t const> const coeffs, std::span<int16_t const> scan) {
-    NonZeroRange range{.first = 0, .end = 0};
-    bool found = false;
-    for (size_t c = 0; c < coeffs.size(); ++c) {
-        if (coeffs[static_cast<size_t>(scan[c])] != 0) {
-            if (!found) {
-                range.first = static_cast<int>(c);
-                found = true;
-            }
-            range.end = static_cast<int>(c) + 1;
-        }
-    }
-    return range;
-}
-
-// Spec `parityHiding` and the `isHidden` it leads to: at least PHTHRESH non-zero coefficients
-// after the DC in scan order. `sum_parity` is the spec's `sumAbs1`.
-struct HiddenParity {
-    bool is_hidden;
-    int sum_parity;
-};
-
-HiddenParity hidden_parity(CoeffBlock const& block, std::span<int16_t const> scan, int const eob) {
-    CoeffCodingFlags const& flags = block.flags;
-    bool const parity_hiding = flags.allow_parity_hiding && !flags.lossless && block.plane == 0
-                               && block.tx_type != TxType::Idtx;
-    if (!parity_hiding) {
-        return {.is_hidden = false, .sum_parity = 0};
-    }
-    int num_nz = 0;
-    int sum_parity = 0;
-    for (int c = eob - 1; c > 0; --c) {
-        int const level =
-            abs_level(block.coeffs[static_cast<size_t>(scan[static_cast<size_t>(c)])]);
-        sum_parity ^= std::min(level, max_base_br_range) & 1;
-        num_nz += static_cast<int>(level != 0);
-    }
-    return {.is_hidden = num_nz >= ph_thresh, .sum_parity = sum_parity};
-}
-
 ScanOrder block_scan(CoeffBlock const& block) {
     return scan_order(block.tx_size, block.tx_type);
 }
 
-void write_eob(RangeEncoder& enc, FrameContext& fc, int const eob, CoeffBlock const& block) {
+template<class Encoder>
+void write_eob(Encoder& enc, FrameContext& fc, int const eob, CoeffBlock const& block) {
     int const pt = eob_pos_token(eob);
     auto const ctx =
         static_cast<size_t>(block.plane > 0 ? 2 : static_cast<int>(block.flags.is_inter));
-    int const multisize =
-        std::min(tx_width_log2(block.tx_size), 5) + std::min(tx_height_log2(block.tx_size), 5) - 4;
+    int const multisize = eob_multisize(block.tx_size);
     switch (multisize) {
     case 0:
         enc.encode_symbol(pt - 1, fc.eob_flag_cdf16[ctx], 5);
@@ -228,8 +120,9 @@ void write_eob(RangeEncoder& enc, FrameContext& fc, int const eob, CoeffBlock co
 
 // Spec 5.20.7.27, forward skip coding branch (`useFsc`). AVM: av2_write_coeffs_txb_skip.
 // Returns the sum of the levels.
+template<class Encoder>
 int write_levels_fsc(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block,
     std::span<int16_t const> scan,
@@ -297,10 +190,7 @@ struct ReverseScan {
 
     // Spec `maxLevel` of a coefficient in (`lf`) or out of the low-frequency region.
     [[nodiscard]] int max_level(bool const lf) const {
-        if (!lf) {
-            return max_base_br_range;
-        }
-        return plane == 0 ? lf_num_base_levels + coeff_base_range + 1 : lf_num_base_levels + 1;
+        return coeff_max_level(lf, plane);
     }
 };
 
@@ -316,8 +206,9 @@ struct CoeffSite {
 };
 
 // `coeff_base_eob` (the coefficient at `eob - 1`) or `coeff_base`, with the CDF of 8.3.2.
+template<class Encoder>
 void write_base(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     ReverseScan const& rs,
     RightPaddedLevels const& levels,
@@ -361,8 +252,9 @@ void write_base(
 }
 
 // `coeff_br`, with the CDF of 8.3.2.
+template<class Encoder>
 void write_br(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     ReverseScan const& rs,
     RightPaddedLevels const& levels,
@@ -383,8 +275,9 @@ void write_br(
 }
 
 // The level pass, from `eob - 1` down to 0. AVM: the magnitude loops of av2_write_coeffs_txb.
+template<class Encoder>
 void write_reverse_levels(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block,
     ReverseScan const& rs,
@@ -419,8 +312,7 @@ void write_reverse_levels(
             write_br(enc, fc, rs, levels, site, coded - base_cap);
         }
         if (rs.use_tcq) {
-            tcq_state =
-                tcq_next_state[static_cast<size_t>(tcq_state)][static_cast<size_t>(coded & 1)];
+            tcq_state = next_tcq_state(tcq_state, coded);
         }
         levels[static_cast<size_t>(padded_idx(pos, rs.g.bwl))] = static_cast<uint8_t>(coded);
     }
@@ -428,8 +320,9 @@ void write_reverse_levels(
 
 // The sign and escape pass, from `eob - 1` down to 0. Returns the sum of the levels. AVM: the
 // sign loop of av2_write_coeffs_txb.
+template<class Encoder>
 int write_reverse_signs(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block,
     ReverseScan const& rs,
@@ -490,22 +383,21 @@ int write_reverse_signs(
 
 // Spec 5.20.7.27, reverse scan branch. AVM: av2_write_coeffs_txb. Returns the sum of the
 // levels.
+template<class Encoder>
 int write_levels_reverse(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block,
     std::span<int16_t const> scan,
     int const eob
 ) {
     TxClass const cls = tx_class(block.tx_type);
-    CoeffCodingFlags const& flags = block.flags;
     ReverseScan const rs{
         .g = geometry(block.tx_size),
         .plane = block.plane,
         .cls = cls,
         .txs_ctx = static_cast<size_t>(tx_size_ctx(block.tx_size)),
-        .use_tcq =
-            flags.allow_tcq && block.plane == 0 && !flags.lossless && cls == TxClass::Class2d,
+        .use_tcq = uses_tcq(block),
         .hidden = hidden_parity(block, scan, eob),
     };
     write_reverse_levels(enc, fc, block, rs, scan, eob);
@@ -513,6 +405,64 @@ int write_levels_reverse(
 }
 
 } // namespace
+
+// Spec `txSzCtx`. AVM: get_txsize_entropy_ctx.
+int tx_size_ctx(TxSize const size) {
+    auto const sqr = static_cast<int>(to_index(square_tx_size(size)));
+    auto const sqr_up = static_cast<int>(to_index(square_up_tx_size(size)));
+    return (sqr + sqr_up + 1) >> 1;
+}
+
+// Spec `Min(TX_16X16, txSzCtx)`, the size context of the forward skip coding CDFs.
+int fsc_size_ctx(TxSize const size) {
+    return std::min(tx_size_ctx(size), static_cast<int>(to_index(TxSize::Tx16x16)));
+}
+
+// Spec `eobPt`: the group of the end of block. Group `t` starts at `eob_group_start[t]`.
+// AVM: get_eob_pos_token (by table).
+// Spec `MultiSizes` of the end of block syntax.
+int eob_multisize(TxSize const size) {
+    return std::min(tx_width_log2(size), 5) + std::min(tx_height_log2(size), 5) - 4;
+}
+
+bool uses_tcq(CoeffBlock const& block) {
+    CoeffCodingFlags const& flags = block.flags;
+    return flags.allow_tcq && block.plane == 0 && !flags.lossless
+           && tx_class(block.tx_type) == TxClass::Class2d;
+}
+
+NonZeroRange non_zero_range(std::span<int32_t const> const coeffs, std::span<int16_t const> scan) {
+    NonZeroRange range{.first = 0, .end = 0};
+    bool found = false;
+    for (size_t c = 0; c < coeffs.size(); ++c) {
+        if (coeffs[static_cast<size_t>(scan[c])] != 0) {
+            if (!found) {
+                range.first = static_cast<int>(c);
+                found = true;
+            }
+            range.end = static_cast<int>(c) + 1;
+        }
+    }
+    return range;
+}
+
+HiddenParity hidden_parity(CoeffBlock const& block, std::span<int16_t const> scan, int const eob) {
+    CoeffCodingFlags const& flags = block.flags;
+    bool const parity_hiding = flags.allow_parity_hiding && !flags.lossless && block.plane == 0
+                               && block.tx_type != TxType::Idtx;
+    if (!parity_hiding) {
+        return {.is_hidden = false, .sum_parity = 0};
+    }
+    int num_nz = 0;
+    int sum_parity = 0;
+    for (int c = eob - 1; c > 0; --c) {
+        int const level =
+            abs_level(block.coeffs[static_cast<size_t>(scan[static_cast<size_t>(c)])]);
+        sum_parity ^= std::min(level, max_base_br_range) & 1;
+        num_nz += static_cast<int>(level != 0);
+    }
+    return {.is_hidden = num_nz >= ph_thresh, .sum_parity = sum_parity};
+}
 
 bool is_codable(CoeffBlock const& block) {
     if (!is_valid(block.tx_size) || !is_valid(block.tx_type) || !is_valid(block.plane_bsize)
@@ -571,7 +521,8 @@ int coded_eob(CoeffBlock const& block) {
 
 // AV2 spec 5.20.7.27 (`all_zero`, end of block) and 8.3.2. AVM: av2_write_sig_txtype (the
 // transform type and cctx_type parts excluded), code_eob.
-int write_all_zero_and_eob(RangeEncoder& enc, FrameContext& fc, CoeffBlock const& block) {
+template<class Encoder>
+int write_all_zero_and_eob(Encoder& enc, FrameContext& fc, CoeffBlock const& block) {
     CoeffCodingFlags const& flags = block.flags;
     int const eob = coded_eob(block);
     int const ctx = txb_ctx(
@@ -603,13 +554,20 @@ int write_all_zero_and_eob(RangeEncoder& enc, FrameContext& fc, CoeffBlock const
 
 // AV2 spec 5.20.7.27 (levels, signs), 5.20.7.28 and 8.3.2. AVM: av2_write_coeffs_txb (the
 // sec_tx_type part excluded), av2_write_coeffs_txb_skip.
-uint8_t write_coeff_levels(RangeEncoder& enc, FrameContext& fc, CoeffBlock const& block) {
+template<class Encoder>
+uint8_t write_coeff_levels(Encoder& enc, FrameContext& fc, CoeffBlock const& block) {
     ScanOrder const scan = block_scan(block);
     NonZeroRange const nz = non_zero_range(block.coeffs, scan.scan);
     int const sum = uses_fsc(block) ? write_levels_fsc(enc, fc, block, scan.scan, nz.first)
                                     : write_levels_reverse(enc, fc, block, scan.scan, nz.end);
     return static_cast<uint8_t>(with_dc_sign(std::min(sum, coeff_context_mask), block.coeffs[0]));
 }
+
+// The syntax is written by the range encoder and costed by the rate estimator.
+template int write_all_zero_and_eob<RangeEncoder>(RangeEncoder&, FrameContext&, CoeffBlock const&);
+template uint8_t write_coeff_levels<RangeEncoder>(RangeEncoder&, FrameContext&, CoeffBlock const&);
+template int write_all_zero_and_eob<CostCounter>(CostCounter&, FrameContext&, CoeffBlock const&);
+template uint8_t write_coeff_levels<CostCounter>(CostCounter&, FrameContext&, CoeffBlock const&);
 
 } // namespace nyav2
 

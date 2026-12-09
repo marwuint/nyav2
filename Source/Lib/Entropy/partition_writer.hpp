@@ -197,13 +197,14 @@ void update_partition_context(std::span<BlockSize> above, std::span<BlockSize> l
     PartitionNeighbours const& neighbours
 ) NY_PRE(is_partition_point(size));
 
+// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
+// without coding it; the .cpp instantiates both.
 // Writes every symbol of the partition decision (none when it is inferred) and adapts the
 // CDFs it codes with.
-void write_partition(
-    RangeEncoder& encoder,
-    FrameContext& fc,
-    PartitionSyntax const& syntax
-) NY_PRE(is_codable(syntax));
+template<class Encoder>
+void write_partition(Encoder& encoder, FrameContext& fc, PartitionSyntax const& syntax) NY_PRE(
+    is_codable(syntax)
+);
 
 // decode_partition (spec 5.20.3.1): the chroma state of part `index` (in partition_children
 // order) of a block of `size` and state `parent`, split by `partition`.

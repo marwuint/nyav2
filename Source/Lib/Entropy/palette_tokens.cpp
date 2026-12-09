@@ -9,6 +9,7 @@
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/rate_estimator.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,7 +56,8 @@ struct Position {
 }
 
 // The spec's NS(n) for a value in 0 to n - 1: AVM write_uniform. `n` is at least 2.
-void write_uniform(RangeEncoder& encoder, int const n, int const value) NY_PRE(
+template<class Encoder>
+void write_uniform(Encoder& encoder, int const n, int const value) NY_PRE(
     n >= 2 && n <= 8
 ) NY_PRE(value >= 0 && value < n) {
     int const w = std::bit_width(static_cast<unsigned>(n)); // FloorLog2( n ) + 1
@@ -188,8 +190,9 @@ int identity_row_choice(
 }
 
 // AV2 spec 5.20.8.4.
+template<class Encoder>
 void write_palette_tokens(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     PaletteTokensSyntax const& block,
     ColorMap const& map
@@ -237,5 +240,19 @@ void write_palette_tokens(
         previous_identity_row = identity_row;
     }
 }
+
+// The syntax is written by the range encoder and costed by the rate estimator.
+template void write_palette_tokens<RangeEncoder>(
+    RangeEncoder&,
+    FrameContext&,
+    PaletteTokensSyntax const&,
+    ColorMap const&
+);
+template void write_palette_tokens<CostCounter>(
+    CostCounter&,
+    FrameContext&,
+    PaletteTokensSyntax const&,
+    ColorMap const&
+);
 
 } // namespace nyav2

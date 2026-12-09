@@ -11,7 +11,11 @@
 #include "Entropy/txb_context.hpp"
 #include "Globals/contracts.hpp"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <utility>
@@ -25,6 +29,7 @@
 // writer is two halves, `write_all_zero_and_eob` and `write_coeff_levels`, and
 // `write_coefficients` runs both around a caller-supplied transform type writer.
 
+// NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
 
 // Largest magnitude a quantized coefficient may have: AVM's decoder rejects a level of 2^20 or
@@ -67,6 +72,129 @@ struct CoeffBlock {
            && (block.flags.fsc_mode || block.flags.is_inter);
 }
 
+// AVM: LF_BASE_SYMBOLS, BR_CDF_SIZE, PHTHRESH, EOB_PT_INDEX_COUNT.
+inline constexpr int lf_base_symbols = 6;
+inline constexpr int br_cdf_size = 4;
+inline constexpr int ph_thresh = 4;
+inline constexpr int eob_pt_index_count = 8;
+// Spec: the largest value `coeff_base` plus `coeff_br` reaches outside the low-frequency
+// region (MAX_BASE_BR_RANGE), and the cap the parity sum applies to each level.
+inline constexpr int max_base_br_range = num_base_levels + coeff_base_range + 1;
+
+// The rules below are shared by the writer and the rate estimator (rate_estimator.hpp).
+
+// Spec `txSzCtx`. AVM: get_txsize_entropy_ctx.
+[[nodiscard]] int tx_size_ctx(TxSize size) NY_PRE(is_valid(size));
+
+// Spec `Min(TX_16X16, txSzCtx)`, the size context of the forward skip coding CDFs.
+[[nodiscard]] int fsc_size_ctx(TxSize size) NY_PRE(is_valid(size));
+
+// Spec `eobPt`: the group of the end of block. Group `t` starts at `eob_group_start[t]`.
+// AVM: get_eob_pos_token (by table).
+[[nodiscard]] constexpr int eob_pos_token(int const eob) NY_PRE(eob >= 1) {
+    if (eob <= 2) {
+        return eob;
+    }
+    return std::bit_width(static_cast<unsigned>(eob - 1)) + 1;
+}
+
+// Spec `eobMultisize`: 0 codes the end of block with `eob_flag_cdf16`, 1 with
+// `eob_flag_cdf32`, and so on up to 6 for `eob_flag_cdf1024`.
+[[nodiscard]] int eob_multisize(TxSize size) NY_PRE(is_valid(size));
+
+// Spec `Tcq_Next_State[state][coded_level & 1]`.
+[[nodiscard]] constexpr int next_tcq_state(int const state, int const coded_level) NY_PRE(
+    state >= 0 && state < 8
+) NY_PRE(coded_level >= 0) {
+    constexpr std::array<std::array<uint8_t, 2>, 8> table{
+        {
+            {0, 4},
+            {4, 0},
+            {1, 5},
+            {5, 1},
+            {6, 2},
+            {2, 6},
+            {7, 3},
+            {3, 7},
+        },
+    };
+    return table[static_cast<size_t>(state)][static_cast<size_t>(coded_level & 1)];
+}
+
+// Spec `maxLevel` of a coefficient in (`lf`) or out of the low-frequency region.
+[[nodiscard]] constexpr int coeff_max_level(bool const lf, int const plane) NY_PRE(
+    plane >= 0 && plane < 3
+) {
+    if (!lf) {
+        return max_base_br_range;
+    }
+    return plane == 0 ? lf_num_base_levels + coeff_base_range + 1 : lf_num_base_levels + 1;
+}
+
+// Spec `useTcq`.
+[[nodiscard]] bool uses_tcq(CoeffBlock const& block);
+
+// A level split into what `coeff_base` and `coeff_br` carry (spec `Level`) and the escape
+// `read_quant` adds. `level_cap` is the spec's `maxLevel`. With TCQ the escape counts in steps
+// of 2 and starts one below `level_cap`, so the coded part keeps the parity of the level.
+struct SplitLevel {
+    int coded;
+    int escape; // -1 when there is none
+};
+
+[[nodiscard]] constexpr SplitLevel split_level(
+    int const level,
+    int const level_cap,
+    bool const tcq
+) NY_PRE(level >= 0) {
+    int const start = level_cap - static_cast<int>(tcq);
+    if (level < start) {
+        return {.coded = level, .escape = -1};
+    }
+    int const over = level - start;
+    if (tcq) {
+        return {.coded = start + (over & 1), .escape = over >> 1};
+    }
+    return {.coded = start, .escape = over};
+}
+
+// The Golomb-Rice parameters of an escape predicted from `pred_level` (spec 5.20.7.28): `m`
+// low bits after a unary prefix shorter than `c_max`, else Exp-Golomb of order `m + 1`.
+struct EscapeParams {
+    int m;
+    int c_max;
+};
+
+[[nodiscard]] constexpr EscapeParams escape_params(int const pred_level) NY_PRE(pred_level >= 0) {
+    // m = Clip3(1, 6, GetMsb(predLevel)); GetMsb(0) clips to 1 as well.
+    int const m = std::clamp(std::bit_width(static_cast<unsigned>(pred_level)) - 1, 1, 6);
+    return {.m = m, .c_max = std::min(m + 4, 6)};
+}
+
+// One past the last non-zero coefficient in scan order, and the first non-zero one.
+struct NonZeroRange {
+    int first;
+    int end;
+};
+
+[[nodiscard]] NonZeroRange non_zero_range(
+    std::span<int32_t const> coeffs,
+    std::span<int16_t const> scan
+) NY_PRE(scan.size() >= coeffs.size());
+
+// Spec `parityHiding` and the `isHidden` it leads to: at least PHTHRESH non-zero coefficients
+// after the DC in scan order. `sum_parity` is the spec's `sumAbs1`.
+struct HiddenParity {
+    bool is_hidden;
+    int sum_parity;
+};
+
+[[nodiscard]] HiddenParity hidden_parity(
+    CoeffBlock const& block,
+    std::span<int16_t const> scan,
+    int eob
+) NY_PRE(eob >= 0 && std::cmp_less_equal(eob, block.coeffs.size()));
+
 // True when `block` is something the coefficients syntax can carry; the writers require it.
 [[nodiscard]] bool is_codable(CoeffBlock const& block);
 
@@ -76,11 +204,14 @@ struct CoeffBlock {
 // from the first non-zero coefficient to the end.
 [[nodiscard]] int coded_eob(CoeffBlock const& block) NY_PRE(is_codable(block));
 
+// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
+// without coding it; the .cpp instantiates both.
 // Writes `all_zero` and, when the block has coefficients, the end of block. Returns
 // `coded_eob(block)`; when it is not 0 the caller writes the transform type syntax next and
 // then calls `write_coeff_levels`.
+template<class Encoder>
 [[nodiscard]] int write_all_zero_and_eob(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block
 ) NY_PRE(is_codable(block));
@@ -92,8 +223,9 @@ struct CoeffBlock {
 // Parity hiding (spec `isHidden`): the DC level is coded as `level >> 1`, and the decoder takes
 // the parity from the other levels, so `|coeffs[0]| & 1` must equal the parity of the sum of
 // `min(level, 6)` over the other non-zero coefficients.
+template<class Encoder>
 [[nodiscard]] uint8_t write_coeff_levels(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block
 ) NY_PRE(is_codable(block) && coded_eob(block) > 0);
@@ -102,9 +234,9 @@ struct CoeffBlock {
 // `coded_eob(block)` between the end of block and the levels when the block has coefficients,
 // and must write the transform type syntax that goes there (or nothing). Returns the context
 // byte, 0 for an all-zero block.
-template<std::invocable<int> WriteTxType>
+template<class Encoder, std::invocable<int> WriteTxType>
 [[nodiscard]] uint8_t write_coefficients(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CoeffBlock const& block,
     WriteTxType&& write_tx_type
@@ -118,3 +250,5 @@ template<std::invocable<int> WriteTxType>
 }
 
 } // namespace nyav2
+
+// NOLINTEND(bugprone-signed-bitwise)

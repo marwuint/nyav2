@@ -162,11 +162,14 @@ struct PaletteTokensSyntax {
     return block.tree != TreeType::Chroma && block.palette_size > 0;
 }
 
+// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
+// without coding it; the .cpp instantiates both.
 // Writes palette_tokens (5.20.8.4) for a block and adapts `identity_row_y` and
 // `palette_color_idx_y` CDFs. Only the onscreen part of `map` is read, and every index there
 // must be below `palette_size` (a test checks this; the contract cannot scan the map).
+template<class Encoder>
 void write_palette_tokens(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     PaletteTokensSyntax const& block,
     ColorMap const& map

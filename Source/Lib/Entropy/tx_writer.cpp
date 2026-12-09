@@ -12,6 +12,7 @@
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/rate_estimator.hpp"
 
 #include <algorithm>
 #include <array>
@@ -464,7 +465,8 @@ template<size_t N>
     return std::ranges::contains(inv_long[1][is_high_set(set) ? 1 : 0], type);
 }
 
-void write_tx_partition(RangeEncoder& enc, FrameContext& fc, BlockTxSyntax const& block) {
+template<class Encoder>
+void write_tx_partition(Encoder& enc, FrameContext& fc, BlockTxSyntax const& block) {
     size_t const bsize = to_index(block.block_size);
     TxSize const max = max_rect_tx_size(block.block_size);
     bool const allow_horz = find_tx_size(tx_width(max), tx_height(max) / 2) != TxSize::Invalid;
@@ -498,8 +500,9 @@ void write_tx_partition(RangeEncoder& enc, FrameContext& fc, BlockTxSyntax const
 }
 
 // Spec transform_type, primary part, for a block where `codes_set_type` holds.
+template<class Encoder>
 void write_set_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeContext const& ctx,
     TxSet const set,
@@ -768,7 +771,8 @@ TxPartitionBlocks block_tx_blocks(BlockTxSyntax const& block) {
     return tx_partition_blocks(block.partition, max_block_tx_size(block));
 }
 
-void write_block_tx_size(RangeEncoder& enc, FrameContext& fc, BlockTxSyntax const& block) {
+template<class Encoder>
+void write_block_tx_size(Encoder& enc, FrameContext& fc, BlockTxSyntax const& block) {
     if (lossless_tx_size_coded(block)) {
         enc.encode_symbol(
             block.lossless_tx_size ? 1 : 0,
@@ -877,8 +881,9 @@ bool is_codable(TxTypeSyntax const& syntax, int const eob) {
 }
 
 // AV2 spec 5.20.8.2, transform_type up to the secondary transform.
+template<class Encoder>
 void write_primary_tx_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeSyntax const& syntax,
     int const eob
@@ -900,8 +905,9 @@ void write_primary_tx_type(
 }
 
 // AV2 spec 5.20.8.2, the `sec_tx_type` part of transform_type.
+template<class Encoder>
 void write_secondary_tx_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeSyntax const& syntax,
     int const eob
@@ -930,8 +936,9 @@ void write_secondary_tx_type(
     }
 }
 
+template<class Encoder>
 void write_transform_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeSyntax const& syntax,
     int const eob
@@ -952,8 +959,9 @@ bool cctx_type_coded(CctxContext const& ctx, int const eob) {
     return eob > 0 && (ctx.is_inter || eob != 1) && is_cctx_allowed(ctx);
 }
 
+template<class Encoder>
 void write_cctx_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     CctxContext const& ctx,
     CctxType const type,
@@ -980,5 +988,49 @@ TxSize chroma_tx_size(
     }
     return max_rect_tx_size(subsampled_size(chroma_block_size, ss_x, ss_y));
 }
+
+// The syntax is written by the range encoder and costed by the rate estimator.
+template void write_block_tx_size<RangeEncoder>(RangeEncoder&, FrameContext&, BlockTxSyntax const&);
+template void write_primary_tx_type<RangeEncoder>(
+    RangeEncoder&,
+    FrameContext&,
+    TxTypeSyntax const&,
+    int
+);
+template void write_secondary_tx_type<RangeEncoder>(
+    RangeEncoder&,
+    FrameContext&,
+    TxTypeSyntax const&,
+    int
+);
+template void write_transform_type<RangeEncoder>(
+    RangeEncoder&,
+    FrameContext&,
+    TxTypeSyntax const&,
+    int
+);
+template void write_cctx_type<
+    RangeEncoder>(RangeEncoder&, FrameContext&, CctxContext const&, CctxType, int);
+template void write_block_tx_size<CostCounter>(CostCounter&, FrameContext&, BlockTxSyntax const&);
+template void write_primary_tx_type<CostCounter>(
+    CostCounter&,
+    FrameContext&,
+    TxTypeSyntax const&,
+    int
+);
+template void write_secondary_tx_type<CostCounter>(
+    CostCounter&,
+    FrameContext&,
+    TxTypeSyntax const&,
+    int
+);
+template void write_transform_type<CostCounter>(
+    CostCounter&,
+    FrameContext&,
+    TxTypeSyntax const&,
+    int
+);
+template void write_cctx_type<
+    CostCounter>(CostCounter&, FrameContext&, CctxContext const&, CctxType, int);
 
 } // namespace nyav2

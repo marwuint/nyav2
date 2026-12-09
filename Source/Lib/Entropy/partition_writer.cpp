@@ -5,6 +5,8 @@
 
 #include "Entropy/partition_writer.hpp"
 
+#include "Entropy/rate_estimator.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -357,7 +359,8 @@ constexpr std::array<uint8_t, 25> partition_size_adjust_rect_type{
     return (ctx1 * 2) + ctx2;
 }
 
-void encode_flag(RangeEncoder& encoder, Cdf<2>& cdf, bool const value) {
+template<class Encoder>
+void encode_flag(Encoder& encoder, Cdf<2>& cdf, bool const value) {
     encoder.encode_symbol(value ? 1 : 0, std::span<CdfProb>(cdf), 2);
 }
 
@@ -495,7 +498,8 @@ int ext_partition_context(
 }
 
 // AV2 spec 5.20.3.2: read_partition, writing instead of reading.
-void write_partition(RangeEncoder& encoder, FrameContext& fc, PartitionSyntax const& syntax) {
+template<class Encoder>
+void write_partition(Encoder& encoder, FrameContext& fc, PartitionSyntax const& syntax) {
     PartitionPicture const& picture = syntax.picture;
     PartitionBlock const& block = syntax.block;
     PartitionNeighbours const& neighbours = syntax.neighbours;
@@ -640,5 +644,9 @@ bool chroma_follows_luma(PartitionType const luma, std::span<PartitionType const
     }
     return follows;
 }
+
+// The syntax is written by the range encoder and costed by the rate estimator.
+template void write_partition<RangeEncoder>(RangeEncoder&, FrameContext&, PartitionSyntax const&);
+template void write_partition<CostCounter>(CostCounter&, FrameContext&, PartitionSyntax const&);
 
 } // namespace nyav2

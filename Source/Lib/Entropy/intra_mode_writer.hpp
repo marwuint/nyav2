@@ -325,11 +325,14 @@ struct PaletteCache {
 [[nodiscard]] bool ccso_flags_coded(IntraBlockSyntax const& block);
 [[nodiscard]] bool delta_qindex_coded(IntraBlockSyntax const& block);
 
+// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
+// without coding it; the .cpp instantiates both.
 // Writes every symbol of the block's mode info in an intra frame and adapts the CDFs. The
 // block's decisions must be legal for its size, tree and the frame tools; the contracts check
 // that each coded value is in range.
+template<class Encoder>
 void write_intra_frame_mode_info(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     IntraBlockSyntax const& block
 ) NY_PRE(is_valid(block.size)) NY_PRE(!block.luma.use_dip || dip_allowed(block))
