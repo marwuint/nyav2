@@ -24,3 +24,13 @@ test(
     dependencies: avm_oracle_dep,
   ),
 )
+
+test(
+  'default_cdfs_oracle',
+  executable(
+    'default_cdfs_oracle',
+    files('default_cdfs_oracle.cpp'),
+    cpp_args: '-DNY_AVM_DIR="' + avm_dir + '"',
+    dependencies: avm_oracle_dep,
+  ),
+)
