@@ -30,6 +30,10 @@ struct SequenceFeatures {
     uint8_t lookahead = 0;
     // Superblock width in samples: 64, 128 or 256.
     uint16_t superblock_size = 128;
+    // Coding tools the sequence header turns on. A tool that is off here is off for every
+    // picture, whatever the picture features say.
+    bool ext_partitions = false; // enable_ext_partitions: the 3-way and 4-way partitions
+    bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the
@@ -41,16 +45,36 @@ struct PictureTraits {
 };
 
 // Feature levels of one picture. 0 turns a tool off. A higher level searches more. The
-// meaning of each level belongs to the search code that reads it.
+// meaning of each level belongs to the code that reads it: the pruning knobs (`intra_*`,
+// `tx_*`, `*_partition_*`) are read only by the `preset` candidate policy
+// (`Codec/candidate_policy.cpp`), never by the search itself.
 struct PictureFeatures {
     // Extended partition types to test: 0 none, 1 adds the 3-way types, 2 adds the 4-way types.
+    // Only where the sequence turns them on.
     uint8_t ext_partition_level = 0;
-    // Depths below and above the predicted partition depth that are tested.
-    uint8_t partition_depth_range = 0;
-    uint8_t intra_mode_level = 1;
-    uint8_t tx_search_level = 1;
-    // Candidates kept between mode-decision stages.
-    uint8_t candidate_level = 1;
+    // HORZ and VERT: 0 only on square blocks, 1 also one level below a rectangular block, 2
+    // two levels, 3 at every level.
+    uint8_t rect_partition_level = 1;
+    // 1: stop trying partitions of a block once PARTITION_NONE codes no coefficient.
+    uint8_t partition_early_exit = 0;
+    // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
+    // 2 every delta of every directional mode.
+    uint8_t intra_angle_delta_level = 1;
+    // Drop directional luma modes whose direction carries little source gradient energy: 0 off,
+    // 1 to 3 from mild to strong.
+    uint8_t intra_gradient_pruning = 1;
+    // Luma modes that reach the exact stage after the prediction-cost stage; 255 for all.
+    uint8_t intra_luma_exact_count = 4;
+    // Chroma modes: 0 DC and the luma mode, 1 adds V, H, SMOOTH and PAETH, 2 every mode.
+    uint8_t intra_chroma_level = 1;
+    // Chroma modes that reach the exact stage; 255 for all.
+    uint8_t intra_chroma_exact_count = 2;
+    // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
+    uint8_t tx_partition_level = 1;
+    // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.
+    uint8_t tx_type_level = 1;
+    // 1: stop trying transform types of a block once one codes no coefficient.
+    uint8_t tx_type_early_exit = 1;
     uint8_t motion_search_level = 1;
     uint8_t cdef_level = 1;
     uint8_t ccso_level = 1;

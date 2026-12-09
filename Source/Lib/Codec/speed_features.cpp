@@ -20,12 +20,20 @@ using Ladder = std::array<T, max_preset + 1>;
 constexpr Ladder<uint8_t> hierarchical_levels_ladder{  6,   6,   6,   6,   5,   5,   5,   5,   5,   5,   4,   4,   4,   4};
 constexpr Ladder<uint8_t> lookahead_ladder{           48,  48,  40,  40,  32,  32,  24,  24,  16,  16,   8,   8,   0,   0};
 constexpr Ladder<uint16_t> superblock_size_ladder{   256, 256, 256, 256, 256, 128, 128, 128, 128, 128,  64,  64,  64,  64};
+constexpr Ladder<uint8_t> ext_partitions_ladder{       1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> uneven_4way_ladder{          1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 
-constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> partition_depth_ladder{      3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0};
-constexpr Ladder<uint8_t> intra_mode_ladder{           4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1};
-constexpr Ladder<uint8_t> tx_search_ladder{            4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   0,   0};
-constexpr Ladder<uint8_t> candidate_ladder{            4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> rect_partition_ladder{       3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_exit_ladder{       0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
+constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
+constexpr Ladder<uint8_t> chroma_level_ladder{         2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   4,   3,   3,   2,   2,   2,   1,   1,   1};
+constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
 constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
@@ -48,6 +56,8 @@ SequenceFeatures derive_sequence_features(Preset preset) {
         .hierarchical_levels = hierarchical_levels_ladder[p],
         .lookahead = lookahead_ladder[p],
         .superblock_size = superblock_size_ladder[p],
+        .ext_partitions = ext_partitions_ladder[p] != 0,
+        .uneven_4way_partitions = ext_partitions_ladder[p] != 0 && uneven_4way_ladder[p] != 0,
     };
 }
 
@@ -55,25 +65,34 @@ PictureFeatures derive_picture_features(Preset preset, PictureTraits traits) {
     auto const p = static_cast<size_t>(preset.value);
     PictureFeatures features{
         .ext_partition_level = ext_partition_ladder[p],
-        .partition_depth_range = partition_depth_ladder[p],
-        .intra_mode_level = intra_mode_ladder[p],
-        .tx_search_level = tx_search_ladder[p],
-        .candidate_level = candidate_ladder[p],
+        .rect_partition_level = rect_partition_ladder[p],
+        .partition_early_exit = partition_exit_ladder[p],
+        .intra_angle_delta_level = angle_delta_ladder[p],
+        .intra_gradient_pruning = gradient_pruning_ladder[p],
+        .intra_luma_exact_count = luma_exact_ladder[p],
+        .intra_chroma_level = chroma_level_ladder[p],
+        .intra_chroma_exact_count = chroma_exact_ladder[p],
+        .tx_partition_level = tx_partition_ladder[p],
+        .tx_type_level = tx_type_ladder[p],
+        .tx_type_early_exit = tx_type_exit_ladder[p],
         .motion_search_level = motion_search_ladder[p],
         .cdef_level = cdef_ladder[p],
         .ccso_level = ccso_ladder[p],
         .restoration_level = restoration_ladder[p],
         .gdf_level = gdf_ladder[p],
     };
+    if (ext_partitions_ladder[p] == 0) {
+        features.ext_partition_level = 0;
+    }
     if (traits.is_intra) {
         features.motion_search_level = 0;
     }
     if (!traits.is_reference) {
         uint8_t const drop = fast_picture_drop_ladder[p];
-        features.partition_depth_range = lowered(features.partition_depth_range, drop, 0);
-        features.intra_mode_level = lowered(features.intra_mode_level, drop, 1);
-        features.tx_search_level = lowered(features.tx_search_level, drop, 0);
-        features.candidate_level = lowered(features.candidate_level, drop, 1);
+        features.rect_partition_level = lowered(features.rect_partition_level, drop, 0);
+        features.intra_angle_delta_level = lowered(features.intra_angle_delta_level, drop, 0);
+        features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
+        features.tx_type_level = lowered(features.tx_type_level, drop, 0);
         features.motion_search_level = lowered(features.motion_search_level, drop, 0);
     }
     return features;

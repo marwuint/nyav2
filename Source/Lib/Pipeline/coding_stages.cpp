@@ -55,10 +55,16 @@ class ModeDecisionConfiguration final : public ParallelStage {
         PictureFeatures const& features = picture.features;
         for (uint8_t const level : {
                  features.ext_partition_level,
-                 features.partition_depth_range,
-                 features.intra_mode_level,
-                 features.tx_search_level,
-                 features.candidate_level,
+                 features.rect_partition_level,
+                 features.partition_early_exit,
+                 features.intra_angle_delta_level,
+                 features.intra_gradient_pruning,
+                 features.intra_luma_exact_count,
+                 features.intra_chroma_level,
+                 features.intra_chroma_exact_count,
+                 features.tx_partition_level,
+                 features.tx_type_level,
+                 features.tx_type_early_exit,
                  features.motion_search_level,
              }) {
             picture.digest = digest_mix(picture.digest, level);

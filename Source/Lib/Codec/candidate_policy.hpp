@@ -1,0 +1,304 @@
+#pragma once
+
+#include "Codec/block_geometry.hpp"
+#include "Codec/speed_features.hpp"
+#include "Common/block_size.hpp"
+#include "Common/picture.hpp"
+#include "Common/prediction_mode.hpp"
+#include "Common/sample.hpp"
+#include "Common/tx_size.hpp"
+#include "Entropy/intra_mode_writer.hpp"
+#include "Entropy/partition_writer.hpp"
+#include "Entropy/tx_writer.hpp"
+#include "Globals/contracts.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <inplace_vector>
+
+// The candidate policy: what mode decision asks before it searches. See "Learned and external
+// decision priors" in Docs/architecture.md.
+//
+// At each decision point the search builds one plain feature struct and asks the policy for an
+// ordered list of candidates, a count of how many survive the prediction-cost stage into the
+// exact stage, and an early-exit hint. The search then evaluates what survives exactly. It
+// never prunes on its own: every pruning rule is a policy, so a heuristic, a preset, a decision
+// map from outside or a neural model are interchangeable. The search only removes candidates
+// the syntax cannot carry, so no policy answer can make the stream illegal, and when a policy
+// leaves nothing legal the search falls back to the first legal candidate.
+//
+// Decision points, in the order the search meets them in one block:
+//   superblock   once per superblock: the lambda scale of its blocks
+//   partition    each block of the partition tree
+//   luma mode    each block mode decision codes (PARTITION_NONE)
+//   tx partition each luma mode that reaches the exact stage
+//   tx type      each luma transform block of each transform partition tried
+//   chroma mode  each coded block, after its luma decision
+//
+// A policy is called from several superblocks at once, so its methods are `const` and keep no
+// state between calls.
+
+namespace nyav2 {
+
+struct DecisionMap;
+
+// Whether a policy's answers are a function of its inputs on every machine (see
+// "Two reproducibility classes" in Docs/architecture.md).
+enum class Reproducibility : uint8_t {
+    Reproducible,
+    NonReproducible,
+};
+
+// The `exact_count` that lets every candidate reach the exact stage.
+inline constexpr uint8_t all_candidates = 255;
+
+// What the search may skip once a candidate is known.
+enum class EarlyExit : uint8_t {
+    None,
+    // Stop at the first candidate whose residual codes no coefficient.
+    OnZeroResidual,
+};
+
+// An ordered candidate list. The search tries `items` in this order (after ranking the first
+// stage by prediction cost where the decision has one) and evaluates the first `exact_count`
+// exactly.
+template<typename T, size_t Capacity>
+struct Candidates {
+    std::inplace_vector<T, Capacity> items;
+    uint8_t exact_count = all_candidates;
+    EarlyExit early_exit = EarlyExit::None;
+
+    friend constexpr bool operator==(Candidates const&, Candidates const&) = default;
+};
+
+// A luma prediction mode with its angle delta (AV2 YMode and AngleDeltaY).
+struct LumaMode {
+    PredictionMode mode = PredictionMode::Dc;
+    int8_t angle_delta = 0;
+
+    friend constexpr bool operator==(LumaMode, LumaMode) = default;
+};
+
+[[nodiscard]] constexpr bool is_valid(LumaMode luma) {
+    return is_intra_mode(luma.mode) && luma.angle_delta >= -max_angle_delta
+           && luma.angle_delta <= max_angle_delta
+           && (is_directional_mode(luma.mode) || luma.angle_delta == 0);
+}
+
+// IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use.
+[[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));
+[[nodiscard]] LumaMode luma_mode_of_joint(int joint) NY_PRE(
+    joint >= 0 && joint < luma_joint_mode_count
+);
+
+inline constexpr size_t partition_candidate_capacity = 10;
+// The uv modes without chroma from luma.
+inline constexpr size_t chroma_candidate_capacity = 13;
+
+using PartitionCandidates = Candidates<PartitionType, partition_candidate_capacity>;
+using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
+using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
+using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
+using TxTypeCandidates = Candidates<TxType, tx_type_count>;
+
+// The prior of a superblock.
+struct SuperblockPrior {
+    // The superblock's lambda, in sixteenths of the picture's.
+    uint8_t lambda_scale_q4 = 16;
+
+    friend constexpr bool operator==(SuperblockPrior, SuperblockPrior) = default;
+};
+
+// What every decision of one picture shares.
+struct DecisionPicture {
+    PictureFeatures speed;
+    // The picture's decision map, null when it has none.
+    DecisionMap const* map = nullptr;
+    int qindex = 0;
+    BitDepth bit_depth = BitDepth::Eight;
+    ChromaFormat format = ChromaFormat::Yuv420;
+    int mi_rows = 0;
+    int mi_cols = 0;
+};
+
+// Bins of the gradient direction histogram: the edge orientations 0, 22.5, ..., 157.5 degrees
+// in the angle convention of the intra modes (90 vertical, 180 = 0 horizontal).
+inline constexpr size_t gradient_bins = 8;
+
+// The bin of the edge orientation a directional mode predicts along.
+[[nodiscard]] size_t gradient_bin(LumaMode luma) NY_PRE(is_directional_mode(luma.mode));
+
+// Statistics of the source samples of one block in one plane.
+struct SourceStatistics {
+    // Rounded mean sample value.
+    uint32_t mean = 0;
+    // Per-sample variance, rounded down.
+    uint32_t variance = 0;
+    // Sums of |horizontal| and |vertical| differences of neighbouring samples.
+    uint64_t gradient_x = 0;
+    uint64_t gradient_y = 0;
+    // |dx| + |dy| of each sample, summed by the orientation of the edge through it.
+    std::array<uint64_t, gradient_bins> gradient_histogram{};
+};
+
+// What every decision of one block shares.
+struct BlockFeatures {
+    DecisionPicture const* picture = nullptr;
+    BlockRect rect;
+    SourceStatistics luma;
+    // IntraJointMode of the neighbours the luma mode syntax reads (spec get_joint_mode: bottom-
+    // left of the left column, top-right of the above row; DC_PRED outside the tile) and the
+    // sizes of the blocks left and above the top-left 4x4 unit (Invalid where none).
+    int left_joint_mode = 0;
+    int above_joint_mode = 0;
+    BlockSize left_size = BlockSize::Invalid;
+    BlockSize above_size = BlockSize::Invalid;
+    // The source samples of the block: luma, then U and V unless the picture is monochrome.
+    std::array<ConstPlaneView, 3> source{};
+};
+
+struct SuperblockFeatures {
+    DecisionPicture const* picture = nullptr;
+    int sb_row = 0;
+    int sb_col = 0;
+    BlockRect rect;
+    SourceStatistics luma;
+};
+
+struct PartitionFeatures {
+    BlockFeatures block;
+    // The partitions the search can code here: allowed by the syntax, each leaf a block the
+    // encoder codes. Never empty.
+    PartitionSet legal;
+    // Levels below the superblock root.
+    int depth = 0;
+    // HORZ or VERT levels since the nearest square block on the path from the root.
+    int rect_depth = 0;
+};
+
+struct LumaModeFeatures {
+    BlockFeatures block;
+};
+
+struct ChromaModeFeatures {
+    BlockFeatures block;
+    // The block's luma decision.
+    LumaMode luma;
+};
+
+struct TxPartitionFeatures {
+    BlockFeatures block;
+    LumaMode luma;
+    // Bit `to_index(p)` is set for each partition the syntax can code for the block.
+    uint16_t legal = 0;
+};
+
+struct TxTypeFeatures {
+    BlockFeatures block;
+    LumaMode luma;
+    TxPartition partition = TxPartition::None;
+    // The transform block's place in coding order and its position in the block, in 4x4 units.
+    int index = 0;
+    TxSize tx_size = TxSize::Tx4x4;
+    int row4 = 0;
+    int col4 = 0;
+    // Spec intraDir: the luma mode after wide angle mapping for this transform.
+    PredictionMode intra_dir = PredictionMode::Dc;
+    // Bit `to_index(t)` is set for each primary type the syntax can code when the block has more
+    // than one coefficient.
+    uint16_t legal = 0;
+    // Source minus prediction of the transform block, and its sum of squares.
+    ConstResidualView residual;
+    int64_t residual_sse = 0;
+};
+
+class CandidatePolicy {
+  public:
+    CandidatePolicy() = default;
+    CandidatePolicy(CandidatePolicy const&) = default;
+    CandidatePolicy(CandidatePolicy&&) = default;
+    CandidatePolicy& operator=(CandidatePolicy const&) = default;
+    CandidatePolicy& operator=(CandidatePolicy&&) = default;
+    virtual ~CandidatePolicy() = default;
+
+    [[nodiscard]] virtual Reproducibility reproducibility() const = 0;
+    [[nodiscard]] virtual SuperblockPrior superblock(SuperblockFeatures const& features) const = 0;
+    [[nodiscard]] virtual PartitionCandidates partitions(PartitionFeatures const& features) const = 0;
+    [[nodiscard]] virtual LumaModeCandidates luma_modes(LumaModeFeatures const& features) const = 0;
+    [[nodiscard]] virtual ChromaModeCandidates chroma_modes(
+        ChromaModeFeatures const& features
+    ) const = 0;
+    [[nodiscard]] virtual TxPartitionCandidates tx_partitions(
+        TxPartitionFeatures const& features
+    ) const = 0;
+    [[nodiscard]] virtual TxTypeCandidates tx_types(TxTypeFeatures const& features) const = 0;
+};
+
+// Everything legal, in a fixed order, all of it exact, no early exit: the reference search
+// and the source of training labels.
+class FullPolicy final : public CandidatePolicy {
+  public:
+    [[nodiscard]] Reproducibility reproducibility() const override {
+        return Reproducibility::Reproducible;
+    }
+
+    [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override;
+    [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override;
+    [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
+    [[nodiscard]] ChromaModeCandidates chroma_modes(
+        ChromaModeFeatures const& features
+    ) const override;
+    [[nodiscard]] TxPartitionCandidates tx_partitions(
+        TxPartitionFeatures const& features
+    ) const override;
+    [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+};
+
+// The preset's heuristics: every rule reads one field of `DecisionPicture::speed`.
+class PresetPolicy final : public CandidatePolicy {
+  public:
+    [[nodiscard]] Reproducibility reproducibility() const override {
+        return Reproducibility::Reproducible;
+    }
+
+    [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override;
+    [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override;
+    [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
+    [[nodiscard]] ChromaModeCandidates chroma_modes(
+        ChromaModeFeatures const& features
+    ) const override;
+    [[nodiscard]] TxPartitionCandidates tx_partitions(
+        TxPartitionFeatures const& features
+    ) const override;
+    [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+};
+
+// Every luma mode in the order FullPolicy lists them: the non-directional modes, then each
+// directional mode with deltas 0, -1, 1, -2, 2, -3, 3.
+[[nodiscard]] LumaModeCandidates all_luma_modes();
+
+// Per-sample terms of `SourceStatistics`: each sample's differences to its right and lower
+// neighbours, held to the plane at its right and bottom edge.
+struct SampleSums {
+    uint64_t sum = 0;
+    uint64_t sum_squares = 0;
+    uint64_t gradient_x = 0;
+    uint64_t gradient_y = 0;
+    std::array<uint64_t, gradient_bins> gradient_histogram{};
+
+    SampleSums& operator+=(SampleSums const& other);
+};
+
+// The sums over the `width` x `height` samples at (x, y) of `plane`.
+[[nodiscard]] SampleSums
+sample_sums(ConstPlaneView plane, int x, int y, int width, int height) NY_PRE(
+    x >= 0 && y >= 0 && width > 0 && height > 0
+) NY_PRE(x + width <= plane.width && y + height <= plane.height);
+
+// The statistics of `count` samples from their sums.
+[[nodiscard]] SourceStatistics source_statistics(SampleSums const& sums, int count) NY_PRE(
+    count > 0
+);
+
+} // namespace nyav2
