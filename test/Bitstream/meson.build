@@ -3,4 +3,5 @@ module_tests = [
   'bit_writer_test',
   'obu_oracle',
   'obu_test',
+  'sequence_header_oracle',
 ]
