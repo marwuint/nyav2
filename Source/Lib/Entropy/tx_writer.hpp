@@ -134,11 +134,14 @@ struct BlockTxSyntax {
     is_codable(block)
 );
 
+// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
+// without coding it; the .cpp instantiates both.
 // Spec read_tx_size / read_block_tx_size / read_tx_partition for the encoder: writes
 // `lossless_tx_size`, or `tx_do_partition` and `tx_partition_type` / `tx_2or3_partition_type`,
 // or nothing, and adapts the CDFs. AVM: write_tx_partition and the lossless_tx_size symbol in
 // write_modes_b.
-void write_block_tx_size(RangeEncoder& enc, FrameContext& fc, BlockTxSyntax const& block) NY_PRE(
+template<class Encoder>
+void write_block_tx_size(Encoder& enc, FrameContext& fc, BlockTxSyntax const& block) NY_PRE(
     is_codable(block)
 );
 
@@ -214,8 +217,9 @@ struct TxTypeSyntax {
 
 // The primary part of spec transform_type: `lossless_inter_tx_type`, `is_long_side_dct`,
 // `inter_tx_type`, `inter_tx_type_offset` or `intra_tx_type`. AVM: av2_write_tx_type.
+template<class Encoder>
 void write_primary_tx_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeSyntax const& syntax,
     int eob
@@ -223,8 +227,9 @@ void write_primary_tx_type(
 
 // The secondary part of spec transform_type: `sec_tx_type` and `most_probable_stx_set`. AVM:
 // av2_write_sec_tx_type.
+template<class Encoder>
 void write_secondary_tx_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeSyntax const& syntax,
     int eob
@@ -232,8 +237,9 @@ void write_secondary_tx_type(
 
 // AV2 spec 5.20.8.2, transform_type: the primary then the secondary part. Called by the
 // coefficients syntax of a luma block right after its end of block.
+template<class Encoder>
 void write_transform_type(
-    RangeEncoder& enc,
+    Encoder& enc,
     FrameContext& fc,
     TxTypeSyntax const& syntax,
     int eob
@@ -286,13 +292,10 @@ struct CctxContext {
 );
 
 // Writes `cctx_type` of a U transform block that has coefficients. AVM: av2_write_cctx_type.
-void write_cctx_type(
-    RangeEncoder& enc,
-    FrameContext& fc,
-    CctxContext const& ctx,
-    CctxType type,
-    int eob
-) NY_PRE(is_valid(ctx)) NY_PRE(is_valid(type)) NY_PRE(cctx_type_coded(ctx, eob) || type == CctxType::None);
+template<class Encoder>
+void write_cctx_type(Encoder& enc, FrameContext& fc, CctxContext const& ctx, CctxType type, int eob) NY_PRE(
+    is_valid(ctx)
+) NY_PRE(is_valid(type)) NY_PRE(cctx_type_coded(ctx, eob) || type == CctxType::None);
 
 // The transform size of a chroma block (spec `get_tx_size` for plane 1 and 2, with the 4x4 of
 // a lossless block from spec `residual`). AVM: av2_get_tx_size for chroma,

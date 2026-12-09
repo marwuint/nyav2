@@ -12,6 +12,7 @@
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/rate_estimator.hpp"
 #include "Globals/contracts.hpp"
 
 #include <algorithm>
@@ -120,7 +121,8 @@ constexpr int palette_cache_rows = 16;
 
 // AV2 spec 5.20.5.7 and 5.20.5.8 (AVM write_segment_id). A block that is not an intra block
 // copy block has skip_flag 0, so the id is always coded.
-void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_segment_id(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     IntraFrameTools const& tools = block.tools;
     NY_ASSERT(block.segment_id >= 0 && block.segment_id <= tools.last_active_segid);
     SegmentPrediction const prediction = predict_segment_id(block.segment_neighbours);
@@ -142,7 +144,8 @@ void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax 
 }
 
 // AV2 spec 5.20.5.3 use_intrabc (AVM write_mb_modes_kf), always 0.
-void write_use_intrabc(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_use_intrabc(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (!intrabc_flag_coded(block)) {
         return;
     }
@@ -151,14 +154,16 @@ void write_use_intrabc(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax
 }
 
 // AV2 spec 5.20.10.3 (AVM write_gdf).
-void write_gdf(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_gdf(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (gdf_flag_coded(block)) {
         encoder.encode_flag(block.filters.use_gdf, fc.gdf_cdf);
     }
 }
 
 // AV2 spec 5.20.10.1 (AVM write_cdef).
-void write_cdef(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_cdef(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     std::optional<int> const& coded = block.filters.cdef_index;
     if (!coded || !cdef_index_coded(block)) {
         return;
@@ -182,7 +187,8 @@ void write_cdef(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const&
 }
 
 // AV2 spec 5.20.10.2 (AVM write_ccso).
-void write_ccso(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_ccso(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (!ccso_flags_coded(block)) {
         return;
     }
@@ -196,7 +202,8 @@ void write_ccso(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const&
 }
 
 // AV2 spec 5.20.5.11 (AVM write_delta_qindex).
-void write_delta_qindex(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_delta_qindex(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (!delta_qindex_coded(block)) {
         return;
     }
@@ -221,7 +228,8 @@ void write_delta_qindex(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynta
 }
 
 // AV2 spec 5.20.5.5, the y_mode_set to y_second_mode part (AVM write_intra_luma_mode).
-void write_luma_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_luma_mode(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     int const joint = luma_joint_mode(block.luma.mode, block.luma.angle_delta);
     std::array<uint8_t, luma_joint_mode_count> const list =
         luma_mode_list(block.size, block.left_joint_mode, block.above_joint_mode);
@@ -254,7 +262,8 @@ void write_luma_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax c
 }
 
 // AV2 spec 5.20.5.5 (AVM write_intra_prediction_modes, the luma part).
-void write_intra_y_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_intra_y_mode(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     LumaModeSyntax const& luma = block.luma;
     bool const lossless = lossless_segment(block) != 0;
     if (lossless) {
@@ -298,7 +307,8 @@ void write_intra_y_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynta
 }
 
 // AV2 spec 5.20.7.32 (AVM write_cfl_index, write_mh_dir and write_cfl_alphas).
-void write_cfl_alphas(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_cfl_alphas(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     ChromaModeSyntax const& chroma = block.chroma;
     if (mhccp_allowed(block)) {
         if (block.tools.enable_cfl_intra) {
@@ -347,7 +357,8 @@ void write_cfl_alphas(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax 
 
 // AV2 spec 5.20.5.6 and 5.20.7.32 (AVM write_intra_prediction_modes, the chroma part, and
 // write_intra_uv_mode).
-void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_intra_uv_mode(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     ChromaModeSyntax const& chroma = block.chroma;
     NY_ASSERT(is_valid(chroma.mode));
     if (lossless_segment(block) != 0) {
@@ -390,7 +401,8 @@ void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynt
 
 // AV2 spec 5.20.8.1 (AVM write_palette_mode_info, write_palette_colors_y and
 // delta_encode_palette_colors).
-void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_palette(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (!palette_allowed(block)) {
         return;
     }
@@ -466,7 +478,8 @@ void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax con
 
 // AV2 spec 5.20.7.9 (AVM write_intra_dip_mode_info). AVM writes dip_transpose only for sizes
 // with a transposed mode, which is every size; the spec always reads it.
-void write_dip(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+template<class Encoder>
+void write_dip(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (!dip_allowed(block)) {
         return;
     }
@@ -807,8 +820,9 @@ bool delta_qindex_coded(IntraBlockSyntax const& block) {
 }
 
 // AV2 spec 5.20.5.3 (AVM write_mb_modes_kf).
+template<class Encoder>
 void write_intra_frame_mode_info(
-    RangeEncoder& encoder,
+    Encoder& encoder,
     FrameContext& fc,
     IntraBlockSyntax const& block
 ) {
@@ -834,5 +848,17 @@ void write_intra_frame_mode_info(
     write_palette(encoder, fc, block);
     write_dip(encoder, fc, block);
 }
+
+// The syntax is written by the range encoder and costed by the rate estimator.
+template void write_intra_frame_mode_info<RangeEncoder>(
+    RangeEncoder&,
+    FrameContext&,
+    IntraBlockSyntax const&
+);
+template void write_intra_frame_mode_info<CostCounter>(
+    CostCounter&,
+    FrameContext&,
+    IntraBlockSyntax const&
+);
 
 } // namespace nyav2
