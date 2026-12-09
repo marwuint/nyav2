@@ -34,7 +34,7 @@
 //
 // Ticket 54 defines tensors and their file I/O for neural models; the grid layer here is plain
 // arrays with the same shape a tensor would have (cells x channels), so the two can be unified
-// by giving `DecisionGrid` a tensor view once that module exists.
+// by giving `cells` and `superblocks` a tensor view once that module exists.
 
 namespace nyav2 {
 
