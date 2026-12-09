@@ -33,13 +33,6 @@
 
 namespace nyav2 {
 
-// AVM: TREE_TYPE. Which planes a block of the partition tree carries.
-enum class TreeType : uint8_t {
-    Shared, // luma and chroma share one tree
-    Luma, // the luma tree of a superblock that splits luma and chroma
-    Chroma, // the chroma tree of such a superblock
-};
-
 // Lossless DPCM prediction (spec use_dpcm_y / dpcm_mode_y and the UV pair).
 enum class Dpcm : uint8_t {
     Off,

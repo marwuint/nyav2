@@ -25,13 +25,6 @@
 
 namespace nyav2 {
 
-// AVM: TREE_TYPE, same values. The spec's TreeType.
-enum class TreeType : uint8_t {
-    Shared, // luma and chroma share one partition tree
-    Luma, // the luma tree of a semi-decoupled block
-    Chroma, // the chroma tree of a semi-decoupled block
-};
-
 // AVM: RECT_PART_TYPE, same values. The spec's RECT_HORZ and RECT_VERT.
 enum class RectType : uint8_t {
     Horz,

@@ -47,6 +47,14 @@ enum class BlockSize : uint8_t {
     Invalid = 255,
 };
 
+// AVM: TREE_TYPE, same values. The spec's TreeType: which planes a block of the partition
+// tree carries.
+enum class TreeType : uint8_t {
+    Shared, // luma and chroma share one partition tree
+    Luma, // the luma tree of a semi-decoupled block
+    Chroma, // the chroma tree of a semi-decoupled block
+};
+
 // Numeric values equal AVM's PARTITION_TYPE.
 // NOLINTNEXTLINE(readability-enum-initial-value,cert-int09-c): Invalid keeps AVM's value 255.
 enum class PartitionType : uint8_t {
