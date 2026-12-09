@@ -28,7 +28,9 @@ per tool, built as the commands in Docs/architecture.md say.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
+import fcntl
 import json
 import os
 import re
@@ -65,6 +67,14 @@ DEFAULT_BACKENDS = {
     "ssimulacra2": "vship-vulkan",
     "butteraugli": "vship-vulkan",
 }
+
+# The most processes that use the GPU at once, on the whole machine: every process that runs a
+# GPU backend takes one of this many slots first (`gpu_slot`). Vship hangs when about eleven
+# processes share the GPU, so benchmark jobs queue here instead. `AV2_GPU_JOBS` overrides it.
+GPU_JOBS = int(os.environ.get("AV2_GPU_JOBS", "4"))
+GPU_LOCK_DIRECTORY = Path(
+    os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir()), f"nyav2-gpu-{os.getuid()}"
+)
 
 # The viewing condition of an SDR display, in nits; libjxl's butteraugli uses the same.
 BUTTERAUGLI_INTENSITY = 80.0
@@ -362,6 +372,40 @@ def vship_colorspace(y4m: Y4m) -> _Colorspace:
     )
 
 
+@contextlib.contextmanager
+def gpu_slot() -> Iterator[int]:
+    """Holds one of the machine's `GPU_JOBS` GPU slots; waits while all are taken.
+
+    A slot is an exclusive `flock` on a file, so the kernel frees it when its process ends,
+    however it ends. A process that already holds a slot gets it again without waiting.
+    """
+    if gpu_slot.held is not None:
+        yield gpu_slot.held
+        return
+    GPU_LOCK_DIRECTORY.mkdir(mode=0o700, exist_ok=True)
+    files = [open(GPU_LOCK_DIRECTORY / f"slot{i}", "w") for i in range(max(1, GPU_JOBS))]
+    try:
+        while True:
+            for index, file in enumerate(files):
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                gpu_slot.held = index
+                try:
+                    yield index
+                finally:
+                    gpu_slot.held = None
+                return
+            time.sleep(0.05)
+    finally:
+        for file in files:
+            file.close()
+
+
+gpu_slot.held = None
+
+
 class VshipLibrary:
     def __init__(self, path: Path) -> None:
         self.lib = ctypes.CDLL(str(path))
@@ -435,7 +479,8 @@ class VshipBackend(Backend):
             return missing
         try:
             library = VshipLibrary(VSHIP_LIBRARY)
-            library.pick_device()
+            with gpu_slot():
+                library.pick_device()
         except (OSError, RuntimeError) as error:
             return f"vship cannot start: {error}"
         return None
@@ -457,8 +502,20 @@ class VshipBackend(Backend):
         strides: tuple[int, int, int],
         pairs: Iterator[tuple[tuple[bytes, bytes, bytes], tuple[bytes, bytes, bytes]]],
     ) -> Result:
-        """Scores picture pairs given as planes; the seconds include the handler setup."""
+        """Scores picture pairs given as planes; the seconds include the handler setup but not
+        the wait for a GPU slot."""
         library = VshipLibrary(VSHIP_LIBRARY)
+        with gpu_slot():
+            return self.run_in_slot(library, source, decoded, strides, pairs)
+
+    def run_in_slot(
+        self,
+        library: VshipLibrary,
+        source: _Colorspace,
+        decoded: _Colorspace,
+        strides: tuple[int, int, int],
+        pairs: Iterator[tuple[tuple[bytes, bytes, bytes], tuple[bytes, bytes, bytes]]],
+    ) -> Result:
         start = time.monotonic()
         gpu = library.pick_device() if self.gpu is None else self.gpu
         jobs = []
