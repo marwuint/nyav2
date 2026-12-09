@@ -1,0 +1,808 @@
+#pragma once
+
+#include "Codec/block_walk.hpp"
+#include "Codec/candidate_policy.hpp"
+#include "Codec/decision_map.hpp"
+#include "Codec/intra_coder.hpp"
+#include "Codec/loop_filter.hpp"
+#include "Codec/mode_decision.hpp"
+#include "Codec/rate_model.hpp"
+#include "Codec/rd_cost.hpp"
+#include "Common/prediction_mode.hpp"
+#include "Common/tx_size.hpp"
+#include "Entropy/coeff_writer.hpp"
+#include "Entropy/frame_context.hpp"
+#include "Entropy/intra_mode_writer.hpp"
+#include "Entropy/partition_writer.hpp"
+#include "Entropy/scan.hpp"
+#include "Entropy/tx_writer.hpp"
+#include "Intra/intra_block.hpp"
+#include "Quant/quantize.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdlib>
+#include <numeric>
+#include <span>
+#include <utility>
+#include <vector>
+
+// The superblock search of mode decision, shared by its files: decision_search.cpp (setup, the
+// hand-over between superblocks, checkpoints, rates, syntax and coding a known block),
+// decision_partition.cpp, decision_luma.cpp, decision_chroma.cpp and decision_transform.cpp.
+// mode_decision.cpp holds the interface.
+//
+// How the search works.
+//
+// Partition. `search(block)` tries the policy's partitions of a block in order. PARTITION_NONE
+// searches the block's modes (`search_leaf`); any other partition searches its children
+// recursively. The best is kept, the state is put back as it was before the block and the best
+// is coded again (`apply`), so the search leaves behind exactly what the best choice codes.
+// Different partition paths reach the same rectangle; the first visit searches it and stores
+// its best subtree in a cache, and a later visit codes the cached subtree again in its own
+// context, so every cost the search compares is exact for the context it is compared in. A
+// partition whose cost already exceeds the best stops early: that changes no choice.
+//
+// Block. Luma first: the policy's luma modes, ranked by SATD + sqrt(lambda) * rate of their
+// prediction when the policy lets fewer than all reach the exact stage; then for each survivor
+// the policy's transform partitions, and for each transform block the policy's transform types,
+// each evaluated exactly: transform, quantize, the rate of the coefficients, reconstruct, SSE.
+// Then chroma: the policy's chroma modes for the chosen luma mode, ranked and evaluated the same
+// way (one transform type: the sequence codes chroma with DCT_DCT only).
+//
+// Rates. Every rate is the real writers' bit count with the entropy state the superblock
+// starts from (`ExactRateModel`), frozen for the whole search. Once the superblock is decided,
+// a final pass codes the chosen tree again with the real writers on the state of the superblock
+// row, which adapts symbol by symbol as the tile writer's does, and that state is what the
+// next superblock of the row starts from. A row starts from the state its row above had after
+// its second superblock (the first superblock of a tile row from the default state), which the
+// wavefront order has finished whatever the thread count.
+//
+// State. Coding a block changes the reconstruction, the partition and coefficient contexts at
+// its edges, the mode of each 4x4 unit (read by the luma mode contexts and the edge filter)
+// and which 4x4 units are decoded (read by the intra edge availability). All of it lives in a
+// superblock-sized `BlockContext` plus the reconstruction; a checkpoint copies the context and
+// the reconstruction of the block's area, and restoring it puts both back byte for byte.
+
+// Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
+// operation is well defined.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
+namespace nyav2 {
+
+namespace decision {
+
+// Intra pictures use superblocks of at most 128x128.
+inline constexpr int max_sb_mi = 32;
+// Mode grids carry a border row above and a border column left of the superblock.
+inline constexpr int grid_stride = max_sb_mi + 1;
+inline constexpr size_t grid_cells = size_t{grid_stride} * grid_stride;
+inline constexpr size_t max_tx_samples = size_t{64} * 64;
+// Coded coefficients of the largest transform: a 64 sample side codes 32.
+inline constexpr size_t max_coded_coeffs = size_t{32} * 32;
+inline constexpr size_t cache_cells = size_t{max_sb_mi} * max_sb_mi * block_size_count;
+
+inline FullPolicy const full_policy{};
+
+[[nodiscard]] inline bool is_smooth(PredictionMode mode) {
+    return mode == PredictionMode::Smooth || mode == PredictionMode::SmoothV
+           || mode == PredictionMode::SmoothH;
+}
+
+[[nodiscard]] inline bool is_smooth(UvPredictionMode mode) {
+    return mode == UvPredictionMode::Smooth || mode == UvPredictionMode::SmoothV
+           || mode == UvPredictionMode::SmoothH;
+}
+
+// How many of `available` candidates a stage keeps when the policy asks for `count`: at least
+// one, so a policy cannot leave a decision without a candidate.
+[[nodiscard]] inline size_t stage_size(uint8_t count, size_t available) {
+    return std::min<size_t>(std::max<size_t>(count, 1), available);
+}
+
+// The coefficients a transform block of `size` codes (at most 32x32).
+[[nodiscard]] inline size_t coded_coefficients(TxSize size) {
+    return static_cast<size_t>(coded_tx_width(size)) * static_cast<size_t>(coded_tx_height(size));
+}
+} // namespace decision
+
+struct ModeDecisionScratch::Buffers {
+    // The decisions of one coded block.
+    struct LeafDecision {
+        LumaMode luma;
+        UvPredictionMode uv = UvPredictionMode::Dc;
+        TxPartition tx_partition = TxPartition::None;
+        // The type of each luma transform block in coding order; DCT_DCT where it has no
+        // coefficients.
+        std::array<TxType, max_tx_partition_blocks> tx_types{};
+    };
+
+    // A rectangle's best subtree: its partition, and its decisions when that is PARTITION_NONE.
+    // `Invalid` marks a rectangle the search cannot code.
+    struct CacheNode {
+        PartitionType partition = PartitionType::Invalid;
+        LeafDecision leaf;
+    };
+
+    // What coding a block changes besides the reconstruction, inside one superblock.
+    struct BlockContext {
+        // AboveMiSizes and LeftMiSizes of the superblock's columns and rows.
+        std::array<BlockSize, decision::max_sb_mi> above_sizes{};
+        std::array<BlockSize, decision::max_sb_mi> left_sizes{};
+        // Coefficient context bytes per plane, in 4x4 units of the plane.
+        std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
+        std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
+        // Per 4x4 unit, with the border: IntraJointMode, and whether YMode and UVMode are smooth.
+        std::array<uint8_t, decision::grid_cells> joint{};
+        std::array<uint8_t, decision::grid_cells> y_smooth{};
+        std::array<uint8_t, decision::grid_cells> uv_smooth{};
+        // AVM is_mi_coded of the superblock, `decision::max_sb_mi` per row.
+        std::array<uint8_t, size_t{decision::max_sb_mi} * decision::max_sb_mi> coded{};
+    };
+
+    // A copy of the reconstruction of some planes of a rectangle and of the context, on the
+    // scratch stack.
+    struct Checkpoint {
+        size_t samples = 0;
+        int planes_begin = 0;
+        int planes_end = 0;
+        BlockRect rect;
+    };
+
+    // Saved reconstruction areas with the block context of the time, last in first out.
+    struct StateStack {
+        std::vector<Checkpoint> checkpoints;
+        std::vector<Sample> samples;
+        std::vector<BlockContext> contexts;
+
+        void clear() {
+            checkpoints.clear();
+            samples.clear();
+            contexts.clear();
+        }
+    };
+
+    // Rates of syntax that depends only on a key, for one superblock: open addressing over a
+    // fixed table, cleared by moving to the next stamp.
+    class RateMemo {
+      public:
+        RateMemo()
+            : slots_(capacity) {}
+
+        void clear() {
+            ++stamp_;
+            if (stamp_ == 0) {
+                std::ranges::fill(slots_, Slot{});
+                stamp_ = 1;
+            }
+        }
+
+        [[nodiscard]] ExactRate const* find(uint64_t key) const {
+            size_t i = home(key);
+            for (int probe = 0; probe < max_probes; ++probe, i = (i + 1) & (capacity - 1)) {
+                Slot const& slot = slots_[i];
+                if (slot.stamp != stamp_) {
+                    return nullptr;
+                }
+                if (slot.key == key) {
+                    return &slot.rate;
+                }
+            }
+            return nullptr;
+        }
+
+        void insert(uint64_t key, ExactRate rate) {
+            size_t i = home(key);
+            for (int probe = 0; probe < max_probes; ++probe, i = (i + 1) & (capacity - 1)) {
+                Slot& slot = slots_[i];
+                if (slot.stamp != stamp_ || slot.key == key) {
+                    slot = {.key = key, .stamp = stamp_, .rate = rate};
+                    return;
+                }
+            }
+            // A full neighbourhood: the home slot gives way (it stays valid, so lookups that
+            // probe past it still find what follows).
+            slots_[home(key)] = {.key = key, .stamp = stamp_, .rate = rate};
+        }
+
+      private:
+        static constexpr size_t capacity = 4096;
+        static constexpr int max_probes = 8;
+
+        struct Slot {
+            uint64_t key = 0;
+            uint32_t stamp = 0;
+            ExactRate rate;
+        };
+
+        [[nodiscard]] static size_t home(uint64_t key) {
+            return static_cast<size_t>((key * 0x9E3779B97F4A7C15ULL) >> 52U) & (capacity - 1);
+        }
+
+        std::vector<Slot> slots_;
+        uint32_t stamp_ = 1;
+    };
+
+    Buffers()
+        : frozen(std::make_unique<FrameContext>())
+        , cache_slot(decision::cache_cells)
+        , cache_stamp(decision::cache_cells)
+        , sums(size_t{decision::max_sb_mi} * decision::max_sb_mi) {
+        // Enough for the deepest partition path without growing: every level saves at most
+        // the superblock's area of each plane, and the stack holds a few levels per depth.
+        for (StateStack* stack : {&saved, &best}) {
+            stack->samples.reserve(size_t{16} * 128 * 128 * 3);
+            stack->contexts.reserve(64);
+        }
+        nodes.reserve(4096);
+    }
+
+    ExactRateModel rates;
+    RateMemo memo;
+    SymbolCounter counter;
+    // The entropy state the superblock's search reads.
+    std::unique_ptr<FrameContext> frozen;
+    BlockContext context;
+    // The state each search level starts from, and the state of each level's best candidate
+    // so far.
+    StateStack saved;
+    StateStack best;
+    // The cache: a slot per (row, column, size) of the superblock, valid when its stamp is the
+    // superblock's.
+    std::vector<uint32_t> cache_slot;
+    std::vector<uint32_t> cache_stamp;
+    uint32_t stamp = 0;
+    std::vector<CacheNode> nodes;
+    // Per 4x4 luma unit of the superblock.
+    std::vector<SampleSums> sums;
+    // One transform block's work.
+    std::array<Sample, decision::max_tx_samples> prediction{};
+    std::array<Sample, decision::max_tx_samples> reconstruction{};
+    std::array<Sample, decision::max_tx_samples> best_reconstruction{};
+    std::array<Residual, decision::max_tx_samples> residual{};
+    std::array<Coeff, decision::max_coded_coeffs> coeffs{};
+    std::array<Coeff, decision::max_coded_coeffs> qcoeff{};
+    std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
+    std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
+};
+
+namespace decision {
+
+using LeafDecision = ModeDecisionScratch::Buffers::LeafDecision;
+using CacheNode = ModeDecisionScratch::Buffers::CacheNode;
+using BlockContext = ModeDecisionScratch::Buffers::BlockContext;
+using Checkpoint = ModeDecisionScratch::Buffers::Checkpoint;
+using StateStack = ModeDecisionScratch::Buffers::StateStack;
+
+// The legal set's bits, for the log.
+[[nodiscard]] inline uint16_t partition_bits(PartitionSet set) {
+    uint16_t bits = 0;
+    for (size_t p = 0; p < partition_type_count; ++p) {
+        if (set.contains(static_cast<PartitionType>(p))) {
+            bits = static_cast<uint16_t>(bits | (1U << p));
+        }
+    }
+    return bits;
+}
+
+[[nodiscard]] inline LoggedFeatures logged(BlockFeatures const& block) {
+    return {
+        .source = block.luma,
+        .left_joint_mode = block.left_joint_mode,
+        .above_joint_mode = block.above_joint_mode,
+        .left_size = block.left_size,
+        .above_size = block.above_size,
+    };
+}
+
+// The candidates of one decision point as the search evaluates them, and their log record.
+class DecisionNote {
+  public:
+    DecisionNote(std::vector<DecisionRecord>* log, DecisionKey key, bool full_search)
+        : log_(log) {
+        if (log_ != nullptr) {
+            index_ = log_->size();
+            log_->push_back({.key = key, .full_search = full_search, .candidates = {}});
+        }
+    }
+
+    void features(LoggedFeatures const& features) {
+        if (log_ != nullptr) {
+            record().features = features;
+        }
+    }
+
+    // The candidates as `values`, with the hints of the policy's `answer`.
+    template<typename Answer>
+    void candidates(std::span<uint8_t const> values, Answer const& answer) {
+        if (log_ == nullptr) {
+            return;
+        }
+        DecisionRecord& r = record();
+        r.exact_count = answer.exact_count;
+        r.refine_count = answer.refine_count;
+        r.early_exit = answer.early_exit;
+        for (uint8_t const value : values) {
+            r.candidates.push_back({.value = value});
+        }
+    }
+
+    // Cost of candidate `value`, appending it if the policy did not propose it.
+    void prediction_cost(uint8_t value, RdCost cost) {
+        if (log_ != nullptr) {
+            find(value).prediction_cost = cost;
+        }
+    }
+
+    void plain_cost(uint8_t value, RdCost cost) {
+        if (log_ != nullptr) {
+            find(value).plain_cost = cost;
+        }
+    }
+
+    void cost(uint8_t value, RdCost cost) {
+        if (log_ != nullptr) {
+            find(value).cost = cost;
+        }
+    }
+
+    void chosen(uint8_t value) {
+        if (log_ == nullptr) {
+            return;
+        }
+        std::vector<LoggedCandidate>& all = record().candidates;
+        auto const it = std::ranges::find(all, value, &LoggedCandidate::value);
+        record().chosen = it == all.end() ? -1 : static_cast<int>(it - all.begin());
+    }
+
+  private:
+    [[nodiscard]] DecisionRecord& record() {
+        return (*log_)[index_];
+    }
+
+    [[nodiscard]] LoggedCandidate& find(uint8_t value) {
+        std::vector<LoggedCandidate>& all = record().candidates;
+        auto const it = std::ranges::find(all, value, &LoggedCandidate::value);
+        if (it != all.end()) {
+            return *it;
+        }
+        return all.emplace_back(LoggedCandidate{.value = value});
+    }
+
+    std::vector<DecisionRecord>* log_;
+    size_t index_ = 0;
+};
+
+class SuperblockSearch {
+  public:
+    SuperblockSearch(
+        SequenceControl const& sequence,
+        PictureControl& picture,
+        ModeDecisionScratch::Buffers& buffers,
+        int sb_row,
+        int sb_col
+    );
+
+    void run();
+
+  private:
+    // ---- Setup and hand-over between superblocks.
+
+    [[nodiscard]] static uint16_t mi16(int value);
+
+    [[nodiscard]] size_t entropy_slot(int sb_row, bool start) const;
+
+    [[nodiscard]] FrameContext& running();
+
+    void load_entropy();
+
+    void store_entropy();
+
+    [[nodiscard]] int sb_mi() const;
+
+    [[nodiscard]] int ss_x(int plane) const;
+
+    [[nodiscard]] int ss_y(int plane) const;
+
+    [[nodiscard]] size_t grid(int mi_row, int mi_col) const;
+
+    void load_grid_cell(int mi_row, int mi_col);
+
+    void load_context();
+
+    void store_context();
+
+    // Per 4x4 luma unit of the superblock inside the picture.
+    void compute_sums();
+
+    // ---- Features.
+
+    [[nodiscard]] SourceStatistics statistics(PartitionBlock const& block) const;
+
+    [[nodiscard]] static BlockSize neighbour_size(BlockSize size);
+
+    [[nodiscard]] BlockFeatures block_features(PartitionBlock const& block) const;
+
+    // ---- Decisions the configuration collects.
+
+    void record(DecisionKey const& key, DecisionAnswer const& answer);
+
+    // A note for the log; inert in the final pass, without a log, or where nothing is decided.
+    [[nodiscard]] DecisionNote note(DecisionKey const& key, bool decides = true);
+
+    [[nodiscard]] static DecisionKey key(
+        DecisionKind kind,
+        PartitionBlock const& block,
+        uint16_t sub = 0
+    );
+
+    // ---- Checkpoints.
+
+    void push_state(
+        StateStack& stack,
+        PartitionBlock const& block,
+        int planes_begin,
+        int planes_end
+    );
+
+    void restore_state(StateStack const& stack);
+
+    static void pop_state(StateStack& stack);
+
+    void push_checkpoint(PartitionBlock const& block, int planes_begin, int planes_end);
+
+    void restore_checkpoint();
+
+    void pop_checkpoint();
+
+    // Saves the current state as the best of a decision, replacing the one `saved` says the
+    // decision holds on top of the best stack.
+    void keep_best(bool& saved, PartitionBlock const& block, int planes_begin, int planes_end);
+
+    // Leaves the decision's best state in place and drops its copy.
+    void take_best();
+
+    // The samples of `rect` in `plane` that lie in the coded picture.
+    [[nodiscard]] PlaneRect plane_area(BlockRect const& rect, int plane) const;
+
+    // ---- Cache.
+
+    [[nodiscard]] size_t cache_cell(PartitionBlock const& block) const;
+
+    [[nodiscard]] CacheNode const* cached(PartitionBlock const& block) const;
+
+    void cache(PartitionBlock const& block, CacheNode const& node);
+
+    // ---- Rates: queried with the frozen state while searching; in the final pass also
+    // committed to the row's state.
+
+    [[nodiscard]] ExactRate partition_rate(PartitionSyntax const& syntax);
+
+    // The tools the search codes with (`tools_`) leave out every per-block flag that depends on
+    // the block's position (filters, delta q, segmentation, palette), so the mode info rate is
+    // a function of the block size, the modes and the neighbours' modes.
+    [[nodiscard]] ExactRate mode_info_estimate(IntraBlockSyntax const& syntax);
+
+    [[nodiscard]] ExactRate mode_info_rate(IntraBlockSyntax const& syntax);
+
+    [[nodiscard]] ExactRate tx_size_rate(BlockTxSyntax const& syntax);
+
+    [[nodiscard]] ExactCoeffRate coefficient_rate(
+        CoeffBlock const& block,
+        std::optional<TxTypeSyntax> const& type
+    );
+
+    [[nodiscard]] RdCost cost(ExactRate rate, int64_t sse) const;
+
+    // ---- Syntax.
+
+    [[nodiscard]] PartitionSyntax partition_syntax(
+        PartitionBlock const& block,
+        PartitionType partition
+    ) const;
+
+    [[nodiscard]] IntraBlockSyntax mode_syntax(
+        PartitionBlock const& block,
+        LumaMode luma,
+        UvPredictionMode uv,
+        bool with_chroma
+    ) const;
+
+    [[nodiscard]] static BlockTxSyntax tx_syntax(BlockSize size, TxPartition partition);
+
+    [[nodiscard]] static TxTypeContext tx_type_context(TxSize size, LumaMode luma);
+
+    // ---- Transform blocks.
+
+    [[nodiscard]] IntraBlockContext intra_context(
+        PartitionBlock const& block,
+        TxBlockPlace const& place
+    ) const;
+
+    // Predicts the transform block into the prediction buffer and the residual buffer.
+    // Returns the residual's sum of squares.
+    int64_t predict(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        PredictionMode mode,
+        int angle_delta
+    );
+
+    // SATD of the residual buffer, a `width` x `height` block: 8x8 Hadamard transforms where
+    // the block holds them, else the sum of absolute differences.
+    [[nodiscard]] int64_t satd(int width, int height);
+
+    struct TxOutcome {
+        RdCost cost = infeasible_cost;
+        // The transform that was quantized. With no coefficient left the syntax codes DCT_DCT,
+        // but coding the block again must use this one: DCT_DCT may keep coefficients.
+        TxType type = TxType::DctDct;
+        int eob = 0;
+    };
+
+    // What `finish_tx_block` tries for one transform block.
+    struct TxTypeSearch {
+        // Luma: the types to try, in order. Chroma codes DCT_DCT.
+        std::span<TxType const> types;
+        // Stop after a type that codes nothing.
+        EarlyExit early_exit = EarlyExit::None;
+        // V: whether U coded a coefficient, a context of V's coefficient syntax.
+        bool eob_u_nonzero = false;
+        // A cost from which the block is not worth coding.
+        RdCost bound = infeasible_cost;
+        DecisionNote* note = nullptr;
+    };
+
+    // The coefficient context bytes above and left of a transform block.
+    struct CoefficientContexts {
+        std::span<uint8_t> above;
+        std::span<uint8_t> left;
+    };
+
+    [[nodiscard]] CoefficientContexts coefficient_contexts(TxBlockPlace const& place);
+
+    // Transforms the residual buffer with `type` and quantizes it into `qcoeff` and `dqcoeff`;
+    // returns the end of block.
+    int quantize(TxBlockPlace const& place, TxType type);
+
+    // Adds the dequantized `qcoeff` of `type` to the prediction in the reconstruction buffer;
+    // returns its SSE against the source.
+    int64_t reconstruct(TxBlockPlace const& place, TxType type, int eob);
+
+    // Keeps the levels and reconstruction of the transform block just coded as the best.
+    void keep_best_tx(TxBlockPlace const& place);
+
+    // Writes the best reconstruction and context bytes of the transform block, and in the final
+    // pass its levels and type.
+    void write_tx_block(TxBlockPlace const& place, TxOutcome const& best, uint8_t context);
+
+    // Transforms, quantizes and reconstructs the predicted transform block with each type of
+    // `search.types` (luma) or DCT_DCT (chroma), keeps the cheapest, and writes its
+    // reconstruction and context bytes. Stops after a type that codes nothing when
+    // `search.early_exit` says so, and at a cost of `search.bound` or more (then the block is
+    // not written).
+    TxOutcome finish_tx_block(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        LumaMode luma,
+        TxTypeSearch const& search
+    );
+
+    // ---- Luma.
+
+    struct LumaOutcome {
+        RdCost cost = infeasible_cost;
+        std::array<TxType, max_tx_partition_blocks> types{};
+        bool has_coefficients = false;
+    };
+
+    // Codes the luma transform blocks of `partition`: with `fixed` types, or searching the
+    // policy's types for each. Returns the sum of their costs, infeasible from `bound` on.
+    LumaOutcome code_luma_blocks(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaMode luma,
+        TxPartition partition,
+        std::array<TxType, max_tx_partition_blocks> const* fixed,
+        RdCost bound
+    );
+
+    // The legal transform partitions of a block, as bits.
+    [[nodiscard]] static uint16_t legal_tx_partitions(BlockSize size);
+
+    struct LumaChoice {
+        RdCost cost = infeasible_cost;
+        LumaMode luma;
+        TxPartition partition = TxPartition::None;
+        std::array<TxType, max_tx_partition_blocks> types{};
+        bool has_coefficients = false;
+    };
+
+    // Searches the transform partitions and types of one luma mode, from the state before the
+    // block's luma; leaves the luma area in an unspecified state. Every result below `bound`
+    // is kept on the best stack (see `keep_best`).
+    LumaChoice search_luma_mode(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaMode luma,
+        ExactRate mode_rate,
+        RdCost bound,
+        bool& saved
+    );
+
+    // ---- Chroma.
+
+    // The chroma prediction of `uv` for a block whose luma mode is `luma` (AngleDeltaUV).
+    [[nodiscard]] static std::pair<PredictionMode, int> chroma_prediction(
+        UvPredictionMode uv,
+        LumaMode luma
+    );
+
+    // Codes U then V of the block with `uv`. Returns their cost, infeasible from `bound` on.
+    std::pair<RdCost, bool> code_chroma_blocks(
+        PartitionBlock const& block,
+        LumaMode luma,
+        UvPredictionMode uv,
+        RdCost bound
+    );
+
+    // ---- Blocks.
+
+    // Records the block in the contexts every later block reads.
+    void finish_block(PartitionBlock const& block, LeafDecision const& leaf);
+
+    // Codes a block with known decisions. Returns its cost.
+    RdCost code_block(PartitionBlock const& block, LeafDecision const& leaf);
+
+    // The candidates of a luma mode decision the search refines.
+    struct LumaShortlist {
+        std::inplace_vector<LumaMode, luma_joint_mode_count> modes;
+        // The mode info rate of each mode, with DC chroma and no chroma syntax.
+        std::array<ExactRate, luma_joint_mode_count> rates{};
+        // Indices into `modes`, in the order the search tries them.
+        std::inplace_vector<size_t, luma_joint_mode_count> order;
+    };
+
+    // The policy's luma modes the syntax can code and their rates, ranked by the
+    // prediction-cost stage when the policy keeps fewer than all.
+    LumaShortlist luma_shortlist(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaModeCandidates const& answer,
+        DecisionNote& note
+    );
+
+    // The plain-transform stage: codes each mode of `list.order` with one DCT_DCT transform of
+    // the largest size, from the block's checkpoint, and keeps the `refine` cheapest. Leaves the
+    // checkpoint's state.
+    void plain_stage(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaShortlist& list,
+        size_t refine,
+        DecisionNote& note
+    );
+
+    // Searches the luma modes of a block; leaves its luma coded with the best. The result is
+    // infeasible, and the luma as it was, when no mode costs less than `bound`.
+    LumaChoice search_luma(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound
+    );
+
+    // The candidates of a chroma mode decision the search codes.
+    struct ChromaShortlist {
+        std::inplace_vector<UvPredictionMode, chroma_candidate_capacity> modes;
+        // What each mode adds to the luma-only mode info rate.
+        std::array<ExactRate, chroma_candidate_capacity> rates{};
+        // Indices into `modes`, in the order the search tries them.
+        std::inplace_vector<size_t, chroma_candidate_capacity> order;
+    };
+
+    // The policy's chroma modes the syntax can code next to `luma` and their rates, ranked by the
+    // prediction-cost stage when the policy keeps fewer than all.
+    ChromaShortlist chroma_shortlist(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaMode luma,
+        ChromaModeCandidates const& answer,
+        DecisionNote& note
+    );
+
+    struct ChromaChoice {
+        RdCost cost = infeasible_cost;
+        UvPredictionMode uv = UvPredictionMode::Dc;
+        bool has_coefficients = false;
+    };
+
+    // Searches the chroma modes of a block next to `luma`; leaves its chroma coded with the
+    // best. The result is infeasible, and the chroma as it was, when no mode costs less than
+    // `bound`.
+    ChromaChoice search_chroma(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaMode luma,
+        RdCost bound
+    );
+
+    // A block's decisions, and whether they code any coefficient.
+    struct LeafOutcome {
+        LeafDecision leaf;
+        bool has_coefficients = true;
+    };
+
+    // Searches the modes of a block; leaves it coded with the best.
+    RdCost search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
+
+    // ---- Partitions.
+
+    [[nodiscard]] bool inside(PartitionBlock const& block) const;
+
+    [[nodiscard]] static bool own_chroma(ChromaState state);
+
+    [[nodiscard]] PartitionBlock child(
+        PartitionBlock const& block,
+        PartitionType partition,
+        size_t index
+    ) const;
+
+    // The partitions whose blocks the search can code: PARTITION_NONE for a coded block, any
+    // other partition whose parts inside the picture each carry their own chroma.
+    [[nodiscard]] PartitionSet legal_partitions(PartitionBlock const& block) const;
+
+    // The partition search recurses over the partition tree, at most six levels from a 128x128
+    // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
+    // and best by hand.
+
+    // Codes the cached subtree of `block` again. Returns its cost.
+    RdCost apply(PartitionBlock const& block);
+
+    // One partition of a block, from the block's checkpoint. Returns its cost, infeasible from
+    // `bound` on; `leaf` describes PARTITION_NONE.
+    RdCost try_partition(
+        PartitionBlock const& block,
+        PartitionType partition,
+        int depth,
+        int rect_depth,
+        RdCost bound,
+        LeafOutcome& leaf
+    );
+
+    // Searches the partition tree of `block`; leaves it coded with the best. Returns its cost.
+    RdCost search(PartitionBlock const& block, int depth, int rect_depth);
+
+    SequenceControl const& sequence_;
+    PictureControl& picture_;
+    CodingState& coding_;
+    ModeDecisionScratch::Buffers& buffers_;
+    BlockContext& context_;
+    SuperblockState& superblock_;
+    int sb_row_;
+    int sb_col_;
+    int sb_index_;
+    TileRect const& tile_rect_;
+    TileMiBounds tile_;
+    PartitionPicture partition_picture_;
+    PartitionBlock root_;
+    int planes_;
+    bool full_search_;
+    CandidatePolicy const& policy_;
+    DecisionPicture decision_picture_;
+    IntraFrameTools tools_;
+    int64_t rdmult_ = 1;
+    int64_t satd_multiplier_ = 1;
+    std::vector<DecisionRecord>* log_ = nullptr;
+    std::vector<DecisionEntry>* answers_ = nullptr;
+    // The final pass: code the chosen tree, record it and commit its symbols.
+    bool final_ = false;
+    ExactRate estimated_;
+    ExactRate committed_;
+};
+
+} // namespace decision
+
+} // namespace nyav2
+
+// NOLINTEND(bugprone-signed-bitwise)
