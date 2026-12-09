@@ -6,3 +6,12 @@ test(
     dependencies: avm_oracle_dep,
   ),
 )
+
+test(
+  'deblock_kernels_oracle',
+  executable(
+    'deblock_kernels_oracle',
+    files('deblock_kernels_oracle.cpp'),
+    dependencies: avm_oracle_dep,
+  ),
+)
