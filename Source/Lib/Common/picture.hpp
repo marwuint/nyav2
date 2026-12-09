@@ -22,13 +22,14 @@ enum class ChromaFormat : uint8_t {
     Yuv444,
 };
 
-// Chroma shifts of a format; luma is never subsampled.
+// Chroma shifts of a format (AV2 spec Table 6.2); luma is never subsampled. Monochrome has
+// no chroma planes and reports the 4:2:0 shifts, as the table does.
 [[nodiscard]] constexpr int subsampling_x(ChromaFormat format) {
-    return (format == ChromaFormat::Yuv420 || format == ChromaFormat::Yuv422) ? 1 : 0;
+    return format == ChromaFormat::Yuv444 ? 0 : 1;
 }
 
 [[nodiscard]] constexpr int subsampling_y(ChromaFormat format) {
-    return format == ChromaFormat::Yuv420 ? 1 : 0;
+    return (format == ChromaFormat::Yuv420 || format == ChromaFormat::Yuv400) ? 1 : 0;
 }
 
 // Yuv400 has the luma plane only.
