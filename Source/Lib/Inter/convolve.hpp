@@ -135,15 +135,27 @@ struct InterPosition {
 // Positions, block sides and vectors are bounded far beyond any stream so that the
 // arithmetic below cannot overflow.
 inline constexpr int max_inter_coordinate = 1 << 16;
-inline constexpr int max_mv_component = 1 << 16;
 inline constexpr int max_reference_offset = 1 << 20;
 
-[[nodiscard]] constexpr bool inter_position_args_valid(int x, int y, Mv mv, PlaneSubsampling sub) {
+// The largest vector component in `unit`: MV_UPP (2^16) in 1/8 of a luma sample, and 2^17 in
+// 1/16, the bound of the refined vectors (Clip3(-(1 << 17), (1 << 17) - 1, ...) of 7.13.3.12).
+[[nodiscard]] constexpr int max_mv_component(MvUnit unit) {
+    return unit == MvUnit::SixteenthLuma ? 1 << 17 : 1 << 16;
+}
+
+[[nodiscard]] constexpr bool inter_position_args_valid(
+    int x,
+    int y,
+    Mv mv,
+    MvUnit unit,
+    PlaneSubsampling sub
+) {
     auto const coordinate_ok = [](int v) {
         return v >= 0 && v <= max_inter_coordinate;
     };
-    auto const mv_ok = [](int v) {
-        return v >= -max_mv_component && v <= max_mv_component;
+    int const limit = max_mv_component(unit);
+    auto const mv_ok = [&](int v) {
+        return v >= -limit && v <= limit;
     };
     return coordinate_ok(x) && coordinate_ok(y) && mv_ok(mv.row) && mv_ok(mv.col)
            && plane_subsampling_valid(sub);
@@ -160,7 +172,7 @@ inline constexpr int max_reference_offset = 1 << 20;
     Mv mv,
     MvUnit unit,
     PlaneSubsampling sub
-) NY_PRE(inter_position_args_valid(x, y, mv, sub));
+) NY_PRE(inter_position_args_valid(x, y, mv, unit, sub));
 
 // `reference` is the area a prediction may read, the spec's ref[ plane ] restricted to
 // firstX..lastX and firstY..lastY, and positions count from its top-left sample. For an
