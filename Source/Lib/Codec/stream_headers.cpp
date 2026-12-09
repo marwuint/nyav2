@@ -179,7 +179,7 @@ void write_key_frame_temporal_unit(
         }
         payload.insert(payload.end(), tile.begin(), tile.end());
     }
-    write_frame_header_obu(out, header, frame, {}, payload);
+    write_frame_header_obu(out, header, FrameHeaderContext{}, frame, payload);
 }
 
 void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture) {

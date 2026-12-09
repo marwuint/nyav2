@@ -13,6 +13,8 @@ inline constexpr int max_cdef_strengths = 8;
 
 // MI_SIZE: samples per side of a mode info unit.
 inline constexpr int mi_size = 4;
+// MAX_REF_MV_STACK_SIZE.
+inline constexpr int max_ref_mv_stack_size = 6;
 // MAX_REF_BV_STACK_SIZE.
 inline constexpr int max_ref_bv_stack_size = 4;
 // Segmentation_Feature_Bits[SEG_LVL_ALT_Q].
