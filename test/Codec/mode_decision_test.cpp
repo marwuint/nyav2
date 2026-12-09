@@ -6,6 +6,7 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -20,7 +21,8 @@
 // a candidate costs the same whatever was tried before it, the search keeps the cheapest, a
 // wider candidate set never costs more, the rates the search counts agree with what the tile
 // writer writes, recorded decision maps replay the same stream, garbage answers still code a
-// stream, and superblocks are sampled for a full search as configured.
+// stream, superblocks are sampled for a full search as configured, and the search takes every
+// kind of choice.
 
 namespace {
 
@@ -767,6 +769,69 @@ void the_log_marks_sampled_superblocks() {
     CHECK(wrong == 0);
 }
 
+// ---- Coverage.
+
+[[nodiscard]] bool has(uint64_t set, auto value) {
+    return ((set >> static_cast<unsigned>(value)) & 1U) != 0;
+}
+
+// A slow preset on a textured picture takes every kind of choice somewhere: PARTITION_NONE,
+// HORZ, VERT, a 3-way and a 4-way partition (below 128x128 a block does not split), non-
+// directional and directional luma modes with and without an angle delta, a uv mode besides DC,
+// a transform partition besides none, and transform types besides DCT_DCT. A search that never
+// reached one of these would still pass the tests above.
+void the_search_takes_every_kind_of_choice() {
+    EncoderConfig config = all_intra(64, 64);
+    config.preset = 3;
+    config.qp = 60;
+    config.decisions.log = true;
+    Run const run = encode(config, 1);
+    CHECK(run.decisions.size() == 1);
+    if (run.decisions.size() != 1) {
+        return;
+    }
+    // Per kind, a bit per chosen value.
+    std::array<uint64_t, nyav2::decision_kind_count> chosen{};
+    for (DecisionRecord const& record : run.decisions.front().log) {
+        if (record.chosen >= 0) {
+            uint8_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
+            chosen[nyav2::to_index(record.key.kind)] |= uint64_t{1} << value;
+        }
+    }
+    uint64_t const partitions = chosen[nyav2::to_index(DecisionKind::Partition)];
+    CHECK(has(partitions, PartitionType::None));
+    CHECK(has(partitions, PartitionType::Horz));
+    CHECK(has(partitions, PartitionType::Vert));
+    CHECK(has(partitions, PartitionType::Horz3) || has(partitions, PartitionType::Vert3));
+    CHECK(
+        has(partitions, PartitionType::Horz4A) || has(partitions, PartitionType::Horz4B)
+        || has(partitions, PartitionType::Vert4A) || has(partitions, PartitionType::Vert4B)
+    );
+    bool non_directional = false;
+    bool directional = false;
+    bool angle_delta = false;
+    for (int joint = 0; joint < nyav2::luma_joint_mode_count; ++joint) {
+        if (has(chosen[nyav2::to_index(DecisionKind::LumaMode)], joint)) {
+            LumaMode const luma = nyav2::luma_mode_of_joint(joint);
+            non_directional = non_directional || !nyav2::is_directional_mode(luma.mode);
+            directional = directional || nyav2::is_directional_mode(luma.mode);
+            angle_delta = angle_delta || luma.angle_delta != 0;
+        }
+    }
+    CHECK(non_directional);
+    CHECK(directional);
+    CHECK(angle_delta);
+    uint64_t const uv = chosen[nyav2::to_index(DecisionKind::ChromaMode)];
+    CHECK(uv != 0);
+    CHECK(uv != uint64_t{1} << static_cast<unsigned>(UvPredictionMode::Dc));
+    uint64_t const tx_partitions = chosen[nyav2::to_index(DecisionKind::TxPartition)];
+    CHECK(has(tx_partitions, nyav2::TxPartition::None));
+    CHECK(tx_partitions != uint64_t{1} << static_cast<unsigned>(nyav2::TxPartition::None));
+    uint64_t const tx_types = chosen[nyav2::to_index(DecisionKind::TxType)];
+    CHECK(has(tx_types, nyav2::TxType::DctDct));
+    CHECK(tx_types != uint64_t{1} << static_cast<unsigned>(nyav2::TxType::DctDct));
+}
+
 } // namespace
 
 int main() {
@@ -779,5 +844,6 @@ int main() {
     map_files_round_trip();
     full_search_samples_the_asked_share();
     the_log_marks_sampled_superblocks();
+    the_search_takes_every_kind_of_choice();
     return check_result();
 }
