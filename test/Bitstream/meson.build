@@ -15,3 +15,25 @@ test(
     dependencies: avm_oracle_dep,
   ),
 )
+
+test(
+  'obu',
+  executable(
+    'obu_test',
+    files('obu_test.cpp'),
+    dependencies: test_dep,
+  ),
+)
+
+test(
+  'obu_oracle',
+  executable(
+    'obu_oracle',
+    files('obu_oracle.cpp'),
+    dependencies: avm_oracle_dep,
+    link_args: [
+      '-Wl,--unresolved-symbols=ignore-in-object-files',
+      '-Wl,--no-fatal-warnings',
+    ],
+  ),
+)
