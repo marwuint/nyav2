@@ -61,6 +61,8 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.blend_inter_intra != nullptr);
     CHECK(table.warp_affine != nullptr);
     CHECK(table.warp_extended != nullptr);
+    CHECK(table.downsample_2x2 != nullptr);
+    CHECK(table.sad_grid != nullptr);
 }
 
 // The inter kernels through the table against the scalar ones, on a 16x16 block.
