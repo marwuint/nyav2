@@ -291,9 +291,9 @@ void predict_directional(
     } else if (angle > 180) {
         predict_directional_z3(dst, left, dy, mrl_index);
     } else if (angle == 90) {
-        predict_v(dst, above.from_origin(), left.from_origin(), depth);
+        predict_v(dst, above, left, depth);
     } else {
-        predict_h(dst, above.from_origin(), left.from_origin(), depth);
+        predict_h(dst, above, left, depth);
     }
 }
 
@@ -326,9 +326,9 @@ void predict_directional_idif(
         left[max_base + 2] = left[max_base];
         predict_directional_z3_idif(dst, left, dy, mrl_index, depth);
     } else if (angle == 90) {
-        predict_v(dst, above.from_origin(), left.from_origin(), depth);
+        predict_v(dst, above, left, depth);
     } else {
-        predict_h(dst, above.from_origin(), left.from_origin(), depth);
+        predict_h(dst, above, left, depth);
     }
 }
 

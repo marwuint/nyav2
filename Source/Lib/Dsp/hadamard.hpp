@@ -6,6 +6,7 @@
 
 #include "Common/sample.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -17,22 +18,33 @@ struct MinMax {
     int max = 0;
 };
 
+// True when a `size` x `size` Hadamard transform (8, 16 or 32) accepts these arguments: a
+// difference block of that size and an output of exactly size * size coefficients.
+[[nodiscard]] constexpr bool hadamard_args_valid(
+    int size,
+    ConstResidualView diff,
+    size_t coeff_length
+) {
+    return diff.width == size && diff.height == size
+           && coeff_length == static_cast<size_t>(size) * static_cast<size_t>(size);
+}
+
 // Unnormalised 2D Hadamard transforms (avm_highbd_hadamard_{8x8,16x16,32x32}_c). Outputs are
 // written in AVM's order.
-void hadamard_8x8(ConstResidualView diff, std::span<int32_t> coeff) NY_PRE(
-    diff.width == 8 && diff.height == 8
-) NY_PRE(coeff.size() == 64);
+void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
+    hadamard_args_valid(8, diff, coeff.size())
+);
 
-void hadamard_16x16(ConstResidualView diff, std::span<int32_t> coeff) NY_PRE(
-    diff.width == 16 && diff.height == 16
-) NY_PRE(coeff.size() == 256);
+void hadamard_16x16(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
+    hadamard_args_valid(16, diff, coeff.size())
+);
 
-void hadamard_32x32(ConstResidualView diff, std::span<int32_t> coeff) NY_PRE(
-    diff.width == 32 && diff.height == 32
-) NY_PRE(coeff.size() == 1024);
+void hadamard_32x32(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
+    hadamard_args_valid(32, diff, coeff.size())
+);
 
 // Sum of absolute transformed differences (avm_satd_c). Any length.
-[[nodiscard]] int satd(std::span<int32_t const> coeff);
+[[nodiscard]] int satd(std::span<Coeff const> coeff);
 
 // Rounded mean of a block (avm_highbd_avg_{4x4,8x8}_c).
 [[nodiscard]] uint32_t avg_4x4(ConstPlaneView block) NY_PRE(block.width == 4 && block.height == 4);

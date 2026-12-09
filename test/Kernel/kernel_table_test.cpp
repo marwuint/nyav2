@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <random>
+#include <span>
 #include <vector>
 
 namespace {
@@ -43,12 +44,14 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.variance != nullptr);
     CHECK(table.hadamard_8x8 != nullptr);
     CHECK(table.satd != nullptr);
-    CHECK(table.predict_dc != nullptr);
-    CHECK(table.predict_smooth != nullptr);
+    for (nyav2::IntraPredictFn const predictor : table.predict_intra) {
+        CHECK(predictor != nullptr);
+    }
     CHECK(table.cdef_find_dir != nullptr);
     CHECK(table.cdef_filter_block != nullptr);
     CHECK(table.deblock_edge != nullptr);
     CHECK(table.forward_transform_2d != nullptr);
+    CHECK(table.inverse_transform_2d_add != nullptr);
 }
 
 // A call through the table gives what the scalar kernel gives. Until a level has variants of
@@ -71,23 +74,74 @@ void matches_scalar(KernelTable const& table, std::mt19937& rng) {
         diff[i] = static_cast<Residual>(a[i] - b[i]);
     }
     ConstResidualView const diff_view(diff.data(), 8, 8, 8);
-    std::array<int32_t, 64> ours{};
-    std::array<int32_t, 64> scalar{};
+    std::array<nyav2::Coeff, 64> ours{};
+    std::array<nyav2::Coeff, 64> scalar{};
     table.hadamard_8x8(diff_view, ours);
     nyav2::hadamard_8x8(diff_view, scalar);
     CHECK(ours == scalar);
     CHECK(table.satd(ours) == nyav2::satd(scalar));
 
-    // Intra
+    // Intra: every predictor, with the above-left sample, the above-right sample and the
+    // below-left sample all present.
     std::vector<Sample> predicted(a.size());
     std::vector<Sample> expected(a.size());
-    std::span<Sample const> const above(a.data(), size + 1);
-    std::span<Sample const> const left(b.data(), size + 1);
-    table.predict_dc(PlaneView(predicted.data(), size, size, size), above, left, depth);
-    nyav2::predict_dc(PlaneView(expected.data(), size, size, size), above, left, depth);
-    CHECK(predicted == expected);
-    table.predict_smooth(PlaneView(predicted.data(), size, size, size), above, left, depth);
-    nyav2::predict_smooth(PlaneView(expected.data(), size, size, size), above, left, depth);
+    nyav2::ConstIntraEdge const above(std::span<Sample const>(a.data(), size + 2), 1);
+    nyav2::ConstIntraEdge const left(std::span<Sample const>(b.data(), size + 1), 0);
+    for (size_t i = 0; i < nyav2::intra_predictor_count; ++i) {
+        auto const kind = static_cast<nyav2::IntraPredictor>(i);
+        table.intra_predictor(kind)(
+            PlaneView(predicted.data(), size, size, size),
+            above,
+            left,
+            depth
+        );
+        nyav2::scalar_intra_predictors[i](
+            PlaneView(expected.data(), size, size, size),
+            above,
+            left,
+            depth
+        );
+        CHECK(predicted == expected);
+    }
+
+    // Transform
+    std::array<Residual, 256> residual{};
+    for (size_t i = 0; i < residual.size(); ++i) {
+        residual[i] = static_cast<Residual>(a[i] - b[i]);
+    }
+    nyav2::ForwardTransformParams const forward_params{
+        .tx_size = nyav2::TxSize::Tx16x16,
+        .tx_type = nyav2::TxType::DctDct,
+        .bit_depth = depth,
+        .lossless = false,
+        .use_ddt = false,
+    };
+    std::array<nyav2::Coeff, 256> coeffs{};
+    std::array<nyav2::Coeff, 256> scalar_coeffs{};
+    ConstResidualView const residual_view(residual.data(), size, size, size);
+    table.forward_transform_2d(residual_view, coeffs, forward_params);
+    nyav2::forward_transform_2d(residual_view, scalar_coeffs, forward_params);
+    CHECK(coeffs == scalar_coeffs);
+    nyav2::Inverse2dParams const inverse_params{
+        .tx_size = nyav2::TxSize::Tx16x16,
+        .tx_type = nyav2::TxType::DctDct,
+        .bit_depth = depth,
+        .eob = 256,
+        .lossless = false,
+        .use_ddt = false,
+    };
+    std::ranges::copy(a, predicted.begin());
+    std::ranges::copy(a, expected.begin());
+    table.inverse_transform_2d_add(
+        coeffs,
+        PlaneView(predicted.data(), size, size, size),
+        inverse_params
+    );
+    nyav2::inverse_transform_2d_add(
+        scalar_coeffs,
+        PlaneView(expected.data(), size, size, size),
+        inverse_params
+    );
     CHECK(predicted == expected);
 
     // Filter

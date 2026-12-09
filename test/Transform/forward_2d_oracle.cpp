@@ -89,6 +89,22 @@ void fill(Residual& r, auto&& value_at) {
     }
 }
 
+// The range `forward_transform_2d` documents but, being O(1), does not check: every residual
+// of the view lies in [-max_sample, max_sample]. The padding between rows is not residual.
+bool residual_in_range(Residual const& residual, BitDepth const depth) {
+    int const limit = nyav2::max_sample(depth);
+    ConstResidualView const view = residual.view();
+    for (int y = 0; y < view.height; ++y) {
+        auto const row = view.row(y);
+        if (!std::ranges::all_of(row, [limit](int16_t const v) {
+                return v >= -limit && v <= limit;
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void compare_2d(
     Residual const& residual,
     TX_SIZE const avm_size,
@@ -96,6 +112,7 @@ void compare_2d(
     bool const use_ddt,
     BitDepth const depth
 ) {
+    CHECK(residual_in_range(residual, depth));
     TxfmParam avm{};
     avm.tx_type = avm_type;
     avm.tx_size = avm_size;
@@ -225,6 +242,7 @@ void run_lossless(std::mt19937& rng) {
                 });
                 break;
             }
+            CHECK(residual_in_range(r, depth));
             std::array<tran_low_t, 16> expected{};
             av2_highbd_fwht4x4_c(r.data.data(), expected.data(), r.stride);
             TxfmParam avm{};

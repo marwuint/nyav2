@@ -86,7 +86,7 @@ using Residual4x4 = std::array<std::array<int, 4>, 4>;
 }
 
 // Upstream: av2_highbd_iwht4x4_16_*_add_c before the DPCM accumulation.
-[[nodiscard]] Residual4x4 wht4x4_residual(std::span<int const> const coeffs) {
+[[nodiscard]] Residual4x4 wht4x4_residual(std::span<Coeff const> const coeffs) {
     std::array<std::array<int, 4>, 4> rows{};
     for (size_t y = 0; y < 4; ++y) {
         // NOLINTBEGIN(bugprone-signed-bitwise)
@@ -138,7 +138,7 @@ void add_residual4x4(
 } // namespace
 
 void inverse_wht4x4_add(
-    std::span<int const> const coeffs,
+    std::span<Coeff const> const coeffs,
     PlaneView const dest,
     int const eob,
     BitDepth const bit_depth,
@@ -156,7 +156,7 @@ void inverse_wht4x4_add(
 }
 
 void lossless_inverse_idtx_add(
-    std::span<int const> const coeffs,
+    std::span<Coeff const> const coeffs,
     PlaneView const dest,
     TxSize const tx_size,
     BitDepth const bit_depth,
@@ -188,7 +188,7 @@ void lossless_inverse_idtx_add(
 }
 
 void lossless_inverse_transform_add(
-    std::span<int const> const coeffs,
+    std::span<Coeff const> const coeffs,
     PlaneView const dest,
     Inverse2dParams const& params,
     DpcmMode const mode
@@ -201,7 +201,7 @@ void lossless_inverse_transform_add(
 }
 
 void inverse_transform_2d_add(
-    std::span<int const> const coeffs,
+    std::span<Coeff const> const coeffs,
     PlaneView const dest,
     Inverse2dParams const& params
 ) {

@@ -92,8 +92,8 @@ struct QuantParams {
 
 // Quantized levels and their dequantized values. A kernel overwrites all of both.
 struct QuantOutput {
-    std::span<int32_t> qcoeff;
-    std::span<int32_t> dqcoeff;
+    std::span<Coeff> qcoeff;
+    std::span<Coeff> dqcoeff;
 };
 
 // Quantization kernels. `coeff` and the output hold one value per coded coefficient in raster
@@ -104,7 +104,7 @@ struct QuantOutput {
 // Fast-path quantizer. AVM: av2_highbd_quantize_fp_c and, with matrices,
 // highbd_quantize_fp_helper_c.
 [[nodiscard]] uint16_t quantize_fp(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     std::span<int16_t const> scan,
     QuantOutput const& out
@@ -117,7 +117,7 @@ struct QuantOutput {
 
 // Quantizer with a zero bin. AVM: avm_highbd_quantize_b_helper_c.
 [[nodiscard]] uint16_t quantize_b(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     std::span<int16_t const> scan,
     QuantOutput const& out
@@ -131,7 +131,7 @@ struct QuantOutput {
 // `quantize_b` that trims trailing coefficients which barely clear the zero bin, and drops a
 // lone +-1 level that is the only one left. AVM: avm_highbd_quantize_b_adaptive_helper_c.
 [[nodiscard]] uint16_t quantize_b_adaptive(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     std::span<int16_t const> scan,
     QuantOutput const& out
@@ -146,7 +146,7 @@ struct QuantOutput {
 // `round` and divides with `quant_fp`, as AVM does. AVM: highbd_quantize_dc, reached through
 // av2_highbd_quantize_dc_facade.
 [[nodiscard]] uint16_t quantize_dc(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     QuantOutput const& out
 ) NY_PRE(!coeff.empty() && out.qcoeff.size() == coeff.size())
@@ -181,7 +181,7 @@ dequantize_coefficient(int32_t level, int32_t step, int shift, BitDepth depth) N
 // coefficients in raster order (`coded_tx_width` wide); position 0 is the DC coefficient.
 // `inverse_matrix` is empty or the inverse matrix of the coded transform size.
 // AV2 spec 7.14.4.
-void dequantize_block(std::span<int32_t const> levels, std::array<int32_t, 2> const& dequant, std::span<QmVal const> inverse_matrix, int shift, BitDepth depth, std::span<int32_t> out) NY_PRE(shift >= 0 && shift <= 3) NY_PRE(
+void dequantize_block(std::span<Coeff const> levels, std::array<int32_t, 2> const& dequant, std::span<QmVal const> inverse_matrix, int shift, BitDepth depth, std::span<Coeff> out) NY_PRE(shift >= 0 && shift <= 3) NY_PRE(
     out.size() == levels.size()
 ) NY_PRE(inverse_matrix.empty() || inverse_matrix.size() == levels.size());
 

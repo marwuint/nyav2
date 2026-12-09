@@ -75,4 +75,8 @@ using Residual = int16_t;
 using ResidualView = BasicPlaneView<Residual>;
 using ConstResidualView = BasicPlaneView<Residual const>;
 
+// A transform coefficient, a quantized level or a dequantized value. AVM's `tran_low_t` is
+// 32 bits wide in every build, so the width is fixed here and not left to `int`.
+using Coeff = int32_t;
+
 } // namespace nyav2

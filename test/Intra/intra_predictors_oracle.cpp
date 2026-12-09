@@ -21,7 +21,8 @@ using nyav2::Sample;
 
 using AvmFn = void (*)(uint16_t*, ptrdiff_t, uint16_t const*, uint16_t const*, int);
 
-enum class Kind {
+// The order is that of `nyav2::IntraPredictor`.
+enum class Kind : uint8_t {
     Dc,
     DcTop,
     DcLeft,
@@ -130,41 +131,21 @@ AvmFn avm_function(Kind kind, Size s) {
     return nullptr;
 }
 
+// Calls the predictor through the table of function pointers, so the test also checks that
+// `IntraPredictor` indexes the right one.
 void run_ours(Kind kind, PlaneView dst, Neighbours& n, int w, int h, BitDepth depth) {
-    std::span<Sample const> const above(n.above(), static_cast<size_t>(w) + 1);
-    std::span<Sample const> const left(n.left.data(), static_cast<size_t>(h) + 1);
-    switch (kind) {
-    case Kind::Dc:
-        nyav2::predict_dc(dst, above, left, depth);
-        break;
-    case Kind::DcTop:
-        nyav2::predict_dc_top(dst, above, left, depth);
-        break;
-    case Kind::DcLeft:
-        nyav2::predict_dc_left(dst, above, left, depth);
-        break;
-    case Kind::Dc128:
-        nyav2::predict_dc_128(dst, above, left, depth);
-        break;
-    case Kind::V:
-        nyav2::predict_v(dst, above, left, depth);
-        break;
-    case Kind::H:
-        nyav2::predict_h(dst, above, left, depth);
-        break;
-    case Kind::Paeth:
-        nyav2::predict_paeth(dst, above, left, n.top_left(), depth);
-        break;
-    case Kind::Smooth:
-        nyav2::predict_smooth(dst, above, left, depth);
-        break;
-    case Kind::SmoothV:
-        nyav2::predict_smooth_v(dst, above, left, depth);
-        break;
-    case Kind::SmoothH:
-        nyav2::predict_smooth_h(dst, above, left, depth);
-        break;
-    }
+    // Index 0 of the buffer is the above-left sample, so the edge has one lead sample.
+    nyav2::ConstIntraEdge const above(
+        std::span<Sample const>(n.above_buf.data(), static_cast<size_t>(w) + 2),
+        1
+    );
+    nyav2::ConstIntraEdge const left(
+        std::span<Sample const>(n.left.data(), static_cast<size_t>(h) + 1),
+        0
+    );
+    auto const predictor = static_cast<nyav2::IntraPredictor>(kind);
+    CHECK(nyav2::intra_predictor_args_valid(predictor, dst, above, left));
+    nyav2::scalar_intra_predictors[static_cast<size_t>(predictor)](dst, above, left, depth);
 }
 
 // Neighbour patterns: 0..4 are fixed extremes, the rest random in range or random extremes.

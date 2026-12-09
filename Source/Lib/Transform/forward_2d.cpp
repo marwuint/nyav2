@@ -35,22 +35,6 @@ constexpr int max_coded_side = 32;
     return length == 8 || length == 16;
 }
 
-[[nodiscard]] constexpr Kernel1d kernel_of(TxType1d const type) {
-    switch (type) {
-    case TxType1d::Dct1d:
-        return Kernel1d::Dct2;
-    case TxType1d::Adst1d:
-        return Kernel1d::Adst;
-    case TxType1d::Flipadst1d:
-        return Kernel1d::Fdst;
-    case TxType1d::Idtx1d:
-        return Kernel1d::Idtx;
-    case TxType1d::Ddt1d:
-        return Kernel1d::Ddtx;
-    }
-    return Kernel1d::Dct2;
-}
-
 // Kernel for one direction of `length` samples: `use_ddt` swaps ADST and FLIPADST for the
 // data-driven kernels where AVM does.
 [[nodiscard]] constexpr Kernel1d direction_kernel(
@@ -104,48 +88,9 @@ constexpr std::array<int, 3> lossless_idtx_multiplier = {8, 4, 2};
 
 } // namespace
 
-bool residual_in_range(ConstResidualView const residual, BitDepth const depth) {
-    int const limit = max_sample(depth);
-    for (int y = 0; y < residual.height; ++y) {
-        auto const row = residual.row(y);
-        bool const in_range = std::ranges::all_of(row, [limit](int16_t const v) {
-            return v >= -limit && v <= limit;
-        });
-        if (!in_range) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool forward_transform_supported(TxSize const tx_size, TxType const tx_type) {
-    if (!is_valid(tx_size) || !is_valid(tx_type)) {
-        return false;
-    }
-    return forward_kernel_supports_size(kernel_of(horizontal_kernel(tx_type)), tx_width(tx_size))
-           && forward_kernel_supports_size(kernel_of(vertical_kernel(tx_type)), tx_height(tx_size));
-}
-
-bool forward_transform_args_valid(
-    ConstResidualView const residual,
-    size_t const coeffs_length,
-    ForwardTransformParams const& params
-) {
-    if (!is_valid(params.tx_size) || !is_valid(params.tx_type)) {
-        return false;
-    }
-    TxSize const size = params.tx_size;
-    bool const shape_ok = residual.width == tx_width(size) && residual.height == tx_height(size)
-                          && coeffs_length >= static_cast<size_t>(coded_tx_width(size))
-                                                  * static_cast<size_t>(coded_tx_height(size));
-    bool const type_ok = params.lossless ? size == TxSize::Tx4x4 && params.tx_type == TxType::DctDct
-                                         : forward_transform_supported(size, params.tx_type);
-    return shape_ok && type_ok && residual_in_range(residual, params.bit_depth);
-}
-
 void forward_transform_2d(
     ConstResidualView const residual,
-    std::span<int> const coeffs,
+    std::span<Coeff> const coeffs,
     ForwardTransformParams const& params
 ) {
     if (params.lossless) {
@@ -221,7 +166,7 @@ void forward_transform_2d(
     }
 }
 
-void forward_wht4x4(ConstResidualView const residual, std::span<int> const coeffs) {
+void forward_wht4x4(ConstResidualView const residual, std::span<Coeff> const coeffs) {
     // Upstream names; the first pass runs down the columns, the second along the rows.
     std::array<int64_t, 16> first{};
     for (int i = 0; i < 4; ++i) {
@@ -265,7 +210,7 @@ void forward_wht4x4(ConstResidualView const residual, std::span<int> const coeff
 
 void forward_lossless_idtx(
     ConstResidualView const residual,
-    std::span<int> const coeffs,
+    std::span<Coeff> const coeffs,
     TxSize const tx_size
 ) {
     int const multiplier = lossless_idtx_multiplier[static_cast<size_t>(tx_scale(tx_size))];

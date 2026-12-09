@@ -48,8 +48,8 @@ std::span<int16_t const> ist_kernel(int const set, int const stx_idx, int const 
 }
 
 void forward_secondary_transform(
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     int const set,
     int const stx_idx,
     int const size_class,
@@ -70,8 +70,8 @@ void forward_secondary_transform(
 }
 
 void inverse_secondary_transform(
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     int const set,
     int const stx_idx,
     int const size_class,

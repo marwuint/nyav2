@@ -216,7 +216,7 @@ int qindex_to_quantizer(int qindex, BitDepth depth) {
 }
 
 uint16_t quantize_fp(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     std::span<int16_t const> scan,
     QuantOutput const& out
@@ -257,7 +257,7 @@ uint16_t quantize_fp(
 }
 
 uint16_t quantize_b(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     std::span<int16_t const> scan,
     QuantOutput const& out
@@ -282,7 +282,7 @@ uint16_t quantize_b(
 }
 
 uint16_t quantize_b_adaptive(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     std::span<int16_t const> scan,
     QuantOutput const& out
@@ -352,7 +352,7 @@ uint16_t quantize_b_adaptive(
 }
 
 uint16_t quantize_dc(
-    std::span<int32_t const> coeff,
+    std::span<Coeff const> coeff,
     QuantParams const& params,
     QuantOutput const& out
 ) {
@@ -402,12 +402,12 @@ int32_t dequantize_coefficient(int32_t level, int32_t step, int shift, BitDepth 
 }
 
 void dequantize_block(
-    std::span<int32_t const> levels,
+    std::span<Coeff const> levels,
     std::array<int32_t, 2> const& dequant,
     std::span<QmVal const> inverse_matrix,
     int shift,
     BitDepth depth,
-    std::span<int32_t> out
+    std::span<Coeff> out
 ) {
     for (size_t position = 0; position < levels.size(); ++position) {
         out[position] = dequantize_coefficient(

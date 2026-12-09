@@ -31,7 +31,7 @@ namespace {
 
 // Element `k` of input vector `i`.
 [[nodiscard]] int input_at(
-    std::span<int const> const src,
+    std::span<Coeff const> const src,
     size_t const k,
     size_t const i,
     Forward1dParams const& p
@@ -44,7 +44,7 @@ namespace {
 }
 
 // The vectors past the non-zero ones are written as zeros.
-void zero_skipped_lines(size_t const size, std::span<int> const dst, Forward1dParams const& p) {
+void zero_skipped_lines(size_t const size, std::span<Coeff> const dst, Forward1dParams const& p) {
     auto const first = static_cast<ptrdiff_t>(nonzero_lines(p) * size);
     auto const last = static_cast<ptrdiff_t>(static_cast<size_t>(p.line) * size);
     std::fill(dst.begin() + first, dst.begin() + last, 0);
@@ -91,8 +91,8 @@ template<size_t full, size_t n>
 template<size_t size>
 void dct2_impl(
     std::array<int, size * size> const& m,
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     Forward1dParams const& p
 ) {
     int const add = rounding_offset(p);
@@ -119,8 +119,8 @@ void dct2_impl(
 template<size_t size>
 void idtx_impl(
     int const scale,
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     Forward1dParams const& p
 ) {
     int const offset = rounding_offset(p);
@@ -138,8 +138,8 @@ void idtx_impl(
 template<size_t size, bool reverse_columns>
 void matrix_impl(
     std::array<int, size * size> const& m,
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     Forward1dParams const& p
 ) {
     int const offset = rounding_offset(p);
@@ -161,8 +161,8 @@ void matrix_impl(
 
 void forward_dct2(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (size) {
@@ -186,8 +186,8 @@ void forward_dct2(
 
 void forward_idtx(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (size) {
@@ -208,8 +208,8 @@ void forward_idtx(
 
 void forward_adst(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (size) {
@@ -227,8 +227,8 @@ void forward_adst(
 
 void forward_fdst(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (size) {
@@ -246,8 +246,8 @@ void forward_fdst(
 
 void forward_ddtx(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (size) {
@@ -265,8 +265,8 @@ void forward_ddtx(
 
 void forward_fddt(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (size) {
@@ -285,8 +285,8 @@ void forward_fddt(
 void forward_transform_1d(
     Kernel1d const kernel,
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) {
     switch (kernel) {

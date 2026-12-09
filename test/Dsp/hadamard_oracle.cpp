@@ -35,7 +35,7 @@ void avm_highbd_minmax_8x8_c(
 }
 
 using AvmHadamard = void (*)(int16_t const*, ptrdiff_t, int32_t*);
-using OurHadamard = void (*)(ConstResidualView, std::span<int32_t>);
+using OurHadamard = void (*)(ConstResidualView, std::span<nyav2::Coeff>);
 using AvmAvg = unsigned int (*)(uint16_t const*, int);
 using OurAvg = uint32_t (*)(ConstPlaneView);
 

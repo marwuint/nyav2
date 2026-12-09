@@ -9,6 +9,7 @@
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
+#include "Transform/forward_1d.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,22 +29,56 @@ struct ForwardTransformParams {
     bool use_ddt;
 };
 
-// True when every residual lies in [-max_sample(depth), max_sample(depth)].
-[[nodiscard]] bool residual_in_range(ConstResidualView residual, BitDepth depth);
+// The 1D kernel family AVM's `fwd_txfm_c` uses for a 1D transform type.
+[[nodiscard]] constexpr Kernel1d kernel_of(TxType1d const type) {
+    switch (type) {
+    case TxType1d::Dct1d:
+        return Kernel1d::Dct2;
+    case TxType1d::Adst1d:
+        return Kernel1d::Adst;
+    case TxType1d::Flipadst1d:
+        return Kernel1d::Fdst;
+    case TxType1d::Idtx1d:
+        return Kernel1d::Idtx;
+    case TxType1d::Ddt1d:
+        return Kernel1d::Ddtx;
+    }
+    return Kernel1d::Dct2;
+}
 
 // True when the 1D kernels `tx_type` selects exist for the width and height of `tx_size`.
 // The kernels AVM has: DCT2 up to 64, IDTX up to 32, the rest up to 16.
-[[nodiscard]] bool forward_transform_supported(TxSize tx_size, TxType tx_type);
+[[nodiscard]] constexpr bool forward_transform_supported(TxSize tx_size, TxType tx_type) {
+    if (!is_valid(tx_size) || !is_valid(tx_type)) {
+        return false;
+    }
+    return forward_kernel_supports_size(kernel_of(horizontal_kernel(tx_type)), tx_width(tx_size))
+           && forward_kernel_supports_size(kernel_of(vertical_kernel(tx_type)), tx_height(tx_size));
+}
 
 // True when `forward_transform_2d` accepts these arguments: valid enums, a residual view of
-// the transform's size within the bit depth's range, an output buffer that holds the coded
-// block, and, unless lossless, kernels that exist for the size and type. A lossless call needs
-// a 4x4 DCT_DCT transform.
-[[nodiscard]] bool forward_transform_args_valid(
+// the transform's size, an output buffer that holds the coded block, and, unless lossless,
+// kernels that exist for the size and type. A lossless call needs a 4x4 DCT_DCT transform.
+//
+// This is O(1). Every residual must also lie in [-max_sample(depth), max_sample(depth)]; that
+// is a property of the data the caller produced (original minus prediction), and the oracle
+// test checks it.
+[[nodiscard]] constexpr bool forward_transform_args_valid(
     ConstResidualView residual,
     size_t coeffs_length,
     ForwardTransformParams const& params
-);
+) {
+    if (!is_valid(params.tx_size) || !is_valid(params.tx_type)) {
+        return false;
+    }
+    TxSize const size = params.tx_size;
+    bool const shape_ok = residual.width == tx_width(size) && residual.height == tx_height(size)
+                          && coeffs_length >= static_cast<size_t>(coded_tx_width(size))
+                                                  * static_cast<size_t>(coded_tx_height(size));
+    bool const type_ok = params.lossless ? size == TxSize::Tx4x4 && params.tx_type == TxType::DctDct
+                                         : forward_transform_supported(size, params.tx_type);
+    return shape_ok && type_ok;
+}
 
 // Upstream: fwd_txfm_c. Transforms the residual (columns first, then rows) into
 // `coded_tx_width` x `coded_tx_height` coefficients, row-major with a row stride
@@ -51,24 +86,25 @@ struct ForwardTransformParams {
 // 1/sqrt(2) scaling of 2:1 rectangular sizes is applied. In the lossless case the output is
 // the 16 values of `forward_wht4x4`.
 //
-// The residual view has the width and height of the transform. `coeffs` is an output
+// The residual view has the width and height of the transform, and every residual is within
+// the bit depth's range (see `forward_transform_args_valid`). `coeffs` is an output
 // buffer: AVM asks for the transform area, this needs only the coded block.
 void forward_transform_2d(
     ConstResidualView residual,
-    std::span<int> coeffs,
+    std::span<Coeff> coeffs,
     ForwardTransformParams const& params
 ) NY_PRE(forward_transform_args_valid(residual, coeffs.size(), params));
 
 // Upstream: av2_highbd_fwht4x4_c. Reversible 4x4 Walsh-Hadamard transform, 16 outputs
 // scaled by 8, row-major.
-void forward_wht4x4(ConstResidualView residual, std::span<int> coeffs) NY_PRE(
+void forward_wht4x4(ConstResidualView residual, std::span<Coeff> coeffs) NY_PRE(
     residual.width == 4 && residual.height == 4
 ) NY_PRE(coeffs.size() >= 16);
 
 // Upstream: av2_lossless_fwd_idtx_c. Identity transform for lossless coding: every residual
 // scaled by 2^(3 - scale) with scale 0, 1 or 2 for areas up to 256, 1024 or more.
 // `coeffs` has the transform area, row-major.
-void forward_lossless_idtx(ConstResidualView residual, std::span<int> coeffs, TxSize tx_size) NY_PRE(is_valid(tx_size)) NY_PRE(
+void forward_lossless_idtx(ConstResidualView residual, std::span<Coeff> coeffs, TxSize tx_size) NY_PRE(is_valid(tx_size)) NY_PRE(
     residual.width == tx_width(tx_size)
 ) NY_PRE(residual.height == tx_height(tx_size)) NY_PRE(coeffs.size() >= static_cast<size_t>(tx_area(tx_size)));
 

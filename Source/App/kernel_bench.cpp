@@ -233,15 +233,15 @@ struct Bench {
             std::format("predict_dc_{0}x{0}", size),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
-                std::span<Sample const> const above(
-                    data.a.data() + at.x,
-                    static_cast<size_t>(size) + 1
+                nyav2::ConstIntraEdge const above(
+                    std::span<Sample const>(data.a.data() + at.x, static_cast<size_t>(size) + 1),
+                    0
                 );
-                std::span<Sample const> const left(
-                    data.b.data() + at.y,
-                    static_cast<size_t>(size) + 1
+                nyav2::ConstIntraEdge const left(
+                    std::span<Sample const>(data.b.data() + at.y, static_cast<size_t>(size) + 1),
+                    0
                 );
-                kernels.predict_dc(dst, above, left, depth);
+                kernels.intra_predictor(nyav2::IntraPredictor::Dc)(dst, above, left, depth);
                 return dst.data[0];
             })
         );

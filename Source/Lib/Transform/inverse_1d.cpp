@@ -69,8 +69,8 @@ template<size_t full, size_t n>
 template<size_t size>
 void dct2_impl(
     std::array<int, size * size> const& m,
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     Inverse1dParams const& p
 ) {
     int const add = rounding_offset(p);
@@ -86,8 +86,8 @@ void dct2_impl(
 template<size_t size>
 void idtx_impl(
     int const scale,
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     Inverse1dParams const& p
 ) {
     int const offset = rounding_offset(p);
@@ -104,8 +104,8 @@ void idtx_impl(
 template<size_t size, bool reverse_columns>
 void matrix_impl(
     std::array<int, size * size> const& m,
-    std::span<int const> const src,
-    std::span<int> const dst,
+    std::span<Coeff const> const src,
+    std::span<Coeff> const dst,
     Inverse1dParams const& p
 ) {
     int const offset = rounding_offset(p);
@@ -126,8 +126,8 @@ void matrix_impl(
 
 void inverse_dct2(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (size) {
@@ -148,8 +148,8 @@ void inverse_dct2(
 
 void inverse_idtx(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (size) {
@@ -170,8 +170,8 @@ void inverse_idtx(
 
 void inverse_adst(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (size) {
@@ -189,8 +189,8 @@ void inverse_adst(
 
 void inverse_fdst(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (size) {
@@ -208,8 +208,8 @@ void inverse_fdst(
 
 void inverse_ddtx(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (size) {
@@ -227,8 +227,8 @@ void inverse_ddtx(
 
 void inverse_fddt(
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (size) {
@@ -247,8 +247,8 @@ void inverse_fddt(
 void inverse_transform_1d(
     Kernel1d const kernel,
     int const size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) {
     switch (kernel) {

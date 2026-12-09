@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
 #include "Transform/inverse_1d.hpp"
 
@@ -74,32 +75,32 @@ struct Forward1dParams {
 // guarantees, which is what keeps the int arithmetic from overflowing, exactly as upstream.
 
 // Upstream: fwd_txfm_dct2_size{4,8,16,32,64}_c.
-void forward_dct2(int size, std::span<int const> src, std::span<int> dst, Forward1dParams const& p) NY_PRE(
+void forward_dct2(int size, std::span<Coeff const> src, std::span<Coeff> dst, Forward1dParams const& p) NY_PRE(
     forward_kernel_supports_size(Kernel1d::Dct2, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
 // Upstream: fwd_txfm_idtx_size{4,8,16,32}_c. Scales by 128, 181, 256, 362.
-void forward_idtx(int size, std::span<int const> src, std::span<int> dst, Forward1dParams const& p) NY_PRE(
+void forward_idtx(int size, std::span<Coeff const> src, std::span<Coeff> dst, Forward1dParams const& p) NY_PRE(
     forward_kernel_supports_size(Kernel1d::Idtx, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
 // Upstream: fwd_txfm_adst_size{4,8,16}_c.
-void forward_adst(int size, std::span<int const> src, std::span<int> dst, Forward1dParams const& p) NY_PRE(
+void forward_adst(int size, std::span<Coeff const> src, std::span<Coeff> dst, Forward1dParams const& p) NY_PRE(
     forward_kernel_supports_size(Kernel1d::Adst, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
 // Upstream: fwd_txfm_fdst_size{4,8,16}_c.
-void forward_fdst(int size, std::span<int const> src, std::span<int> dst, Forward1dParams const& p) NY_PRE(
+void forward_fdst(int size, std::span<Coeff const> src, std::span<Coeff> dst, Forward1dParams const& p) NY_PRE(
     forward_kernel_supports_size(Kernel1d::Fdst, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
 // Upstream: fwd_txfm_ddtx_size{4,8,16}_c.
-void forward_ddtx(int size, std::span<int const> src, std::span<int> dst, Forward1dParams const& p) NY_PRE(
+void forward_ddtx(int size, std::span<Coeff const> src, std::span<Coeff> dst, Forward1dParams const& p) NY_PRE(
     forward_kernel_supports_size(Kernel1d::Ddtx, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
 // Upstream: fwd_txfm_fddt_size{4,8,16}_c (the DDTX matrix read with reversed columns).
-void forward_fddt(int size, std::span<int const> src, std::span<int> dst, Forward1dParams const& p) NY_PRE(
+void forward_fddt(int size, std::span<Coeff const> src, std::span<Coeff> dst, Forward1dParams const& p) NY_PRE(
     forward_kernel_supports_size(Kernel1d::Fddt, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
@@ -107,8 +108,8 @@ void forward_fddt(int size, std::span<int const> src, std::span<int> dst, Forwar
 void forward_transform_1d(
     Kernel1d kernel,
     int size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Forward1dParams const& p
 ) NY_PRE(forward_kernel_supports_size(kernel, size)) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
