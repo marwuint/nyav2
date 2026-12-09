@@ -126,13 +126,13 @@ extern std::array<
 // set, not an intra mode), `stx_idx` is the kernel inside the set (upstream stx_type - 1).
 //
 // Upstream: fwd_stxfm_c. `src` and `dst` must not overlap.
-void forward_secondary_transform(std::span<int const> src, std::span<int> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
+void forward_secondary_transform(std::span<Coeff const> src, std::span<Coeff> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
     stx_params_valid(set, stx_idx, size_class)
 ) NY_PRE(src.size() >= static_cast<size_t>(stx_input_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_output_count(size_class)));
 
 // Inverse IST. Reads `stx_output_count(size_class)` coefficients from `src` and writes
 // `stx_input_count(size_class)` to `dst`. Upstream: inv_stxfm_c.
-void inverse_secondary_transform(std::span<int const> src, std::span<int> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
+void inverse_secondary_transform(std::span<Coeff const> src, std::span<Coeff> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
     stx_params_valid(set, stx_idx, size_class)
 ) NY_PRE(src.size() >= static_cast<size_t>(stx_output_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_input_count(size_class)));
 

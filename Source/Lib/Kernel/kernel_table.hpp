@@ -7,7 +7,10 @@
 #include "Intra/intra_predictors.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Transform/forward_2d.hpp"
+#include "Transform/inverse_2d.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -24,22 +27,11 @@ struct KernelTable {
     uint32_t (*sad)(ConstPlaneView a, ConstPlaneView b);
     int64_t (*sse)(ConstPlaneView a, ConstPlaneView b);
     VarianceResult (*variance)(ConstPlaneView a, ConstPlaneView b, BitDepth depth);
-    void (*hadamard_8x8)(ConstResidualView diff, std::span<int32_t> coeff);
-    int (*satd)(std::span<int32_t const> coeff);
+    void (*hadamard_8x8)(ConstResidualView diff, std::span<Coeff> coeff);
+    int (*satd)(std::span<Coeff const> coeff);
 
-    // Intra
-    void (*predict_dc)(
-        PlaneView dst,
-        std::span<Sample const> above,
-        std::span<Sample const> left,
-        BitDepth depth
-    );
-    void (*predict_smooth)(
-        PlaneView dst,
-        std::span<Sample const> above,
-        std::span<Sample const> left,
-        BitDepth depth
-    );
+    // Intra: indexed by `IntraPredictor`.
+    std::array<IntraPredictFn, intra_predictor_count> predict_intra;
 
     // Filter
     CdefDirection (*cdef_find_dir)(ConstPlaneView block, BitDepth depth);
@@ -54,9 +46,19 @@ struct KernelTable {
     // Transform
     void (*forward_transform_2d)(
         ConstResidualView residual,
-        std::span<int> coeffs,
+        std::span<Coeff> coeffs,
         ForwardTransformParams const& params
     );
+    void (*inverse_transform_2d_add)(
+        std::span<Coeff const> coeffs,
+        PlaneView dest,
+        Inverse2dParams const& params
+    );
+
+    // The unified predictor of one kind.
+    [[nodiscard]] IntraPredictFn intra_predictor(IntraPredictor predictor) const {
+        return predict_intra[static_cast<size_t>(predictor)];
+    }
 };
 
 // The table of one level. Valid for the whole program.

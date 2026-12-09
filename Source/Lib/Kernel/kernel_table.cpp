@@ -15,12 +15,12 @@ constexpr KernelTable scalar_table{
     .variance = variance,
     .hadamard_8x8 = hadamard_8x8,
     .satd = satd,
-    .predict_dc = predict_dc,
-    .predict_smooth = predict_smooth,
+    .predict_intra = scalar_intra_predictors,
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,
     .deblock_edge = deblock_edge,
     .forward_transform_2d = forward_transform_2d,
+    .inverse_transform_2d_add = inverse_transform_2d_add,
 };
 
 // A level starts as a copy of the level below it and replaces the entries it has variants

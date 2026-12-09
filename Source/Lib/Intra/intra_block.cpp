@@ -494,8 +494,8 @@ void predict_non_directional(
     IntraPredictionParams const& p,
     IntraNeighbours const& n
 ) {
-    std::span<Sample const> const above = edges.above().from_origin();
-    std::span<Sample const> const left = edges.left().from_origin();
+    ConstIntraEdge const above = edges.above();
+    ConstIntraEdge const left = edges.left();
     switch (p.mode) {
     case PredictionMode::Smooth:
         predict_smooth(dst, above, left, p.depth);
@@ -507,7 +507,7 @@ void predict_non_directional(
         predict_smooth_h(dst, above, left, p.depth);
         return;
     case PredictionMode::Paeth:
-        predict_paeth(dst, above, left, edges.above()[-1], p.depth);
+        predict_paeth(dst, above, left, p.depth);
         return;
     default:
         break;

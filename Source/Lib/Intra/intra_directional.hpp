@@ -4,11 +4,9 @@
 #include "Intra/intra_predictors.hpp"
 
 #include <array>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <type_traits>
 
 namespace nyav2 {
 
@@ -23,47 +21,8 @@ namespace nyav2 {
 // `mrl_index` (0 to 3) selects the reference line for multiple reference line prediction;
 // line n sits n samples further from the block, and the edges are that line.
 
-// The reference samples of one edge, indexed as AVM indexes its `above` and `left`
-// pointers: edge[i] for -lead <= i < end(). Index -1 is the above-left sample, index 0 the
-// sample next to the first row or column of the block.
-template<typename T>
-struct BasicIntraEdge {
-    std::span<T> samples;
-    int lead = 0;
-
-    constexpr BasicIntraEdge() = default;
-
-    constexpr BasicIntraEdge(std::span<T> samples_in, int lead_in) NY_PRE(
-        lead_in >= 0 && static_cast<size_t>(lead_in) <= samples_in.size()
-    )
-        : samples(samples_in)
-        , lead(lead_in) {}
-
-    // A mutable edge converts to a const one.
-    template<typename U>
-        requires std::is_const_v<T> && std::same_as<U const, T>
-    constexpr BasicIntraEdge(BasicIntraEdge<U> other) // NOLINT(misc-explicit-constructor)
-        : samples(other.samples)
-        , lead(other.lead) {}
-
-    // One past the last valid index.
-    [[nodiscard]] constexpr int end() const {
-        return static_cast<int>(samples.size()) - lead;
-    }
-
-    [[nodiscard]] constexpr T& operator[](int i) const NY_PRE(i >= -lead && i < end()) {
-        int const index = lead + i;
-        return samples[static_cast<size_t>(index)];
-    }
-
-    // The samples from index 0 on.
-    [[nodiscard]] constexpr std::span<T> from_origin() const {
-        return samples.subspan(static_cast<size_t>(lead));
-    }
-};
-
-using IntraEdge = BasicIntraEdge<Sample>;
-using ConstIntraEdge = BasicIntraEdge<Sample const>;
+// `IntraEdge` and `ConstIntraEdge`, the reference samples of one edge, are in
+// `Intra/intra_predictors.hpp`.
 
 // AVM: MRL_LINE_NUMBER - 1.
 inline constexpr int max_mrl_index = 3;

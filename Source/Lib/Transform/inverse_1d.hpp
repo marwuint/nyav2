@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
 
 #include <cstddef>
@@ -55,32 +56,32 @@ struct Inverse1dParams {
 // int arithmetic from overflowing, exactly as upstream.
 
 // Upstream: inv_txfm_dct2_size{4,8,16,32}_c.
-void inverse_dct2(int size, std::span<int const> src, std::span<int> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Dct2, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
+void inverse_dct2(int size, std::span<Coeff const> src, std::span<Coeff> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Dct2, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
 // Upstream: inv_txfm_idtx_size{4,8,16,32}_c. Scales by 128, 181, 256, 362.
-void inverse_idtx(int size, std::span<int const> src, std::span<int> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Idtx, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
+void inverse_idtx(int size, std::span<Coeff const> src, std::span<Coeff> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Idtx, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
 // Upstream: inv_txfm_adst_size{4,8,16}_c.
-void inverse_adst(int size, std::span<int const> src, std::span<int> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Adst, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
+void inverse_adst(int size, std::span<Coeff const> src, std::span<Coeff> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Adst, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
 // Upstream: inv_txfm_fdst_size{4,8,16}_c.
-void inverse_fdst(int size, std::span<int const> src, std::span<int> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Fdst, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
+void inverse_fdst(int size, std::span<Coeff const> src, std::span<Coeff> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Fdst, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
 // Upstream: inv_txfm_ddtx_size{4,8,16}_c.
-void inverse_ddtx(int size, std::span<int const> src, std::span<int> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Ddtx, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
+void inverse_ddtx(int size, std::span<Coeff const> src, std::span<Coeff> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Ddtx, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
 // Upstream: inv_txfm_fddt_size{4,8,16}_c (the DDTX matrix read with reversed columns).
-void inverse_fddt(int size, std::span<int const> src, std::span<int> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Fddt, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
+void inverse_fddt(int size, std::span<Coeff const> src, std::span<Coeff> dst, Inverse1dParams const& p) NY_PRE(kernel_supports_size(Kernel1d::Fddt, size)) NY_PRE(p.shift >= 1 && p.shift < 31) NY_PRE(
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
@@ -88,8 +89,8 @@ void inverse_fddt(int size, std::span<int const> src, std::span<int> dst, Invers
 void inverse_transform_1d(
     Kernel1d kernel,
     int size,
-    std::span<int const> src,
-    std::span<int> dst,
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
     Inverse1dParams const& p
 ) NY_PRE(kernel_supports_size(kernel, size));
 

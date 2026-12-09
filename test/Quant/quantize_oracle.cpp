@@ -352,7 +352,7 @@ struct Block {
     nyav2::QuantParams params;
     std::span<int16_t const> scan;
     std::span<int16_t const> iscan;
-    std::span<int32_t const> coeff;
+    std::span<nyav2::Coeff const> coeff;
 };
 
 // The matrices as AVM's pointers: null when there is none.

@@ -113,7 +113,7 @@ void compare(Case const& c, std::vector<int> const& src, Inverse1dParams const& 
         static_cast<int>(c.kernel),
         std::countr_zero(static_cast<unsigned>(c.size)) - 2
     );
-    std::span<int const> const input(
+    std::span<nyav2::Coeff const> const input(
         src.data(),
         static_cast<size_t>(c.size * (p.line - p.skip_line))
     );

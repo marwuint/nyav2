@@ -61,6 +61,27 @@ struct Inverse2dParams {
            && supported(vertical_kernel(type), coded_tx_height(size));
 }
 
+// True when `inverse_transform_2d_add` accepts these arguments: valid enums, `eob` of at least
+// 1, a coefficient buffer that holds the coded block, a destination of the transform's size,
+// and, unless lossless, kernels that exist for the size and type. A lossless call needs a 4x4
+// DCT_DCT transform. O(1): the range of the coefficients is the caller's.
+[[nodiscard]] constexpr bool inverse_transform_args_valid(
+    size_t coeffs_length,
+    PlaneView dest,
+    Inverse2dParams const& params
+) {
+    if (!is_valid(params.tx_size) || !is_valid(params.tx_type) || params.eob < 1) {
+        return false;
+    }
+    TxSize const size = params.tx_size;
+    bool const shape_ok = coeffs_length >= static_cast<size_t>(coded_tx_width(size))
+                                               * static_cast<size_t>(coded_tx_height(size))
+                          && dest.width == tx_width(size) && dest.height == tx_height(size);
+    bool const type_ok = params.lossless ? params.tx_type == TxType::DctDct && size == TxSize::Tx4x4
+                                         : inverse_2d_supports(size, params.tx_type);
+    return shape_ok && type_ok;
+}
+
 // Upstream: inv_txfm_c. Adds the inverse transform of `coeffs` to `dest`, clipping each
 // sample to the bit depth.
 //
@@ -69,21 +90,15 @@ struct Inverse2dParams {
 // 4x4 Walsh-Hadamard transform and needs DCT_DCT (lossless identity blocks go through
 // `lossless_inverse_transform_add`).
 void inverse_transform_2d_add(
-    std::span<int const> coeffs,
+    std::span<Coeff const> coeffs,
     PlaneView dest,
     Inverse2dParams const& params
-)
-    NY_PRE(is_valid(params.tx_size) && is_valid(params.tx_type))
-        NY_PRE(params.eob >= 1)
-            NY_PRE(coeffs.size() >= static_cast<size_t>(coded_tx_width(params.tx_size) * coded_tx_height(params.tx_size)))
-                NY_PRE(dest.width == tx_width(params.tx_size) && dest.height == tx_height(params.tx_size))
-                    NY_PRE(params.lossless || inverse_2d_supports(params.tx_size, params.tx_type))
-                        NY_PRE(!params.lossless || (params.tx_type == TxType::DctDct && params.tx_size == TxSize::Tx4x4));
+) NY_PRE(inverse_transform_args_valid(coeffs.size(), dest, params));
 
 // Upstream: av2_highbd_iwht4x4_add, _vert_add and _horz_add (each with its `_16` and `_1`
 // variant, chosen by `eob`). Reads 16 coefficients, or only the first when `eob` is 1.
 void inverse_wht4x4_add(
-    std::span<int const> coeffs,
+    std::span<Coeff const> coeffs,
     PlaneView dest,
     int eob,
     BitDepth bit_depth,
@@ -92,7 +107,7 @@ void inverse_wht4x4_add(
 
 // Upstream: av2_lossless_inv_idtx_add{,_vert,_horz}_c. Coefficients are row major with the
 // full transform width (not capped), shifted right by 3 - tx_scale.
-void lossless_inverse_idtx_add(std::span<int const> coeffs, PlaneView dest, TxSize tx_size, BitDepth bit_depth, DpcmMode mode) NY_PRE(
+void lossless_inverse_idtx_add(std::span<Coeff const> coeffs, PlaneView dest, TxSize tx_size, BitDepth bit_depth, DpcmMode mode) NY_PRE(
     is_valid(tx_size)
 ) NY_PRE(coeffs.size() >= static_cast<size_t>(tx_area(tx_size))) NY_PRE(dest.width == tx_width(tx_size) && dest.height == tx_height(tx_size));
 
@@ -100,7 +115,7 @@ void lossless_inverse_idtx_add(std::span<int const> coeffs, PlaneView dest, TxSi
 // av2_highbd_inv_txfm_add_{vert,horz}_c and av2_highbd_inv_txfm_add_master (identity goes
 // to the identity kernel, everything else to the 4x4 Walsh-Hadamard transform).
 void lossless_inverse_transform_add(
-    std::span<int const> coeffs,
+    std::span<Coeff const> coeffs,
     PlaneView dest,
     Inverse2dParams const& params,
     DpcmMode mode

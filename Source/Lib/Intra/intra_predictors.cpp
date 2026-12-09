@@ -108,10 +108,12 @@ void dc_rect(
 
 void predict_dc(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> left,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge const left_edge,
     BitDepth depth
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
+    std::span<Sample const> const left = left_edge.from_origin();
     if (dst.width != dst.height) {
         dc_rect(dst, above, left, depth);
         return;
@@ -123,26 +125,28 @@ void predict_dc(
 
 void predict_dc_top(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> /*left*/,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge /*left*/,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
     fill_rows(dst, (sum_of(above, dst.width) + (dst.width / 2)) / dst.width);
 }
 
 void predict_dc_left(
     PlaneView dst,
-    std::span<Sample const> /*above*/,
-    std::span<Sample const> left,
+    ConstIntraEdge /*above*/,
+    ConstIntraEdge const left_edge,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const left = left_edge.from_origin();
     fill_rows(dst, (sum_of(left, dst.height) + (dst.height / 2)) / dst.height);
 }
 
 void predict_dc_128(
     PlaneView dst,
-    std::span<Sample const> /*above*/,
-    std::span<Sample const> /*left*/,
+    ConstIntraEdge /*above*/,
+    ConstIntraEdge /*left*/,
     BitDepth depth
 ) {
     fill_rows(dst, 128 * pow2(bit_count(depth) - 8));
@@ -150,10 +154,11 @@ void predict_dc_128(
 
 void predict_v(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> /*left*/,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge /*left*/,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
     for (int r = 0; r < dst.height; ++r) {
         std::ranges::copy_n(above.begin(), dst.width, dst.row(r).begin());
     }
@@ -161,10 +166,11 @@ void predict_v(
 
 void predict_h(
     PlaneView dst,
-    std::span<Sample const> /*above*/,
-    std::span<Sample const> left,
+    ConstIntraEdge /*above*/,
+    ConstIntraEdge const left_edge,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const left = left_edge.from_origin();
     for (int r = 0; r < dst.height; ++r) {
         std::ranges::fill(dst.row(r), left[static_cast<size_t>(r)]);
     }
@@ -172,11 +178,15 @@ void predict_h(
 
 void predict_paeth(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> left,
-    Sample top_left,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge const left_edge,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
+    std::span<Sample const> const left = left_edge.from_origin();
+    // `above_edge[-1]`, read through the span: the operator's contract is not a constant
+    // expression for GCC 17 where it initializes a const integral.
+    Sample const top_left = above_edge.data[above_edge.lead - 1];
     for (int r = 0; r < dst.height; ++r) {
         std::span<Sample> const row = dst.row(r);
         for (int c = 0; c < dst.width; ++c) {
@@ -188,10 +198,12 @@ void predict_paeth(
 
 void predict_smooth(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> left,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge const left_edge,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
+    std::span<Sample const> const left = left_edge.from_origin();
     int const bw = dst.width;
     int const bh = dst.height;
     Sample const bl = left[static_cast<size_t>(bh)];
@@ -223,10 +235,12 @@ void predict_smooth(
 
 void predict_smooth_v(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> left,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge const left_edge,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
+    std::span<Sample const> const left = left_edge.from_origin();
     int const bw = dst.width;
     int const bh = dst.height;
     Sample const bl = left[static_cast<size_t>(bh)];
@@ -248,10 +262,12 @@ void predict_smooth_v(
 
 void predict_smooth_h(
     PlaneView dst,
-    std::span<Sample const> above,
-    std::span<Sample const> left,
+    ConstIntraEdge const above_edge,
+    ConstIntraEdge const left_edge,
     BitDepth /*depth*/
 ) {
+    std::span<Sample const> const above = above_edge.from_origin();
+    std::span<Sample const> const left = left_edge.from_origin();
     int const bw = dst.width;
     int const bh = dst.height;
     Sample const tr = above[static_cast<size_t>(bw)];

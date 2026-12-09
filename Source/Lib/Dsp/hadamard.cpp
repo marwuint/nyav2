@@ -58,7 +58,7 @@ constexpr int asr(int value, int shift) {
 
 // Butterfly across the four quadrants of `coeff`, each `quarter` entries long. Position i
 // combines i, i + quarter, i + 2 * quarter and i + 3 * quarter, shifted right by `shift`.
-void combine_quadrants(std::span<int32_t> coeff, size_t quarter, int shift) {
+void combine_quadrants(std::span<Coeff> coeff, size_t quarter, int shift) {
     for (size_t i = 0; i < quarter; ++i) {
         int32_t const a0 = coeff[i];
         int32_t const a1 = coeff[i + quarter];
@@ -91,7 +91,7 @@ int block_sum(ConstPlaneView const block) {
 
 } // namespace
 
-void hadamard_8x8(ConstResidualView const diff, std::span<int32_t> const coeff) {
+void hadamard_8x8(ConstResidualView const diff, std::span<Coeff> const coeff) {
     // Column pass: column x of the residual becomes buffer[8x .. 8x + 7]. 16 bits throughout.
     std::array<int16_t, 64> buffer{};
     for (size_t x = 0; x < 8; ++x) {
@@ -119,7 +119,7 @@ void hadamard_8x8(ConstResidualView const diff, std::span<int32_t> const coeff) 
     }
 }
 
-void hadamard_16x16(ConstResidualView const diff, std::span<int32_t> const coeff) {
+void hadamard_16x16(ConstResidualView const diff, std::span<Coeff> const coeff) {
     // Quadrants in AVM order: top-left, top-right, bottom-left, bottom-right.
     for (int idx = 0; idx < 4; ++idx) {
         ConstResidualView const quadrant = diff.subview((idx % 2) * 8, (idx / 2) * 8, 8, 8);
@@ -128,7 +128,7 @@ void hadamard_16x16(ConstResidualView const diff, std::span<int32_t> const coeff
     combine_quadrants(coeff, 64, 1);
 }
 
-void hadamard_32x32(ConstResidualView const diff, std::span<int32_t> const coeff) {
+void hadamard_32x32(ConstResidualView const diff, std::span<Coeff> const coeff) {
     // Quadrants in AVM order: top-left, top-right, bottom-left, bottom-right.
     for (int idx = 0; idx < 4; ++idx) {
         ConstResidualView const quadrant = diff.subview((idx % 2) * 16, (idx / 2) * 16, 16, 16);
@@ -137,7 +137,7 @@ void hadamard_32x32(ConstResidualView const diff, std::span<int32_t> const coeff
     combine_quadrants(coeff, 256, 2);
 }
 
-int satd(std::span<int32_t const> const coeff) {
+int satd(std::span<Coeff const> const coeff) {
     int total = 0;
     for (int32_t const value : coeff) {
         total += std::abs(value);
