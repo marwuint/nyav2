@@ -117,6 +117,7 @@ struct Coverage {
     int restricted = 0;
     int restricted_warp = 0;
     int intrabc_large = 0;
+    std::array<int, block_size_count> block_sizes{}; // current blocks by BlockSize
 };
 
 Coverage coverage;
@@ -1081,6 +1082,7 @@ void Scene::test_block(MiTile const& tile, int const row, int const col, BlockSi
         coverage.frame_edge += row + block_height_mi(size) >= setup_.mi_rows
                                || col + block_width_mi(size) >= setup_.mi_cols;
         coverage.sb_border += (row & (block_height_mi(setup_.sb_size) - 1)) == 0;
+        ++coverage.block_sizes[static_cast<size_t>(size)];
 
         prepare_avm_block(tile, block, avm_mode);
         AV2_COMMON const* const cm = cm_.get();
@@ -1393,6 +1395,12 @@ void report() {
     CHECK(c.warp_samples > 0 && c.warp_samples_full > 0 && c.warp_samples_none > 0);
     CHECK(c.bank_updates > 0 && c.restricted > 0 && c.restricted_warp > 0);
     CHECK(c.sb_sizes[0] > 0 && c.sb_sizes[1] > 0 && c.sb_sizes[2] > 0);
+    for (size_t size = 0; size < c.block_sizes.size(); ++size) {
+        CHECK(c.block_sizes[size] > 0);
+        if (c.block_sizes[size] == 0) {
+            std::println(stderr, "block size {} never tested", size);
+        }
+    }
 }
 
 } // namespace
