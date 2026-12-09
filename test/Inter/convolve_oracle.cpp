@@ -1,8 +1,10 @@
 // Compares translational inter prediction with AVM:
 // - subpel_kernel against av2_get_interp_filter_params_with_block_size for every filter, both
 //   size classes and every phase, and the bilinear kernel against AVM's 2-tap intra block
-//   copy filter; inter_rounding and compound_offset against get_conv_params_no_round; and the
-//   intermediate and compound ranges against their 16-bit types for every kernel pair;
+//   copy filter; inter_rounding against get_conv_params_no_round; and, for every kernel pair,
+//   the intermediate range against its 16-bit type and the compound range against
+//   compound_pred_range. AVM's compound buffers hold the spec's value plus an offset; the
+//   comparisons remove it on this side;
 // - the kernels (convolve_horizontal, convolve_vertical, convolve_vertical_compound,
 //   compound_average) against av2_highbd_convolve_2d_facade, which takes AVM's copy, x-only,
 //   y-only and 2-D paths for single and compound prediction and averages with equal and CWP
@@ -62,16 +64,17 @@ void av2_enc_calc_subpel_params(
 namespace {
 
 using nyav2::BitDepth;
-using nyav2::CompoundSample;
-using nyav2::CompoundView;
-using nyav2::ConstCompoundView;
 using nyav2::ConstInterIntermediateView;
+using nyav2::ConstInterPredView;
 using nyav2::ConstPlaneView;
 using nyav2::InterIntermediate;
 using nyav2::InterIntermediateView;
 using nyav2::InterPosition;
-using nyav2::MotionVector;
+using nyav2::InterPred;
+using nyav2::InterPredView;
+using nyav2::Mv;
 using nyav2::MvUnit;
+using nyav2::PlaneSubsampling;
 using nyav2::PlaneView;
 using nyav2::Sample;
 using nyav2::SubpelKernel;
@@ -105,6 +108,27 @@ constexpr std::array cwp_weights = {8, 12, 4, 10, 6, 20, -4, 18};
 
 int max_value(BitDepth depth) {
     return nyav2::max_sample(depth);
+}
+
+// AVM keeps a compound prediction as a 16-bit unsigned number, the spec's Preds plus an offset
+// (CONV_BUF_TYPE); ours is the spec's value. The offset of AVM's compound rounding:
+// (1 << (offset_bits - round_1)) + (1 << (offset_bits - round_1 - 1)), where
+// offset_bits = bd + 2 * FILTER_BITS - round_0.
+int avm_compound_offset(BitDepth depth) {
+    int const bd = nyav2::bit_count(depth);
+    ConvolveParams const params = get_conv_params_no_round(0, 0, nullptr, 0, 1, bd);
+    int const offset_bits = bd + (2 * FILTER_BITS) - params.round_0;
+    return (1 << (offset_bits - params.round_1)) + (1 << (offset_bits - params.round_1 - 1));
+}
+
+// AVM's compound buffer as the spec's values.
+std::vector<InterPred> from_avm_compound(std::vector<uint16_t> const& d16, BitDepth depth) {
+    int const offset = avm_compound_offset(depth);
+    std::vector<InterPred> preds(d16.size());
+    std::ranges::transform(d16, preds.begin(), [&](uint16_t v) {
+        return static_cast<InterPred>(v) - offset;
+    });
+    return preds;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -143,18 +167,10 @@ void check_tables() {
             CHECK(ours.round0 == params.round_0);
             CHECK(ours.round1 == params.round_1);
             CHECK(ours.post_round == (2 * FILTER_BITS) - params.round_0 - params.round_1);
-            if (compound != 0) {
-                int const offset_bits = bd + (2 * FILTER_BITS) - params.round_0;
-                CHECK(
-                    nyav2::compound_offset(depth)
-                    == (1 << (offset_bits - params.round_1))
-                           + (1 << (offset_bits - params.round_1 - 1))
-                );
-            }
         }
     }
 
-    // The worst case of every kernel pair fits the intermediate and compound types.
+    // The worst case of every kernel pair fits the intermediate type and the compound range.
     auto const round2 = [](int64_t v, int n) {
         return (v + (int64_t{1} << (n - 1))) >> n;
     };
@@ -178,10 +194,10 @@ void check_tables() {
                         for (int16_t const tap : nyav2::subpel_kernel(filter, size, py)) {
                             (tap > 0 ? vp : vn) += tap;
                         }
-                        int64_t const offset = nyav2::compound_offset(depth);
+                        nyav2::InterPredRange const range = nyav2::compound_pred_range(depth);
                         int64_t const hi = round2((vp * im_hi) + (vn * im_lo), rounding.round1);
                         int64_t const lo = round2((vp * im_lo) + (vn * im_hi), rounding.round1);
-                        CHECK(lo + offset >= 0 && hi + offset <= UINT16_MAX);
+                        CHECK(lo >= range.min && hi <= range.max);
                     }
                 }
             }
@@ -278,7 +294,7 @@ struct KernelCoverage {
 
 struct OursKernelResult {
     std::vector<Sample> single;
-    std::vector<CompoundSample> compound;
+    std::vector<InterPred> compound;
 };
 
 OursKernelResult run_ours(
@@ -297,13 +313,13 @@ OursKernelResult run_ours(
     nyav2::convolve_horizontal(source.view(), kx, im_view, depth);
     OursKernelResult result{
         .single = std::vector<Sample>(static_cast<size_t>(w) * static_cast<size_t>(h)),
-        .compound = std::vector<CompoundSample>(static_cast<size_t>(w) * static_cast<size_t>(h)),
+        .compound = std::vector<InterPred>(static_cast<size_t>(w) * static_cast<size_t>(h)),
     };
     nyav2::convolve_vertical(im_view, ky, PlaneView(result.single.data(), w, w, h), depth);
     nyav2::convolve_vertical_compound(
         im_view,
         ky,
-        CompoundView(result.compound.data(), w, w, h),
+        InterPredView(result.compound.data(), w, w, h),
         depth
     );
     return result;
@@ -391,12 +407,12 @@ void check_kernel_case(
     std::vector<uint16_t> unused(n);
     ConvolveParams first = get_conv_params_no_round(0, 0, d16_0.data(), w, 1, bd);
     avm_facade(source0, filter, w, h, px, py, depth, first, unused);
-    CHECK(std::ranges::equal(ours0.compound, d16_0));
+    CHECK(ours0.compound == from_avm_compound(d16_0, depth));
 
     std::vector<uint16_t> d16_1(n);
     ConvolveParams second_store = get_conv_params_no_round(0, 0, d16_1.data(), w, 1, bd);
     avm_facade(source1, filter, w, h, phases[2], phases[3], depth, second_store, unused);
-    CHECK(std::ranges::equal(ours1.compound, d16_1));
+    CHECK(ours1.compound == from_avm_compound(d16_1, depth));
 
     std::vector<uint16_t> avm_average(n);
     ConvolveParams second = get_conv_params_no_round(1, 0, d16_0.data(), w, 1, bd);
@@ -405,8 +421,8 @@ void check_kernel_case(
     avm_facade(source1, filter, w, h, phases[2], phases[3], depth, second, avm_average);
     std::vector<Sample> ours_average(n);
     nyav2::compound_average(
-        ConstCompoundView(ours0.compound.data(), w, w, h),
-        ConstCompoundView(ours1.compound.data(), w, w, h),
+        ConstInterPredView(ours0.compound.data(), w, w, h),
+        ConstInterPredView(ours1.compound.data(), w, w, h),
         weight,
         PlaneView(ours_average.data(), w, w, h),
         depth
@@ -543,6 +559,10 @@ struct Chroma {
     int ss_y = 0;
 };
 
+PlaneSubsampling plane_subsampling(Chroma chroma) {
+    return {.x = chroma.ss_x, .y = chroma.ss_y};
+}
+
 struct BlockCoverage {
     int inside = 0;
     int crossing = 0;
@@ -563,7 +583,7 @@ struct BlockCase {
     int y = 0;
     int w = 0;
     int h = 0;
-    MotionVector mv;
+    Mv mv;
     MvUnit unit = MvUnit::EighthLuma;
     Filter filter = Filter::EightTap;
     bool intrabc = false;
@@ -684,7 +704,7 @@ void check_block_case(
     Reference& ref1,
     Chroma chroma,
     BlockCase const& block,
-    MotionVector mv1,
+    Mv mv1,
     int weight,
     BitDepth depth,
     int luma_width,
@@ -694,7 +714,7 @@ void check_block_case(
     size_t const n = static_cast<size_t>(block.w) * static_cast<size_t>(block.h);
     Filter const filter = block.intrabc ? Filter::Bilinear : block.filter;
     InterPosition const position =
-        nyav2::inter_position(block.x, block.y, block.mv, block.unit, chroma.ss_x, chroma.ss_y);
+        nyav2::inter_position(block.x, block.y, block.mv, block.unit, plane_subsampling(chroma));
 
     std::vector<Sample> ours(n);
     nyav2::predict_inter(
@@ -743,27 +763,27 @@ void check_block_case(
     BlockCase second = block;
     second.mv = mv1;
     InterPosition const position1 =
-        nyav2::inter_position(second.x, second.y, mv1, second.unit, chroma.ss_x, chroma.ss_y);
-    std::vector<CompoundSample> ours0(n);
-    std::vector<CompoundSample> ours1(n);
+        nyav2::inter_position(second.x, second.y, mv1, second.unit, plane_subsampling(chroma));
+    std::vector<InterPred> ours0(n);
+    std::vector<InterPred> ours1(n);
     nyav2::predict_inter_compound(
         ref0.coded(),
         position,
         filter,
-        CompoundView(ours0.data(), block.w, block.w, block.h),
+        InterPredView(ours0.data(), block.w, block.w, block.h),
         depth
     );
     nyav2::predict_inter_compound(
         ref1.coded(),
         position1,
         filter,
-        CompoundView(ours1.data(), block.w, block.w, block.h),
+        InterPredView(ours1.data(), block.w, block.w, block.h),
         depth
     );
     std::vector<Sample> ours_average(n);
     nyav2::compound_average(
-        ConstCompoundView(ours0.data(), block.w, block.w, block.h),
-        ConstCompoundView(ours1.data(), block.w, block.w, block.h),
+        ConstInterPredView(ours0.data(), block.w, block.w, block.h),
+        ConstInterPredView(ours1.data(), block.w, block.w, block.h),
         weight,
         PlaneView(ours_average.data(), block.w, block.w, block.h),
         depth
@@ -775,8 +795,8 @@ void check_block_case(
     std::vector<uint16_t> avm_average(n);
     avm_block(ref0, chroma, block, depth, luma_width, luma_height, d16_0.data(), false, 0, unused);
     avm_block(ref1, chroma, second, depth, luma_width, luma_height, d16_1.data(), false, 0, unused);
-    CHECK(ours0 == d16_0);
-    CHECK(ours1 == d16_1);
+    CHECK(ours0 == from_avm_compound(d16_0, depth));
+    CHECK(ours1 == from_avm_compound(d16_1, depth));
     avm_block(
         ref1,
         chroma,
@@ -836,7 +856,7 @@ void check_blocks(std::mt19937& rng) {
                             int const reach = reaches[static_cast<size_t>(variant % 3)];
                             std::uniform_int_distribution<int> component(-reach, reach);
                             block.mv = {.row = component(rng), .col = component(rng)};
-                            MotionVector const mv1 = {.row = component(rng), .col = component(rng)};
+                            Mv const mv1 = {.row = component(rng), .col = component(rng)};
                             check_block_case(
                                 ref0,
                                 ref1,

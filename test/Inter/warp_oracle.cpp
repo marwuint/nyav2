@@ -48,17 +48,17 @@ namespace {
 using nyav2::BitDepth;
 using nyav2::BlockSize;
 using nyav2::ConstPlaneView;
+using nyav2::InterPred;
+using nyav2::InterPredView;
 using nyav2::InterRounding;
+using nyav2::Mv;
 using nyav2::PlaneSubsampling;
-using nyav2::PredValue;
-using nyav2::PredView;
 using nyav2::RefScale;
 using nyav2::Sample;
 using nyav2::ShearParams;
 using nyav2::WarpBlock;
 using nyav2::WarpBox;
 using nyav2::WarpModel;
-using nyav2::WarpMv;
 using nyav2::WarpSample;
 
 constexpr int32_t one = nyav2::warpedmodel_one;
@@ -267,9 +267,9 @@ int test_reduce(std::mt19937& rng) {
     return cases;
 }
 
-WarpMv random_mv(std::mt19937& rng) {
+Mv random_mv(std::mt19937& rng) {
     int const range = uniform(rng, 0, 1) == 0 ? 512 : (1 << 16) - 1;
-    return WarpMv{uniform(rng, -range, range), uniform(rng, -range, range)};
+    return Mv{uniform(rng, -range, range), uniform(rng, -range, range)};
 }
 
 WarpBlock random_block(std::mt19937& rng, BlockSize size) {
@@ -286,7 +286,7 @@ int test_translation(std::mt19937& rng) {
             WarpModel const model =
                 random_matrix(rng, static_cast<ModelKind>(n % model_kind_count));
             WarpBlock const block = random_block(rng, size);
-            WarpMv const mv = random_mv(rng);
+            Mv const mv = random_mv(rng);
             WarpModel const ours = nyav2::set_warp_translation(model, block, mv);
             WarpedMotionParams wm = to_avm(model);
             av2_set_warp_translation(
@@ -317,7 +317,7 @@ struct FitCoverage {
 };
 
 // Test-side copy of the spec's matrix sums, for the coverage counters only.
-int64_t spec_det(std::span<WarpSample const> samples, WarpBlock block, WarpMv mv, int& excluded) {
+int64_t spec_det(std::span<WarpSample const> samples, WarpBlock block, Mv mv, int& excluded) {
     int64_t const mid_y = (block.mi_row * 4) + (nyav2::block_height_mi(block.size) * 2) - 1;
     int64_t const mid_x = (block.mi_col * 4) + (nyav2::block_width_mi(block.size) * 2) - 1;
     auto const product = [](int64_t a, int64_t b) {
@@ -344,7 +344,7 @@ int64_t spec_det(std::span<WarpSample const> samples, WarpBlock block, WarpMv mv
 
 // A neighbour centre as the spec's find warp samples process places it: a block of up to 256
 // samples whose centre lies above, left of, or at a corner of the current block.
-WarpSample random_sample(std::mt19937& rng, WarpBlock block, WarpMv mv, int style) {
+WarpSample random_sample(std::mt19937& rng, WarpBlock block, Mv mv, int style) {
     int const bw = nyav2::block_width(block.size);
     int const bh = nyav2::block_height(block.size);
     int const nw = 4 << uniform(rng, 0, 6);
@@ -382,7 +382,7 @@ int test_fit(std::mt19937& rng) {
             WarpBlock block = random_block(rng, size);
             block.mi_row += 64; // room for neighbours above and to the left
             block.mi_col += 64;
-            WarpMv const mv = random_mv(rng);
+            Mv const mv = random_mv(rng);
             int const count = uniform(rng, 0, nyav2::least_squares_samples_max);
             int const style = n % 3;
             std::vector<WarpSample> samples;
@@ -462,7 +462,7 @@ int test_extend(std::mt19937& rng) {
         auto const size = static_cast<BlockSize>(s);
         for (int n = 0; n < 4000; ++n) {
             WarpBlock const block = random_block(rng, size);
-            WarpMv const mv = random_mv(rng);
+            Mv const mv = random_mv(rng);
             // The neighbour's model as the decoder stores it: reduced, with a translation.
             WarpModel neighbour = nyav2::reduce_warp_model(
                 random_matrix(rng, static_cast<ModelKind>(n % model_kind_count))
@@ -586,18 +586,19 @@ void check_prediction(
     PredCoverage& coverage
 ) {
     int const bd = nyav2::bit_count(depth);
-    // AVM's rounding (get_conv_params_no_round); the spec's at 8 and 10 bits.
+    // Our rounding is AVM's (get_conv_params_no_round) at every bit depth, and the spec's at
+    // 8 and 10 bits.
     std::vector<CONV_BUF_TYPE> conv(static_cast<size_t>(c.width * c.height));
     ConvolveParams conv_params =
         get_conv_params_no_round(0, 0, conv.data(), c.width, compound ? 1 : 0, bd);
-    InterRounding const rounding{conv_params.round_0, conv_params.round_1};
+    InterRounding const rounding = nyav2::inter_rounding(depth, compound);
+    CHECK(rounding.round0 == conv_params.round_0 && rounding.round1 == conv_params.round_1);
     if (depth != BitDepth::Twelve) {
-        InterRounding const spec = nyav2::inter_rounding(compound);
-        CHECK(spec.round0 == rounding.round0 && spec.round1 == rounding.round1);
+        CHECK(rounding.round0 == 3 && rounding.round1 == (compound ? 7 : 11));
     }
 
-    std::vector<PredValue> ours(static_cast<size_t>(c.width * c.height), -12345);
-    PredView const pred{ours.data(), c.width, c.width, c.height};
+    std::vector<InterPred> ours(static_cast<size_t>(c.width * c.height), -12345);
+    InterPredView const pred{ours.data(), c.width, c.width, c.height};
     bool const ext = nyav2::uses_extended_warp(c.model, c.width, c.height, c.scale);
     nyav2::warp_predict(
         ref.view(),
@@ -839,9 +840,9 @@ int test_prediction(std::mt19937& rng) {
                     c.y = (block.mi_row * 4) >> sub.y;
                     auto const kind = static_cast<ModelKind>(n % model_kind_count);
                     c.rot_zoom = kind == ModelKind::RotZoom;
-                    WarpMv mv = random_mv(rng);
+                    Mv mv = random_mv(rng);
                     if (n % 2 == 0) {
-                        mv = WarpMv{uniform(rng, -256, 256), uniform(rng, -256, 256)};
+                        mv = Mv{uniform(rng, -256, 256), uniform(rng, -256, 256)};
                     }
                     c.model = nyav2::set_warp_translation(random_matrix(rng, kind), block, mv);
                     for (size_t b = 0; b < nyav2::warp_box_count(width, height); ++b) {

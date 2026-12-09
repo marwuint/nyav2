@@ -4,6 +4,12 @@
 #include "Dsp/distortion.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
+#include "Inter/blend.hpp"
+#include "Inter/convolve.hpp"
+#include "Inter/inter_types.hpp"
+#include "Inter/interp_filters.hpp"
+#include "Inter/masks.hpp"
+#include "Inter/warp.hpp"
 #include "Intra/intra_predictors.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Transform/forward_2d.hpp"
@@ -53,6 +59,62 @@ struct KernelTable {
         std::span<Coeff const> coeffs,
         PlaneView dest,
         Inverse2dParams const& params
+    );
+
+    // Inter: the two passes of the sub-pixel filters (the second for a single or a compound
+    // prediction), the combination of two compound predictions, and the two warp filters.
+    void (*convolve_horizontal)(
+        ConstPlaneView src,
+        SubpelKernel kernel,
+        InterIntermediateView dst,
+        BitDepth depth
+    );
+    void (*convolve_vertical)(
+        ConstInterIntermediateView src,
+        SubpelKernel kernel,
+        PlaneView dst,
+        BitDepth depth
+    );
+    void (*convolve_vertical_compound)(
+        ConstInterIntermediateView src,
+        SubpelKernel kernel,
+        InterPredView dst,
+        BitDepth depth
+    );
+    void (*compound_average)(
+        ConstInterPredView pred0,
+        ConstInterPredView pred1,
+        int weight,
+        PlaneView dst,
+        BitDepth depth
+    );
+    void (*blend_compound)(
+        PlaneView dst,
+        ConstInterPredView pred0,
+        ConstInterPredView pred1,
+        ConstMaskView mask,
+        PlaneSubsampling mask_subsampling,
+        BitDepth depth
+    );
+    void (*blend_inter_intra)(
+        PlaneView dst,
+        ConstPlaneView intra,
+        ConstMaskView mask,
+        PlaneSubsampling subsampling
+    );
+    void (*warp_affine)(
+        ConstPlaneView ref,
+        WarpModel const& model,
+        WarpTarget const& target,
+        InterRounding rounding
+    );
+    void (*warp_extended)(
+        ConstPlaneView ref,
+        WarpModel const& model,
+        WarpTarget const& target,
+        RefScale scale,
+        std::span<WarpBox const> boxes,
+        InterRounding rounding
     );
 
     // The unified predictor of one kind.

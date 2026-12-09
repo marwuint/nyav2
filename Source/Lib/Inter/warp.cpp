@@ -6,8 +6,10 @@
 #include "Inter/warp.hpp"
 
 #include "Common/block_size.hpp"
+#include "Common/mv.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/inter_types.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,8 +24,6 @@ namespace nyav2 {
 using detail::warp::clip3;
 using detail::warp::Divisor;
 using detail::warp::resolve_divisor;
-using detail::warp::round2;
-using detail::warp::round2_signed;
 
 // The spec's tables are external headers that our copy of the specification lacks; these are
 // AVM's, which the oracle compares entry by entry. Every row sums to 128.
@@ -636,7 +636,7 @@ WarpModel reduce_warp_model(WarpModel const& model) {
 }
 
 // AV2 spec 7.13.3.23, get_warp_translation.
-WarpModel set_warp_translation(WarpModel const& model, WarpBlock block, WarpMv mv) {
+WarpModel set_warp_translation(WarpModel const& model, WarpBlock block, Mv mv) {
     auto const& p = model.params;
     BlockCentre const mid = block_centre(block);
     int64_t const vx = (int64_t{mv.col} * (1 << (warpedmodel_prec_bits - 3)))
@@ -651,7 +651,7 @@ WarpModel set_warp_translation(WarpModel const& model, WarpBlock block, WarpMv m
 }
 
 // AV2 spec 7.13.3.23, warp estimation, from the matrix A on.
-WarpModel estimate_local_warp(std::span<WarpSample const> samples, WarpBlock block, WarpMv mv) {
+WarpModel estimate_local_warp(std::span<WarpSample const> samples, WarpBlock block, Mv mv) {
     int64_t a00 = 0;
     int64_t a01 = 0;
     int64_t a11 = 0;
@@ -709,7 +709,7 @@ WarpModel extend_warp_model(
     WarpModel const& neighbour,
     bool neighbour_is_above,
     WarpBlock block,
-    WarpMv mv
+    Mv mv
 ) {
     auto const& p = neighbour.params;
     BlockCentre const mid = block_centre(block);
@@ -769,7 +769,7 @@ void affine_unit(
     ConstPlaneView ref,
     Projection pos,
     ShearParams shear,
-    PredView unit,
+    InterPredView unit,
     int round0,
     int round1
 ) {
@@ -793,7 +793,7 @@ void affine_unit(
     }
 
     for (int i1 = -4; i1 < unit.height - 4; ++i1) {
-        std::span<PredValue> const out = unit.row(i1 + 4);
+        std::span<InterPred> const out = unit.row(i1 + 4);
         for (int i2 = -4; i2 < unit.width - 4; ++i2) {
             int32_t const sy = sy4 + (shear.gamma * i2) + (shear.delta * i1);
             int64_t const s = warp_filter(sy, [&](int i3) {
@@ -814,12 +814,12 @@ void warp_affine(
     InterRounding rounding
 ) {
     ShearParams const shear = setup_shear(model);
-    PredView const pred = target.pred;
+    InterPredView const pred = target.pred;
     for (int i8 = 0; i8 * 8 < pred.height; ++i8) {
         for (int j8 = 0; j8 * 8 < pred.width; ++j8) {
             int64_t const src_x = int64_t{target.x + (j8 * 8) + 4} << target.sub.x;
             int64_t const src_y = int64_t{target.y + (i8 * 8) + 4} << target.sub.y;
-            PredView const unit = pred.subview(
+            InterPredView const unit = pred.subview(
                 j8 * 8,
                 i8 * 8,
                 std::min(8, pred.width - (j8 * 8)),
@@ -858,7 +858,7 @@ void ext_unit(
     ConstPlaneView ref,
     Projection pos,
     WarpBox const& box,
-    PredView unit,
+    InterPredView unit,
     InterRounding rounding
 ) {
     auto const ix4 = static_cast<int>(pos.x4 >> warpedmodel_prec_bits);
@@ -874,7 +874,7 @@ void ext_unit(
     }
     auto const& taps = ext_warped_filters[at(phase_of(pos.y4 & fraction_mask))];
     for (int k = -2; k < 2; ++k) {
-        std::span<PredValue> const out = unit.row(k + 2);
+        std::span<InterPred> const out = unit.row(k + 2);
         for (int l = -2; l < 2; ++l) {
             int64_t s = 0;
             for (int m = 0; m < ext_warp_taps; ++m) {
@@ -891,10 +891,9 @@ void ext_unit_scaled(
     Projection pos,
     RefScale scale,
     WarpBox const& box,
-    PredView unit,
+    InterPredView unit,
     InterRounding rounding
 ) {
-    int const scale_subpel_bits = 10; // spec SCALE_SUBPEL_BITS
     int64_t const two = int64_t{2} << warpedmodel_prec_bits;
     int64_t const x4 = round2_signed((pos.x4 - two) * scale.x, ref_scale_shift);
     int64_t const y4 = round2_signed((pos.y4 - two) * scale.y, ref_scale_shift);
@@ -945,7 +944,7 @@ void warp_extended(
     std::span<WarpBox const> boxes,
     InterRounding rounding
 ) {
-    PredView const pred = target.pred;
+    InterPredView const pred = target.pred;
     bool const scaled = is_scaled(scale);
     int const boxes_per_row = (pred.width + 7) / 8;
     for (int i4 = 0; i4 < pred.height / 4; ++i4) {
@@ -956,7 +955,7 @@ void warp_extended(
             int64_t const src_x = int64_t{target.x + (j4 * 4) + 2} << target.sub.x;
             int64_t const src_y = int64_t{target.y + (i4 * 4) + 2} << target.sub.y;
             Projection const pos = project(model, src_x, src_y, target.sub);
-            PredView const unit = pred.subview(j4 * 4, i4 * 4, 4, 4);
+            InterPredView const unit = pred.subview(j4 * 4, i4 * 4, 4, 4);
             if (scaled) {
                 ext_unit_scaled(ref, pos, scale, box, unit, rounding);
             } else {

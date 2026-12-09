@@ -21,6 +21,14 @@ constexpr KernelTable scalar_table{
     .deblock_edge = deblock_edge,
     .forward_transform_2d = forward_transform_2d,
     .inverse_transform_2d_add = inverse_transform_2d_add,
+    .convolve_horizontal = convolve_horizontal,
+    .convolve_vertical = convolve_vertical,
+    .convolve_vertical_compound = convolve_vertical_compound,
+    .compound_average = compound_average,
+    .blend_compound = blend_compound,
+    .blend_inter_intra = blend_inter_intra,
+    .warp_affine = warp_affine,
+    .warp_extended = warp_extended,
 };
 
 // A level starts as a copy of the level below it and replaces the entries it has variants

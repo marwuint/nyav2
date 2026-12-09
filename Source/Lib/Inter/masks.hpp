@@ -3,6 +3,7 @@
 #include "Common/block_size.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/inter_types.hpp"
 
 #include <bit>
 #include <cstddef>
@@ -23,22 +24,6 @@ inline constexpr int mask_weight_max = 64; // 2^mask_weight_bits
 using MaskWeight = uint8_t;
 using MaskView = BasicPlaneView<MaskWeight>;
 using ConstMaskView = BasicPlaneView<MaskWeight const>;
-
-// A prediction before its final rounding: what the spec calls `Preds[]` when the block is
-// compound. It is the output of the sub-pixel filters at the precision the spec's rounding
-// variables leave (InterRound0 = 3, InterRound1 = 7), so it lies a few bits above the sample
-// range and can be negative. The data must have magnitude below 2^20; the blend and mask
-// kernels compute in 32 bits.
-using CompoundPred = int32_t;
-using CompoundView = BasicPlaneView<CompoundPred>;
-using ConstCompoundView = BasicPlaneView<CompoundPred const>;
-
-// The spec's InterPostRound of a compound block: 2 * FILTER_BITS - (InterRound0 +
-// InterRound1) with the rounding variables of 7.13.3.16. The compound kernels take it as an
-// argument, so the one constant lives with the caller of the filters. A 12-bit AVM stream
-// uses 2 here, because AVM widens the first filter pass by two bits.
-inline constexpr int compound_post_round = 4;
-inline constexpr int max_post_round = 14;
 
 // ----- Wedge masks -----
 
@@ -110,30 +95,27 @@ void wedge_mask(BlockSize size, int wedge_index, int sign, MaskView out) NY_PRE(
 
 // ----- Difference weight mask -----
 
-// True when `diff_weight_mask` accepts these arguments: three views of one size, and a
-// post-round the intermediate precision can have. O(1).
+// True when `diff_weight_mask` accepts these arguments: three views of one size. O(1).
 [[nodiscard]] constexpr bool diff_weight_mask_args_valid(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
-    int post_round,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
     MaskView out
 ) {
     return out.width >= 1 && out.height >= 1 && out.stride >= out.width && pred0.width == out.width
-           && pred0.height == out.height && pred1.width == out.width && pred1.height == out.height
-           && post_round >= 0 && post_round <= max_post_round;
+           && pred0.height == out.height && pred1.width == out.width && pred1.height == out.height;
 }
 
-// Difference weight mask (7.13.3.28): the weight grows with the difference of the two
-// predictions. `inverted` is `mask_type` (UNIFORM_45_INV), which gives 64 minus the weight.
-// `depth` and `post_round` bring the difference back to 8-bit units.
+// Difference weight mask (7.13.3.28) of two compound predictions in
+// `compound_pred_range(depth)`: the weight grows with their difference. `inverted` is
+// `mask_type` (UNIFORM_45_INV), which gives 64 minus the weight. The bit depth and the
+// compound InterPostRound bring the difference back to 8-bit units.
 void diff_weight_mask(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
     BitDepth depth,
-    int post_round,
     bool inverted,
     MaskView out
-) NY_PRE(diff_weight_mask_args_valid(pred0, pred1, post_round, out));
+) NY_PRE(diff_weight_mask_args_valid(pred0, pred1, out));
 
 // ----- Smooth inter-intra masks -----
 

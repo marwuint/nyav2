@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <random>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -52,6 +53,117 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.deblock_edge != nullptr);
     CHECK(table.forward_transform_2d != nullptr);
     CHECK(table.inverse_transform_2d_add != nullptr);
+    CHECK(table.convolve_horizontal != nullptr);
+    CHECK(table.convolve_vertical != nullptr);
+    CHECK(table.convolve_vertical_compound != nullptr);
+    CHECK(table.compound_average != nullptr);
+    CHECK(table.blend_compound != nullptr);
+    CHECK(table.blend_inter_intra != nullptr);
+    CHECK(table.warp_affine != nullptr);
+    CHECK(table.warp_extended != nullptr);
+}
+
+// The inter kernels through the table against the scalar ones, on a 16x16 block.
+void inter_matches_scalar(KernelTable const& table, std::mt19937& rng) {
+    constexpr int taps = nyav2::subpel_taps;
+    constexpr int source_side = size + taps - 1;
+    constexpr auto count = static_cast<size_t>(size) * size;
+    constexpr auto count_offset = static_cast<ptrdiff_t>(count);
+    std::uniform_int_distribution<int> value(0, nyav2::max_sample(depth));
+    std::uniform_int_distribution<int> phase(0, nyav2::subpel_phases - 1);
+    std::vector<Sample> source(static_cast<size_t>(source_side) * source_side);
+    std::ranges::generate(source, [&] {
+        return static_cast<Sample>(value(rng));
+    });
+    ConstPlaneView const src(source.data(), source_side, source_side, source_side);
+    auto const kernel = [&] {
+        return nyav2::subpel_kernel(nyav2::InterpFilter::EightTapSharp, size, phase(rng));
+    };
+    auto const block = [](auto& v) {
+        using T = std::remove_reference_t<decltype(v[0])>;
+        return nyav2::BasicPlaneView<T>(v.data(), size, size, size);
+    };
+    auto const cblock = [](auto const& v) {
+        using T = std::remove_reference_t<decltype(v[0])>;
+        return nyav2::BasicPlaneView<T>(v.data(), size, size, size);
+    };
+
+    // Sub-pixel filters.
+    nyav2::SubpelKernel const kx = kernel();
+    nyav2::SubpelKernel const ky = kernel();
+    constexpr auto im_count = static_cast<size_t>(size) * source_side;
+    std::vector<nyav2::InterIntermediate> im(im_count);
+    std::vector<nyav2::InterIntermediate> im_scalar(im_count);
+    nyav2::InterIntermediateView const im_view(im.data(), size, size, source_side);
+    table.convolve_horizontal(src, kx, im_view, depth);
+    nyav2::convolve_horizontal(
+        src,
+        kx,
+        nyav2::InterIntermediateView(im_scalar.data(), size, size, source_side),
+        depth
+    );
+    CHECK(im == im_scalar);
+    std::vector<Sample> single(count);
+    std::vector<Sample> single_scalar(count);
+    table.convolve_vertical(im_view, ky, block(single), depth);
+    nyav2::convolve_vertical(im_view, ky, block(single_scalar), depth);
+    CHECK(single == single_scalar);
+    std::vector<nyav2::InterPred> pred0(count);
+    std::vector<nyav2::InterPred> pred0_scalar(count);
+    table.convolve_vertical_compound(im_view, ky, block(pred0), depth);
+    nyav2::convolve_vertical_compound(im_view, ky, block(pred0_scalar), depth);
+    CHECK(pred0 == pred0_scalar);
+
+    // A second prediction, warped, so both kinds of writer feed the combinations.
+    nyav2::WarpModel model;
+    model.params = {32768, -16384, 66000, 300, -500, 65000};
+    std::vector<nyav2::InterPred> pred1(count);
+    std::vector<nyav2::InterPred> pred1_scalar(count);
+    nyav2::InterRounding const rounding = nyav2::inter_rounding(depth, true);
+    ConstPlaneView const ref(source.data(), source_side, source_side, source_side);
+    auto const target = [&](std::vector<nyav2::InterPred>& out) {
+        return nyav2::WarpTarget{.pred = block(out), .x = 3, .y = 2, .sub = {}};
+    };
+    table.warp_affine(ref, model, target(pred1), rounding);
+    nyav2::warp_affine(ref, model, target(pred1_scalar), rounding);
+    CHECK(pred1 == pred1_scalar);
+    std::vector<nyav2::WarpBox> const boxes(
+        nyav2::warp_box_count(size, size),
+        nyav2::WarpBox{.first_x = 1, .first_y = 2, .last_x = 17, .last_y = 20}
+    );
+    std::vector<nyav2::InterPred> extended(count);
+    std::vector<nyav2::InterPred> extended_scalar(count);
+    table.warp_extended(ref, model, target(extended), {}, boxes, rounding);
+    nyav2::warp_extended(ref, model, target(extended_scalar), {}, boxes, rounding);
+    CHECK(extended == extended_scalar);
+
+    // Combinations.
+    std::vector<Sample> average(count);
+    std::vector<Sample> average_scalar(count);
+    table.compound_average(cblock(pred0), cblock(pred1), 12, block(average), depth);
+    nyav2::compound_average(cblock(pred0), cblock(pred1), 12, block(average_scalar), depth);
+    CHECK(average == average_scalar);
+
+    std::vector<nyav2::MaskWeight> mask(count);
+    nyav2::wedge_mask(nyav2::BlockSize::Block16x16, 5, 1, block(mask));
+    std::vector<Sample> blended(count);
+    std::vector<Sample> blended_scalar(count);
+    table.blend_compound(block(blended), cblock(pred0), cblock(pred1), cblock(mask), {}, depth);
+    nyav2::blend_compound(
+        block(blended_scalar),
+        cblock(pred0),
+        cblock(pred1),
+        cblock(mask),
+        {},
+        depth
+    );
+    CHECK(blended == blended_scalar);
+
+    nyav2::smooth_inter_intra_mask(nyav2::InterIntraMode::Smooth, block(mask));
+    std::vector<Sample> const intra(source.begin(), source.begin() + count_offset);
+    table.blend_inter_intra(block(blended), cblock(intra), cblock(mask), {});
+    nyav2::blend_inter_intra(block(blended_scalar), cblock(intra), cblock(mask), {});
+    CHECK(blended == blended_scalar);
 }
 
 // A call through the table gives what the scalar kernel gives. Until a level has variants of
@@ -159,6 +271,7 @@ int main() {
         every_entry_is_set(table);
         for (int i = 0; i < 20; ++i) {
             matches_scalar(table, rng);
+            inter_matches_scalar(table, rng);
         }
         CHECK(!nyav2::cpu_level_name(level).empty());
     }
