@@ -10,4 +10,5 @@ module_tests = [
   'tx_writer_oracle',
   'txb_context_oracle',
   'partition_writer_oracle',
+  'palette_tokens_oracle',
 ]
