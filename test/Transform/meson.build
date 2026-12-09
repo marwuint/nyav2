@@ -1,16 +1,6 @@
-test(
-  'inverse_1d_oracle',
-  executable(
-    'inverse_1d_oracle',
-    files('inverse_1d_oracle.cpp'),
-    dependencies: avm_oracle_dep,
-  ),
-)
-test(
-  'secondary_oracle',
-  executable(
-    'secondary_oracle',
-    files('secondary_oracle.cpp'),
-    dependencies: avm_oracle_dep,
-  ),
-)
+foreach name : ['inverse_1d_oracle', 'secondary_oracle', 'inverse_2d_oracle']
+  test(
+    name,
+    executable(name, files(name + '.cpp'), dependencies: avm_oracle_dep),
+  )
+endforeach

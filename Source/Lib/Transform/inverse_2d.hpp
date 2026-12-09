@@ -1,0 +1,128 @@
+#pragma once
+
+#include "Common/sample.hpp"
+#include "Common/tx_size.hpp"
+#include "Globals/contracts.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace nyav2 {
+
+// How the lossless residual is accumulated after the transform (AVM's "DPCM" modes).
+// Vertical adds each row's residual to the sum of the rows above it, horizontal does the
+// same along each row.
+enum class DpcmMode : uint8_t {
+    None,
+    Vertical,
+    Horizontal,
+};
+
+// The TxfmParam fields the inverse transform reads.
+struct Inverse2dParams {
+    TxSize tx_size;
+    TxType tx_type;
+    BitDepth bit_depth;
+    // Number of coded coefficients in scan order. Only the lossless 4x4 path reads it: it
+    // takes a DC-only shortcut when `eob` is 1 and ignores every other coefficient then.
+    int eob;
+    // Lossless blocks use the reversible Walsh-Hadamard transform instead of a 1D kernel.
+    bool lossless;
+    // Replace ADST and FLIPADST by the data-driven DDTX and FDDT kernels at the sizes AVM
+    // enables (8 and 16, not 4).
+    bool use_ddt;
+};
+
+// Coefficient buffer layout: row major with `coded_width` entries per row, where the coded
+// dimensions are the transform dimensions capped at 32.
+//
+// 64-sample dimensions. There is no 64-point inverse 1D kernel. AV2 codes only the
+// top-left 32x32 coefficients of a 64-wide or 64-high block (the rest are zero), runs the
+// 32-point transform in that direction, and fills the 64 output samples by repeating each
+// of the 32 results twice (sample 2k and 2k + 1 both get result k). A 64x16 block is
+// therefore a 32x16 transform whose output columns are doubled, a 64x64 block a 32x32
+// transform doubled in both directions. This is what the upstream `width < tx_size_wide`
+// branches in `inv_txfm_c` do. The upstream `skipWidth` and `skipHeight` locals are always
+// zero because the dimensions are capped at 32 before they are computed, so that code is
+// dead and not ported.
+[[nodiscard]] constexpr int coded_width(TxSize size) NY_PRE(is_valid(size)) {
+    return tx_width(size) < 32 ? tx_width(size) : 32;
+}
+
+[[nodiscard]] constexpr int coded_height(TxSize size) NY_PRE(is_valid(size)) {
+    return tx_height(size) < 32 ? tx_height(size) : 32;
+}
+
+// Both 1D kernels of the transform exist for the block: ADST and friends stop at 16,
+// DCT2 and identity at 32.
+[[nodiscard]] constexpr bool inverse_2d_supports(TxSize size, TxType type) NY_PRE(
+    is_valid(size) && is_valid(type)
+) {
+    auto const supported = [](TxType1d kernel, int length) {
+        if (kernel == TxType1d::Dct1d || kernel == TxType1d::Idtx1d) {
+            return length <= 32;
+        }
+        return length <= 16;
+    };
+    return supported(horizontal_kernel(type), coded_width(size))
+           && supported(vertical_kernel(type), coded_height(size));
+}
+
+// Upstream: av2_get_tx_scale. 0 up to 256 samples, 1 up to 1024, otherwise 2.
+[[nodiscard]] constexpr int tx_scale(TxSize size) NY_PRE(is_valid(size)) {
+    int const area = tx_area(size);
+    return static_cast<int>(area > 256) + static_cast<int>(area > 1024);
+}
+
+// Upstream: inv_txfm_c. Adds the inverse transform of `coeffs` to `dest`, clipping each
+// sample to the bit depth.
+//
+// `coeffs` holds `coded_width * coded_height` values, already clamped by the caller to the
+// range AVM guarantees. `dest` is exactly the transform block. The lossless path is the
+// 4x4 Walsh-Hadamard transform and needs DCT_DCT (lossless identity blocks go through
+// `lossless_inverse_transform_add`).
+void inverse_transform_2d_add(
+    std::span<int const> coeffs,
+    PlaneView dest,
+    Inverse2dParams const& params
+)
+    NY_PRE(is_valid(params.tx_size) && is_valid(params.tx_type))
+        NY_PRE(params.eob >= 1)
+            NY_PRE(coeffs.size() >= static_cast<size_t>(coded_width(params.tx_size) * coded_height(params.tx_size)))
+                NY_PRE(dest.width == tx_width(params.tx_size) && dest.height == tx_height(params.tx_size))
+                    NY_PRE(params.lossless || inverse_2d_supports(params.tx_size, params.tx_type))
+                        NY_PRE(!params.lossless || (params.tx_type == TxType::DctDct && params.tx_size == TxSize::Tx4x4));
+
+// Upstream: av2_highbd_iwht4x4_add, _vert_add and _horz_add (each with its `_16` and `_1`
+// variant, chosen by `eob`). Reads 16 coefficients, or only the first when `eob` is 1.
+void inverse_wht4x4_add(
+    std::span<int const> coeffs,
+    PlaneView dest,
+    int eob,
+    BitDepth bit_depth,
+    DpcmMode mode
+) NY_PRE(eob >= 1) NY_PRE(coeffs.size() >= 16) NY_PRE(dest.width == 4 && dest.height == 4);
+
+// Upstream: av2_lossless_inv_idtx_add{,_vert,_horz}_c. Coefficients are row major with the
+// full transform width (not capped), shifted right by 3 - tx_scale.
+void lossless_inverse_idtx_add(std::span<int const> coeffs, PlaneView dest, TxSize tx_size, BitDepth bit_depth, DpcmMode mode) NY_PRE(
+    is_valid(tx_size)
+) NY_PRE(coeffs.size() >= static_cast<size_t>(tx_area(tx_size))) NY_PRE(dest.width == tx_width(tx_size) && dest.height == tx_height(tx_size));
+
+// Lossless reconstruction of one block in any DPCM mode. Upstream:
+// av2_highbd_inv_txfm_add_{vert,horz}_c and av2_highbd_inv_txfm_add_master (identity goes
+// to the identity kernel, everything else to the 4x4 Walsh-Hadamard transform).
+void lossless_inverse_transform_add(
+    std::span<int const> coeffs,
+    PlaneView dest,
+    Inverse2dParams const& params,
+    DpcmMode mode
+)
+    NY_PRE(params.lossless && is_valid(params.tx_size) && is_valid(params.tx_type))
+        NY_PRE(params.eob >= 1)
+            NY_PRE(params.tx_type == TxType::Idtx || (params.tx_type == TxType::DctDct && params.tx_size == TxSize::Tx4x4))
+                NY_PRE(dest.width == tx_width(params.tx_size) && dest.height == tx_height(params.tx_size))
+                    NY_PRE(coeffs.size() >= static_cast<size_t>(tx_area(params.tx_size)));
+
+} // namespace nyav2
