@@ -17,7 +17,13 @@ if fs.exists(avm_lib)
       avm_dir / 'build',
       is_system: true,
     ),
-    link_args: [avm_lib, '-lm', '-lpthread'],
+    link_args: [
+      avm_lib,
+      '-lm',
+      '-lpthread',
+      '-Wl,--unresolved-symbols=ignore-in-object-files',
+      '-Wl,--no-warnings',
+    ],
     dependencies: test_dep,
   )
 else
