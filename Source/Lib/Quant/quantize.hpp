@@ -1,0 +1,195 @@
+// Copyright (c) 2021, Alliance for Open Media. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+// Derived from avm: av2/encoder/av2_quantize.c, av2/encoder/av2_quantize.h,
+// avm_dsp/quantize.c, av2/decoder/decodetxb.c
+
+#pragma once
+
+#include "Common/sample.hpp"
+#include "Common/tx_size.hpp"
+#include "Globals/contracts.hpp"
+#include "Quant/qmatrix.hpp"
+#include "Quant/quantizer.hpp"
+
+#include <array>
+#include <cstdint>
+#include <span>
+
+namespace nyav2 {
+
+// Fractional bits of every quantizer step (AVM QUANT_TABLE_BITS, spec QUANT_TABLE_BITS).
+inline constexpr int quant_table_bits = 3;
+// Fractional bits of a quantization matrix weight (AVM AVM_QM_BITS).
+inline constexpr int qm_weight_bits = 5;
+// Weight of a position that has no quantization matrix.
+inline constexpr int qm_unit_weight = 32; // 1 << qm_weight_bits
+// Extra fractional bits of the fp quantizer reciprocal (AVM QUANT_FP_BITS).
+inline constexpr int quant_fp_bits = 4;
+// Number of quantizer ids (AVM av2_quantizer_to_qindex takes 0 to 63).
+inline constexpr int quantizer_count = 64;
+
+// The quantizer deltas of one frame (AVM CommonQuantParams and the sequence header).
+struct QuantDeltas {
+    int y_dc = 0;
+    int u_dc = 0;
+    int u_ac = 0;
+    int v_dc = 0;
+    int v_ac = 0;
+    int base_y_dc = 0;
+    int base_uv_dc = 0;
+    int base_uv_ac = 0;
+};
+
+// Quantizer values of one plane at one qindex. Index 0 applies to the DC coefficient and
+// index 1 to every AC coefficient. AVM keeps the AC value in 2 to 7 as well, to fill a SIMD
+// register; those copies are not stored here.
+struct PlaneQuantizer {
+    std::array<int32_t, 2> zbin{};
+    std::array<int32_t, 2> round{};
+    std::array<int32_t, 2> quant{};
+    std::array<int32_t, 2> quant_shift{};
+    std::array<int32_t, 2> quant_fp{};
+    std::array<int32_t, 2> round_fp{};
+    // Step size with quant_table_bits fractional bits. The decoder uses only this field.
+    std::array<int32_t, 2> dequant{};
+};
+
+// Y, U and V.
+struct QuantizerTables {
+    std::array<PlaneQuantizer, 3> planes;
+};
+
+// Quantizer tables of one qindex. AVM: av2_build_quantizer, for one value of q.
+// Encoder-only; the decoder needs `dequant` alone, which is AV2 spec 7.14.2.
+[[nodiscard]] QuantizerTables build_quantizer(
+    int qindex,
+    BitDepth depth,
+    QuantDeltas const& deltas
+) NY_PRE(qindex >= min_qindex && qindex <= max_qindex(depth));
+
+// Quantizer id (0 to 63) to qindex. AVM: av2_quantizer_to_qindex.
+[[nodiscard]] int quantizer_to_qindex(int quantizer, BitDepth depth) NY_PRE(
+    quantizer >= 0 && quantizer < quantizer_count
+);
+
+// The smallest quantizer id whose qindex reaches `qindex`, or 63. AVM: av2_qindex_to_quantizer.
+[[nodiscard]] int qindex_to_quantizer(int qindex, BitDepth depth);
+
+// Quantization matrices of one block: the forward weights and their inverse. Both are empty
+// (no matrix) or both hold one weight per coded coefficient, in raster order.
+struct QuantMatrices {
+    std::span<QmVal const> forward;
+    std::span<QmVal const> inverse;
+};
+
+// Shift that scales the coefficients of a transform: 0 up to 256 samples, 1 up to 1024 and 2
+// above. AVM: av2_get_tx_scale. AV2 spec 7.14.4 (`shift`).
+[[nodiscard]] constexpr int quant_log_scale(TxSize size) NY_PRE(is_valid(size)) {
+    int const pels = tx_width(size) * tx_height(size);
+    return static_cast<int>(pels > 256) + static_cast<int>(pels > 1024);
+}
+
+// What a quantization kernel needs besides the coefficients: the plane's quantizer, the
+// transform's `quant_log_scale` and the matrices (empty for none).
+struct QuantParams {
+    PlaneQuantizer quantizer;
+    int log_scale = 0;
+    QuantMatrices matrices;
+};
+
+// Quantized levels and their dequantized values. A kernel overwrites all of both.
+struct QuantOutput {
+    std::span<int32_t> qcoeff;
+    std::span<int32_t> dqcoeff;
+};
+
+// Quantization kernels. `coeff` and the output hold one value per coded coefficient in raster
+// order, and `scan` (Entropy `ScanOrder::scan`) lists those positions in coding order. Each
+// kernel returns the end of block: one past the scan index of the last non-zero level, or 0
+// when every level is zero. A matrix, when given, holds one weight per coded coefficient.
+//
+// Fast-path quantizer. AVM: av2_highbd_quantize_fp_c and, with matrices,
+// highbd_quantize_fp_helper_c.
+[[nodiscard]] uint16_t quantize_fp(
+    std::span<int32_t const> coeff,
+    QuantParams const& params,
+    std::span<int16_t const> scan,
+    QuantOutput const& out
+) NY_PRE(coeff.size() == scan.size() && out.qcoeff.size() == scan.size())
+    NY_PRE(out.dqcoeff.size() == scan.size() && params.log_scale >= 0 && params.log_scale <= 2)
+        NY_PRE(params.matrices.forward.size() == params.matrices.inverse.size())
+            NY_PRE(
+                params.matrices.forward.empty() || params.matrices.forward.size() == scan.size()
+            );
+
+// Quantizer with a zero bin. AVM: avm_highbd_quantize_b_helper_c.
+[[nodiscard]] uint16_t quantize_b(
+    std::span<int32_t const> coeff,
+    QuantParams const& params,
+    std::span<int16_t const> scan,
+    QuantOutput const& out
+) NY_PRE(coeff.size() == scan.size() && out.qcoeff.size() == scan.size())
+    NY_PRE(out.dqcoeff.size() == scan.size() && params.log_scale >= 0 && params.log_scale <= 2)
+        NY_PRE(params.matrices.forward.size() == params.matrices.inverse.size())
+            NY_PRE(
+                params.matrices.forward.empty() || params.matrices.forward.size() == scan.size()
+            );
+
+// `quantize_b` that trims trailing coefficients which barely clear the zero bin, and drops a
+// lone +-1 level that is the only one left. AVM: avm_highbd_quantize_b_adaptive_helper_c.
+[[nodiscard]] uint16_t quantize_b_adaptive(
+    std::span<int32_t const> coeff,
+    QuantParams const& params,
+    std::span<int16_t const> scan,
+    QuantOutput const& out
+) NY_PRE(coeff.size() == scan.size() && out.qcoeff.size() == scan.size())
+    NY_PRE(out.dqcoeff.size() == scan.size() && params.log_scale >= 0 && params.log_scale <= 2)
+        NY_PRE(params.matrices.forward.size() == params.matrices.inverse.size())
+            NY_PRE(
+                params.matrices.forward.empty() || params.matrices.forward.size() == scan.size()
+            );
+
+// Quantizer of the DC coefficient only (position 0); every other level is zero. Rounds with
+// `round` and divides with `quant_fp`, as AVM does. AVM: highbd_quantize_dc, reached through
+// av2_highbd_quantize_dc_facade.
+[[nodiscard]] uint16_t quantize_dc(
+    std::span<int32_t const> coeff,
+    QuantParams const& params,
+    QuantOutput const& out
+) NY_PRE(!coeff.empty() && out.qcoeff.size() == coeff.size())
+    NY_PRE(out.dqcoeff.size() == coeff.size() && params.log_scale >= 0 && params.log_scale <= 2)
+        NY_PRE(params.matrices.forward.size() == params.matrices.inverse.size())
+            NY_PRE(
+                params.matrices.forward.empty() || params.matrices.forward.size() == coeff.size()
+            );
+
+// Largest level magnitude a decoder accepts (it rejects `level >> 20 != 0`).
+inline constexpr int32_t max_level = 1048575; // 2^20 - 1
+
+// Step size of one coefficient: `dequant[0]` for the DC position and `dequant[1]` for the rest,
+// weighted by the inverse matrix when there is one. AVM: get_dqv. AV2 spec 7.14.4 (`q2`).
+// `inverse` is empty or covers `position`.
+[[nodiscard]] int32_t dequant_step(
+    std::array<int32_t, 2> const& dequant,
+    int position,
+    std::span<QmVal const> inverse
+) NY_PRE(position >= 0 && (inverse.empty() || static_cast<size_t>(position) < inverse.size()));
+
+// Dequantize one level with step `step` (from `dequant_step`) and clamp to the coefficient
+// range of `depth`. `shift` is `quant_log_scale`, plus 1 for a transform coded with
+// trellis-coded quantization (whose `level` is then the doubled index). AVM: the dq_coeff
+// expression of av2_read_coeffs_txb. AV2 spec 7.14.4 steps 4 to 8.
+[[nodiscard]] int32_t
+dequantize_coefficient(int32_t level, int32_t step, int shift, BitDepth depth) NY_PRE(
+    level >= -max_level && level <= max_level
+) NY_PRE(step >= 0) NY_PRE(shift >= 0 && shift <= 3);
+
+// Dequantize every coded coefficient of a transform. `levels` and `out` hold the coded
+// coefficients in raster order (`coded_tx_width` wide); position 0 is the DC coefficient.
+// `inverse_matrix` is empty or the inverse matrix of the coded transform size.
+// AV2 spec 7.14.4.
+void dequantize_block(std::span<int32_t const> levels, std::array<int32_t, 2> const& dequant, std::span<QmVal const> inverse_matrix, int shift, BitDepth depth, std::span<int32_t> out) NY_PRE(shift >= 0 && shift <= 3) NY_PRE(
+    out.size() == levels.size()
+) NY_PRE(inverse_matrix.empty() || inverse_matrix.size() == levels.size());
+
+} // namespace nyav2
