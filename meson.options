@@ -17,3 +17,9 @@ option(
   value: '',
   description: 'Directory of test clips (default: <source root>/test/Sources). NYAV2_TEST_SOURCES overrides it at run time.',
 )
+option(
+  'dav2d',
+  type: 'string',
+  value: '',
+  description: 'dav2d binary for the encoder conformance test (default: dav2d/build/tools/dav2d beside avm_dir)',
+)

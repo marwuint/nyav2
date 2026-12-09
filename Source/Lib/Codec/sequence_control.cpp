@@ -34,8 +34,8 @@ constexpr int picture_border = 288;
 }
 
 // Tiles of equal size in superblocks, the larger ones first.
-[[nodiscard]] std::vector<TileInfo> uniform_tiles(int sb_rows, int sb_cols, int rows, int cols) {
-    std::vector<TileInfo> tiles;
+[[nodiscard]] std::vector<TileRect> uniform_tiles(int sb_rows, int sb_cols, int rows, int cols) {
+    std::vector<TileRect> tiles;
     tiles.reserve(static_cast<size_t>(rows) * static_cast<size_t>(cols));
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
@@ -56,6 +56,10 @@ constexpr int picture_border = 288;
     };
     if (!size_ok(config.width) || !size_ok(config.height)) {
         return std::unexpected(ConfigError::PictureSize);
+    }
+    // bit_depth_idc greater than 1 is reserved (AV2 spec 6.4.1, Table 6.3).
+    if (config.bit_depth != BitDepth::Eight && config.bit_depth != BitDepth::Ten) {
+        return std::unexpected(ConfigError::BitDepth);
     }
     if (config.frame_rate_num == 0 || config.frame_rate_den == 0) {
         return std::unexpected(ConfigError::FrameRate);
@@ -87,6 +91,8 @@ std::string_view config_error_message(ConfigError error) {
     switch (error) {
     case ConfigError::PictureSize:
         return "picture width and height must be between 16 and 65536";
+    case ConfigError::BitDepth:
+        return "bit depth must be 8 or 10; AV2 reserves 12";
     case ConfigError::FrameRate:
         return "frame rate numerator and denominator must not be zero";
     case ConfigError::Preset:
@@ -129,9 +135,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
 
     int const sb_samples =
         config.superblock_size != 0 ? config.superblock_size : features.superblock_size;
-    if (!superblock_size_from(sb_samples, seq.superblock_size)) {
+    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)) {
         return std::unexpected(ConfigError::SuperblockSize);
     }
+    seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
+                              ? BlockSize::Block128x128
+                              : seq.sequence_superblock_size;
     seq.superblock_size_mi = block_width_mi(seq.superblock_size);
     // The coded size is the picture size rounded up to a multiple of 8 samples.
     seq.mi_rows = ((config.height + 7) / 8) * 2;

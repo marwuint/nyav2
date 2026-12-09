@@ -88,7 +88,17 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "Filter": ("Globals", "Common", "Dsp"),
     "Runtime": ("Globals",),
     "Kernel": ("Globals", "Common", "Dsp", "Transform", "Quant", "Intra", "Filter"),
-    "Codec": ("Globals", "Common", "Quant", "Runtime", "Kernel"),
+    "Codec": (
+        "Globals",
+        "Common",
+        "Bitstream",
+        "Entropy",
+        "Transform",
+        "Quant",
+        "Intra",
+        "Runtime",
+        "Kernel",
+    ),
     "Pipeline": ("Globals", "Common", "Runtime", "Kernel", "Codec"),
 }
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([A-Za-z0-9_]+)/', re.MULTILINE)

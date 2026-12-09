@@ -9,6 +9,7 @@
 #include "Common/block_size.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Globals/contracts.hpp"
@@ -72,15 +73,12 @@ inline constexpr int mrl_line_count = 4;
 inline constexpr int mhccp_direction_count = 3;
 // AVM: CFL_ALPHABET_SIZE; largest |CflAlphaU| and |CflAlphaV|.
 inline constexpr int cfl_alphabet_size = 8;
-// AVM: MAX_SEGMENTS and MAX_SEGMENTS_8.
-inline constexpr int max_segments = 16;
+// AVM: MAX_SEGMENTS_8.
 inline constexpr int segment_id_alphabet_size = 8;
 // AVM: DELTA_Q_SMALL.
 inline constexpr int delta_q_small = 7;
 // Largest |delta_qindex| the escape code reaches: 3 bits of rem_bits, at most 8 more bits.
 inline constexpr int max_delta_qindex = 255 + 256 + delta_q_small - 2;
-// AVM: CDEF_STRENGTHS (spec: CdefStrengths is 1 to 8).
-inline constexpr int max_cdef_strengths = 8;
 // Spec CcsoLumaSizeLog2 is 6, 7 or 8; GdfBlkSize is 64 or larger.
 inline constexpr int min_ccso_unit_log2 = 6;
 inline constexpr int max_ccso_unit_log2 = 8;

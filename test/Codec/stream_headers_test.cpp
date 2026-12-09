@@ -1,0 +1,77 @@
+#include "Codec/sequence_control.hpp"
+#include "Codec/stream_headers.hpp"
+// The header syntax and the block syntax in one file: the limits they share are defined once.
+#include "Entropy/intra_mode_writer.hpp"
+#include "check.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <variant>
+#include <vector>
+
+namespace {
+
+using nyav2::EncoderConfig;
+using nyav2::SequenceControl;
+
+EncoderConfig two_tile_columns() {
+    EncoderConfig config;
+    config.width = 256;
+    config.height = 128;
+    config.superblock_size = 64;
+    config.tile_columns = 2;
+    config.thread_count = 1;
+    return config;
+}
+
+// Every tile but the last starts with tile_size_minus_1 in TileSizeBytes little-endian bytes,
+// and the explicit tile spacing gives each column its width in superblocks of the frame.
+void frames_each_tile_but_the_last_with_its_size() {
+    auto const sequence = SequenceControl::create(two_tile_columns());
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    nyav2::SequenceHeader const header = nyav2::make_sequence_header(*sequence);
+    nyav2::FrameHeader const frame = nyav2::make_key_frame_header(*sequence, header, 100, 0);
+    auto const* const spacing = std::get_if<nyav2::ExplicitTileSpacing>(&frame.tile_info.spacing);
+    CHECK(spacing != nullptr);
+    if (spacing != nullptr) {
+        std::vector<uint32_t> const columns{2, 2};
+        std::vector<uint32_t> const rows{2};
+        CHECK(spacing->col_widths_sb == columns);
+        CHECK(spacing->row_heights_sb == rows);
+    }
+    CHECK(frame.tile_info.tile_size_bytes == 4);
+
+    std::vector<std::vector<uint8_t>> const tiles{{0xA0, 0xA1, 0xA2}, {0xB0, 0xB1}};
+    std::vector<uint8_t> out;
+    nyav2::write_key_frame_temporal_unit(out, header, frame, tiles);
+    std::array<uint8_t, 9> const tail{2, 0, 0, 0, 0xA0, 0xA1, 0xA2, 0xB0, 0xB1};
+    CHECK(std::ranges::ends_with(out, tail));
+}
+
+// The header signals the configured superblock size; intra frames of a 256x256 sequence are
+// coded in 128x128 superblocks all the same (SbSize, AV2 spec 5.18.2).
+void signals_the_configured_superblock_size() {
+    EncoderConfig config = two_tile_columns();
+    config.superblock_size = 256;
+    config.tile_columns = 1;
+    auto const sequence = SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    CHECK(sequence->superblock_size == nyav2::BlockSize::Block128x128);
+    nyav2::SequenceHeader const header = nyav2::make_sequence_header(*sequence);
+    CHECK(header.partition.sb_size == nyav2::SuperblockSize::Sb256);
+}
+
+} // namespace
+
+int main() {
+    frames_each_tile_but_the_last_with_its_size();
+    signals_the_configured_superblock_size();
+    return check_result();
+}

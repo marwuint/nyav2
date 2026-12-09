@@ -6,8 +6,10 @@
 #pragma once
 
 #include "Bitstream/bit_writer.hpp"
+#include "Bitstream/frame_type.hpp"
 #include "Bitstream/obu.hpp"
 #include "Bitstream/sequence_header.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
 
@@ -38,7 +40,6 @@ namespace nyav2 {
 // state (NumTotalRefs is 0 and primary_ref_frame is PRIMARY_REF_NONE), so there is no context
 // argument yet.
 
-inline constexpr int max_cdef_strengths = 8; // CDEF_MAX_STRENGTHS
 inline constexpr int max_qm_count = 4; // pic_qm_num_minus_1 + 1
 inline constexpr int max_tile_cols = 64; // MAX_TILE_COLS
 inline constexpr int max_tile_rows = 64; // MAX_TILE_ROWS
@@ -46,14 +47,6 @@ inline constexpr uint8_t ccso_max_band_log2 = 6; // log2(CCSO_BAND_NUM)
 // The most ccso_offset_idx values of one plane: 3 * 3 input intervals times 8 bands. Band offset
 // only coding uses at most CCSO_BAND_NUM.
 inline constexpr int ccso_max_offsets = 72;
-
-// FrameType, AV2 spec 6.17.2.
-enum class FrameType : uint8_t {
-    Key = 0,
-    Inter = 1,
-    IntraOnly = 2,
-    Switch = 3,
-};
 
 // AV2 spec 5.18.3.4
 struct IntraBcParams {

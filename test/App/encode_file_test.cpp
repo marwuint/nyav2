@@ -1,13 +1,16 @@
 #include "check.hpp"
 #include "encode_file.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Files are written under the directory passed as argv[1] (the meson build directory).
@@ -19,8 +22,6 @@ using nyav2::EncodeOptions;
 constexpr int width = 96;
 constexpr int height = 72;
 constexpr int frames = 21;
-
-constexpr int superblock = 64;
 
 // The sample of a clip at a place. Eight bits stay below 251, ten bits below 1021.
 unsigned clip_sample(int frame, int x, int y, bool ten_bit) {
@@ -87,9 +88,9 @@ std::vector<unsigned char> read_file(std::string const& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-// The stub stages reconstruct the source and then change the first luma sample of each
-// superblock, so a reconstruction equals the clip everywhere else. That checks the file
-// layout, the sample width and the display order without a real reconstruction.
+// Each reconstructed picture is closer to its own picture of the clip than to any other one,
+// which checks the file layout, the sample width and the display order. That the
+// reconstruction is what a decoder makes of the stream is test/App/conformance_test.py's job.
 void checks_the_reconstruction(
     std::vector<unsigned char> const& file,
     bool ten_bit,
@@ -102,30 +103,28 @@ void checks_the_reconstruction(
         return;
     }
     size_t offset = 0;
-    int different_luma = 0;
-    int wrong = 0;
+    int misplaced = 0;
     for (int frame = 0; frame < expected_frames; ++frame) {
+        std::vector<uint64_t> distance(static_cast<size_t>(expected_frames));
         for (int const divisor : {1, 2, 2}) {
             for (int y = 0; y < height / divisor; ++y) {
                 for (int x = 0; x < width / divisor; ++x) {
-                    unsigned value = file[offset];
+                    int value = file[offset];
                     if (ten_bit) {
-                        value |= static_cast<unsigned>(file[offset + 1]) << 8U;
+                        value += file[offset + 1] * 256;
                     }
                     offset += bytes;
-                    if (value == clip_sample(frame, x, y, ten_bit)) {
-                        continue;
+                    for (int other = 0; other < expected_frames; ++other) {
+                        auto const expected = static_cast<int>(clip_sample(other, x, y, ten_bit));
+                        distance[static_cast<size_t>(other)] +=
+                            static_cast<uint64_t>(std::abs(value - expected));
                     }
-                    bool const origin = divisor == 1 && x % superblock == 0 && y % superblock == 0;
-                    different_luma += origin ? 1 : 0;
-                    wrong += origin ? 0 : 1;
                 }
             }
         }
+        misplaced += std::ranges::min_element(distance) - distance.begin() == frame ? 0 : 1;
     }
-    CHECK(wrong == 0);
-    // Every picture's first superblock origin is changed by the filters, which add 1 to 5.
-    CHECK(different_luma > 0);
+    CHECK(misplaced == 0);
 }
 
 void writes_the_reconstruction(std::string const& dir) {
@@ -159,6 +158,46 @@ void writes_the_reconstruction(std::string const& dir) {
     CHECK(!failed.has_value());
 }
 
+// The stream goes to an IVF file: a 32-byte file header, then a 12-byte header per picture.
+void writes_the_stream(std::string const& dir) {
+    std::string const clip = write_clip(dir, false);
+    std::string const first_path = dir + "/encode_file_test.ivf";
+    EncodeOptions options = options_for(clip, 1);
+    options.output_path = first_path;
+    auto const one = nyav2::encode_file(options);
+    CHECK(one.has_value());
+    if (!one) {
+        return;
+    }
+    CHECK(one->bytes > 0);
+    std::vector<unsigned char> const file = read_file(first_path);
+    CHECK(std::cmp_equal(file.size(), 32 + (12 * frames) + one->bytes));
+    CHECK(std::ranges::starts_with(file, std::string_view("DKIF")));
+
+    // The same clip on more threads gives the same stream.
+    std::string const second_path = dir + "/encode_file_test2.ivf";
+    options = options_for(clip, 6);
+    options.output_path = second_path;
+    auto const many = nyav2::encode_file(options);
+    CHECK(many.has_value());
+    CHECK(read_file(second_path) == file);
+
+    // IVF stores the size in 16 bits, so a picture 65536 samples wide cannot be written.
+    std::string const wide = dir + "/encode_file_test_wide.y4m";
+    std::ofstream{wide, std::ios::binary | std::ios::trunc}
+        << "YUV4MPEG2 W65536 H16 F30:1 Ip C420\n";
+    options = options_for(wide, 1);
+    options.output_path = dir + "/encode_file_test_wide.ivf";
+    auto const too_wide = nyav2::encode_file(options);
+    CHECK(!too_wide.has_value());
+    if (!too_wide) {
+        CHECK(too_wide.error() == "65536x16: IVF holds a width and height of at most 65535");
+    }
+
+    options.output_path = dir + "/no_such_directory/out.ivf";
+    CHECK(!nyav2::encode_file(options).has_value());
+}
+
 void reports_errors(std::string const& path) {
     auto const missing = nyav2::encode_file(options_for(path + ".missing", 1));
     CHECK(!missing.has_value());
@@ -170,9 +209,11 @@ void reports_errors(std::string const& path) {
 }
 
 void parses_the_command_line() {
-    std::array<char const*, 11> const arguments{
+    std::array<char const*, 13> const arguments{
         "-i",
         "clip.y4m",
+        "-o",
+        "out.ivf",
         "--preset",
         "4",
         "--qp",
@@ -187,6 +228,9 @@ void parses_the_command_line() {
     CHECK(options.has_value());
     if (options) {
         CHECK(options->input_path == "clip.y4m");
+        CHECK(options->output_path == "out.ivf");
+        // The encoder codes every picture as a key frame, so the App defaults to all intra.
+        CHECK(options->config.intra_period == 1);
         CHECK(options->config.preset == 4);
         CHECK(options->config.qp == 110);
         CHECK(options->frame_limit == 8);
@@ -202,6 +246,11 @@ void parses_the_command_line() {
     CHECK(nyav2::parse_options(not_a_number).error() == "--qp: 'abc' is not a valid number");
     std::array<char const*, 2> const no_input{"--qp", "100"};
     CHECK(nyav2::parse_options(no_input).error() == "no input file; give one with -i");
+    // Every picture is a key frame, so a stream is written only for all intra.
+    std::array<char const*, 6> const inter{"-i", "clip.y4m", "-o", "out.ivf", "--keyint", "0"};
+    CHECK(nyav2::parse_options(inter).error().starts_with("-o needs --keyint 1"));
+    std::array<char const*, 4> const no_stream{"-i", "clip.y4m", "--keyint", "0"};
+    CHECK(nyav2::parse_options(no_stream).has_value());
     CHECK(nyav2::usage().contains("--preset"));
 }
 
@@ -215,6 +264,7 @@ int main(int argc, char** argv) {
     std::string const path = write_clip(arguments[1], false);
     encodes_the_file(path);
     writes_the_reconstruction(arguments[1]);
+    writes_the_stream(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
     return check_result();

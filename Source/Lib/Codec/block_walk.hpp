@@ -1,0 +1,198 @@
+#pragma once
+
+#include "Codec/block_geometry.hpp"
+#include "Codec/sequence_control.hpp"
+#include "Common/block_size.hpp"
+#include "Common/picture.hpp"
+#include "Common/tx_size.hpp"
+#include "Entropy/partition_writer.hpp"
+#include "Entropy/tx_writer.hpp"
+#include "Globals/contracts.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <inplace_vector>
+#include <utility>
+
+// The order in which a superblock's blocks and transform blocks are coded. Mode decision
+// (EncDec) and the tile writer (EntropyCoding) both walk a superblock with these functions,
+// so the decisions one stage records are the ones the other replays.
+//
+// Semi-decoupled partitioning is off in every sequence the encoder writes, so one shared
+// partition tree carries luma and chroma.
+
+namespace nyav2 {
+
+// The partition syntax's facts about the pictures of `sequence`.
+[[nodiscard]] inline PartitionPicture partition_picture(SequenceControl const& sequence) {
+    bool const monochrome = sequence.format == ChromaFormat::Yuv400;
+    return {
+        .mi_rows = sequence.mi_rows,
+        .mi_cols = sequence.mi_cols,
+        .ss_x = subsampling_x(sequence.format),
+        .ss_y = subsampling_y(sequence.format),
+        .monochrome = monochrome,
+        .max_pb_aspect_ratio = 8,
+        .enable_ext_partitions = false,
+        .enable_uneven_4way_partitions = false,
+    };
+}
+
+// A tile in 4x4 units: MiRowStart, MiRowEnd, MiColStart and MiColEnd of AV2 spec 5.20.1.
+struct TileMiBounds {
+    int row_begin = 0;
+    int row_end = 0;
+    int col_begin = 0;
+    int col_end = 0;
+
+    // AV2 spec is_inside: the position lies in the tile.
+    [[nodiscard]] constexpr bool contains(int mi_row, int mi_col) const {
+        return mi_row >= row_begin && mi_row < row_end && mi_col >= col_begin && mi_col < col_end;
+    }
+};
+
+[[nodiscard]] inline TileMiBounds tile_mi_bounds(
+    SequenceControl const& sequence,
+    TileRect const& tile
+) {
+    int const sb = sequence.superblock_size_mi;
+    return {
+        .row_begin = tile.sb_row_begin * sb,
+        .row_end = std::min(tile.sb_row_end * sb, sequence.mi_rows),
+        .col_begin = tile.sb_col_begin * sb,
+        .col_end = std::min(tile.sb_col_end * sb, sequence.mi_cols),
+    };
+}
+
+// The tile that holds superblock (sb_row, sb_col).
+[[nodiscard]] inline TileRect const& tile_of(
+    SequenceControl const& sequence,
+    int sb_row,
+    int sb_col
+) NY_PRE(sb_row >= 0 && sb_row < sequence.sb_rows && sb_col >= 0 && sb_col < sequence.sb_cols) {
+    for (TileRect const& tile : sequence.tiles) {
+        if (sb_row >= tile.sb_row_begin && sb_row < tile.sb_row_end && sb_col >= tile.sb_col_begin
+            && sb_col < tile.sb_col_end) {
+            return tile;
+        }
+    }
+    std::unreachable();
+}
+
+// The root of the partition tree of superblock (sb_row, sb_col).
+[[nodiscard]] inline PartitionBlock superblock_root(
+    SequenceControl const& sequence,
+    int sb_row,
+    int sb_col
+) {
+    PartitionBlock root;
+    root.size = sequence.superblock_size;
+    root.mi_row = sb_row * sequence.superblock_size_mi;
+    root.mi_col = sb_col * sequence.superblock_size_mi;
+    return root;
+}
+
+// AV2 spec 5.20.3.1, decode_partition with semi-decoupled partitioning off: visits the blocks
+// of the tree under `root` in coding order. `choose(block)` gives the partition of each block
+// whose top-left lies in the picture and `leaf(block)` is called for each PARTITION_NONE block.
+template<typename Choose, typename Leaf>
+void walk_partition(
+    PartitionPicture const& picture,
+    PartitionBlock const& root,
+    Choose& choose,
+    Leaf& leaf
+) {
+    // decode_partition's recursion, depth first: the children of a block go on the stack in
+    // reverse, so they come off in coding order. A level adds at most four blocks and the
+    // tree has at most seven levels below a 256x256 root.
+    std::inplace_vector<PartitionBlock, 32> pending{root};
+    while (!pending.empty()) {
+        PartitionBlock const block = pending.back();
+        pending.pop_back();
+        if (block.mi_row >= picture.mi_rows || block.mi_col >= picture.mi_cols) {
+            continue;
+        }
+        PartitionType const partition = choose(block);
+        if (partition == PartitionType::None) {
+            leaf(block);
+            continue;
+        }
+        PartitionChildren const children = partition_children(partition, block.size);
+        for (size_t i = children.size(); i-- > 0;) {
+            PartitionBlock child = block;
+            child.size = children[i].size;
+            child.mi_row = block.mi_row + children[i].row_offset_mi;
+            child.mi_col = block.mi_col + children[i].col_offset_mi;
+            child.chroma = child_chroma_state(
+                block.chroma,
+                partition,
+                block.size,
+                static_cast<int>(i),
+                picture.ss_x,
+                picture.ss_y
+            );
+            pending.push_back(child);
+        }
+    }
+}
+
+// One transform block of a coding block.
+struct TxBlockPlace {
+    int plane = 0;
+    TxSize size = TxSize::Tx4x4;
+    // Top-left sample in the plane.
+    int x = 0;
+    int y = 0;
+    // Offset from the top-left of the block's plane area, in 4x4 units of the plane.
+    int row_off = 0;
+    int col_off = 0;
+};
+
+// True for the blocks the encoder codes: at most 64x64 (one transform chunk), carrying their
+// own chroma, and inside the 4x4 grid of the picture.
+[[nodiscard]] inline bool is_coded_block(
+    PartitionPicture const& picture,
+    PartitionBlock const& block
+) {
+    return is_valid(block.size) && block_width(block.size) <= 64 && block_height(block.size) <= 64
+           && block.chroma.has_chroma && !block.chroma.chroma_offset
+           && block.mi_row + block_height_mi(block.size) <= picture.mi_rows
+           && block.mi_col + block_width_mi(block.size) <= picture.mi_cols;
+}
+
+// AV2 spec 5.20.7.23, residual, for an intra block with TX_MODE_LARGEST: calls `visit` with
+// each transform block of each plane, in coding order. Luma uses the largest transform of the
+// block, chroma the largest of its plane block (get_tx_size).
+template<typename Visit>
+void for_each_tx_block(
+    PartitionPicture const& picture,
+    PartitionBlock const& block,
+    Visit&& visit
+) NY_PRE(is_coded_block(picture, block)) {
+    int const planes = picture.monochrome ? 1 : 3;
+    for (int plane = 0; plane < planes; ++plane) {
+        int const ss_x = plane == 0 ? 0 : picture.ss_x;
+        int const ss_y = plane == 0 ? 0 : picture.ss_y;
+        BlockSize const plane_size = subsampled_size(block.size, ss_x, ss_y);
+        TxSize const tx = plane == 0 ? max_rect_tx_size(block.size)
+                                     : chroma_tx_size(block.size, ss_x, ss_y, false);
+        int const x0 = (block.mi_col * 4) / (1 + ss_x);
+        int const y0 = (block.mi_row * 4) / (1 + ss_y);
+        for (int y = 0; y < block_height(plane_size); y += tx_height(tx)) {
+            for (int x = 0; x < block_width(plane_size); x += tx_width(tx)) {
+                visit(
+                    TxBlockPlace{
+                        .plane = plane,
+                        .size = tx,
+                        .x = x0 + x,
+                        .y = y0 + y,
+                        .row_off = y / 4,
+                        .col_off = x / 4,
+                    }
+                );
+            }
+        }
+    }
+}
+
+} // namespace nyav2

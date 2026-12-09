@@ -47,6 +47,7 @@ struct EncoderConfig {
 // Each way a configuration can be wrong has its own value and message.
 enum class ConfigError : uint8_t {
     PictureSize,
+    BitDepth,
     FrameRate,
     Preset,
     Qp,
@@ -62,7 +63,7 @@ enum class ConfigError : uint8_t {
 [[nodiscard]] std::string_view config_error_message(ConfigError error);
 
 // A rectangle of superblocks. `end` values are one past the last.
-struct TileInfo {
+struct TileRect {
     int sb_row_begin = 0;
     int sb_row_end = 0;
     int sb_col_begin = 0;
@@ -116,13 +117,17 @@ class SequenceControl {
     int border = 0;
 
     // Block grid. Sizes are in 4x4 mode-info units unless the name says otherwise.
+    // The superblock size the sequence header signals.
+    BlockSize sequence_superblock_size = BlockSize::Block128x128;
+    // The superblocks the frames are coded in (SbSize, AV2 spec 5.18.2): intra frames of a
+    // 256x256 sequence use 128x128 superblocks, and every frame is intra.
     BlockSize superblock_size = BlockSize::Block128x128;
     int superblock_size_mi = 0;
     int mi_rows = 0;
     int mi_cols = 0;
     int sb_rows = 0;
     int sb_cols = 0;
-    std::vector<TileInfo> tiles;
+    std::vector<TileRect> tiles;
 
     // Prediction structure and rate control.
     PredictionStructure structure = PredictionStructure::hierarchical(1);
