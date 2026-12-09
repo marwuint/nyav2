@@ -88,7 +88,10 @@ void for_each_dependent(WorkShape shape, int unit, Visit visit) {
     case UnitDependency::Wavefront:
         return static_cast<uint8_t>((col > 0 ? 1 : 0) + (row > 0 ? 1 : 0));
     case UnitDependency::TwoPass:
-        return static_cast<uint8_t>(col == 0 ? 0 : (row > 0 ? 2 : 1));
+        if (col == 0) {
+            return 0;
+        }
+        return static_cast<uint8_t>(row > 0 ? 2 : 1);
     }
     return 0;
 }

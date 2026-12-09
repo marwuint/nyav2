@@ -1,6 +1,7 @@
 #include "Codec/loop_filter.hpp"
 
 #include "Codec/picture_control.hpp"
+#include "Common/restoration_syntax.hpp"
 #include "Filter/ccso_frame.hpp"
 #include "Filter/gdf_frame.hpp"
 #include "Quant/quantizer.hpp"
@@ -16,6 +17,15 @@ namespace nyav2 {
 namespace {
 
 constexpr int mi_size = 4;
+
+// value >> shift and value << shift of a non-negative value.
+[[nodiscard]] constexpr int shr(int value, int shift) {
+    return static_cast<int>(static_cast<unsigned>(value) >> static_cast<unsigned>(shift));
+}
+
+[[nodiscard]] constexpr int shl(int value, int shift) {
+    return static_cast<int>(static_cast<unsigned>(value) << static_cast<unsigned>(shift));
+}
 
 [[nodiscard]] size_t area(int rows, int cols) {
     return static_cast<size_t>(rows) * static_cast<size_t>(cols);
@@ -59,8 +69,8 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
         int const ss_y = plane_ss_y(from.format(), plane);
         ConstPlaneView const src = from.coded_plane(plane);
         PlaneView const dst = to.coded_plane(plane);
-        int const end = std::min(rows.end >> ss_y, src.height);
-        for (int y = rows.begin >> ss_y; y < end; ++y) {
+        int const end = std::min(shr(rows.end, ss_y), src.height);
+        for (int y = shr(rows.begin, ss_y); y < end; ++y) {
             std::ranges::copy(src.row(y), dst.row(y).begin());
         }
     }
@@ -101,6 +111,18 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
     return (block_row + block_col) % 2 == 0 ? 1 : 0;
 }
 
+[[nodiscard]] CcsoPlaneSyntax ccso_syntax(CcsoPlaneParams const& params) {
+    return {
+        .bo_only = params.bo_only,
+        .scale_idx = params.scale_idx,
+        .quant_idx = params.quant_idx,
+        .ext_filter = params.ext_filter,
+        .edge_clf = params.edge_clf,
+        .max_band_log2 = params.max_band_log2,
+        .offset_idx = params.offset_idx,
+    };
+}
+
 // The CCSO parameters of a plane in `mode`. Edge classification uses a different filter shape
 // and quantizer per plane, and the offsets cycle through the whole Ccso_Offset table.
 [[nodiscard]] CcsoPlaneParams ccso_plane_params(CcsoMode mode, int plane) {
@@ -117,25 +139,13 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
         params.edge_clf = plane == 1;
         params.max_band_log2 = 1;
     }
-    int const intervals = params.bo_only ? 1 : ccso_input_interval - (params.edge_clf ? 1 : 0);
-    int const count = intervals * intervals * (1 << params.max_band_log2);
-    for (int i = 0; i < count; ++i) {
-        params.offset_idx[static_cast<size_t>(i)] =
-            static_cast<uint8_t>(((i * 3) + plane + 1) % ccso_offset_idx_count);
+    size_t const count = ccso_coded_offset_count(ccso_syntax(params));
+    for (size_t i = 0; i < count; ++i) {
+        params.offset_idx[i] = static_cast<uint8_t>(
+            ((i * 3) + static_cast<size_t>(plane) + 1) % ccso_offset_idx_count
+        );
     }
     return params;
-}
-
-[[nodiscard]] CcsoPlaneSyntax ccso_syntax(CcsoPlaneParams const& params) {
-    return {
-        .bo_only = params.bo_only,
-        .scale_idx = params.scale_idx,
-        .quant_idx = params.quant_idx,
-        .ext_filter = params.ext_filter,
-        .edge_clf = params.edge_clf,
-        .max_band_log2 = params.max_band_log2,
-        .offset_idx = params.offset_idx,
-    };
 }
 
 // One of four non-separable Wiener filters, small enough to keep the picture recognisable.
@@ -189,9 +199,9 @@ struct RestorationShifts {
     // use_quarter_size exists for 64x64 superblocks only.
     uint8_t const max_shift = sequence.superblock_size == BlockSize::Block64x64 ? 3 : 2;
     int const max_ss = std::max(subsampling_x(sequence.format), subsampling_y(sequence.format));
-    int const min_chroma = 64 >> subsampling_y(sequence.format);
+    int const min_chroma = shr(64, subsampling_y(sequence.format));
     uint8_t chroma = max_shift;
-    while (((restoration_tilesize_max >> max_ss) >> chroma) < min_chroma) {
+    while (shr(shr(restoration_tilesize_max, max_ss), chroma) < min_chroma) {
         --chroma;
     }
     return {.luma = max_shift, .chroma = chroma};
@@ -223,8 +233,9 @@ void choose_restoration(
         LrPlaneParams& plane_params = lr.planes[p];
         plane_params.frame_type = type;
         plane_params.frame_filters_on = false;
-        plane_params.unit_size = plane == 0 ? restoration_tilesize_max >> shifts.luma
-                                            : (restoration_tilesize_max >> max_ss) >> shifts.chroma;
+        plane_params.unit_size = plane == 0
+                                     ? shr(restoration_tilesize_max, shifts.luma)
+                                     : shr(shr(restoration_tilesize_max, max_ss), shifts.chroma);
     }
     bool const luma = params.restoration.types[0] != RestorationType::None;
     bool const chroma = params.restoration.types[1] != RestorationType::None
@@ -258,7 +269,7 @@ void save_gdf_rows(
     std::vector<int> const& edges = state.tiles.luma_row_edges;
     int const height = coded_height(sequence);
     bool const independent = sequence.filters.independent_tiles;
-    auto copy = [&](std::vector<Sample>& to, int slot, int y) {
+    auto const copy = [&](std::vector<Sample>& to, int slot, int y) {
         if (y < rows.begin || y >= rows.end) {
             return;
         }
@@ -303,9 +314,9 @@ void save_gdf_rows(
     params.ss_x = subsampling_x(sequence.format);
     params.ss_y = subsampling_y(sequence.format);
     params.apply = df.apply;
-    for (size_t i = 0; i < df.delta_q.size(); ++i) {
-        params.delta_q[i] = df.delta_q[i];
-    }
+    std::ranges::transform(df.delta_q, params.delta_q.begin(), [](int8_t delta) -> int {
+        return delta;
+    });
     // The frame codes no chroma AC delta and the sequence no base delta.
     params.chroma_ac_delta = {0, 0};
     // allow_df_sub_pu is 0 in intra frames; enable_sdp is off.
@@ -319,9 +330,9 @@ void save_gdf_rows(
 
 [[nodiscard]] CdefFrameParams cdef_params(
     SequenceControl const& sequence,
-    LoopFilterState const& state
+    LoopFilterTiles const& tiles,
+    CdefParams const& cdef
 ) {
-    CdefParams const& cdef = *state.params.cdef;
     CdefFrameParams params;
     params.depth = sequence.bit_depth;
     params.num_planes = plane_count(sequence.format);
@@ -341,8 +352,8 @@ void save_gdf_rows(
         };
     }
     if (sequence.filters.independent_tiles) {
-        params.tile_mi_row_starts = state.tiles.mi_row_starts;
-        params.tile_mi_col_starts = state.tiles.mi_col_starts;
+        params.tile_mi_row_starts = tiles.mi_row_starts;
+        params.tile_mi_col_starts = tiles.mi_col_starts;
     }
     return params;
 }
@@ -409,8 +420,8 @@ LoopFilterFacts::LoopFilterFacts(SequenceControl const& sequence)
     , tx_skip(area(sequence.mi_rows, sequence.mi_cols)) {
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         deblock_tx[static_cast<size_t>(plane)].resize(area(
-            sequence.mi_rows >> plane_ss_y(sequence.format, plane),
-            sequence.mi_cols >> plane_ss_x(sequence.format, plane)
+            shr(sequence.mi_rows, plane_ss_y(sequence.format, plane)),
+            shr(sequence.mi_cols, plane_ss_x(sequence.format, plane))
         ));
     }
 }
@@ -464,7 +475,7 @@ void LoopFilterState::recycle() {
 int deblocking_par_bits(LoopFilterConfig const& config) {
     int bits = 2;
     for (int const delta : config.deblocking_delta_q) {
-        while (delta < -(1 << (bits - 1)) || delta >= (1 << (bits - 1))) {
+        while (delta < -pow2(bits - 1) || delta >= pow2(bits - 1)) {
             ++bits;
         }
     }
@@ -558,7 +569,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
         int const sb_log2 = std::countr_zero(static_cast<unsigned>(superblock_samples(sequence)));
         params.ccso_unit_log2 =
             ccso_luma_size_log2(sb_log2, false, state.tiles.mi_col_edges, state.tiles.mi_row_edges);
-        int const unit = 1 << params.ccso_unit_log2;
+        int const unit = pow2(params.ccso_unit_log2);
         int const rows = (height + unit - 1) / unit;
         int const cols = (width + unit - 1) / unit;
         CcsoParams ccso;
@@ -624,19 +635,20 @@ void record_filter_block(
 void record_filter_tx(
     SequenceControl const& sequence,
     LoopFilterFacts& facts,
-    int plane,
-    TxSize size,
-    int x,
-    int y,
+    TxBlockPlace const& place,
     int eob
 ) {
+    int const plane = place.plane;
+    TxSize const size = place.size;
+    int const x = place.x;
+    int const y = place.y;
     int const ss_x = plane_ss_x(sequence.format, plane);
     int const ss_y = plane_ss_y(sequence.format, plane);
     // store_tx_info: TxRowBase and TxColBase are luma 4x4 positions.
-    auto const row = static_cast<uint16_t>((y << ss_y) / mi_size);
-    auto const col = static_cast<uint16_t>((x << ss_x) / mi_size);
-    int const plane_rows = sequence.mi_rows >> ss_y;
-    int const plane_cols = sequence.mi_cols >> ss_x;
+    auto const row = static_cast<uint16_t>(shl(y, ss_y) / mi_size);
+    auto const col = static_cast<uint16_t>(shl(x, ss_x) / mi_size);
+    int const plane_rows = shr(sequence.mi_rows, ss_y);
+    int const plane_cols = shr(sequence.mi_cols, ss_x);
     // A transform block can reach past the coded picture; the grids stop at it.
     int const rows = std::min(tx_height(size) / mi_size, plane_rows - (y / mi_size));
     int const cols = std::min(tx_width(size) / mi_size, plane_cols - (x / mi_size));
@@ -709,7 +721,7 @@ void cdef_superblock_row(SequenceControl const& sequence, PictureControl& pictur
         return;
     }
     CdefFrameInput const input{
-        .params = cdef_params(sequence, state),
+        .params = cdef_params(sequence, state.tiles, *params.cdef),
         .mi = state.facts.cdef_units,
         .unit_idx = params.cdef_idx,
     };
@@ -753,7 +765,7 @@ void ccso_superblock_row(SequenceControl const& sequence, PictureControl& pictur
         frame.geometry.tile_row_starts = state.tiles.mi_row_edges;
     }
     frame.luma = std::as_const(*picture.reconstruction).coded_plane(0);
-    int const unit = 1 << params.ccso_unit_log2;
+    int const unit = pow2(params.ccso_unit_log2);
     int const unit_cols = (coded_width(sequence) + unit - 1) / unit;
     int const unit_rows = (coded_height(sequence) + unit - 1) / unit;
     std::array<PlaneView, 3> planes{};

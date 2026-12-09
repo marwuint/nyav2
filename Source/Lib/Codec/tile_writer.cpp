@@ -2,6 +2,7 @@
 
 #include "Codec/block_walk.hpp"
 #include "Common/prediction_mode.hpp"
+#include "Common/restoration_syntax.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
@@ -14,7 +15,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <memory>
 #include <span>
 #include <vector>
@@ -189,11 +189,11 @@ class TileWriter {
                 if ((unit_col - 1) * cdef_unit_mi >= bounds_.col_begin) {
                     syntax.cdef_left = cdef_state(unit_row, unit_col - 1);
                 }
-                int const sb_log2 =
-                    std::countr_zero(static_cast<unsigned>(sequence_.superblock_size_mi));
+                // The unit above is read only inside the superblock row.
+                int const sb_mi = sequence_.superblock_size_mi;
                 int const above_row = unit_row - 1;
                 if (above_row * cdef_unit_mi >= bounds_.row_begin
-                    && ((above_row * cdef_unit_mi) >> sb_log2) == (r >> sb_log2)) {
+                    && (above_row * cdef_unit_mi) / sb_mi == r / sb_mi) {
                     syntax.cdef_above = cdef_state(above_row, unit_col);
                 }
                 // The coded index goes to every unit the block covers, so a block larger than
@@ -216,15 +216,14 @@ class TileWriter {
             }
         }
         if (filters_.ccso) {
-            int const unit_mi_log2 = filters_.ccso_unit_log2 - 2;
-            int const unit_mi = 1 << unit_mi_log2;
+            int const unit_mi = pow2(filters_.ccso_unit_log2 - 2);
             int const cols = (sequence_.mi_cols + unit_mi - 1) / unit_mi;
             auto const at = [&](int row, int col) {
                 return (static_cast<size_t>(row) * static_cast<size_t>(cols))
                        + static_cast<size_t>(col);
             };
-            int const unit_row = r >> unit_mi_log2;
-            int const unit_col = c >> unit_mi_log2;
+            int const unit_row = r / unit_mi;
+            int const unit_col = c / unit_mi;
             for (size_t plane = 0; plane < syntax.ccso_blk.size(); ++plane) {
                 std::vector<uint8_t> const& flags = filters_.ccso_blk[plane];
                 if (flags.empty()) {

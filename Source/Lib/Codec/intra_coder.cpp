@@ -166,15 +166,7 @@ class SuperblockCoder {
         );
         superblock_.coefficients
             .insert(superblock_.coefficients.end(), qcoeff.begin(), qcoeff.end());
-        record_filter_tx(
-            sequence_,
-            picture_.coding->filters.facts,
-            place.plane,
-            place.size,
-            place.x,
-            place.y,
-            eob
-        );
+        record_filter_tx(sequence_, picture_.coding->filters.facts, place, eob);
         if (eob == 0) {
             return;
         }

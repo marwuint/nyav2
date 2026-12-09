@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitstream/frame_header.hpp"
+#include "Codec/block_walk.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -133,15 +134,11 @@ void record_filter_block(
     int qindex
 ) NY_PRE(is_valid(size));
 
-// Mode decision's record of a transform block of `plane` at sample (x, y) of the plane, with
-// `eob` coded coefficients.
+// Mode decision's record of a transform block with `eob` coded coefficients.
 void record_filter_tx(
     SequenceControl const& sequence,
     LoopFilterFacts& facts,
-    int plane,
-    TxSize size,
-    int x,
-    int y,
+    TxBlockPlace const& place,
     int eob
 );
 
