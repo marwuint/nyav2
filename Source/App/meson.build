@@ -15,3 +15,9 @@ executable(
   files('main.cpp'),
   dependencies: nyav2app_dep,
 )
+
+executable(
+  'nyav2-kernel-bench',
+  files('kernel_bench.cpp'),
+  dependencies: nyav2_dep,
+)
