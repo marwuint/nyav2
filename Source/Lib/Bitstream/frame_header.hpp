@@ -9,7 +9,7 @@
 #include "Bitstream/frame_type.hpp"
 #include "Bitstream/obu.hpp"
 #include "Bitstream/sequence_header.hpp"
-#include "Common/restoration_type.hpp"
+#include "Common/restoration_syntax.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
@@ -36,10 +36,10 @@ namespace nyav2 {
 // leading tile group OBU, cur_mfh_id 0, with every intra tool, tile info, quantization,
 // segmentation, quantizer matrices, delta q, TCQ, parity hiding, deblocking, GDF, CDEF, loop
 // restoration, CCSO, TX mode and the film grain config. Not covered: inter and switch frames,
-// show existing, TIP, bridge and RAS frames, multi-frame headers, sequence-level tile info and
-// frame-level Wiener filters (frame_filters_on is always 0). An intra frame reads no decoder
-// state (NumTotalRefs is 0 and primary_ref_frame is PRIMARY_REF_NONE), so there is no context
-// argument yet.
+// show existing, TIP, bridge and RAS frames, multi-frame headers and sequence-level tile info.
+// An intra frame reads no decoder state (NumTotalRefs is 0 and primary_ref_frame is
+// PRIMARY_REF_NONE), so there is no context argument yet; for the frame-level Wiener filters
+// that means no temporal_pred_flag and no reference frame filters.
 
 inline constexpr int max_qm_count = 4; // pic_qm_num_minus_1 + 1
 inline constexpr int max_tile_cols = 64; // MAX_TILE_COLS
@@ -144,14 +144,40 @@ struct CdefParams {
     std::array<CdefStrength, max_cdef_strengths> chroma{}; // all 0 for monochrome
 };
 
-// AV2 spec 5.18.7.11 without frame filters. LoopRestorationSize[0] is
+// One class of the frame-level Wiener filters of a plane (read_wienerns_filter with
+// readFrameFilters 1, AV2 spec 5.20.10.6).
+struct WienerNsFrameClass {
+    // matchIndices[c], the filter class c is predicted from: 0 is the all-zero filter, 1 to c
+    // the filter of class m - 1, and from NumFilterClasses to 63 the pixel classified filter
+    // Shuffled_Index[m - NumFilterClasses] of set 0 (luma only, and not when lr_tools_disable
+    // turns RESTORE_PC_WIENER off). An intra frame has no reference frame filters.
+    uint8_t match_index = 0;
+    // FrameLrWienerNs[plane][c], each in its range; entries past the plane's count are 0.
+    // merged_param is written as 1 exactly when they equal the predicted filter.
+    WienerNsCoeffs coeffs{};
+
+    bool operator==(WienerNsFrameClass const&) const = default;
+};
+
+// frame_filters_on[plane] = 1 with temporal_pred_flag 0: the filters every WienerNonsep unit of
+// the plane uses.
+struct WienerNsFrameFilters {
+    // NumFilterClasses: 1, 2, 3, 4, 6, 8, 12 or 16 for luma, 1 for chroma.
+    uint8_t num_classes = 1;
+    // Classes from num_classes on are value-initialised.
+    std::array<WienerNsFrameClass, wiener_ns_classes> classes{};
+};
+
+// AV2 spec 5.18.7.11 for an intra frame. LoopRestorationSize[0] is
 // RESTORATION_TILESIZE_MAX >> luma_unit_shift and LoopRestorationSize[1] is
 // (RESTORATION_TILESIZE_MAX >> Max(SubsamplingX, SubsamplingY)) >> chroma_unit_shift. A shift
 // is 3 when no plane of its kind uses restoration.
 struct RestorationParams {
-    std::array<RestorationType, 3> types{}; // None beyond NumPlanes
+    std::array<RestorationType, 3> types{}; // FrameRestorationType; None beyond NumPlanes
     uint8_t luma_unit_shift = 3;
     uint8_t chroma_unit_shift = 3;
+    // frame_filters_on: only for a plane of type WienerNonsep or Switchable.
+    std::array<std::optional<WienerNsFrameFilters>, 3> frame_filters;
 };
 
 // The signaled CCSO parameters of one plane, AV2 spec 5.18.7.12 (reuse_ccso is 0 for intra).

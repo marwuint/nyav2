@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <print>
 #include <random>
@@ -23,6 +24,7 @@ extern "C" {
 #include "av2/common/frame_buffers.h"
 #include "av2/common/level.h"
 #include "av2/common/obu_util.h"
+#include "av2/common/restoration.h"
 #include "av2/common/tile_common.h"
 #include "av2/decoder/decodeframe.h"
 #include "av2/decoder/decoder.h"
@@ -587,12 +589,108 @@ std::vector<RestorationType> restoration_tools(
     return tools;
 }
 
+// AVM's translate_pcwiener_filters_to_wienerns: the 64 pixel classified filters of set 0 as
+// Wiener coefficients, by filter number.
+std::array<nyav2::WienerNsCoeffs, 64> const& avm_translated_pc_wiener() {
+    static auto const table = [] {
+        std::array<nyav2::WienerNsCoeffs, 64> filters{};
+        auto const cm = std::make_unique<AV2_COMMON>();
+        allocate_frame_filter_dictionary(cm.get());
+        translate_pcwiener_filters_to_wienerns(cm.get());
+        for (size_t f = 0; f < filters.size(); ++f) {
+            for (size_t j = 0; j < 12; ++j) {
+                filters[f][j] = cm->translated_pcwiener_filters[(f * MAX_NUM_DICTIONARY_TAPS) + j];
+            }
+        }
+        free_frame_filter_dictionary(cm.get());
+        return filters;
+    }();
+    return table;
+}
+
+// Shuffled_Index (spec 5.20.10.6; the local table of AVM's set_frame_filter_dictionary).
+constexpr std::array<int, 64> shuffled_index{
+    16, 7,  58, 21, 12, 61, 26, 38, 18, 30, 50, 45, 23, 49, 43, 62, 42, 54, 27, 36, 17, 44,
+    32, 34, 4,  24, 52, 31, 37, 11, 33, 19, 35, 6,  22, 53, 63, 25, 41, 47, 1,  59, 0,  28,
+    40, 55, 48, 8,  5,  51, 9,  46, 56, 60, 15, 2,  13, 14, 57, 29, 3,  20, 39, 10,
+};
+
+// The filter class c is predicted from (fill_first_slot_of_bank_with_filter_match), from AVM's
+// translated filters.
+nyav2::WienerNsCoeffs predicted_frame_filter(
+    nyav2::WienerNsFrameFilters const& filters,
+    int const match
+) {
+    if (match == 0) {
+        return {};
+    }
+    if (match < filters.num_classes) {
+        return filters.classes[static_cast<size_t>(match - 1)].coeffs;
+    }
+    return avm_translated_pc_wiener()[static_cast<size_t>(
+        shuffled_index[static_cast<size_t>(match - filters.num_classes)]
+    )];
+}
+
+nyav2::WienerNsCoeffs random_wiener_coeffs(Random& r, bool const chroma) {
+    nyav2::WienerNsCoeffs c{};
+    int const style = r.range(0, 4);
+    for (int j = 0; j < nyav2::wiener_ns_coeff_count(chroma); ++j) {
+        int const min = nyav2::wiener_ns_min(chroma, j);
+        int const max = min + (1 << nyav2::wiener_ns_k(chroma, j)) - 1;
+        int v = r.range(min, max);
+        if (style == 1) {
+            v = r.coin() ? min : max;
+        }
+        c[static_cast<size_t>(j)] = narrow<int16_t>(v);
+    }
+    if (style >= 3) {
+        int const subset = r.range(0, nyav2::wiener_ns_subset_count(chroma) - 1);
+        auto const& present =
+            nyav2::wiener_ns_taps_present[chroma ? 1U : 0U][static_cast<size_t>(subset)];
+        for (size_t j = 0; j < c.size(); ++j) {
+            c[j] = present[j] != 0 ? c[j] : int16_t{0};
+        }
+    }
+    if (chroma && r.coin()) {
+        for (size_t j = nyav2::wiener_ns_short_coeffs; j < c.size(); j += 2) {
+            c[j + 1] = c[j];
+        }
+    }
+    return c;
+}
+
+// frame_filters_on with random classes, match indices and coefficients.
+nyav2::WienerNsFrameFilters random_frame_filters(Random& r, Sequence const& s, int const plane) {
+    constexpr std::array<int, 8> class_counts{1, 2, 3, 4, 6, 8, 12, 16};
+    bool const chroma = plane > 0;
+    nyav2::WienerNsFrameFilters filters;
+    filters.num_classes = narrow<uint8_t>(chroma ? 1 : r.pick<int>(class_counts));
+    int const pc_filters =
+        chroma || s.filter.restoration->disable_pc_wiener ? 0 : 64 - filters.num_classes;
+    for (int c = 0; c < filters.num_classes; ++c) {
+        nyav2::WienerNsFrameClass& cls = filters.classes[static_cast<size_t>(c)];
+        int const match = pc_filters > 0 && r.coin()
+                              ? filters.num_classes + r.range(0, pc_filters - 1)
+                              : r.range(0, c);
+        cls.match_index = narrow<uint8_t>(match);
+        cls.coeffs =
+            r.one_in(3) ? predicted_frame_filter(filters, match) : random_wiener_coeffs(r, chroma);
+    }
+    return filters;
+}
+
 void random_restoration(Random& r, Sequence const& s, Frame& f) {
     nyav2::RestorationParams& lr = f.restoration;
     for (int plane = 0; plane < num_planes(s); ++plane) {
         std::vector<RestorationType> const tools = restoration_tools(*s.filter.restoration, plane);
-        lr.types[static_cast<size_t>(plane)] =
-            r.coin() ? RestorationType::None : r.pick<RestorationType>(tools);
+        auto const p = static_cast<size_t>(plane);
+        lr.types[p] = r.coin() ? RestorationType::None : r.pick<RestorationType>(tools);
+        if ((lr.types[p] == RestorationType::WienerNonsep
+             || lr.types[p] == RestorationType::Switchable)
+            && r.coin()) {
+            lr.frame_filters[p] = random_frame_filters(r, s, plane);
+        }
     }
     int const max_shift = frame_mib_size_log2(s) == 4 ? 3 : 2;
     if (lr.types[0] != RestorationType::None) {
@@ -1197,7 +1295,31 @@ void compare_frame(Sequence const& s, Frame const& f, AV2Decoder const& pbi) {
                 static_cast<int>(f.restoration.types[static_cast<size_t>(plane)]),
                 static_cast<int>(rst.frame_restoration_type)
             );
-            same_flag("frame_filters_on", false, rst.frame_filters_on);
+            auto const& filters = f.restoration.frame_filters[static_cast<size_t>(plane)];
+            same_flag("frame_filters_on", filters.has_value(), rst.frame_filters_on);
+            if (filters && rst.frame_filters_on) {
+                same("num_filter_classes", filters->num_classes, rst.num_filter_classes);
+                same("temporal_pred_flag", 0, rst.temporal_pred_flag);
+                int const count = nyav2::wiener_ns_coeff_count(plane > 0);
+                for (int c = 0; c < std::min<int>(filters->num_classes, rst.num_filter_classes);
+                     ++c) {
+                    nyav2::WienerNsFrameClass const& cls =
+                        filters->classes[static_cast<size_t>(c)];
+                    same(
+                        "frame filter match index",
+                        cls.match_index,
+                        rst.frame_filters.match_indices[c]
+                    );
+                    int16_t const* const taps = const_nsfilter_taps(&rst.frame_filters, c);
+                    for (int j = 0; j < count; ++j) {
+                        same(
+                            "frame filter coefficient",
+                            cls.coeffs[static_cast<size_t>(j)],
+                            taps[j]
+                        );
+                    }
+                }
+            }
             int const expected_size =
                 plane == 0
                     ? RESTORATION_UNITSIZE_MAX >> f.restoration.luma_unit_shift
@@ -1351,6 +1473,48 @@ void record(Sequence const& s, Frame const& f) {
         f.restoration.types[0] != RestorationType::None && f.restoration.luma_unit_shift == 3);
     hit("lr_chroma_shift_2",
         f.restoration.types[1] != RestorationType::None && f.restoration.chroma_unit_shift == 2);
+    for (size_t plane = 0; plane < 3; ++plane) {
+        auto const& filters = f.restoration.frame_filters[plane];
+        if (!filters) {
+            continue;
+        }
+        bool const chroma = plane > 0;
+        bool const nopcw = s.filter.restoration->disable_pc_wiener;
+        hit(chroma ? "lr_frame_filters_chroma" : "lr_frame_filters_luma");
+        hit("lr_frame_filters_switchable",
+            f.restoration.types[plane] == RestorationType::Switchable);
+        hit("lr_frame_filters_16_classes", filters->num_classes == 16);
+        hit("lr_frame_filters_luma_nopcw", !chroma && nopcw);
+        std::array<int, 3> groups{};
+        for (int c = 0; c < filters->num_classes; ++c) {
+            nyav2::WienerNsFrameClass const& cls = filters->classes[static_cast<size_t>(c)];
+            int const group = cls.match_index == 0                     ? 0
+                              : cls.match_index < filters->num_classes ? 1
+                                                                       : 2;
+            hit("lr_match_zero", group == 0);
+            hit("lr_match_earlier_class", group == 1);
+            hit("lr_match_pc_wiener", group == 2);
+            // A class whose match leaves the group most earlier classes used: use_alt_group 1.
+            int const majority = groups[2] > std::max(groups[0], groups[1]) ? 2 : 0;
+            hit("lr_match_alt_group", c > 0 && (group == 2) != (majority == 2));
+            ++groups[static_cast<size_t>(group == 2 ? 2 : 0)];
+            bool const merged = cls.coeffs == predicted_frame_filter(*filters, cls.match_index);
+            hit("lr_frame_filter_merged", merged);
+            hit("lr_frame_filter_merged_pc_wiener", merged && group == 2);
+            if (merged) {
+                continue;
+            }
+            int const subset = nyav2::wiener_ns_subset(chroma, cls.coeffs);
+            hit(chroma ? "lr_frame_filter_chroma_subset_0" : "lr_frame_filter_luma_subset_0",
+                subset == 0);
+            hit(chroma ? "lr_frame_filter_chroma_subset_2" : "lr_frame_filter_luma_subset_3",
+                subset == nyav2::wiener_ns_subset_count(chroma) - 1);
+            hit("lr_frame_filter_uv_sym",
+                chroma && subset > 0 && nyav2::wiener_ns_symmetric(cls.coeffs));
+            hit("lr_frame_filter_uv_asym",
+                chroma && subset > 0 && !nyav2::wiener_ns_symmetric(cls.coeffs));
+        }
+    }
     bool const any_ccso = f.ccso && std::ranges::any_of(f.ccso->planes, [](auto const& p) {
                               return p.has_value();
                           });
@@ -1492,6 +1656,23 @@ void check_random_headers() {
         "lr_luma_shift_0",
         "lr_luma_shift_3",
         "lr_chroma_shift_2",
+        "lr_frame_filters_luma",
+        "lr_frame_filters_chroma",
+        "lr_frame_filters_switchable",
+        "lr_frame_filters_16_classes",
+        "lr_frame_filters_luma_nopcw",
+        "lr_match_zero",
+        "lr_match_earlier_class",
+        "lr_match_pc_wiener",
+        "lr_match_alt_group",
+        "lr_frame_filter_merged",
+        "lr_frame_filter_merged_pc_wiener",
+        "lr_frame_filter_luma_subset_0",
+        "lr_frame_filter_luma_subset_3",
+        "lr_frame_filter_chroma_subset_0",
+        "lr_frame_filter_chroma_subset_2",
+        "lr_frame_filter_uv_sym",
+        "lr_frame_filter_uv_asym",
         "ccso",
         "ccso_bo_only",
         "ccso_edge_clf",
@@ -1816,6 +1997,73 @@ void check_validate_rejects() {
          }},
         {"restoration size shift 3 at 128x128",
          [](Sequence&, Frame& f) { f.restoration.types[0] = RestorationType::PcWiener; }},
+        {"frame filters on a PC Wiener plane",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::PcWiener;
+             f.restoration.frame_filters[0] = nyav2::WienerNsFrameFilters{};
+         }},
+        {"frame filters with 5 classes",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             f.restoration.frame_filters[0] = nyav2::WienerNsFrameFilters{.num_classes = 5};
+         }},
+        {"chroma frame filters with 2 classes",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[1] = RestorationType::WienerNonsep;
+             f.restoration.chroma_unit_shift = 2;
+             f.restoration.frame_filters[1] = nyav2::WienerNsFrameFilters{.num_classes = 2};
+         }},
+        {"frame filter match of a later class",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             nyav2::WienerNsFrameFilters filters{.num_classes = 4};
+             filters.classes[0].match_index = 2;
+             f.restoration.frame_filters[0] = filters;
+         }},
+        {"frame filter match of a PC Wiener filter without PC Wiener",
+         [](Sequence& s, Frame& f) {
+             s.filter.restoration->disable_pc_wiener = true;
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             nyav2::WienerNsFrameFilters filters{};
+             filters.classes[0].match_index = 1;
+             f.restoration.frame_filters[0] = filters;
+         }},
+        {"chroma frame filter match of a PC Wiener filter",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[1] = RestorationType::WienerNonsep;
+             f.restoration.chroma_unit_shift = 2;
+             nyav2::WienerNsFrameFilters filters{};
+             filters.classes[0].match_index = 1;
+             f.restoration.frame_filters[1] = filters;
+         }},
+        {"frame filter match index 64",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             nyav2::WienerNsFrameFilters filters{};
+             filters.classes[0].match_index = 64;
+             f.restoration.frame_filters[0] = filters;
+         }},
+        {"frame filter coefficient above its range",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             nyav2::WienerNsFrameFilters filters{};
+             filters.classes[0].coeffs[6] = 8;
+             f.restoration.frame_filters[0] = filters;
+         }},
+        {"luma frame filter coefficient 16",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             nyav2::WienerNsFrameFilters filters{};
+             filters.classes[0].coeffs[16] = 1;
+             f.restoration.frame_filters[0] = filters;
+         }},
+        {"frame filter class past the count",
+         [](Sequence&, Frame& f) {
+             f.restoration.types[0] = RestorationType::WienerNonsep;
+             nyav2::WienerNsFrameFilters filters{};
+             filters.classes[1].match_index = 1;
+             f.restoration.frame_filters[0] = filters;
+         }},
         {"restoration size shift without restoration",
          [](Sequence&, Frame& f) { f.restoration.luma_unit_shift = 2; }},
         {"restoration unit across a tile edge",
@@ -1953,7 +2201,38 @@ void check_single_picture_rejects() {
 
 } // namespace
 
+// Each pixel classified filter a match index can name, as the prediction of a merged luma frame
+// filter and of a coded one: AVM reconstructs the class only if our prediction equals its own.
+// With one class the PC Wiener group holds 63 filters, Shuffled_Index[0] to [62]; no class count
+// reaches Shuffled_Index[63] (filter 10), so it is never a prediction.
+void check_pc_wiener_predictions() {
+    Sequence const s;
+    for (int m = 0; m < 63; ++m) {
+        for (bool const merged : {true, false}) {
+            Frame f;
+            f.restoration.types[0] = nyav2::RestorationType::WienerNonsep;
+            f.restoration.luma_unit_shift = 2;
+            nyav2::WienerNsFrameFilters filters;
+            filters.classes[0].match_index = narrow<uint8_t>(1 + m);
+            filters.classes[0].coeffs = predicted_frame_filter(filters, 1 + m);
+            if (!merged) {
+                filters.classes[0].coeffs[0] =
+                    narrow<int16_t>(filters.classes[0].coeffs[0] == 0 ? 1 : 0);
+            }
+            f.restoration.frame_filters[0] = filters;
+            auto const valid = validate(s, f);
+            CHECK(valid.has_value());
+            if (!valid) {
+                std::println(stderr, "PC Wiener prediction {}: {}", m, valid.error());
+                return;
+            }
+            CHECK(decodes_back(s, f, 0, 0));
+        }
+    }
+}
+
 int main() {
+    check_pc_wiener_predictions();
     check_random_headers();
     check_obu();
     check_validate_rejects();

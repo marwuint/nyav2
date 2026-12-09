@@ -12,4 +12,5 @@ module_tests = [
   'partition_writer_oracle',
   'palette_tokens_oracle',
   'mv_writer_oracle',
+  'restoration_writer_oracle',
 ]

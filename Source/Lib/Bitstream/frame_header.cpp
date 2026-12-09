@@ -867,6 +867,298 @@ void write_cdef_params(
     }
 }
 
+// --- Frame-level Wiener filters (AV2 spec 5.18.7.11 and 5.20.10.6) -----------------------------
+
+constexpr int match_groups = 3; // the zero and earlier classes, reference frames, PC Wiener
+constexpr int frame_filter_slots = 64; // matchIndices are below 64 with PC Wiener filters
+constexpr int pc_wiener_translated_taps = 12; // get_translated_pc_wiener is 0 from tap 12 on
+
+// get_translated_pc_wiener without the shuffle: Pc_Wiener_Filters[0][filt][j] for j < 12,
+// rounded to WIENER_NS_PREC_BITS (the same precision, so unchanged) and clipped to the luma
+// coefficient range. Computed from Filter/restoration_tables.cpp (Bitstream cannot include
+// Filter); the frame header oracle compares it with AVM's translate_pcwiener_filters_to_wienerns.
+constexpr auto translated_pc_wiener = std::to_array<std::array<int8_t, pc_wiener_translated_taps>>({
+    {39, 39, -14, -14, -16, -16, 7, 7, -1, -3, 1, 7},
+    {-1, 3, 1, -1, -2, -1, 0, 0, 1, 0, 0, 0},
+    {12, 14, -5, -6, -6, 2, 1, -1, 2, -1, 1, 1},
+    {39, 23, -7, -6, -12, -7, -2, -3, 3, 2, 2, 1},
+    {5, 12, -1, -2, -4, 15, 1, -5, -1, -7, 1, 2},
+    {8, 8, -3, -3, -2, -4, 0, 2, 0, 0, 0, 1},
+    {5, 7, -2, -3, -2, -3, 1, 1, 0, 0, 0, 1},
+    {16, 16, -7, -6, 11, -6, -3, 1, -3, 2, 2, 1},
+    {18, 39, -3, -14, 3, -16, -2, 5, -4, 1, 0, 4},
+    {16, 4, -6, -1, -1, -6, 0, 1, 0, 2, 1, 0},
+    {-7, 11, 7, -3, -2, 11, 0, -5, 0, -3, -1, 1},
+    {21, 26, -6, -8, -10, 7, 1, -4, 1, -3, 2, 2},
+    {5, 7, -2, -4, -3, -1, 1, 0, 1, 0, 0, 1},
+    {14, 15, -6, -5, -4, -4, 1, 1, 0, 0, 1, 1},
+    {9, 10, -4, -4, -6, 0, 1, 0, 2, -1, 1, 1},
+    {25, 17, -6, -4, -12, -9, 1, 0, 3, 2, 1, 0},
+    {13, 13, -4, -5, 3, -7, -2, 1, -1, 2, 1, 1},
+    {4, 7, -1, -3, -5, -4, 1, 1, 2, 1, 0, 0},
+    {8, 33, 0, -13, -10, 1, 2, -2, 2, -1, 0, 3},
+    {-2, -1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {11, 11, -5, -5, -4, -5, 1, 1, 1, 1, 1, 1},
+    {-2, 17, 4, -3, 7, -6, -3, 2, -3, 0, -1, 1},
+    {30, 15, -7, 0, -5, -13, 0, 1, -1, 2, 1, 0},
+    {33, 26, -8, -4, 7, -12, -4, 0, -5, 0, 2, 2},
+    {8, 10, -4, -5, -4, -4, 1, 1, 1, 1, 1, 1},
+    {23, 24, -8, -8, -1, -9, -1, 1, -1, 1, 2, 2},
+    {18, 39, -5, -10, -11, -9, 5, 3, -2, -1, -1, 3},
+    {7, 15, -3, -6, -5, -5, 2, 2, 0, 0, 0, 2},
+    {12, 9, -5, -3, -8, -5, 2, 1, 2, 1, 1, 0},
+    {11, 8, -4, -1, -5, -6, 1, 1, 0, 1, 1, 0},
+    {3, 3, 0, 1, -2, 13, 0, -4, -1, -4, 1, 1},
+    {4, 3, 2, 2, -4, 15, 0, -6, 1, -6, 0, 0},
+    {13, 16, -7, -5, 15, -3, -3, 2, -6, 1, 1, 1},
+    {32, 20, 1, 9, 15, 15, -7, -7, -7, -7, -2, -2},
+    {16, 18, -6, -7, -9, -9, 2, 2, 2, 2, 1, 1},
+    {10, 11, -3, -3, -7, 8, 1, -3, 2, -4, 1, 1},
+    {36, -1, -12, 4, 15, 15, -8, -8, -5, -6, 7, 1},
+    {36, 12, -12, -3, -11, 5, 1, -1, 3, -3, 2, 1},
+    {1, 1, 0, -1, -2, -3, 0, 1, 1, 1, 0, 0},
+    {11, 11, -5, -5, -1, -4, 0, 1, 0, 1, 1, 1},
+    {5, 7, -3, -4, -3, -1, 1, 0, 1, 0, 1, 1},
+    {8, 14, -3, -4, -4, -8, 1, 3, 0, 1, 0, 1},
+    {28, 39, -9, -13, -13, -16, 3, 6, 1, 2, 0, 3},
+    {1, 1, 0, -1, -3, -2, 1, 0, 1, 1, 0, 0},
+    {17, 17, -5, -1, 2, 5, -1, -2, -3, -4, 1, 1},
+    {8, 12, -1, -4, 3, -5, -2, -1, -2, 2, 1, 1},
+    {4, 8, -2, -2, -5, -3, 2, 1, 1, 0, 0, 0},
+    {-3, 6, 2, -2, 1, -2, 0, 1, -1, 0, -1, 1},
+    {5, 6, -1, -2, -4, 4, 0, -2, 1, -2, 1, 1},
+    {14, 12, -4, -5, -8, -7, 1, 0, 3, 3, 1, 0},
+    {17, 18, -7, -8, -8, -3, 1, 0, 2, 0, 2, 2},
+    {39, 18, -14, -3, -5, -14, 1, 1, -1, 4, 3, 0},
+    {17, 0, -4, 2, 15, -5, -5, 0, -5, 2, 1, 0},
+    {16, 14, -6, -5, -2, -8, 0, 2, -1, 1, 1, 2},
+    {39, 2, -10, 8, 15, 15, -8, -8, -7, -8, 6, 1},
+    {18, 7, -4, 1, -10, 2, 1, -2, 2, -2, 1, 0},
+    {39, 39, -13, -14, -16, -16, 6, 5, 6, 4, 1, 3},
+    {24, 22, -7, -5, 15, -6, -5, -2, -6, 0, 2, 2},
+    {28, 0, -9, 9, -10, 14, 2, -1, -1, -8, 2, 0},
+    {2, 2, -1, -1, -2, -1, 1, 0, 1, 0, 0, 0},
+    {-5, 11, 6, -3, 15, -3, -6, 1, -3, 0, -1, 1},
+    {39, 32, -9, 3, -6, 12, -1, -5, -6, -8, 2, 1},
+    {5, 4, -2, -1, -4, -4, 1, 1, 1, 1, 0, 0},
+    {25, 25, -8, -8, -7, -5, 1, 0, 0, 0, 1, 2},
+});
+
+// Shuffled_Index (5.20.10.6).
+constexpr std::array<uint8_t, frame_filter_slots> shuffled_index{
+    16, 7,  58, 21, 12, 61, 26, 38, 18, 30, 50, 45, 23, 49, 43, 62, 42, 54, 27, 36, 17, 44,
+    32, 34, 4,  24, 52, 31, 37, 11, 33, 19, 35, 6,  22, 53, 63, 25, 41, 47, 1,  59, 0,  28,
+    40, 55, 48, 8,  5,  51, 9,  46, 56, 60, 15, 2,  13, 14, 57, 29, 3,  20, 39, 10,
+};
+
+// Decode_Num_Filter_Classes; num_filter_classes_idx is the position of NumFilterClasses.
+constexpr std::array<uint8_t, 8> decode_num_filter_classes{1, 2, 3, 4, 6, 8, 12, 16};
+
+// The group counts read_wienerns_filter starts from in an intra frame (search_frame_filters
+// finds no reference frame filters): NumFilterClasses, 0, and the PC Wiener filters.
+std::array<int, match_groups> frame_filter_group_counts(
+    SequenceHeader const& sequence,
+    int const plane,
+    int const num_classes
+) {
+    auto const& tools = sequence.filter.restoration;
+    bool const nopcw = !tools || tools->disable_pc_wiener;
+    return {num_classes, 0, plane > 0 || nopcw ? 0 : frame_filter_slots - num_classes};
+}
+
+// predict_group: the first group with the highest count.
+int predict_group(std::array<int, match_groups> const& counts) {
+    int pred = 0;
+    for (int i = 1; i < match_groups; ++i) {
+        if (counts[static_cast<size_t>(i)] > counts[static_cast<size_t>(pred)]) {
+            pred = i;
+        }
+    }
+    return pred;
+}
+
+// The group a match index of class c falls in, given the counts at the start
+// (frame_filter_group_counts); -1 when class c cannot name it.
+int match_group(std::array<int, match_groups> const& counts, int const c, int const match) {
+    if (match <= c) {
+        return 0;
+    }
+    if (match < counts[0]) {
+        return -1;
+    }
+    if (match < counts[0] + counts[1]) {
+        return 1;
+    }
+    return match < counts[0] + counts[1] + counts[2] ? 2 : -1;
+}
+
+// fill_first_slot_of_bank_with_filter_match: the filter class c is predicted from.
+WienerNsCoeffs predicted_frame_filter(WienerNsFrameFilters const& filters, int const match) {
+    WienerNsCoeffs coeffs{};
+    if (match == 0) {
+        return coeffs;
+    }
+    if (std::cmp_less(match, filters.num_classes)) {
+        return filters.classes[static_cast<size_t>(match - 1)].coeffs;
+    }
+    auto const& pc =
+        translated_pc_wiener[shuffled_index[static_cast<size_t>(match - filters.num_classes)]];
+    std::ranges::copy(pc, coeffs.begin());
+    return coeffs;
+}
+
+// decode_subexp (5.18.9.5): v in [0, num_syms).
+void put_subexp(BitWriter& writer, int const num_syms, int const k, int const v) {
+    int i = 0;
+    int mk = 0;
+    while (true) {
+        int const b2 = i != 0 ? k + i - 1 : k;
+        int const a = pow2(b2);
+        if (num_syms <= mk + (3 * a)) {
+            writer.put_ns(static_cast<uint32_t>(num_syms - mk), static_cast<uint32_t>(v - mk));
+            return;
+        }
+        bool const more = v >= mk + a;
+        writer.put_bit(more); // subexp_more_bits
+        if (!more) {
+            writer.put_literal(static_cast<uint32_t>(v - mk), b2); // subexp_bits
+            return;
+        }
+        ++i;
+        mk += a;
+    }
+}
+
+// decode_signed_subexp_with_ref(low, high, r, k) (5.18.9.3): v in [low, high).
+void put_signed_subexp_with_ref(
+    BitWriter& writer,
+    int const low,
+    int const high,
+    int const r,
+    int const k,
+    int const v
+) {
+    put_subexp(writer, high - low, k, recenter_finite(high - low, r - low, v - low));
+}
+
+// read_wienerns_filter(plane, 0, 0, 1): the match indices, merged_param of every class, then
+// the coefficients of the classes that are not merged.
+void write_frame_filters(
+    BitWriter& writer,
+    SequenceHeader const& sequence,
+    int const plane,
+    WienerNsFrameFilters const& filters
+) {
+    bool const chroma = plane > 0;
+    int const num_classes = filters.num_classes;
+    std::array<int, match_groups> counts = frame_filter_group_counts(sequence, plane, num_classes);
+    std::array<int, match_groups> const base{0, counts[0], counts[0] + counts[1]};
+    std::array<int, match_groups> hits{};
+    for (int c = 0; c < num_classes; ++c) {
+        int const match = filters.classes[static_cast<size_t>(c)].match_index;
+        counts[0] = c + 1;
+        int pred = predict_group(hits);
+        if (c == 0) {
+            pred = counts[1] > 2 ? 1 : predict_group(counts);
+        }
+        int const group =
+            match_group(frame_filter_group_counts(sequence, plane, num_classes), c, match);
+        int zeros = 0;
+        for (int i = 0; i < match_groups; ++i) {
+            zeros += i != pred && counts[static_cast<size_t>(i)] == 0 ? 1 : 0;
+        }
+        if (zeros != 2) {
+            writer.put_bit(group != pred); // use_alt_group
+        }
+        if (group != pred && zeros == 0) {
+            writer.put_bit((group > pred ? group - 1 : group) != 0); // group_bit
+        }
+        auto const g = static_cast<size_t>(group);
+        int const n = counts[g];
+        if (n > 1) {
+            put_signed_subexp_with_ref(writer, base[g], base[g] + n, base[g] + (n / 2), 4, match);
+        }
+        ++hits[g];
+    }
+    std::array<bool, wiener_ns_classes> merged{};
+    for (int c = 0; c < num_classes; ++c) {
+        WienerNsFrameClass const& cls = filters.classes[static_cast<size_t>(c)];
+        merged[static_cast<size_t>(c)] =
+            cls.coeffs == predicted_frame_filter(filters, cls.match_index);
+        writer.put_bit(merged[static_cast<size_t>(c)]); // merged_param
+    }
+    for (int c = 0; c < num_classes; ++c) {
+        if (merged[static_cast<size_t>(c)]) {
+            continue;
+        }
+        WienerNsFrameClass const& cls = filters.classes[static_cast<size_t>(c)];
+        WienerNsCoeffs const ref = predicted_frame_filter(filters, cls.match_index);
+        int const subset = wiener_ns_subset(chroma, cls.coeffs);
+        for (int s = 0; s < wiener_ns_subset_count(chroma) - 1; ++s) {
+            writer.put_bit(s < subset); // wiener_ns_length
+            if (s >= subset) {
+                break;
+            }
+        }
+        bool const sym = chroma && subset > 0 && wiener_ns_symmetric(cls.coeffs);
+        if (chroma && subset > 0) {
+            writer.put_bit(sym); // wiener_ns_uv_sym
+        }
+        auto const& present = wiener_ns_taps_present[chroma ? 1U : 0U][static_cast<size_t>(subset)];
+        for (int j = 0; j < wiener_ns_coeff_count(chroma); ++j) {
+            auto const at = static_cast<size_t>(j);
+            if (present[at] != 0) {
+                int const min = wiener_ns_min(chroma, j);
+                int const k = wiener_ns_k(chroma, j);
+                put_signed_subexp_with_ref(
+                    writer,
+                    min,
+                    min + pow2(k),
+                    ref[at],
+                    k - 3,
+                    cls.coeffs[at]
+                );
+            }
+            if (sym && j >= wiener_ns_short_coeffs) {
+                ++j;
+            }
+        }
+    }
+}
+
+std::expected<void, std::string_view> validate_frame_filters(
+    SequenceHeader const& sequence,
+    int const plane,
+    WienerNsFrameFilters const& filters
+) {
+    bool const chroma = plane > 0;
+    int const num_classes = filters.num_classes;
+    if (chroma ? num_classes != 1
+               : !std::ranges::contains(decode_num_filter_classes, filters.num_classes)) {
+        return Error{
+            "NumFilterClasses is one of Decode_Num_Filter_Classes for luma and 1 for chroma"
+        };
+    }
+    std::array<int, match_groups> const counts =
+        frame_filter_group_counts(sequence, plane, num_classes);
+    for (int c = 0; c < wiener_ns_classes; ++c) {
+        WienerNsFrameClass const& cls = filters.classes[static_cast<size_t>(c)];
+        if (c >= num_classes) {
+            if (cls != WienerNsFrameClass{}) {
+                return Error{"frame filter classes from NumFilterClasses on are zero"};
+            }
+            continue;
+        }
+        if (match_group(counts, c, cls.match_index) < 0) {
+            return Error{"a frame filter match index names a filter its class cannot reach"};
+        }
+        if (!wiener_ns_coeffs_valid(chroma, cls.coeffs)) {
+            return Error{"frame filter coefficients lie outside Wiener_Ns_Taps_Min and _K"};
+        }
+    }
+    return {};
+}
+
 // lr_luma_use_* and lr_chroma_use_*
 void put_restoration_shift(BitWriter& writer, SequenceHeader const& sequence, uint8_t const shift) {
     int const sb_mi_log2 = frame_sb_mi_log2(sequence);
@@ -881,26 +1173,39 @@ void put_restoration_shift(BitWriter& writer, SequenceHeader const& sequence, ui
     writer.put_bit(shift == 2); // use_quarter_size
 }
 
-// AV2 spec 5.18.7.11 for an intra frame without frame filters.
+// AV2 spec 5.18.7.11 for an intra frame: numRefFrames is 0, so temporal_pred_flag is 0.
 void write_lr_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
     LoopRestorationTools const& disable,
     FrameHeader const& frame
 ) {
+    RestorationParams const& lr = frame.restoration;
     for (int plane = 0; plane < num_planes(sequence); ++plane) {
         RestorationTools const tools = restoration_tools(disable, plane);
-        RestorationType const type = frame.restoration.types[static_cast<size_t>(plane)];
+        auto const p = static_cast<size_t>(plane);
+        RestorationType const type = lr.types[p];
         writer.put_ns(static_cast<uint32_t>(tools.count), restoration_index(tools, type));
         if (type == RestorationType::WienerNonsep || type == RestorationType::Switchable) {
-            writer.put_bit(false); // frame_filters_on
+            writer.put_bit(lr.frame_filters[p].has_value()); // frame_filters_on
+        }
+        if (auto const& filters = lr.frame_filters[p]; plane == 0 && filters) {
+            auto const index = std::ranges::find(decode_num_filter_classes, filters->num_classes)
+                               - decode_num_filter_classes.begin();
+            writer.put_literal(static_cast<uint32_t>(index), 3); // num_filter_classes_idx
         }
     }
     if (plane_uses_restoration(frame, 0, 0)) {
-        put_restoration_shift(writer, sequence, frame.restoration.luma_unit_shift);
+        put_restoration_shift(writer, sequence, lr.luma_unit_shift);
     }
     if (plane_uses_restoration(frame, 1, 2)) {
-        put_restoration_shift(writer, sequence, frame.restoration.chroma_unit_shift);
+        put_restoration_shift(writer, sequence, lr.chroma_unit_shift);
+    }
+    for (int plane = 0; plane < num_planes(sequence); ++plane) {
+        if (std::optional<WienerNsFrameFilters> const& filters =
+                lr.frame_filters[static_cast<size_t>(plane)]) {
+            write_frame_filters(writer, sequence, plane, *filters);
+        }
     }
 }
 
@@ -1415,6 +1720,20 @@ std::expected<void, std::string_view> validate_restoration(
         }
         if (!restoration_allowed(restoration_tools(*sequence.filter.restoration, plane), type)) {
             return Error{"FrameRestorationType is a tool lr_tools_disable leaves on"};
+        }
+    }
+    for (int plane = 0; plane < 3; ++plane) {
+        std::optional<WienerNsFrameFilters> const& filters =
+            lr.frame_filters[static_cast<size_t>(plane)];
+        if (!filters) {
+            continue;
+        }
+        RestorationType const type = lr.types[static_cast<size_t>(plane)];
+        if (type != RestorationType::WienerNonsep && type != RestorationType::Switchable) {
+            return Error{"frame_filters_on only for a plane of type WienerNonsep or Switchable"};
+        }
+        if (auto const valid = validate_frame_filters(sequence, plane, *filters); !valid) {
+            return valid;
         }
     }
     bool const luma = plane_uses_restoration(frame, 0, 0);
