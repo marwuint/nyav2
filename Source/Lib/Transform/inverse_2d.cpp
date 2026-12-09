@@ -213,8 +213,8 @@ void inverse_transform_2d_add(
     TxSize const tx_size = params.tx_size;
     int const full_width = tx_width(tx_size);
     int const full_height = tx_height(tx_size);
-    int const width = coded_width(tx_size);
-    int const height = coded_height(tx_size);
+    int const width = coded_tx_width(tx_size);
+    int const height = coded_tx_height(tx_size);
     auto const coded_area = static_cast<size_t>(width) * static_cast<size_t>(height);
     int const bd = bit_count(params.bit_depth);
 

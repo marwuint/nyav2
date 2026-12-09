@@ -91,7 +91,7 @@ int block_sum(ConstPlaneView const block) {
 
 } // namespace
 
-void hadamard_8x8(ResidualView const diff, std::span<int32_t> const coeff) {
+void hadamard_8x8(ConstResidualView const diff, std::span<int32_t> const coeff) {
     // Column pass: column x of the residual becomes buffer[8x .. 8x + 7]. 16 bits throughout.
     std::array<int16_t, 64> buffer{};
     for (size_t x = 0; x < 8; ++x) {
@@ -119,19 +119,19 @@ void hadamard_8x8(ResidualView const diff, std::span<int32_t> const coeff) {
     }
 }
 
-void hadamard_16x16(ResidualView const diff, std::span<int32_t> const coeff) {
+void hadamard_16x16(ConstResidualView const diff, std::span<int32_t> const coeff) {
     // Quadrants in AVM order: top-left, top-right, bottom-left, bottom-right.
     for (int idx = 0; idx < 4; ++idx) {
-        ResidualView const quadrant = diff.subview((idx % 2) * 8, (idx / 2) * 8, 8, 8);
+        ConstResidualView const quadrant = diff.subview((idx % 2) * 8, (idx / 2) * 8, 8, 8);
         hadamard_8x8(quadrant, coeff.subspan(static_cast<size_t>(idx) * 64, 64));
     }
     combine_quadrants(coeff, 64, 1);
 }
 
-void hadamard_32x32(ResidualView const diff, std::span<int32_t> const coeff) {
+void hadamard_32x32(ConstResidualView const diff, std::span<int32_t> const coeff) {
     // Quadrants in AVM order: top-left, top-right, bottom-left, bottom-right.
     for (int idx = 0; idx < 4; ++idx) {
-        ResidualView const quadrant = diff.subview((idx % 2) * 16, (idx / 2) * 16, 16, 16);
+        ConstResidualView const quadrant = diff.subview((idx % 2) * 16, (idx / 2) * 16, 16, 16);
         hadamard_16x16(quadrant, coeff.subspan(static_cast<size_t>(idx) * 256, 256));
     }
     combine_quadrants(coeff, 256, 2);

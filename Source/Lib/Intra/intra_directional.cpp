@@ -10,6 +10,7 @@
 
 #include "Intra/intra_directional.hpp"
 
+#include "Intra/divisor.hpp"
 #include "Intra/intra_directional_tables.hpp"
 
 #include <algorithm>
@@ -47,32 +48,8 @@ constexpr int frac_scale = 64;
     return dr_intra_derivative[static_cast<size_t>(angle)];
 }
 
-// AVM: DIV_LUT_BITS, DIV_LUT_PREC_BITS and div_lut, which is 2^16 / (128 + i) rounded to
-// nearest. The oracle test checks that rule against every entry of AVM's table.
-constexpr int div_lut_bits = 7;
-constexpr int div_lut_prec_bits = 9;
-
-constexpr int div_lut_num = 128; // AVM: DIV_LUT_NUM, 1 << DIV_LUT_BITS
-
-constexpr std::array<uint16_t, div_lut_num + 1> div_lut = [] {
-    std::array<uint16_t, div_lut_num + 1> lut{};
-    auto const numerator = static_cast<uint32_t>(pow2(div_lut_bits + div_lut_prec_bits));
-    for (size_t i = 0; i < lut.size(); ++i) {
-        auto const d = static_cast<uint32_t>(div_lut_num + i);
-        lut[i] = static_cast<uint16_t>((numerator + (d / 2)) / d);
-    }
-    return lut;
-}();
-
-// AVM: resolve_divisor_32. Returns y with 1 / d ~= y / 2^shift.
-[[nodiscard]] constexpr int resolve_divisor_32(uint32_t d, int& shift) {
-    shift = std::bit_width(d) - 1;
-    auto const e = static_cast<int>(d - std::bit_floor(d));
-    int const f = shift > div_lut_bits ? round_shift(e, shift - div_lut_bits)
-                                       : e * pow2(div_lut_bits - shift);
-    shift += div_lut_prec_bits;
-    return div_lut[static_cast<size_t>(f)];
-}
+using detail::div_lut_bits;
+using detail::resolve_divisor_32;
 
 // AVM: mode_to_angle_map for V_PRED, D67_PRED and D45_PRED, and ANGLE_STEP.
 constexpr int v_angle = 90;

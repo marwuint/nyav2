@@ -6,6 +6,8 @@
 
 #include "Intra/intra_predictors.hpp"
 
+#include "Intra/divisor.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -16,19 +18,7 @@ namespace nyav2 {
 
 namespace {
 
-// AVM: div_lut, DIV_LUT_BITS, DIV_LUT_PREC_BITS.
-constexpr int div_lut_bits = 7;
-constexpr int div_lut_prec_bits = 9;
-
-constexpr std::array<uint16_t, 129> div_lut = {
-    512, 508, 504, 500, 496, 493, 489, 485, 482, 478, 475, 471, 468, 465, 462, 458, 455, 452, 449,
-    446, 443, 440, 437, 434, 431, 428, 426, 423, 420, 417, 415, 412, 410, 407, 405, 402, 400, 397,
-    395, 392, 390, 388, 386, 383, 381, 379, 377, 374, 372, 370, 368, 366, 364, 362, 360, 358, 356,
-    354, 352, 350, 349, 347, 345, 343, 341, 340, 338, 336, 334, 333, 331, 329, 328, 326, 324, 323,
-    321, 320, 318, 317, 315, 314, 312, 311, 309, 308, 306, 305, 303, 302, 301, 299, 298, 297, 295,
-    294, 293, 291, 290, 289, 287, 286, 285, 284, 282, 281, 280, 279, 278, 277, 275, 274, 273, 272,
-    271, 270, 269, 267, 266, 265, 264, 263, 262, 261, 260, 259, 258, 257, 256,
-};
+using detail::resolve_divisor_32;
 
 // AVM: BLEND_WEIGHT_MAX and its log2 (blk_size_log2 lookups at 32 and 64).
 constexpr int blend_weight_max = 32;
@@ -95,21 +85,6 @@ void fill_rows(PlaneView dst, int value) {
         return left;
     }
     return p_top <= p_top_left ? top : top_left;
-}
-
-// AVM: resolve_divisor_32. Returns y with 1/d ~= y / 2^shift.
-[[nodiscard]] int resolve_divisor_32(uint32_t d, int& shift) {
-    shift = std::bit_width(d) - 1;
-    auto const e = static_cast<int32_t>(d - std::bit_floor(d));
-    int32_t f = 0;
-    if (shift > div_lut_bits) {
-        int const n = shift - div_lut_bits;
-        f = divide_round(e, n);
-    } else {
-        f = e * pow2(div_lut_bits - shift);
-    }
-    shift += div_lut_prec_bits;
-    return div_lut[static_cast<size_t>(f)];
 }
 
 // AVM: highbd_dc_predictor_rect, used for every non-square size.

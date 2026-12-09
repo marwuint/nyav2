@@ -46,14 +46,6 @@ struct Inverse2dParams {
 // branches in `inv_txfm_c` do. The upstream `skipWidth` and `skipHeight` locals are always
 // zero because the dimensions are capped at 32 before they are computed, so that code is
 // dead and not ported.
-[[nodiscard]] constexpr int coded_width(TxSize size) NY_PRE(is_valid(size)) {
-    return tx_width(size) < 32 ? tx_width(size) : 32;
-}
-
-[[nodiscard]] constexpr int coded_height(TxSize size) NY_PRE(is_valid(size)) {
-    return tx_height(size) < 32 ? tx_height(size) : 32;
-}
-
 // Both 1D kernels of the transform exist for the block: ADST and friends stop at 16,
 // DCT2 and identity at 32.
 [[nodiscard]] constexpr bool inverse_2d_supports(TxSize size, TxType type) NY_PRE(
@@ -65,8 +57,8 @@ struct Inverse2dParams {
         }
         return length <= 16;
     };
-    return supported(horizontal_kernel(type), coded_width(size))
-           && supported(vertical_kernel(type), coded_height(size));
+    return supported(horizontal_kernel(type), coded_tx_width(size))
+           && supported(vertical_kernel(type), coded_tx_height(size));
 }
 
 // Upstream: av2_get_tx_scale. 0 up to 256 samples, 1 up to 1024, otherwise 2.
@@ -89,7 +81,7 @@ void inverse_transform_2d_add(
 )
     NY_PRE(is_valid(params.tx_size) && is_valid(params.tx_type))
         NY_PRE(params.eob >= 1)
-            NY_PRE(coeffs.size() >= static_cast<size_t>(coded_width(params.tx_size) * coded_height(params.tx_size)))
+            NY_PRE(coeffs.size() >= static_cast<size_t>(coded_tx_width(params.tx_size) * coded_tx_height(params.tx_size)))
                 NY_PRE(dest.width == tx_width(params.tx_size) && dest.height == tx_height(params.tx_size))
                     NY_PRE(params.lossless || inverse_2d_supports(params.tx_size, params.tx_type))
                         NY_PRE(!params.lossless || (params.tx_type == TxType::DctDct && params.tx_size == TxSize::Tx4x4));

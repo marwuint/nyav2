@@ -56,7 +56,7 @@ QmSet::QmSet(int num_planes)
     int current = 0;
     for (size_t t = 0; t < tx_size_count; ++t) {
         TxSize const size{static_cast<uint8_t>(t)};
-        TxSize const stored = qm_tx_size(size);
+        TxSize const stored = coded_tx_size(size);
         if (stored == size) {
             offsets_[t] = static_cast<uint16_t>(current);
             current += tx_area(size);
@@ -101,7 +101,7 @@ std::span<QmVal const> QmSet::slice(
     size_t const start = (block * total) + offsets_[to_index(size)];
     return std::span<QmVal const>{store}.subspan(
         start,
-        static_cast<size_t>(tx_area(qm_tx_size(size)))
+        static_cast<size_t>(tx_area(coded_tx_size(size)))
     );
 }
 

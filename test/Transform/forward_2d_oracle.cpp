@@ -112,7 +112,7 @@ void compare_2d(
         .use_ddt = use_ddt,
     };
     size_t const coded = static_cast<size_t>(
-        nyav2::forward_coeff_width(params.tx_size) * nyav2::forward_coeff_height(params.tx_size)
+        nyav2::coded_tx_width(params.tx_size) * nyav2::coded_tx_height(params.tx_size)
     );
     std::vector<int> got(coded + 3, coeff_sentinel);
     nyav2::forward_transform_2d(residual.view(), got, params);

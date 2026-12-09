@@ -309,4 +309,39 @@ inline constexpr std::array<TxType1d, tx_type_count> horizontal_1d{
     return detail::tx_tables::horizontal_1d[to_index(type)];
 }
 
+// The transform size that is actually coded for `size`: a 64-sample side is coded as 32.
+// Only the top-left 32x32 coefficients of such a block exist, and its scan order and
+// quantization matrix are those of the coded size. AVM: av2_get_adjusted_tx_size.
+[[nodiscard]] constexpr TxSize coded_tx_size(TxSize size) NY_PRE(is_valid(size)) {
+    using enum TxSize;
+    switch (size) {
+    case Tx64x64:
+    case Tx64x32:
+    case Tx32x64:
+        return Tx32x32;
+    case Tx64x16:
+        return Tx32x16;
+    case Tx16x64:
+        return Tx16x32;
+    case Tx64x8:
+        return Tx32x8;
+    case Tx8x64:
+        return Tx8x32;
+    case Tx64x4:
+        return Tx32x4;
+    case Tx4x64:
+        return Tx4x32;
+    default:
+        return size;
+    }
+}
+
+[[nodiscard]] constexpr int coded_tx_width(TxSize size) NY_PRE(is_valid(size)) {
+    return tx_width(size) < 32 ? tx_width(size) : 32;
+}
+
+[[nodiscard]] constexpr int coded_tx_height(TxSize size) NY_PRE(is_valid(size)) {
+    return tx_height(size) < 32 ? tx_height(size) : 32;
+}
+
 } // namespace nyav2

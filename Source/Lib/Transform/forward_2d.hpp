@@ -16,10 +16,6 @@
 
 namespace nyav2 {
 
-// Prediction residual, original minus prediction. AVM stores it as int16 at every bit
-// depth; a residual lies in [-max_sample, max_sample].
-using ConstResidualView = BasicPlaneView<int16_t const>;
-
 // The `TxfmParam` fields `fwd_txfm_c` reads, plus the bit depth that bounds the residual.
 struct ForwardTransformParams {
     TxSize tx_size;
@@ -39,16 +35,6 @@ struct ForwardTransformParams {
 // The kernels AVM has: DCT2 up to 64, IDTX up to 32, the rest up to 16.
 [[nodiscard]] bool forward_transform_supported(TxSize tx_size, TxType tx_type);
 
-// Dimensions of the coded coefficient block: the transform size capped at 32 on each side.
-// Coefficients beyond a 32 sample side are zero and are not stored.
-[[nodiscard]] constexpr int forward_coeff_width(TxSize const tx_size) NY_PRE(is_valid(tx_size)) {
-    return tx_width(tx_size) < 32 ? tx_width(tx_size) : 32;
-}
-
-[[nodiscard]] constexpr int forward_coeff_height(TxSize const tx_size) NY_PRE(is_valid(tx_size)) {
-    return tx_height(tx_size) < 32 ? tx_height(tx_size) : 32;
-}
-
 // True when `forward_transform_2d` accepts these arguments: valid enums, a residual view of
 // the transform's size within the bit depth's range, an output buffer that holds the coded
 // block, and, unless lossless, kernels that exist for the size and type. A lossless call needs
@@ -60,8 +46,8 @@ struct ForwardTransformParams {
 );
 
 // Upstream: fwd_txfm_c. Transforms the residual (columns first, then rows) into
-// `forward_coeff_width` x `forward_coeff_height` coefficients, row-major with a row stride
-// of `forward_coeff_width`. Entries of `coeffs` beyond that block are not written. The
+// `coded_tx_width` x `coded_tx_height` coefficients, row-major with a row stride
+// of `coded_tx_width`. Entries of `coeffs` beyond that block are not written. The
 // 1/sqrt(2) scaling of 2:1 rectangular sizes is applied. In the lossless case the output is
 // the 16 values of `forward_wht4x4`.
 //

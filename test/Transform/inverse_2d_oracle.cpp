@@ -215,8 +215,8 @@ void check_lossy() {
         auto const size = static_cast<TxSize>(s);
         int const w = nyav2::tx_width(size);
         int const h = nyav2::tx_height(size);
-        auto const coded = static_cast<size_t>(nyav2::coded_width(size))
-                           * static_cast<size_t>(nyav2::coded_height(size));
+        auto const coded = static_cast<size_t>(nyav2::coded_tx_width(size))
+                           * static_cast<size_t>(nyav2::coded_tx_height(size));
         for (size_t t = 0; t < nyav2::tx_type_count; ++t) {
             auto const type = static_cast<TxType>(t);
             if (!nyav2::inverse_2d_supports(size, type)) {

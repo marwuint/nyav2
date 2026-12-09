@@ -69,4 +69,10 @@ struct BasicPlaneView {
 using PlaneView = BasicPlaneView<Sample>;
 using ConstPlaneView = BasicPlaneView<Sample const>;
 
+// Prediction residual, original minus prediction. AVM stores it as int16 at every bit depth;
+// a residual lies in [-max_sample, max_sample].
+using Residual = int16_t;
+using ResidualView = BasicPlaneView<Residual>;
+using ConstResidualView = BasicPlaneView<Residual const>;
+
 } // namespace nyav2

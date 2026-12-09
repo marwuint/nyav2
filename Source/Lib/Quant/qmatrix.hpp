@@ -42,32 +42,6 @@ extern QmTable const predefined_wt_matrix;
 
 } // namespace detail
 
-// The transform size whose matrix serves `size`: 64-point sizes reuse the 32-point matrix.
-// AVM: av2_get_adjusted_tx_size.
-[[nodiscard]] constexpr TxSize qm_tx_size(TxSize size) NY_PRE(is_valid(size)) {
-    using enum TxSize;
-    switch (size) {
-    case Tx64x64:
-    case Tx64x32:
-    case Tx32x64:
-        return Tx32x32;
-    case Tx64x16:
-        return Tx32x16;
-    case Tx16x64:
-        return Tx16x32;
-    case Tx64x8:
-        return Tx32x8;
-    case Tx8x64:
-        return Tx8x32;
-    case Tx64x4:
-        return Tx32x4;
-    case Tx4x64:
-        return Tx4x32;
-    default:
-        return size;
-    }
-}
-
 // Weights of every quantization level, plane and transform size.
 // AVM: the matrices av2_qm_init puts in CommonQuantParams.
 class QmSet {

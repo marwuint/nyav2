@@ -12,7 +12,7 @@ namespace {
 
 using nyav2::BitDepth;
 using nyav2::ConstPlaneView;
-using nyav2::ResidualView;
+using nyav2::ConstResidualView;
 using nyav2::Sample;
 
 // The AVM headers are not included, so the `_c` kernels are declared by hand. Each is a `T`
@@ -35,7 +35,7 @@ void avm_highbd_minmax_8x8_c(
 }
 
 using AvmHadamard = void (*)(int16_t const*, ptrdiff_t, int32_t*);
-using OurHadamard = void (*)(ResidualView, std::span<int32_t>);
+using OurHadamard = void (*)(ConstResidualView, std::span<int32_t>);
 using AvmAvg = unsigned int (*)(uint16_t const*, int);
 using OurAvg = uint32_t (*)(ConstPlaneView);
 
@@ -62,7 +62,7 @@ struct ResidualBlock {
     ptrdiff_t stride = 0;
     int size = 0;
 
-    [[nodiscard]] ResidualView view() const {
+    [[nodiscard]] ConstResidualView view() const {
         return {samples.data(), stride, size, size};
     }
 };

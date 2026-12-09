@@ -142,8 +142,8 @@ bool forward_transform_args_valid(
     }
     TxSize const size = params.tx_size;
     bool const shape_ok = residual.width == tx_width(size) && residual.height == tx_height(size)
-                          && coeffs_length >= static_cast<size_t>(forward_coeff_width(size))
-                                                  * static_cast<size_t>(forward_coeff_height(size));
+                          && coeffs_length >= static_cast<size_t>(coded_tx_width(size))
+                                                  * static_cast<size_t>(coded_tx_height(size));
     bool const type_ok = params.lossless ? size == TxSize::Tx4x4 && params.tx_type == TxType::DctDct
                                          : forward_transform_supported(size, params.tx_type);
     return shape_ok && type_ok && residual_in_range(residual, params.bit_depth);
@@ -215,8 +215,8 @@ void forward_transform_2d(
 
     // Re-pack the non-zero coefficients into the first 32x32 indices, applying the
     // 1/sqrt(2) scale of 2:1 rectangles on the way.
-    auto const coded_width = static_cast<size_t>(forward_coeff_width(params.tx_size));
-    auto const coded_height = static_cast<size_t>(forward_coeff_height(params.tx_size));
+    auto const coded_width = static_cast<size_t>(coded_tx_width(params.tx_size));
+    auto const coded_height = static_cast<size_t>(coded_tx_height(params.tx_size));
     bool const scale_sqrt2 =
         (tx_width_log2(params.tx_size) + tx_height_log2(params.tx_size)) % 2 != 0;
     for (size_t y = 0; y < coded_height; ++y) {

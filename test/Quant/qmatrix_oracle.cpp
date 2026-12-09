@@ -60,7 +60,7 @@ void check_adjusted_tx_size() {
     for (int t = 0; t < tx_size_total; ++t) {
         auto const size = TxSize{static_cast<uint8_t>(t)};
         CHECK(
-            static_cast<int>(nyav2::qm_tx_size(size))
+            static_cast<int>(nyav2::coded_tx_size(size))
             == av2_get_adjusted_tx_size(static_cast<TX_SIZE>(t))
         );
     }

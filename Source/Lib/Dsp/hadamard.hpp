@@ -11,10 +11,6 @@
 
 namespace nyav2 {
 
-// Signed prediction residuals (AVM's int16_t src_diff). Same view as ConstPlaneView, different
-// element type.
-using ResidualView = BasicPlaneView<int16_t const>;
-
 // Coefficients are tran_low_t in AVM, which is int32_t in every build.
 struct MinMax {
     int min = 0;
@@ -23,15 +19,15 @@ struct MinMax {
 
 // Unnormalised 2D Hadamard transforms (avm_highbd_hadamard_{8x8,16x16,32x32}_c). Outputs are
 // written in AVM's order.
-void hadamard_8x8(ResidualView diff, std::span<int32_t> coeff) NY_PRE(
+void hadamard_8x8(ConstResidualView diff, std::span<int32_t> coeff) NY_PRE(
     diff.width == 8 && diff.height == 8
 ) NY_PRE(coeff.size() == 64);
 
-void hadamard_16x16(ResidualView diff, std::span<int32_t> coeff) NY_PRE(
+void hadamard_16x16(ConstResidualView diff, std::span<int32_t> coeff) NY_PRE(
     diff.width == 16 && diff.height == 16
 ) NY_PRE(coeff.size() == 256);
 
-void hadamard_32x32(ResidualView diff, std::span<int32_t> coeff) NY_PRE(
+void hadamard_32x32(ConstResidualView diff, std::span<int32_t> coeff) NY_PRE(
     diff.width == 32 && diff.height == 32
 ) NY_PRE(coeff.size() == 1024);
 
