@@ -10,8 +10,10 @@
 #include <vector>
 
 // Pushes synthetic pictures through the whole stage graph and compares what comes out for
-// different thread counts. The stages are stubs, but each one hashes the data it read, so two
-// runs agree only if every stage of every picture saw the same data.
+// different thread counts. Each picture's digest hashes what the stages read and the final
+// reconstruction, so two runs agree only if every stage of every picture saw the same data and
+// the in-loop filters wrote the same samples, which the stream of an all-intra picture does not
+// show.
 
 namespace {
 
@@ -146,6 +148,40 @@ EncoderConfig tiled_with_key_pictures() {
     return config;
 }
 
+// Every in-loop filter on, with per-unit choices that differ from unit to unit, over 2x2 tiles.
+EncoderConfig every_filter() {
+    EncoderConfig config = all_intra();
+    config.tile_columns = 2;
+    config.tile_rows = 2;
+    nyav2::LoopFilterConfig& filters = config.filters;
+    filters.deblocking_delta_q = {2, -3, 4, -1};
+    filters.cdef_strengths = {
+        {.y_pri = 6, .y_sec = 2, .uv_pri = 3, .uv_sec = 1},
+        {.y_pri = 0, .y_sec = 0, .uv_pri = 0, .uv_sec = 0},
+        {.y_pri = 15, .y_sec = 4, .uv_pri = 7, .uv_sec = 4},
+    };
+    filters.ccso = true;
+    filters.gdf = true;
+    filters.gdf_per_block = true;
+    filters.gdf_qc = 2;
+    filters.gdf_scale = 2;
+    filters.restoration = true;
+    return config;
+}
+
+// The same with filters that stop at tile edges, in 128x128 superblocks.
+EncoderConfig every_filter_inside_tiles() {
+    EncoderConfig config = every_filter();
+    config.superblock_size = 128;
+    config.filters.independent_tiles = true;
+    config.filters.ccso_modes = {
+        nyav2::CcsoMode::Band,
+        nyav2::CcsoMode::Edge,
+        nyav2::CcsoMode::Off,
+    };
+    return config;
+}
+
 EncoderConfig low_delay() {
     EncoderConfig config = small();
     config.hierarchical_levels = 1;
@@ -231,6 +267,12 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
+    identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
+    identical_for_every_thread_count(
+        "every in-loop filter inside tiles",
+        every_filter_inside_tiles(),
+        12
+    );
     output_depends_on_input();
     decode_order_differs_from_display_order();
     shutdown_is_clean();
