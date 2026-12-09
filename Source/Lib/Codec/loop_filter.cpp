@@ -148,13 +148,14 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
     return params;
 }
 
-// One of four non-separable Wiener filters, small enough to keep the picture recognisable.
-// Every coefficient lies well inside Wiener_Ns_Taps_Min and Wiener_Ns_Taps_K.
+// Non-separable Wiener filter `pattern`, 0 to 4, each different, small enough to keep the
+// picture recognisable. Every coefficient lies well inside Wiener_Ns_Taps_Min and
+// Wiener_Ns_Taps_K.
 [[nodiscard]] WienerNsFilter wiener_filter(int pattern, int plane) {
     WienerNsFilter filter{};
     int const count = plane == 0 ? wienerns_coeffs_luma : wienerns_coeffs_chroma;
     for (int j = 0; j < count; ++j) {
-        filter[static_cast<size_t>(j)] = static_cast<int16_t>((((pattern * 5) + (j * 3)) % 5) - 2);
+        filter[static_cast<size_t>(j)] = static_cast<int16_t>(((pattern + (j * 3)) % 5) - 2);
     }
     return filter;
 }
