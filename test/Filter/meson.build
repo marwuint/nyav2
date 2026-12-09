@@ -3,6 +3,7 @@ module_tests = [
   'ccso_frame_oracle',
   'cdef_block_oracle',
   'cdef_frame_oracle',
+  'deblock_frame_oracle',
   'deblock_kernels_oracle',
   'gdf_block_oracle',
   'gdf_frame_oracle',
