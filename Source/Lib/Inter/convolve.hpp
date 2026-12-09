@@ -1,7 +1,9 @@
 #pragma once
 
+#include "Common/mv.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
 
 #include <cstdint>
@@ -20,26 +22,6 @@ namespace nyav2 {
 // `convolve_horizontal` builds the spec's `intermediate` array, and `convolve_vertical`
 // (single prediction) or `convolve_vertical_compound` (one of two predictions) filters it.
 
-// AV2 spec 7.13.3.16: the shifts after the horizontal pass (InterRound0) and the vertical
-// pass (InterRound1), and the shift left for the end (InterPostRound).
-//
-// The spec gives 3 and 11 (single) or 7 (compound) at every bit depth. At 12 bits the
-// horizontal output would not fit 16 bits; 12-bit streams are reserved (6.4.1), and these
-// are AVM's values there (`get_conv_params_no_round`): InterRound0 5, and InterRound1 9 for
-// a single prediction. See Docs/avm-spec-divergences.md.
-struct InterRounding {
-    int round0 = 0;
-    int round1 = 0;
-    int post_round = 0;
-};
-
-[[nodiscard]] constexpr InterRounding inter_rounding(BitDepth depth, bool compound) {
-    int const extra = depth == BitDepth::Twelve ? 2 : 0;
-    int const round0 = 3 + extra;
-    int const round1 = compound ? 7 : 11 - extra;
-    return {.round0 = round0, .round1 = round1, .post_round = (2 * filter_bits) - round0 - round1};
-}
-
 // The largest block side the prediction kernels take (MAX_SB_SIZE).
 inline constexpr int max_inter_block_size = 256;
 
@@ -51,22 +33,6 @@ inline constexpr int inter_extra_rows = subpel_taps - 1;
 using InterIntermediate = int16_t;
 using InterIntermediateView = BasicPlaneView<InterIntermediate>;
 using ConstInterIntermediateView = BasicPlaneView<InterIntermediate const>;
-
-// One of the two predictions of a compound block: the spec's Preds[ refList ] for
-// isCompound 1 plus `compound_offset`. Preds alone spans about 57600 values around zero;
-// the offset makes it a 16-bit unsigned number. This is AVM's CONV_BUF_TYPE layout, so the
-// blend kernels can be checked against AVM's d16 functions.
-using CompoundSample = uint16_t;
-using CompoundView = BasicPlaneView<CompoundSample>;
-using ConstCompoundView = BasicPlaneView<CompoundSample const>;
-
-// AVM's round offset: (1 << (offset_bits - round1)) + (1 << (offset_bits - round1 - 1)),
-// where offset_bits = BitDepth + 2 * FILTER_BITS - InterRound0.
-[[nodiscard]] constexpr int compound_offset(BitDepth depth) {
-    InterRounding const rounding = inter_rounding(depth, true);
-    int const shift = bit_count(depth) + (2 * filter_bits) - rounding.round0 - rounding.round1;
-    return (1 << shift) + (1 << (shift - 1));
-}
 
 // Weight of the first prediction in COMPOUND_AVERAGE (CwpIdx, or a Tip_Weighting_Factor):
 // the second gets (1 << cwp_weight_bits) - weight. CWP_EQUAL is 8. The tables reach -4 and 20.
@@ -103,8 +69,8 @@ inline constexpr int cwp_weight_max = 20;
 }
 
 [[nodiscard]] constexpr bool compound_average_args_valid(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
     int weight,
     PlaneView dst
 ) {
@@ -130,57 +96,34 @@ void convolve_vertical(
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
-// dst(r, c) = Round2(sum over t of kernel[t] * src(r + t, c), InterRound1) +
-// compound_offset(depth), with the rounding of a compound prediction.
+// dst(r, c) = Round2(sum over t of kernel[t] * src(r + t, c), InterRound1), with the rounding
+// of a compound prediction: the spec's Preds[ refList ], in `compound_pred_range(depth)`.
 void convolve_vertical_compound(
     ConstInterIntermediateView src,
     SubpelKernel kernel,
-    CompoundView dst,
+    InterPredView dst,
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
-// COMPOUND_AVERAGE of 7.13.3.14: with P0 and P1 the two predictions less compound_offset,
-// dst = Clip1(Round2(weight * P0 + (16 - weight) * P1, 4 + InterPostRound)).
+// COMPOUND_AVERAGE of 7.13.3.14, for predictions in `compound_pred_range(depth)`:
+// dst = Clip1(Round2(weight * pred0 + (16 - weight) * pred1, 4 + InterPostRound)).
 void compound_average(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
     int weight,
     PlaneView dst,
     BitDepth depth
 ) NY_PRE(compound_average_args_valid(pred0, pred1, weight, dst));
 
-using ConvolveHorizontalFn =
-    void (*)(ConstPlaneView src, SubpelKernel kernel, InterIntermediateView dst, BitDepth depth);
-using ConvolveVerticalFn =
-    void (*)(ConstInterIntermediateView src, SubpelKernel kernel, PlaneView dst, BitDepth depth);
-using ConvolveVerticalCompoundFn =
-    void (*)(ConstInterIntermediateView src, SubpelKernel kernel, CompoundView dst, BitDepth depth);
-using CompoundAverageFn = void (*)(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
-    int weight,
-    PlaneView dst,
-    BitDepth depth
-);
-
 // Positions.
 
-// A motion vector as the spec's mv: mv[0] is the row, mv[1] the column.
-struct MotionVector {
-    int row = 0;
-    int col = 0;
-};
-
-// Units of a motion vector given to the prediction: the spec's `prescaled` 0 (1/8 of a luma
+// Units of the `Mv` given to `inter_position`: the spec's `prescaled` 0 (1/8 of a luma
 // sample, every coded vector) or 1 (1/16 of a luma sample, the refined vectors of optical
 // flow and TIP).
 enum class MvUnit : uint8_t {
     EighthLuma,
     SixteenthLuma,
 };
-
-// Bits below the sample in a position (SCALE_SUBPEL_BITS).
-inline constexpr int scale_subpel_bits = 10;
 
 // Where a block reads the reference: the spec's startX and startY, in 1/1024 of a sample of
 // the plane. Without scaling the step between samples is one sample, 1 << scale_subpel_bits.
@@ -195,38 +138,29 @@ inline constexpr int max_inter_coordinate = 1 << 16;
 inline constexpr int max_mv_component = 1 << 16;
 inline constexpr int max_reference_offset = 1 << 20;
 
-[[nodiscard]] constexpr bool inter_position_args_valid(
-    int x,
-    int y,
-    MotionVector mv,
-    int subsampling_x,
-    int subsampling_y
-) {
+[[nodiscard]] constexpr bool inter_position_args_valid(int x, int y, Mv mv, PlaneSubsampling sub) {
     auto const coordinate_ok = [](int v) {
         return v >= 0 && v <= max_inter_coordinate;
     };
     auto const mv_ok = [](int v) {
         return v >= -max_mv_component && v <= max_mv_component;
     };
-    auto const subsampling_ok = [](int v) {
-        return v == 0 || v == 1;
-    };
     return coordinate_ok(x) && coordinate_ok(y) && mv_ok(mv.row) && mv_ok(mv.col)
-           && subsampling_ok(subsampling_x) && subsampling_ok(subsampling_y);
+           && plane_subsampling_valid(sub);
 }
 
 // AV2 spec 7.13.3.17 for a reference of the current frame's size: the position of the
-// block whose top-left sample is (x, y) in the plane, moved by `mv`. Subsampling is the
-// plane's (0 for luma). An 1/8 vector is doubled and shifted down by the subsampling
-// (floor); an 1/16 vector is divided with Round2Signed.
+// block whose top-left sample is (x, y) in the plane, moved by `mv`, whose components are in
+// the luma units `unit` names (a coded vector is in 1/8 samples, as `Mv` is). `sub` is the
+// plane's. An 1/8 vector is doubled and shifted down by the subsampling (floor); an 1/16
+// vector is divided with Round2Signed.
 [[nodiscard]] InterPosition inter_position(
     int x,
     int y,
-    MotionVector mv,
+    Mv mv,
     MvUnit unit,
-    int subsampling_x,
-    int subsampling_y
-) NY_PRE(inter_position_args_valid(x, y, mv, subsampling_x, subsampling_y));
+    PlaneSubsampling sub
+) NY_PRE(inter_position_args_valid(x, y, mv, sub));
 
 // `reference` is the area a prediction may read, the spec's ref[ plane ] restricted to
 // firstX..lastX and firstY..lastY, and positions count from its top-left sample. For an
@@ -260,13 +194,13 @@ void predict_inter(
     BitDepth depth
 ) NY_PRE(inter_prediction_args_valid(reference, position, dst.width, dst.height)) NY_PRE(is_valid(filter));
 
-// The same with the rounding of a compound prediction (isCompound 1), into one of the two
-// prediction buffers that `compound_average` or a mask blend combines.
+// The same with the rounding of a compound prediction (isCompound 1): the spec's Preds[ refList ]
+// that `compound_average` or a mask blend combines.
 void predict_inter_compound(
     ConstPlaneView reference,
     InterPosition position,
     InterpFilter filter,
-    CompoundView dst,
+    InterPredView dst,
     BitDepth depth
 ) NY_PRE(inter_prediction_args_valid(reference, position, dst.width, dst.height)) NY_PRE(is_valid(filter));
 

@@ -37,11 +37,11 @@ namespace {
 
 using nyav2::BitDepth;
 using nyav2::BlockSize;
-using nyav2::ConstCompoundView;
+using nyav2::ConstInterPredView;
 using nyav2::ConstMaskView;
 using nyav2::InterIntraMode;
-using nyav2::MaskSubsampling;
 using nyav2::MaskView;
+using nyav2::PlaneSubsampling;
 using nyav2::PlaneView;
 using nyav2::Sample;
 
@@ -63,7 +63,7 @@ static_assert(INTERINTRA_WEDGE_SIGN == 0);
 constexpr std::array<BitDepth, 3> depths = {BitDepth::Eight, BitDepth::Ten, BitDepth::Twelve};
 
 // Plane subsampling of 4:4:4, 4:2:0 and 4:2:2.
-constexpr std::array<MaskSubsampling, 3> subsamplings = {{{0, 0}, {1, 1}, {1, 0}}};
+constexpr std::array<PlaneSubsampling, 3> subsamplings = {{{0, 0}, {1, 1}, {1, 0}}};
 
 // What the test reached. A counter that stays zero fails the test.
 struct Coverage {
@@ -163,7 +163,7 @@ struct Guarded {
 
 using SampleBuffer = Guarded<Sample>;
 using MaskBuffer = Guarded<uint8_t>;
-using PredBuffer = Guarded<int32_t>;
+using PredBuffer = Guarded<nyav2::InterPred>;
 
 PlaneView plane_view(SampleBuffer& b) {
     return {b.origin(), b.stride, b.width, b.height};
@@ -177,7 +177,7 @@ ConstMaskView mask_view(MaskBuffer const& b) {
     return {b.origin(), b.stride, b.width, b.height};
 }
 
-ConstCompoundView pred_view(PredBuffer const& b) {
+ConstInterPredView pred_view(PredBuffer const& b) {
     return {b.origin(), b.stride, b.width, b.height};
 }
 
@@ -317,6 +317,8 @@ void check_diff_masks() {
         ConvolveParams params = compound_conv_params(depth);
         int const offset = avm_offset_of(params, depth);
         int const post_round = post_round_of(params);
+        // Our kernels take InterPostRound from the bit depth; it must be AVM's.
+        CHECK(post_round == nyav2::inter_rounding(depth, true).post_round);
         for (int const width : sides) {
             for (int const height : sides) {
                 for (int trial = 0; trial < 3; ++trial) {
@@ -346,7 +348,6 @@ void check_diff_masks() {
                             pred_view(a),
                             pred_view(b),
                             depth,
-                            post_round,
                             inverted != 0,
                             mask_view(ours)
                         );
@@ -382,7 +383,7 @@ void check_diff_masks() {
 // kernel and compares the planes.
 void compare_compound(
     BitDepth depth,
-    MaskSubsampling subsampling,
+    PlaneSubsampling subsampling,
     MaskBuffer const& mask,
     int width,
     int height
@@ -419,7 +420,8 @@ void compare_compound(
         pred_view(a),
         pred_view(b),
         mask_view(mask),
-        {subsampling, depth, post_round_of(params)}
+        subsampling,
+        depth
     );
     bool equal = ours.guards_intact();
     for (int y = 0; y < height; ++y) {
@@ -478,7 +480,7 @@ void check_compound_blend() {
     constexpr std::array<int, 6> sides = {4, 8, 16, 32, 64, 128};
     // Random masks, every plane size and subsampling.
     for (BitDepth const depth : depths) {
-        for (MaskSubsampling const subsampling : subsamplings) {
+        for (PlaneSubsampling const subsampling : subsamplings) {
             for (int const width : sides) {
                 for (int const height : sides) {
                     for (int trial = 0; trial < 2; ++trial) {
@@ -501,7 +503,7 @@ void check_compound_blend() {
         for (int index = 0; index < nyav2::wedge_count; ++index) {
             MaskBuffer mask(luma_w, luma_h, 0xCC);
             nyav2::wedge_mask(size, index, rng.uniform(0, 1), mask_view(mask));
-            MaskSubsampling const subsampling =
+            PlaneSubsampling const subsampling =
                 subsamplings[static_cast<size_t>(rng.uniform(0, 2))];
             BitDepth const depth = depths[static_cast<size_t>(rng.uniform(0, 2))];
             compare_compound(
@@ -517,7 +519,7 @@ void check_compound_blend() {
     for (BitDepth const depth : depths) {
         ConvolveParams params = compound_conv_params(depth);
         int const offset = avm_offset_of(params, depth);
-        for (MaskSubsampling const subsampling : subsamplings) {
+        for (PlaneSubsampling const subsampling : subsamplings) {
             int const width = 16;
             int const height = 16;
             PredBuffer a(width << subsampling.x, height << subsampling.y, 0x7ABCDEF);
@@ -528,7 +530,6 @@ void check_compound_blend() {
                 pred_view(a),
                 pred_view(b),
                 depth,
-                post_round_of(params),
                 rng.chance(2),
                 mask_view(mask)
             );
@@ -572,7 +573,7 @@ void fill_samples(SampleBuffer& buffer, BitDepth depth) {
 struct InterIntraCase {
     BlockSize size;
     int plane;
-    MaskSubsampling subsampling;
+    PlaneSubsampling subsampling;
     BitDepth depth;
     bool wedge;
     InterIntraMode mode;
@@ -637,7 +638,7 @@ void run_inter_intra(AvmBlock& avm, InterIntraCase const& c, bool probe) {
             plane_view(ours),
             plane_view(intra),
             mask_view(mask),
-            c.plane == 0 ? MaskSubsampling{} : c.subsampling
+            c.plane == 0 ? PlaneSubsampling{} : c.subsampling
         );
         CHECK(mask.guards_intact());
     } else {
@@ -663,7 +664,7 @@ void check_inter_intra() {
     // smooth mask for (up to 128 samples a side).
     struct PlaneCase {
         int plane;
-        MaskSubsampling subsampling;
+        PlaneSubsampling subsampling;
     };
 
     constexpr std::array<PlaneCase, 4> plane_cases = {{
@@ -679,7 +680,7 @@ void check_inter_intra() {
         }
         ++cover.smooth_sizes[b];
         for (PlaneCase const& plane_case : plane_cases) {
-            MaskSubsampling const ss = plane_case.subsampling;
+            PlaneSubsampling const ss = plane_case.subsampling;
             if (plane_case.plane != 0
                 && nyav2::subsampled_size(size, ss.x, ss.y) == BlockSize::Invalid) {
                 continue;
@@ -708,9 +709,9 @@ void check_inter_intra() {
         }
         for (int index = 0; index < nyav2::wedge_count; ++index) {
             for (size_t s = 0; s < subsamplings.size(); ++s) {
-                MaskSubsampling const subsampling = subsamplings[s];
+                PlaneSubsampling const subsampling = subsamplings[s];
                 int const plane = s == 0 ? rng.uniform(0, 1) : 1;
-                MaskSubsampling const used = plane == 0 ? MaskSubsampling{} : subsampling;
+                PlaneSubsampling const used = plane == 0 ? PlaneSubsampling{} : subsampling;
                 if (plane != 0
                     && nyav2::subsampled_size(size, used.x, used.y) == BlockSize::Invalid) {
                     continue;

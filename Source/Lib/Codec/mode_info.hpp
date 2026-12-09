@@ -2,6 +2,7 @@
 
 #include "Codec/block_geometry.hpp"
 #include "Common/block_size.hpp"
+#include "Common/mv.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
@@ -10,12 +11,6 @@
 #include <vector>
 
 namespace nyav2 {
-
-// Motion vector in 1/8 sample units.
-struct Mv {
-    int16_t row = 0;
-    int16_t col = 0;
-};
 
 // What the bitstream says about one coded block. Mode decision fills it, entropy coding and
 // the in-loop filters read it, and later blocks read it as neighbour context.

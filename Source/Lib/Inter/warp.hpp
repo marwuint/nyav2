@@ -6,8 +6,10 @@
 #pragma once
 
 #include "Common/block_size.hpp"
+#include "Common/mv.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/inter_types.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,7 +39,6 @@ inline constexpr int ext_warp_phases = 64;
 inline constexpr int ext_warp_round_bits = warpedmodel_prec_bits - 6;
 inline constexpr int least_squares_samples_max = 8;
 inline constexpr int ls_mv_max = 256;
-inline constexpr int ref_scale_shift = 14;
 
 // Spec GmType values. A ROTZOOM model has four free parameters (see `rot_zoom_model`), an
 // AFFINE model six.
@@ -69,15 +70,6 @@ inline constexpr WarpModel default_warp_model{};
 ) {
     return WarpModel{{translation_x, translation_y, a, b, -b, a}};
 }
-
-// A motion vector in 1/8 luma samples, row first as in the spec's mv[0], mv[1].
-// TODO(merge): replace with the `Mv` of Common/mv.hpp (ticket 45).
-struct WarpMv {
-    int32_t row = 0;
-    int32_t col = 0;
-
-    friend constexpr bool operator==(WarpMv const&, WarpMv const&) = default;
-};
 
 // Every model the spec builds has its four non-translational parameters within 2^15 of the
 // identity: `reduce_warp_model` clamps them to 2^15 - 64, and coded global motion to
@@ -124,22 +116,6 @@ inline constexpr std::array<uint16_t, (1 << div_lut_bits) + 1> div_lut{
     264, 263, 262, 261, 260, 259, 258, 257, 256,
     // clang-format on
 };
-
-// Spec Round2 for a non-negative shift: rounds half up (towards +infinity).
-[[nodiscard]] constexpr int64_t round2(int64_t value, int n) NY_PRE(n >= 0 && n < 63) {
-    if (n < 0 || n >= 63) {
-        std::unreachable();
-    }
-    if (n == 0) {
-        return value;
-    }
-    return (value + (int64_t{1} << (n - 1))) >> n;
-}
-
-// Spec Round2Signed: rounds half away from zero.
-[[nodiscard]] constexpr int64_t round2_signed(int64_t value, int n) {
-    return value >= 0 ? round2(value, n) : -round2(-value, n);
-}
 
 [[nodiscard]] constexpr int64_t clip3(int64_t low, int64_t high, int64_t value) {
     return std::clamp(value, low, high);
@@ -221,11 +197,11 @@ struct WarpBlock {
 }
 
 // AV2 spec 7.13.3.23, get_warp_translation: model's params[0] and params[1] replaced so that
-// the centre of the block moves by `mv`. AVM: av2_set_warp_translation.
+// the centre of the block moves by `mv` (1/8 luma samples). AVM: av2_set_warp_translation.
 [[nodiscard]] WarpModel set_warp_translation(
     WarpModel const& model,
     WarpBlock block,
-    WarpMv mv
+    Mv mv
 ) NY_PRE(warp_block_valid(block));
 
 // One CandList entry of spec 7.12.3.2: the centre of a neighbouring block and where its
@@ -243,56 +219,35 @@ struct WarpSample {
 [[nodiscard]] constexpr bool local_warp_args_valid(
     std::span<WarpSample const> samples,
     WarpBlock block,
-    WarpMv mv
+    Mv mv
 ) {
-    return samples.size() <= least_squares_samples_max && warp_block_valid(block)
-           && mv.row > -(1 << 16) && mv.row < (1 << 16) && mv.col > -(1 << 16)
-           && mv.col < (1 << 16);
+    return samples.size() <= least_squares_samples_max && warp_block_valid(block) && mv.row > mv_low
+           && mv.row < mv_upp && mv.col > mv_low && mv.col < mv_upp;
 }
 
 // AV2 spec 7.13.3.23, the warp estimation process after find warp samples: the least squares
-// fit of a model to `samples` that moves the centre of `block` by `mv`. The result is reduced
+// fit of a model to `samples` that moves the centre of `block` by `mv` (1/8 luma samples).
+// The result is reduced
 // and carries its translation. AVM: av2_find_projection.
 [[nodiscard]] WarpModel estimate_local_warp(
     std::span<WarpSample const> samples,
     WarpBlock block,
-    WarpMv mv
+    Mv mv
 ) NY_PRE(local_warp_args_valid(samples, block, mv));
 
 // AV2 spec 7.13.3.24 from extendWarpParams on: the model that continues `neighbour` across the
 // block's top edge (`neighbour_is_above`) or left edge and moves the centre of the block by
-// `mv`. Choosing the neighbour and its parameters is the caller's. AVM: av2_extend_warp_model.
+// `mv` (1/8 luma samples). Choosing the neighbour and its parameters is the caller's. AVM:
+// av2_extend_warp_model.
 [[nodiscard]] WarpModel extend_warp_model(
     WarpModel const& neighbour,
     bool neighbour_is_above,
     WarpBlock block,
-    WarpMv mv
+    Mv mv
 ) NY_PRE(warp_block_valid(block));
 
 // ---------------------------------------------------------------------------------------------
 // Prediction
-
-// Spec 7.13.3.16. The spec's values do not depend on the bit depth; AVM's 12-bit path uses
-// {5, 7} and {5, 9} (see Docs/avm-spec-divergences.md), which the kernels accept too.
-struct InterRounding {
-    int round0 = 3;
-    int round1 = 11;
-};
-
-[[nodiscard]] constexpr InterRounding inter_rounding(bool is_compound) {
-    return InterRounding{.round0 = 3, .round1 = is_compound ? 7 : 11};
-}
-
-[[nodiscard]] constexpr bool inter_rounding_valid(InterRounding rounding) {
-    return rounding.round0 >= 1 && rounding.round0 <= 7 && rounding.round1 >= 1
-           && rounding.round1 <= 14;
-}
-
-// The spec's Preds[refList]: the prediction before the final rounding. With
-// `inter_rounding(false)` a value is the predicted sample before Clip1; with
-// `inter_rounding(true)` it carries InterPostRound (4) more bits.
-using PredValue = int32_t;
-using PredView = BasicPlaneView<PredValue>;
 
 // Reference scaling factors of spec 7.13.3.17 (xScale, yScale), in 1 / 2^ref_scale_shift.
 // AV2 allows a reference from half to 16 times the frame size, so a factor lies in
@@ -309,16 +264,6 @@ struct RefScale {
 [[nodiscard]] constexpr bool ref_scale_valid(RefScale scale) {
     return scale.x >= (1 << 10) && scale.x <= (1 << 15) && scale.y >= (1 << 10)
            && scale.y <= (1 << 15);
-}
-
-// Plane subsampling: 0 for luma, the stream's subsampling for chroma.
-struct PlaneSubsampling {
-    int x = 0;
-    int y = 0;
-};
-
-[[nodiscard]] constexpr bool plane_subsampling_valid(PlaneSubsampling sub) {
-    return (sub.x == 0 || sub.x == 1) && (sub.y == 0 || sub.y == 1);
 }
 
 // Spec 7.13.3.1: whether a block of the plane takes the extended warp filter (skipPred).
@@ -346,10 +291,11 @@ struct WarpBox {
     return static_cast<size_t>((width + 7) / 8) * static_cast<size_t>((height + 7) / 8);
 }
 
-// The block a warp predicts: `pred` holds the spec's Preds[refList] for it, and (x, y) is its
-// top left sample in the plane.
+// The block a warp predicts: `pred` receives the spec's Preds[refList] for it, with the
+// rounding the kernel is given (`inter_rounding`), and (x, y) is its top left sample in the
+// plane.
 struct WarpTarget {
-    PredView pred;
+    InterPredView pred;
     int x = 0;
     int y = 0;
     PlaneSubsampling sub;
@@ -363,7 +309,7 @@ struct WarpTarget {
     WarpTarget const& target,
     InterRounding rounding
 ) {
-    PredView const& pred = target.pred;
+    InterPredView const& pred = target.pred;
     return ref.data != nullptr && ref.width > 0 && ref.height > 0 && ref.width < (1 << 16)
            && ref.height < (1 << 16) && pred.data != nullptr && pred.width >= 4 && pred.height >= 4
            && pred.width % 4 == 0 && pred.height % 4 == 0 && target.x >= 0 && target.y >= 0

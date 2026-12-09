@@ -2,6 +2,7 @@
 
 #include "Common/block_size.hpp"
 #include "Common/sample.hpp"
+#include "Inter/inter_types.hpp"
 
 #include <algorithm>
 #include <array>
@@ -127,12 +128,6 @@ constexpr std::array<uint8_t, ii_weights_size> ii_weights_1d{
     1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
 };
 
-// Round2 for a non-negative value.
-[[nodiscard]] constexpr int round2(int value, int bits) {
-    int const divisor = static_cast<int>(1U << static_cast<unsigned>(bits));
-    return (value + (divisor / 2)) / divisor;
-}
-
 } // namespace
 
 void wedge_mask(BlockSize size, int wedge_index, int sign, MaskView out) {
@@ -153,20 +148,19 @@ void wedge_mask(BlockSize size, int wedge_index, int sign, MaskView out) {
 }
 
 void diff_weight_mask(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
     BitDepth depth,
-    int post_round,
     bool inverted,
     MaskView out
 ) {
-    int const round_bits = (bit_count(depth) - 8) + post_round;
+    int const round_bits = (bit_count(depth) - 8) + inter_rounding(depth, true).post_round;
     for (int i = 0; i < out.height; ++i) {
-        std::span<CompoundPred const> const row0 = pred0.row(i);
-        std::span<CompoundPred const> const row1 = pred1.row(i);
+        std::span<InterPred const> const row0 = pred0.row(i);
+        std::span<InterPred const> const row1 = pred1.row(i);
         std::span<MaskWeight> const row = out.row(i);
         for (size_t j = 0; j < row.size(); ++j) {
-            int const diff = round2(std::abs(row0[j] - row1[j]), round_bits);
+            auto const diff = static_cast<int>(round2(std::abs(row0[j] - row1[j]), round_bits));
             int const weight = std::clamp(38 + (diff / 16), 0, mask_weight_max);
             row[j] = static_cast<MaskWeight>(inverted ? mask_weight_max - weight : weight);
         }

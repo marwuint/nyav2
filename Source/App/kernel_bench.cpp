@@ -267,6 +267,56 @@ struct Bench {
         );
     }
 
+    // A 16x16 compound block: both sub-pixel passes, a warp, then the two combinations.
+    void inter(int64_t iterations) {
+        constexpr int side = 16;
+        constexpr int source_side = side + nyav2::subpel_taps - 1;
+        constexpr auto count = static_cast<size_t>(side) * side;
+        std::vector<nyav2::InterIntermediate> im(static_cast<size_t>(side) * source_side);
+        std::vector<nyav2::InterPred> pred0(count);
+        std::vector<nyav2::InterPred> pred1(count);
+        std::vector<nyav2::MaskWeight> mask(count);
+        nyav2::InterIntermediateView const im_view(im.data(), side, side, source_side);
+        nyav2::InterPredView const view0(pred0.data(), side, side, side);
+        nyav2::InterPredView const view1(pred1.data(), side, side, side);
+        nyav2::MaskView const mask_view(mask.data(), side, side, side);
+        nyav2::wedge_mask(nyav2::BlockSize::Block16x16, 5, 0, mask_view);
+        PlaneView const dst(data.out.data(), plane_size, side, side);
+        nyav2::SubpelKernel const kernel =
+            nyav2::subpel_kernel(nyav2::InterpFilter::EightTap, side, 5);
+        auto const source = [&](int64_t i) {
+            Position const at = position(i);
+            return ConstPlaneView(data.a.data() + offset(at), plane_size, source_side, source_side);
+        };
+        report("convolve_compound_16x16", measure(repeats, iterations, [&](int64_t i) {
+                   kernels.convolve_horizontal(source(i), kernel, im_view, depth);
+                   kernels.convolve_vertical_compound(im_view, kernel, view0, depth);
+                   return static_cast<uint64_t>(
+                       static_cast<uint32_t>(pred0[static_cast<size_t>(i) % count])
+                   );
+               }));
+        nyav2::WarpModel model;
+        model.params = {32768, -16384, 66000, 300, -500, 65000};
+        nyav2::InterRounding const rounding = nyav2::inter_rounding(depth, true);
+        ConstPlaneView const ref(data.b.data(), plane_size, plane_size, plane_size);
+        report("warp_affine_16x16", measure(repeats, iterations, [&](int64_t i) {
+                   Position const at = position(i);
+                   nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
+                   kernels.warp_affine(ref, model, target, rounding);
+                   return static_cast<uint64_t>(
+                       static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
+                   );
+               }));
+        report("compound_average_16x16", measure(repeats, iterations, [&](int64_t i) {
+                   kernels.compound_average(view0, view1, 4 + static_cast<int>(i % 9), dst, depth);
+                   return static_cast<uint64_t>(dst.data[i % side]);
+               }));
+        report("blend_compound_16x16", measure(repeats, iterations, [&](int64_t i) {
+                   kernels.blend_compound(dst, view0, view1, mask_view, {}, depth);
+                   return static_cast<uint64_t>(dst.data[i % side]);
+               }));
+    }
+
     void others(int64_t iterations) {
         report(
             "hadamard_8x8",
@@ -319,5 +369,6 @@ int main(int argc, char** argv) {
     bench.transform(nyav2::TxSize::Tx8x8, 8, base * scale / 8);
     bench.transform(nyav2::TxSize::Tx16x16, 16, base * scale / 32);
     bench.others(base * scale / 4);
+    bench.inter(base * scale / 16);
     return EXIT_SUCCESS;
 }

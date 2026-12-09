@@ -1,6 +1,8 @@
 #include "Inter/convolve.hpp"
 
+#include "Common/mv.hpp"
 #include "Common/sample.hpp"
+#include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
 
 #include <algorithm>
@@ -15,21 +17,6 @@
 namespace nyav2 {
 
 namespace {
-
-[[nodiscard]] constexpr int32_t round2(int32_t value, int shift) {
-    return (value + (int32_t{1} << (shift - 1))) >> shift;
-}
-
-[[nodiscard]] constexpr int64_t round2_signed(int64_t value, int shift) {
-    if (shift == 0) {
-        return value;
-    }
-    int64_t const half = int64_t{1} << (shift - 1);
-    return value >= 0 ? (value + half) >> shift : -((-value + half) >> shift);
-}
-
-// REF_SCALE_SHIFT: the scale factor of a reference of the current frame's size.
-constexpr int ref_scale_shift = 14;
 
 // The block process runs on tiles of at most this side, so the source and intermediate
 // buffers stay small. Each output sample depends only on its own position, and the kernels
@@ -167,33 +154,31 @@ void convolve_vertical(
     int const max_value = max_sample(depth);
     vertical_pass(src, kernel, dst.width, dst.height, [&](int r, int c, int32_t sum) {
         dst.data[(r * dst.stride) + c] =
-            static_cast<Sample>(std::clamp(round2(sum, round1), 0, max_value));
+            static_cast<Sample>(std::clamp<int64_t>(round2(sum, round1), 0, max_value));
     });
 }
 
 void convolve_vertical_compound(
     ConstInterIntermediateView src,
     SubpelKernel kernel,
-    CompoundView dst,
+    InterPredView dst,
     BitDepth depth
 ) {
     int const round1 = inter_rounding(depth, true).round1;
-    int const offset = compound_offset(depth);
     vertical_pass(src, kernel, dst.width, dst.height, [&](int r, int c, int32_t sum) {
-        dst.data[(r * dst.stride) + c] = static_cast<CompoundSample>(round2(sum, round1) + offset);
+        dst.data[(r * dst.stride) + c] = static_cast<InterPred>(round2(sum, round1));
     });
 }
 
 // AV2 spec 7.13.3.14, COMPOUND_AVERAGE.
 void compound_average(
-    ConstCompoundView pred0,
-    ConstCompoundView pred1,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
     int weight,
     PlaneView dst,
     BitDepth depth
 ) {
     int const shift = cwp_weight_bits + inter_rounding(depth, true).post_round;
-    int const offset = compound_offset(depth);
     int const other = (1 << cwp_weight_bits) - weight;
     int const max_value = max_sample(depth);
     for (int r = 0; r < dst.height; ++r) {
@@ -202,22 +187,15 @@ void compound_average(
         auto const out = dst.row(r);
         for (int c = 0; c < dst.width; ++c) {
             auto const i = static_cast<size_t>(c);
-            int32_t const sum = (weight * (p0[i] - offset)) + (other * (p1[i] - offset));
-            out[i] = static_cast<Sample>(std::clamp(round2(sum, shift), 0, max_value));
+            int32_t const sum = (weight * p0[i]) + (other * p1[i]);
+            out[i] = static_cast<Sample>(std::clamp<int64_t>(round2(sum, shift), 0, max_value));
         }
     }
 }
 
 // AV2 spec 7.13.3.17 with RefFrameWidth equal to FrameWidth, so xScale and yScale are
 // 1 << REF_SCALE_SHIFT.
-InterPosition inter_position(
-    int x,
-    int y,
-    MotionVector mv,
-    MvUnit unit,
-    int subsampling_x,
-    int subsampling_y
-) {
+InterPosition inter_position(int x, int y, Mv mv, MvUnit unit, PlaneSubsampling sub) {
     constexpr int64_t scale = int64_t{1} << ref_scale_shift;
     constexpr int64_t half_sample = int64_t{1} << (subpel_bits - 1);
     constexpr int64_t off = (int64_t{1} << (scale_subpel_bits - subpel_bits)) / 2;
@@ -230,7 +208,7 @@ InterPosition inter_position(
         int64_t const base = (orig * scale) - (half_sample << ref_scale_shift);
         return static_cast<int>(round2_signed(base, shift) + off);
     };
-    return {.x = start(x, mv.col, subsampling_x), .y = start(y, mv.row, subsampling_y)};
+    return {.x = start(x, mv.col, sub.x), .y = start(y, mv.row, sub.y)};
 }
 
 void predict_inter(
@@ -247,7 +225,7 @@ void predict_inter_compound(
     ConstPlaneView reference,
     InterPosition position,
     InterpFilter filter,
-    CompoundView dst,
+    InterPredView dst,
     BitDepth depth
 ) {
     predict_block(reference, position, filter, dst, depth, convolve_vertical_compound);
