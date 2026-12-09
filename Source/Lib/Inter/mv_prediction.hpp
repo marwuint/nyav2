@@ -3,6 +3,7 @@
 #include "Common/block_size.hpp"
 #include "Common/inter_mode.hpp"
 #include "Common/mv.hpp"
+#include "Common/order_hint.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/convolve.hpp"
@@ -25,7 +26,6 @@
 namespace nyav2 {
 
 // AV2 spec constants (section 3).
-inline constexpr int refs_per_frame = 7;
 inline constexpr int ref_mv_bank_size = 4;
 inline constexpr int warp_param_bank_size = 4;
 inline constexpr int bank_refs_per_frame = 9;
@@ -33,7 +33,6 @@ inline constexpr int max_rmb_sb_hits = 64;
 inline constexpr int max_warp_sb_hits = 64;
 inline constexpr int max_frame_distance = 31;
 inline constexpr int intrabc_delay_pixels = 256;
-inline constexpr int restricted_oh = -1;
 
 // A value of the spec's RefFrame arrays. 0 to 6 name the frame's references in
 // ref_frame_idx order (LAST_FRAME is 0); `inter_ref` makes them.
@@ -61,20 +60,6 @@ enum class RefFrame : int8_t {
 // AV2 spec 5.20.5 is_inter_ref_frame: a reference of an inter prediction, TIP included.
 [[nodiscard]] constexpr bool is_inter_ref_frame(RefFrame const ref) {
     return ref != RefFrame::Intra && ref != RefFrame::None;
-}
-
-// AV2 spec 5.18.3.1 get_relative_dist over order hints, RESTRICTED_OH included.
-[[nodiscard]] constexpr int get_relative_dist(int const a, int const b) {
-    if (a == restricted_oh && b == restricted_oh) {
-        return 0;
-    }
-    if (a == restricted_oh) {
-        return 127;
-    }
-    if (b == restricted_oh) {
-        return -127;
-    }
-    return std::clamp(a - b, -127, 127);
 }
 
 // AV2 spec 7.9.4, get_mv_projection: `mv` covers `denominator` frames, the result covers

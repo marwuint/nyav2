@@ -4,12 +4,15 @@
 // write_* functions it calls), av2/common/tile_common.{c,h} (tile limits and scaling factors)
 #include "Bitstream/frame_header.hpp"
 
+#include "Common/div_lut.hpp"
 #include "Common/qindex.hpp"
 #include "Common/syntax_limits.hpp"
+#include "Globals/contracts.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <numeric>
 #include <type_traits>
 #include <utility>
 
@@ -76,11 +79,6 @@ int seq_sb_mi_log2(SequenceHeader const& sequence) {
     return 4 + static_cast<int>(sequence.partition.sb_size);
 }
 
-// Mi_Width_Log2[SbSize]: intra frames of a 256x256 sequence use 128x128 superblocks.
-int frame_sb_mi_log2(SequenceHeader const& sequence) {
-    return std::min(seq_sb_mi_log2(sequence), 5);
-}
-
 uint32_t mi_count(uint32_t const samples) {
     return 2 * ((samples + 7) >> 3U);
 }
@@ -136,6 +134,826 @@ bool coded_lossless(SequenceHeader const& sequence, FrameHeader const& frame) {
     return true;
 }
 
+// --- Frame forms -------------------------------------------------------------------------------
+
+bool is_tip_obu(ObuType const type) {
+    return type == ObuType::RegularTip || type == ObuType::LeadingTip;
+}
+
+bool is_sef_obu(ObuType const type) {
+    return type == ObuType::RegularSef || type == ObuType::LeadingSef;
+}
+
+// IsRegular
+bool is_regular_obu(ObuType const type) {
+    switch (type) {
+    case ObuType::OpenLoopKey:
+    case ObuType::RegularTileGroup:
+    case ObuType::RegularTip:
+    case ObuType::RegularSef:
+    case ObuType::Switch:
+    case ObuType::RasFrame:
+    case ObuType::BridgeFrame:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// FrameIsIntra
+bool frame_is_intra(FrameHeader const& frame) {
+    return frame.frame_type == FrameType::Key || frame.frame_type == FrameType::IntraOnly;
+}
+
+bool is_switch(FrameHeader const& frame) {
+    return frame.frame_type == FrameType::Switch;
+}
+
+bool restricted_switch(FrameHeader const& frame) {
+    return is_switch(frame) && frame.inter && frame.inter->restricted_prediction_switch;
+}
+
+// The inter parameters of a frame its caller knows to be inter, and the TIP parameters of a
+// frame it knows to use TIP. clang-tidy cannot read the contracts, so its optional access check
+// is silenced here and nowhere else.
+InterFrameParams const& inter_of(FrameHeader const& frame) NY_PRE(frame.inter.has_value()) {
+    return *frame.inter; // NOLINT(bugprone-unchecked-optional-access)
+}
+
+TipParams const& tip_of(InterFrameParams const& inter) NY_PRE(inter.tip.has_value()) {
+    return *inter.tip; // NOLINT(bugprone-unchecked-optional-access)
+}
+
+// ref_frame_idx[ref] for a reference index that is set (ClosestPast and the TIP references are -1
+// for none).
+uint8_t slot_of(DerivedReferences const& derived, int const ref) NY_PRE(
+    ref >= 0 && ref < derived.num_total_refs
+) {
+    return derived.ref_frame_idx[static_cast<size_t>(ref)];
+}
+
+// TipFrameMode == TIP_FRAME_AS_OUTPUT
+bool tip_output(FrameHeader const& frame) {
+    return frame.inter && frame.inter->tip && frame.inter->tip->mode == TipFrameMode::AsOutput;
+}
+
+bool bru_inactive(FrameHeader const& frame) {
+    return frame.inter && frame.inter->bru && frame.inter->bru->inactive;
+}
+
+// A TIP output frame and a frame with bru_inactive end their header after the film grain
+// config: no tile data follows.
+bool header_only(FrameHeader const& frame) {
+    return tip_output(frame) || bru_inactive(frame);
+}
+
+// Mi_Width_Log2[SbSize]: intra frames of a 256x256 sequence use 128x128 superblocks.
+int frame_sb_mi_log2(SequenceHeader const& sequence, FrameHeader const& frame) {
+    return frame_is_intra(frame) ? std::min(seq_sb_mi_log2(sequence), 5) : seq_sb_mi_log2(sequence);
+}
+
+// EnableTipOutput
+bool tip_output_enabled(SequenceHeader const& sequence) {
+    return sequence.inter.tip == TipMode::Enabled;
+}
+
+// ActiveNumRefFrames
+int active_num_ref_frames(SequenceHeader const& sequence) {
+    return std::min(refs_per_frame, int{sequence.inter.num_ref_frames});
+}
+
+// --- Reference state, AV2 spec 5.18.2, 7.7 and 7.8 ---------------------------------------------
+
+constexpr int dist_weight_bits = 6; // DIST_WEIGHT_BITS
+constexpr int decay_dist_cap = 6; // DECAY_DIST_CAP
+constexpr std::array<int, decay_dist_cap + 1> dist_score_lookup{0, 64, 96, 112, 120, 124, 126};
+constexpr int32_t max_display_order_hint = pow2(29); // 1 << (DISPLAY_ORDER_HINT_BITS - 1)
+
+// MLayerDependencyMap[curr][ref] of the sequence header.
+bool mlayer_depends(LayerConfig const& layers, int const curr, int const ref) {
+    if (layers.mlayer_dependency) {
+        return (*layers.mlayer_dependency)[static_cast<size_t>(curr)][static_cast<size_t>(ref)];
+    }
+    return ref <= curr && std::cmp_less_equal(curr, layers.max_mlayer_id);
+}
+
+// TLayerDependencyMap[m][curr][ref] of the sequence header.
+bool tlayer_depends(LayerConfig const& layers, int const m, int const curr, int const ref) {
+    if (layers.tlayer_dependency) {
+        return layers.tlayer_dependency
+            ->map[static_cast<size_t>(m)][static_cast<size_t>(curr)][static_cast<size_t>(ref)];
+    }
+    return ref <= curr && std::cmp_less_equal(curr, layers.max_tlayer_id)
+           && std::cmp_less_equal(m, layers.max_mlayer_id);
+}
+
+// MLayerPresenceMap[mlayer][ref] of the sequence header.
+bool mlayer_present(LayerConfig const& layers, int const mlayer, int const ref) {
+    std::array<std::array<bool, max_num_mlayers>, max_num_mlayers> presence{};
+    for (int m = 0; m <= mlayer; ++m) {
+        for (int r = 0; r < max_num_mlayers; ++r) {
+            if (m != r && !mlayer_depends(layers, m, r)) {
+                continue;
+            }
+            auto& row = presence[static_cast<size_t>(m)];
+            row[static_cast<size_t>(r)] = true;
+            for (int d = 0; d < r; ++d) {
+                row[static_cast<size_t>(d)] =
+                    row[static_cast<size_t>(d)]
+                    || presence[static_cast<size_t>(r)][static_cast<size_t>(d)];
+            }
+        }
+    }
+    return presence[static_cast<size_t>(mlayer)][static_cast<size_t>(ref)];
+}
+
+// FloorLog2(RefFrameWidth * RefFrameHeight)
+int area_log2(ReferenceFrame const& ref) {
+    return std::bit_width(uint64_t{ref.frame_width} * ref.frame_height) - 1;
+}
+
+// The reference slots as a header reads them: a restricted switch frame first marks every slot
+// of an embedded layer it can see (MLayerPresenceMap[RefMLayerId[i]][obu_mlayer_id]) as
+// restricted.
+class References {
+  public:
+    References(
+        SequenceHeader const& sequence,
+        FrameHeaderContext const& context,
+        bool const restrict_all
+    )
+        : sequence_(sequence)
+        , context_(context)
+        , restrict_all_(restrict_all) {}
+
+    [[nodiscard]] int count() const {
+        return sequence_.inter.num_ref_frames;
+    }
+
+    // RefValid
+    [[nodiscard]] bool valid(int const slot) const {
+        return slot < count() && context_.slots[static_cast<size_t>(slot)].has_value();
+    }
+
+    [[nodiscard]] ReferenceFrame const& at(int const slot) const NY_PRE(valid(slot)) {
+        // The contract is the check clang-tidy cannot read.
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        return *context_.slots[static_cast<size_t>(slot)];
+    }
+
+    // RefOrderHint
+    [[nodiscard]] int32_t order_hint(int const slot) const NY_PRE(valid(slot)) {
+        ReferenceFrame const& ref = at(slot);
+        int const mlayer = context_.layers.mlayer_id;
+        if (restrict_all_ && mlayer_present(sequence_.layers, ref.mlayer_id, mlayer)) {
+            return restricted_order_hint;
+        }
+        return ref.order_hint;
+    }
+
+    [[nodiscard]] bool restricted(int const slot) const {
+        return order_hint(slot) == restricted_order_hint;
+    }
+
+    // TLayerDependencyMap and MLayerDependencyMap allow the current OBU to use the slot.
+    [[nodiscard]] bool dependent(int const slot) const NY_PRE(valid(slot)) {
+        FrameLayerIds const& layers = context_.layers;
+        ReferenceFrame const& ref = at(slot);
+        return tlayer_depends(sequence_.layers, layers.mlayer_id, layers.tlayer_id, ref.tlayer_id)
+               && mlayer_depends(sequence_.layers, layers.mlayer_id, ref.mlayer_id);
+    }
+
+    // first_slot_with_ref
+    [[nodiscard]] bool first_slot_with_ref(int const slot) const {
+        if (!valid(slot)) {
+            return false;
+        }
+        for (int j = 0; j < slot; ++j) {
+            if (valid(j) && at(j).counter == at(slot).counter) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+  private:
+    SequenceHeader const& sequence_;
+    FrameHeaderContext const& context_;
+    bool restrict_all_;
+};
+
+References references(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    FrameHeader const& frame
+) {
+    return References{sequence, context, restricted_switch(frame)};
+}
+
+// get_disp_order_hint() for OrderHintLsbs `lsbs`, without the restricted switch case.
+uint32_t display_order_hint(
+    SequenceHeader const& sequence,
+    References const& refs,
+    uint32_t const lsbs
+) {
+    int32_t max_disp = 0;
+    for (int i = 0; i < refs.count(); ++i) {
+        if (refs.valid(i) && refs.dependent(i)
+            && (refs.at(i).implicit_output || refs.at(i).immediate_output)) {
+            max_disp = std::max(max_disp, refs.order_hint(i));
+        }
+    }
+    int const bits = sequence.inter.order_hint_bits;
+    int64_t const offset = int64_t{max_disp} - pow2(bits - 1) - lsbs;
+    uint64_t disp = lsbs;
+    if (offset >= 0) {
+        // offset >> bits, which is not negative here.
+        uint64_t const periods = (static_cast<uint64_t>(offset) >> static_cast<unsigned>(bits)) + 1;
+        disp += periods << static_cast<unsigned>(bits);
+    }
+    return static_cast<uint32_t>(std::min<uint64_t>(disp, UINT32_MAX));
+}
+
+uint32_t order_hint_mask(SequenceHeader const& sequence) {
+    return (1U << sequence.inter.order_hint_bits) - 1;
+}
+
+// The OrderHint get_disp_order_hint gives the frame's order_hint lsbs.
+uint32_t frame_display_order_hint(
+    SequenceHeader const& sequence,
+    References const& refs,
+    FrameHeader const& frame
+) {
+    uint32_t const lsbs = frame.order_hint & order_hint_mask(sequence);
+    if (frame.obu_type == ObuType::ClosedLoopKey || restricted_switch(frame)) {
+        return lsbs;
+    }
+    return display_order_hint(sequence, refs, lsbs);
+}
+
+// AllowedFrames
+uint32_t allowed_frames(FrameHeaderContext const& context, FrameHeader const& frame) {
+    if (context.in_olk_temporal_unit && is_regular_obu(frame.obu_type)) {
+        return context.olk_refresh;
+    }
+    return UINT32_MAX;
+}
+
+bool slot_allowed(uint32_t const allowed, int const slot) {
+    return ((allowed >> static_cast<unsigned>(slot)) & 1U) != 0;
+}
+
+// ref_frame_idx[0..NumTotalRefs)
+struct RefList {
+    int count = 0;
+    std::array<uint8_t, refs_per_frame> slots{};
+};
+
+// valid_ref_frame_size(1, slot)
+bool valid_ref_frame_size(ReferenceFrame const& ref, uint32_t const width, uint32_t const height) {
+    return 2 * uint64_t{width} >= ref.frame_width && 2 * uint64_t{height} >= ref.frame_height
+           && width <= 16 * uint64_t{ref.frame_width} && height <= 16 * uint64_t{ref.frame_height};
+}
+
+// One distinct reference get_ref_frames ranks.
+struct RankedRef {
+    int slot = 0;
+    int32_t score = 0;
+    int32_t order_hint = 0;
+    int distance = 0;
+    int base_q_idx = 0;
+    int mlayer = 0;
+};
+
+// get_unmapped_ref(qThresh)
+int unmapped_ref(std::span<RankedRef const> const ranked, int const q_thresh) {
+    int past = 0;
+    int future = 0;
+    int max_past = 0;
+    int max_future = 0;
+    int past_idx = 0;
+    int future_idx = 0;
+    for (size_t i = 0; i < ranked.size(); ++i) {
+        if (ranked[i].base_q_idx < q_thresh) {
+            continue;
+        }
+        int const d = ranked[i].distance;
+        if (d > 0) {
+            if (d > max_past) {
+                max_past = d;
+                past_idx = static_cast<int>(i);
+            }
+            ++past;
+        } else if (d < 0) {
+            if (-d > max_future) {
+                max_future = -d;
+                future_idx = static_cast<int>(i);
+            }
+            ++future;
+        }
+    }
+    if (past != future) {
+        return past > future ? past_idx : future_idx;
+    }
+    if (past > 0) {
+        return max_past >= max_future ? past_idx : future_idx;
+    }
+    return -1;
+}
+
+// The get ref frames process, AV2 spec 7.7, for a frame of `width` x `height` (checkRes 1) or
+// of any size (checkRes 0).
+RefList implicit_ref_list(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    References const& refs,
+    FrameHeader const& frame,
+    std::optional<std::pair<uint32_t, uint32_t>> const size
+) {
+    auto const order_hint = static_cast<int32_t>(frame.order_hint);
+    uint32_t const allowed = allowed_frames(context, frame);
+    int const mlayer = context.layers.mlayer_id;
+    std::array<std::optional<int32_t>, num_ref_frames> map_order_hint{};
+    int32_t max_disp = 0;
+    for (int i = 0; i < refs.count(); ++i) {
+        if (!refs.first_slot_with_ref(i) || refs.restricted(i) || !slot_allowed(allowed, i)
+            || !refs.dependent(i)) {
+            continue;
+        }
+        ReferenceFrame const& ref = refs.at(i);
+        if (!size || valid_ref_frame_size(ref, size->first, size->second)) {
+            map_order_hint[static_cast<size_t>(i)] = ref.order_hint;
+        }
+        max_disp = std::max(max_disp, ref.order_hint);
+    }
+    std::array<RankedRef, num_ref_frames> storage{};
+    size_t ranked_count = 0;
+    int min_q = 0;
+    int max_q = 0;
+    for (int i = 0; i < refs.count(); ++i) {
+        std::optional<int32_t> const d = map_order_hint[static_cast<size_t>(i)];
+        if (!d) {
+            continue;
+        }
+        ReferenceFrame const& ref = refs.at(i);
+        int const q = ref.base_q_idx;
+        int const disp_diff = relative_dist(order_hint, *d);
+        int const t_dist = std::abs(disp_diff) + mlayer - ref.mlayer_id;
+        int32_t score =
+            max_disp > order_hint
+                ? (t_dist * pow2(dist_weight_bits)) + q
+                : dist_score_lookup[static_cast<size_t>(std::min(t_dist, decay_dist_cap))]
+                      + std::max(t_dist - decay_dist_cap, 0) + q;
+        score -= area_log2(ref) * 32;
+        std::span<RankedRef const> const ranked{storage.data(), ranked_count};
+        bool const known = std::ranges::any_of(ranked, [&](RankedRef const& r) {
+            return r.order_hint == *d && r.score == score
+                   && std::cmp_equal(r.mlayer, ref.mlayer_id);
+        });
+        if (known) {
+            continue;
+        }
+        min_q = ranked_count == 0 ? q : std::min(q, min_q);
+        max_q = ranked_count == 0 ? q : std::max(q, max_q);
+        storage[ranked_count++] = RankedRef{
+            .slot = i,
+            .score = score,
+            .order_hint = *d,
+            .distance = disp_diff,
+            .base_q_idx = q,
+            .mlayer = ref.mlayer_id,
+        };
+    }
+    std::span<RankedRef> const ranked{storage.data(), ranked_count};
+    if (std::cmp_greater(ranked_count, refs_per_frame)) {
+        int const unmapped = unmapped_ref(ranked, (max_q + min_q + 1) / 2);
+        if (unmapped >= 0) {
+            ranked[static_cast<size_t>(unmapped)].score = INT32_MAX;
+        }
+    }
+    // bubble_sort_ref_scores: stable, so equal scores keep their slot order.
+    std::ranges::stable_sort(ranked, {}, &RankedRef::score);
+    RefList list;
+    int const active = active_num_ref_frames(sequence);
+    list.count = std::min(static_cast<int>(ranked_count), active);
+    for (size_t i = 0; std::cmp_less(i, list.count); ++i) {
+        list.slots[i] = static_cast<uint8_t>(ranked[i].slot);
+    }
+    if (size) {
+        for (int i = 0; i < refs.count() && list.count < active; ++i) {
+            if (refs.valid(i) && refs.restricted(i) && refs.dependent(i)
+                && slot_allowed(allowed, i)) {
+                list.slots[static_cast<size_t>(list.count++)] = static_cast<uint8_t>(i);
+            }
+        }
+    }
+    return list;
+}
+
+RefList explicit_ref_list(std::vector<uint8_t> const& slots) {
+    RefList list;
+    list.count = static_cast<int>(slots.size());
+    std::ranges::copy(slots, list.slots.begin());
+    return list;
+}
+
+// ref_frame_idx as frame_size_with_refs() reads it: before the frame size is known.
+RefList size_ref_list(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    References const& refs,
+    FrameHeader const& frame
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    if (inter.ref_frame_idx) {
+        return explicit_ref_list(*inter.ref_frame_idx);
+    }
+    return implicit_ref_list(sequence, context, refs, frame, std::nullopt);
+}
+
+// The final ref_frame_idx of an inter frame.
+RefList ref_list(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    References const& refs,
+    FrameHeader const& frame
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    if (inter.ref_frame_idx) {
+        return explicit_ref_list(*inter.ref_frame_idx);
+    }
+    return implicit_ref_list(
+        sequence,
+        context,
+        refs,
+        frame,
+        std::pair{frame.frame_width, frame.frame_height}
+    );
+}
+
+// is_ref_better(refDisp, bestDisp, refRatio, bestRatio)
+bool is_ref_better(
+    int32_t const order_hint,
+    int32_t const ref_disp,
+    int32_t const best_disp,
+    int const ref_ratio,
+    int const best_ratio
+) {
+    int const d0 = std::abs(relative_dist(order_hint, ref_disp)) - (ref_ratio * 2);
+    int const d1 = std::abs(relative_dist(order_hint, best_disp)) - (best_ratio * 2);
+    return d0 < d1 || (d0 == d1 && relative_dist(ref_disp, best_disp) > 0);
+}
+
+// ClosestPast and ClosestFuture as motion_field_estimation() sets them (AV2 spec 7.9.1), from
+// the references sorted by order hint.
+void tip_references(
+    SequenceHeader const& sequence,
+    FrameHeader const& frame,
+    DerivedReferences& derived
+) {
+    int const total = derived.num_total_refs;
+    auto const hint = [&](int const ref) {
+        return derived.order_hints[static_cast<size_t>(ref)];
+    };
+    std::array<int, refs_per_frame> sort_ref{};
+    std::ranges::iota(sort_ref, 0);
+    for (size_t i = 0; std::cmp_less(i, total); ++i) {
+        for (size_t j = i + 1; std::cmp_less(j, total); ++j) {
+            if (relative_dist(hint(sort_ref[j]), hint(sort_ref[i])) < 0) {
+                std::swap(sort_ref[i], sort_ref[j]);
+            }
+        }
+    }
+    auto const order_hint = static_cast<int32_t>(frame.order_hint);
+    int cur_idx = -1;
+    for (int i = 0; i < total; ++i) {
+        if (relative_dist(hint(sort_ref[static_cast<size_t>(i)]), order_hint) >= 0) {
+            break;
+        }
+        cur_idx = i;
+    }
+    // MotionFieldStackCount: topo_sort_refs visits every reference that is not restricted.
+    int const stack_count = static_cast<int>(std::ranges::count_if(
+        std::span{derived.order_hints}.first(static_cast<size_t>(total)),
+        [](int32_t const h) {
+            return h != restricted_order_hint;
+        }
+    ));
+    if (stack_count < 2) {
+        derived.tip_past = derived.closest_past;
+        derived.tip_future = derived.closest_future;
+        return;
+    }
+    bool const both = derived.num_future_refs > 0 && derived.num_past_refs > 0;
+    if (sequence.inter.tip != TipMode::Disabled && (both || derived.num_past_refs >= 2)) {
+        derived.tip_past = static_cast<int8_t>(sort_ref[static_cast<size_t>(cur_idx)]);
+        derived.tip_future =
+            static_cast<int8_t>(sort_ref[static_cast<size_t>(both ? cur_idx + 1 : cur_idx - 1)]);
+    } else {
+        derived.tip_past = -1;
+        derived.tip_future = -1;
+    }
+}
+
+// choose_primary_secondary_ref_frame() and set_primary_ref_frame_and_ctx(), and the reference
+// lists of 7.8, for the frame's final base_q_idx.
+DerivedReferences derive(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    FrameHeader const& frame
+) {
+    References const refs = references(sequence, context, frame);
+    RefList const list = ref_list(sequence, context, refs, frame);
+    DerivedReferences derived;
+    auto const order_hint = static_cast<int32_t>(frame.order_hint);
+    derived.num_total_refs = static_cast<uint8_t>(list.count);
+    derived.ref_frame_idx = list.slots;
+    for (int i = 0; i < list.count; ++i) {
+        auto const at = static_cast<size_t>(i);
+        int const slot = list.slots[at];
+        derived.order_hints[at] = refs.order_hint(slot);
+        if (refs.restricted(slot)) {
+            continue;
+        }
+        int const dist = relative_dist(order_hint, refs.order_hint(slot));
+        auto const hint = [&](int const ref) {
+            return refs.order_hint(list.slots[static_cast<size_t>(ref)]);
+        };
+        if (dist > 0) {
+            ++derived.num_past_refs;
+            if (derived.closest_past < 0
+                || dist < relative_dist(order_hint, hint(derived.closest_past))) {
+                derived.closest_past = static_cast<int8_t>(i);
+            }
+        } else if (dist < 0) {
+            ++derived.num_future_refs;
+            if (derived.furthest_future < 0 || hint(derived.furthest_future) < hint(i)) {
+                derived.furthest_future = static_cast<int8_t>(i);
+            }
+            if (derived.closest_future < 0 || hint(i) < hint(derived.closest_future)) {
+                derived.closest_future = static_cast<int8_t>(i);
+            }
+        }
+    }
+
+    InterFrameParams const& inter = inter_of(frame);
+    if (inter.use_ref_frame_mvs) {
+        tip_references(sequence, frame, derived);
+    }
+    uint8_t primary = primary_ref_none;
+    uint8_t secondary = primary_ref_none;
+    if (!is_switch(frame)) {
+        int primary_qp_diff = 512;
+        int secondary_qp_diff = 512;
+        int32_t primary_d = 0;
+        int32_t secondary_d = 0;
+        int primary_ratio = 0;
+        int secondary_ratio = 0;
+        for (int i = 0; i < list.count; ++i) {
+            int const slot = list.slots[static_cast<size_t>(i)];
+            ReferenceFrame const& ref = refs.at(slot);
+            if (ref.frame_type != FrameType::Inter || !refs.first_slot_with_ref(slot)
+                || refs.restricted(slot)) {
+                continue;
+            }
+            int32_t const d = ref.order_hint;
+            int const ratio = area_log2(ref);
+            int const qp_diff = std::abs(ref.base_q_idx - frame.quantization.base_q_idx);
+            if (qp_diff < primary_qp_diff
+                || (qp_diff == primary_qp_diff
+                    && is_ref_better(order_hint, d, primary_d, ratio, primary_ratio))) {
+                secondary = primary;
+                secondary_qp_diff = primary_qp_diff;
+                secondary_d = primary_d;
+                secondary_ratio = primary_ratio;
+                primary = static_cast<uint8_t>(i);
+                primary_qp_diff = qp_diff;
+                primary_d = d;
+                primary_ratio = ratio;
+            } else if (
+                qp_diff < secondary_qp_diff
+                || (qp_diff == secondary_qp_diff
+                    && is_ref_better(order_hint, d, secondary_d, ratio, secondary_ratio))
+            ) {
+                secondary = static_cast<uint8_t>(i);
+                secondary_qp_diff = qp_diff;
+                secondary_d = d;
+                secondary_ratio = ratio;
+            }
+        }
+        if (inter.primary_ref_frame == primary_ref_none) {
+            primary = primary_ref_none;
+            secondary = primary_ref_none;
+        } else if (
+            inter.primary_ref_frame != primary_ref_choose && inter.primary_ref_frame != primary
+        ) {
+            if (secondary == primary_ref_none || secondary == inter.primary_ref_frame) {
+                secondary = primary;
+            }
+            primary = inter.primary_ref_frame;
+        }
+    }
+    derived.derived_secondary_ref_frame = secondary;
+    derived.primary_ref_frame =
+        inter.primary_ref_frame == primary_ref_choose ? primary : inter.primary_ref_frame;
+    derived.derived_primary_ref_frame = primary;
+    derived.disable_cross_frame_cdf_init = inter.disable_cross_frame_cdf_init;
+    if (primary == primary_ref_none || derived.primary_ref_frame == primary_ref_none) {
+        derived.primary_ref_frame = primary_ref_none;
+        derived.derived_primary_ref_frame = primary_ref_none;
+        derived.disable_cross_frame_cdf_init = true;
+    }
+    return derived;
+}
+
+// --- Global motion, AV2 spec 5.18.9 ------------------------------------------------------------
+
+// Round2Signed on 64 bits, n >= 1.
+int64_t round2_signed_64(int64_t const x, int const n) {
+    uint64_t const half = uint64_t{1} << static_cast<unsigned>(n - 1);
+    auto const magnitude = static_cast<uint64_t>(x < 0 ? -x : x);
+    auto const rounded = static_cast<int64_t>((magnitude + half) >> static_cast<unsigned>(n));
+    return x < 0 ? -rounded : rounded;
+}
+
+// The coding of gm_params[idx] (read_global_param): WARPEDMODEL_PREC_BITS - precBits, the
+// largest coded magnitude (GM_TRANS_MAX or GM_ALPHA_MAX) and the default value.
+struct GmParamCoding {
+    int prec_diff = 0;
+    int max = 0;
+    int32_t center = 0;
+};
+
+GmParamCoding gm_param_coding(int const idx) {
+    bool const translation = idx < 2;
+    int const prec_bits = translation ? 3 : 10; // GM_TRANS_PREC_BITS, GM_ALPHA_PREC_BITS
+    return GmParamCoding{
+        .prec_diff = 16 - prec_bits, // WARPEDMODEL_PREC_BITS - precBits
+        .max = translation ? pow2(14) - 1 : pow2(9) - 1, // GM_TRANS_MAX, GM_ALPHA_MAX
+        .center = default_warp_params[static_cast<size_t>(idx)],
+    };
+}
+
+// scale_warp_model(baseParams, baseDistance, dist), with resolve_divisor (7.13.3.22). Both
+// distances come from get_relative_dist, which clamps to 127, so resolve_divisor never takes its
+// rounding branch for n > DIV_LUT_BITS.
+WarpParams scale_warp_model(WarpParams const& base, int base_distance, int dist) NY_PRE(
+    std::abs(base_distance) < (1 << detail::div_lut_bits)
+) {
+    if (base_distance == 0) {
+        return default_warp_params;
+    }
+    if (base_distance < 0) {
+        base_distance = -base_distance;
+        dist = -dist;
+    }
+    int const n = std::bit_width(static_cast<unsigned>(base_distance)) - 1;
+    int const e = base_distance - pow2(n);
+    int const f = e * pow2(detail::div_lut_bits - n);
+    int const div_shift = n + detail::div_lut_prec_bits;
+    int64_t const div_factor = detail::div_lut[static_cast<size_t>(f)];
+    constexpr int64_t limit = pow2(22) - 1;
+    WarpParams params{};
+    for (size_t i = 0; i < params.size(); ++i) {
+        GmParamCoding const coding = gm_param_coding(static_cast<int>(i));
+        int64_t const input = std::clamp<int64_t>(int64_t{base[i]} - coding.center, -limit, limit);
+        int64_t const scaled = round2_signed_64(input * div_factor, div_shift);
+        int64_t const output = std::clamp<int64_t>(
+            round2_signed_64(scaled * dist, coding.prec_diff),
+            -coding.max,
+            coding.max
+        );
+        params[i] = static_cast<int32_t>(coding.center + (output * pow2(coding.prec_diff)));
+    }
+    return params;
+}
+
+// The base model and distance global_motion_params() scales the prediction of each model from.
+struct GmBase {
+    WarpParams params = default_warp_params;
+    int distance = 1;
+};
+
+GmBase gm_base(
+    References const& refs,
+    DerivedReferences const& derived,
+    GlobalMotionParams const& gm
+) {
+    GmBase base;
+    if (gm.our_ref == derived.num_total_refs) {
+        return base;
+    }
+    ReferenceFrame const& ref = refs.at(derived.ref_frame_idx[gm.our_ref]);
+    if (ref.num_total_refs == 0) {
+        return base;
+    }
+    base.params = ref.saved_gm_params[gm.their_ref];
+    base.distance =
+        relative_dist(derived.order_hints[gm.our_ref], ref.saved_order_hints[gm.their_ref]);
+    return base;
+}
+
+// Whether global_motion_params() reads a model for reference `ref`: not at distance 0 and not
+// restricted.
+bool gm_model_signaled(FrameHeader const& frame, DerivedReferences const& derived, int const ref) {
+    int32_t const hint = derived.order_hints[static_cast<size_t>(ref)];
+    return relative_dist(static_cast<int32_t>(frame.order_hint), hint) != 0
+           && hint != restricted_order_hint;
+}
+
+// gm_params[idx] is (x << precDiff) + center for x in [-mx, mx].
+bool gm_param_codable(WarpParams const& params, int const idx) {
+    GmParamCoding const coding = gm_param_coding(idx);
+    int64_t const offset = int64_t{params[static_cast<size_t>(idx)]} - coding.center;
+    int64_t const step = pow2(coding.prec_diff);
+    return offset % step == 0 && std::abs(offset / step) <= coding.max;
+}
+
+// The parameters read_global_param reads for a model type, in reading order.
+std::span<int const> gm_coded_params(GlobalMotionType const type) {
+    static constexpr std::array<int, 6> order{2, 3, 4, 5, 0, 1};
+    static constexpr std::array<int, 4> rot_zoom_order{2, 3, 0, 1};
+    switch (type) {
+    case GlobalMotionType::Affine:
+        return order;
+    case GlobalMotionType::RotZoom:
+        return rot_zoom_order;
+    default:
+        return {};
+    }
+}
+
+// --- Frame filter sources, AV2 spec 5.20.10.6 --------------------------------------------------
+
+constexpr int frame_filter_slots = 64; // matchIndices are below 64
+
+// What search_frame_filters finds for a plane: the classes of the frame's own plane and the
+// reference filters, in search order.
+struct FrameFilterSources {
+    int num_classes = 1;
+    bool nopcw = true; // lr_tools_disable[0][RESTORE_PC_WIENER]
+    int num_ref_filters = 0;
+    std::array<WienerNsCoeffs, frame_filter_slots> ref_filters{};
+};
+
+FrameFilterSources frame_filter_sources(
+    SequenceHeader const& sequence,
+    References const& refs,
+    FrameHeader const& frame,
+    DerivedReferences const* const derived,
+    int const plane,
+    int const num_classes
+) {
+    auto const& tools = sequence.filter.restoration;
+    FrameFilterSources sources;
+    sources.num_classes = num_classes;
+    sources.nopcw = !tools || tools->disable_pc_wiener;
+    int const min_pc_wiener = plane > 0 || sources.nopcw ? 0 : 16;
+    int const max_ref_filters = (sources.nopcw ? 16 : 64) - num_classes - min_pc_wiener;
+    if (derived == nullptr || is_switch(frame)) {
+        return sources;
+    }
+    for (size_t ref = 0; ref < derived->num_total_refs; ++ref) {
+        if (derived->order_hints[ref] == restricted_order_hint) {
+            continue;
+        }
+        ReferenceFrame const& slot = refs.at(derived->ref_frame_idx[ref]);
+        for (int check = 0; check < (plane > 0 ? 2 : 1); ++check) {
+            int const check_plane = check == 0 ? plane : 3 - plane;
+            auto const& filters = slot.frame_filters[static_cast<size_t>(check_plane)];
+            if (!filters) {
+                continue;
+            }
+            int const count = plane == 0 ? filters->num_classes : 1;
+            for (int i = 0; i < count && sources.num_ref_filters < max_ref_filters; ++i) {
+                sources.ref_filters[static_cast<size_t>(sources.num_ref_filters++)] =
+                    filters->classes[static_cast<size_t>(i)].coeffs;
+            }
+        }
+    }
+    return sources;
+}
+
+// The frame filters temporal_pred_flag copies from reference `ref`, or nothing when the reference
+// has none for the plane (RefFrameFiltersOn[refIdx][refPlane] is 0).
+std::optional<WienerNsFrameFilters> temporal_frame_filters(
+    ReferenceFrame const& ref,
+    int const plane
+) {
+    auto const& own = ref.frame_filters[static_cast<size_t>(plane)];
+    auto const& source =
+        plane > 0 && !own ? ref.frame_filters[static_cast<size_t>(3 - plane)] : own;
+    if (!source) {
+        return std::nullopt;
+    }
+    WienerNsFrameFilters copy;
+    copy.num_classes = plane == 0 ? source->num_classes : 1;
+    for (size_t c = 0; c < copy.num_classes; ++c) {
+        copy.classes[c].coeffs = source->classes[c].coeffs;
+    }
+    return copy;
+}
+
 // --- Tiles, AV2 spec 5.18.7.2 to 5.18.7.7 ------------------------------------------------------
 
 // tile_log2(blkSize, target)
@@ -164,7 +982,7 @@ TileLimits tile_limits(SequenceHeader const& sequence, FrameHeader const& frame)
     TileLimits limits;
     limits.mi_cols = mi_count(frame.frame_width);
     limits.mi_rows = mi_count(frame.frame_height);
-    auto const sb_shift = static_cast<unsigned>(frame_sb_mi_log2(sequence));
+    auto const sb_shift = static_cast<unsigned>(frame_sb_mi_log2(sequence, frame));
     uint32_t const sb4x4 = 1U << sb_shift;
     limits.sb_cols = (limits.mi_cols + sb4x4 - 1) >> sb_shift;
     limits.sb_rows = (limits.mi_rows + sb4x4 - 1) >> sb_shift;
@@ -295,12 +1113,11 @@ std::expected<void, std::string_view> explicit_starts(
 }
 
 std::expected<TileLayout, std::string_view> explicit_layout(
-    SequenceHeader const& sequence,
+    int const sb_mi_log2,
     TileLimits const& limits,
     ExplicitTileSpacing const& spacing
 ) {
     TileLayout layout;
-    int const sb_mi_log2 = frame_sb_mi_log2(sequence);
     std::span<uint32_t const> const widths = spacing.col_widths_sb;
     auto const cols_ok = explicit_starts(
         widths,
@@ -342,7 +1159,7 @@ std::expected<TileLayout, std::string_view> tile_layout(
             if constexpr (std::is_same_v<std::decay_t<decltype(spacing)>, UniformTileSpacing>) {
                 return uniform_layout(sequence, limits, spacing);
             } else {
-                return explicit_layout(sequence, limits, spacing);
+                return explicit_layout(frame_sb_mi_log2(sequence, frame), limits, spacing);
             }
         },
         frame.tile_info.spacing
@@ -370,7 +1187,7 @@ bool gdf_per_block_signaled(
     FrameHeader const& frame,
     TileLayout const& layout
 ) {
-    uint32_t const sb_width = 1U << static_cast<unsigned>(frame_sb_mi_log2(sequence) + 2);
+    uint32_t const sb_width = 1U << static_cast<unsigned>(frame_sb_mi_log2(sequence, frame) + 2);
     uint32_t block = std::max(sb_width, gdf_min_size);
     if (sequence.filter.gdf_unit_matches_sb_size) {
         block = sb_width;
@@ -442,10 +1259,10 @@ bool plane_uses_restoration(FrameHeader const& frame, int const first, int const
 }
 
 // The shifts lr_luma_* and lr_chroma_* can express for the frame's superblock size.
-bool restoration_shift_allowed(SequenceHeader const& sequence, uint8_t const shift) {
+bool restoration_shift_allowed(int const sb_mi_log2, uint8_t const shift) {
     // Every superblock size codes use_half_size, 128x128 and smaller add use_max_size, and
     // 64x64 adds use_quarter_size (5.18.7.11).
-    switch (frame_sb_mi_log2(sequence)) {
+    switch (sb_mi_log2) {
     case 4:
         return shift <= 3;
     case 5:
@@ -466,7 +1283,8 @@ bool ccso_edge_clf_signaled(CcsoPlaneParams const& params) {
 
 // --- Writer, AV2 spec 5.18 ---------------------------------------------------------------------
 
-// Frame type, long term ids, output flags and order hint of AV2 spec 5.18.2.
+// Frame type, long term ids, output flags, order hint and the primary reference signalling of
+// AV2 spec 5.18.2.
 void write_frame_type_and_order(
     BitWriter& writer,
     SequenceHeader const& sequence,
@@ -475,8 +1293,10 @@ void write_frame_type_and_order(
     if (sequence.single_picture_header) {
         return;
     }
-    if (is_tile_group_obu(frame.obu_type)) {
-        writer.put_bit(false); // frame_is_inter
+    if (frame.obu_type == ObuType::Switch) {
+        writer.put_bit(inter_of(frame).restricted_prediction_switch);
+    } else if (is_tile_group_obu(frame.obu_type)) {
+        writer.put_bit(frame.frame_type == FrameType::Inter); // frame_is_inter
     }
     int const lt_bits = sequence.inter.long_term_frame_id_bits;
     if (frame.frame_type == FrameType::Key) {
@@ -494,15 +1314,32 @@ void write_frame_type_and_order(
     if (!frame.immediate_output && !sequence.layers.monotonic_output_order) {
         writer.put_bit(frame.implicit_output);
     }
-    writer.put_bit(frame_size_override(sequence, frame));
-    writer.put_literal(frame.order_hint, sequence.inter.order_hint_bits);
+    if (!is_switch(frame)) {
+        writer.put_bit(frame_size_override(sequence, frame));
+    }
+    writer.put_literal(
+        frame.order_hint & order_hint_mask(sequence),
+        sequence.inter.order_hint_bits
+    );
+    if (frame_is_intra(frame) || is_switch(frame)) {
+        return;
+    }
+    InterFrameParams const& inter = inter_of(frame);
+    bool const signal = inter.primary_ref_frame != primary_ref_choose;
+    writer.put_bit(signal); // signal_primary_ref_frame
+    if (!is_tip_obu(frame.obu_type)) {
+        writer.put_bit(inter.disable_cross_frame_cdf_init);
+    }
+    if (signal) {
+        writer.put_literal(inter.primary_ref_frame, 3);
+    }
 }
 
 int lowest_set_bit(uint32_t const flags) {
     return std::countr_zero(flags);
 }
 
-// refresh_frame_flags of an intra frame.
+// refresh_frame_flags
 void write_refresh_frame_flags(
     BitWriter& writer,
     SequenceHeader const& sequence,
@@ -525,7 +1362,7 @@ void write_refresh_frame_flags(
         }
         return;
     }
-    if (short_flags) {
+    if (short_flags && !is_switch(frame)) {
         writer.put_bit(frame.refresh_frame_flags != 0); // has_refresh_frame_flags
         if (frame.refresh_frame_flags != 0) {
             writer.put_literal(
@@ -553,7 +1390,7 @@ void write_screen_content_params(
     }
 }
 
-// AV2 spec 5.18.3.4 for an intra frame.
+// AV2 spec 5.18.3.4
 void write_intrabc_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
@@ -564,9 +1401,11 @@ void write_intrabc_params(
         return;
     }
     IntraBcParams const& intrabc = *frame.intrabc;
-    writer.put_bit(intrabc.allow_global);
-    if (intrabc.allow_global) {
-        writer.put_bit(intrabc.allow_local);
+    if (frame_is_intra(frame)) {
+        writer.put_bit(intrabc.allow_global);
+        if (intrabc.allow_global) {
+            writer.put_bit(intrabc.allow_local);
+        }
     }
     if (!sequence.inter.allow_frame_max_bvp_drl_bits) {
         return;
@@ -577,6 +1416,229 @@ void write_intrabc_params(
     if (minus_1 != seq_minus_1) {
         writer.put_ns(max_ref_bv_stack_size - 2, minus_1 - (minus_1 > seq_minus_1 ? 1U : 0U));
     }
+}
+
+void put_frame_size(BitWriter& writer, SequenceHeader const& sequence, FrameHeader const& frame) {
+    writer.put_literal(frame.frame_width - 1, sequence.frame_width_bits);
+    writer.put_literal(frame.frame_height - 1, sequence.frame_height_bits);
+}
+
+// The reference frame_size_with_refs() takes the frame size from (found_ref = 1): the first
+// that is not restricted and has the frame's size; -1 when there is none.
+int found_ref(References const& refs, RefList const& list, FrameHeader const& frame) {
+    for (int i = 0; i < list.count; ++i) {
+        int const slot = list.slots[static_cast<size_t>(i)];
+        if (refs.valid(slot) && !refs.restricted(slot)
+            && refs.at(slot).frame_width == frame.frame_width
+            && refs.at(slot).frame_height == frame.frame_height) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// frame_size() or frame_size_with_refs() of an inter frame, AV2 spec 5.18.4.
+void write_inter_frame_size(
+    BitWriter& writer,
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    References const& refs,
+    FrameHeader const& frame
+) {
+    if (is_switch(frame)) {
+        put_frame_size(writer, sequence, frame); // frame_size_override_flag is 1
+        return;
+    }
+    if (!frame_size_override(sequence, frame)) {
+        return;
+    }
+    RefList const list = size_ref_list(sequence, context, refs, frame);
+    int const found = found_ref(refs, list, frame);
+    for (int i = 0; i < list.count; ++i) {
+        writer.put_bit(i == found); // found_ref
+        if (i == found) {
+            return;
+        }
+    }
+    put_frame_size(writer, sequence, frame);
+}
+
+// Whether frame_header_info() reads the TIP syntax (tip_frame_mode and what it guards).
+bool tip_signaled(
+    SequenceHeader const& sequence,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    return sequence.inter.tip != TipMode::Disabled && inter_of(frame).use_ref_frame_mvs
+           && derived.num_total_refs >= 2 && !bru_inactive(frame);
+}
+
+// usesEqualWeight
+bool tip_uses_equal_weight(
+    SequenceHeader const& sequence,
+    InterFrameParams const& inter,
+    DerivedReferences const& derived
+) {
+    return sequence.inter.enable_tip_refinemv && derived.num_future_refs > 0
+           && derived.num_past_refs > 0
+           && (inter.opfl_refine != OpflRefine::None || sequence.inter.enable_refinemv);
+}
+
+// opfl_refine_type of a TIP_FRAME_AS_OUTPUT frame.
+OpflRefine tip_output_opfl_refine(SequenceHeader const& sequence) {
+    bool const off =
+        !sequence.inter.enable_tip_refinemv || sequence.inter.opfl_refine == OpflRefine::None;
+    return off ? OpflRefine::None : OpflRefine::All;
+}
+
+// frame_opfl_refine_type(), AV2 spec 5.18.3.2.
+void write_opfl_refine_type(
+    BitWriter& writer,
+    SequenceHeader const& sequence,
+    FrameHeader const& frame
+) {
+    if (tip_output(frame) || sequence.inter.opfl_refine != OpflRefine::Auto) {
+        return;
+    }
+    OpflRefine const type = inter_of(frame).opfl_refine;
+    writer.put_bit(type == OpflRefine::Switchable); // opfl_refine_type
+    if (type != OpflRefine::Switchable) {
+        writer.put_bit(type == OpflRefine::All); // opfl_refine_all
+    }
+}
+
+// tip_frame_mode to tip_regular of AV2 spec 5.18.2.
+void write_tip_params(
+    BitWriter& writer,
+    SequenceHeader const& sequence,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    if (!tip_output_enabled(sequence) || !is_tip_obu(frame.obu_type)) {
+        writer.put_bit(inter.tip.has_value()); // tip_frame_mode
+    }
+    write_opfl_refine_type(writer, sequence, frame);
+    if (!inter.tip) {
+        return;
+    }
+    TipParams const& tip = *inter.tip;
+    if (sequence.inter.enable_tip_hole_fill) {
+        writer.put_bit(tip.allow_hole_fill);
+    }
+    if (!tip_uses_equal_weight(sequence, inter, derived)) {
+        writer.put_literal(tip.global_wtd_index, 3);
+    }
+    if (tip.mode != TipFrameMode::AsOutput) {
+        return;
+    }
+    bool const zero = tip.global_mv[0] == 0 && tip.global_mv[1] == 0;
+    writer.put_bit(zero); // tip_mv_zero
+    if (!zero) {
+        for (int8_t const mv : tip.global_mv) {
+            writer.put_literal(static_cast<uint32_t>(std::abs(mv)), 4); // tip_mv_row, tip_mv_col
+        }
+        for (int8_t const mv : tip.global_mv) {
+            if (mv != 0) {
+                writer.put_bit(mv < 0); // tip_mv_row_sign, tip_mv_col_sign
+            }
+        }
+    }
+    writer.put_bit(tip.interp_filter == InterpolationFilter::Sharp); // tip_sharp
+    if (tip.interp_filter != InterpolationFilter::Sharp) {
+        writer.put_bit(tip.interp_filter == InterpolationFilter::EightTap); // tip_regular
+    }
+}
+
+// The motion vector syntax of an inter frame from max_drl_bits_minus_1 to
+// frame_enabled_motion_modes.
+void write_mv_params(BitWriter& writer, SequenceHeader const& sequence, FrameHeader const& frame) {
+    InterFrameParams const& inter = inter_of(frame);
+    if (sequence.inter.allow_frame_max_drl_bits) {
+        uint32_t const seq_minus_1 = sequence.inter.max_drl_bits - 1U;
+        uint32_t const minus_1 = inter.max_drl_bits - 1U;
+        writer.put_bit(minus_1 != seq_minus_1); // change_drl
+        if (minus_1 != seq_minus_1) {
+            writer.put_ns(max_ref_mv_stack_size - 2, minus_1 - (minus_1 > seq_minus_1 ? 1U : 0U));
+        }
+    }
+    if (!frame.force_integer_mv) {
+        writer.put_bit(inter.mv_precision == MvPrecision::QuarterPel); // use_qtr_precision_mv
+        if (inter.mv_precision != MvPrecision::QuarterPel) {
+            writer.put_bit(inter.mv_precision == MvPrecision::EighthPel); // allow_high_precision_mv
+        }
+    }
+    bool const switchable = inter.interpolation_filter == InterpolationFilter::Switchable;
+    writer.put_bit(switchable); // is_filter_switchable
+    if (!switchable) {
+        writer.put_literal(static_cast<uint32_t>(inter.interpolation_filter), 2);
+    }
+    if (!sequence.inter.frame_motion_modes_present) {
+        return;
+    }
+    MotionModes const& seq_modes = sequence.inter.enabled_motion_modes;
+    std::array<std::pair<bool, bool>, 4> const modes{
+        {
+            {seq_modes.interintra, inter.motion_modes.interintra},
+            {seq_modes.local_warp, inter.motion_modes.local_warp},
+            {seq_modes.delta_warp, inter.motion_modes.delta_warp},
+            {seq_modes.extend_warp, inter.motion_modes.extend_warp},
+        },
+    };
+    for (auto const& [enabled, on] : modes) {
+        if (enabled) {
+            writer.put_bit(on); // frame_enabled_motion_modes
+        }
+    }
+}
+
+// The syntax of an inter frame from frame_explicit_ref_frame_map to frame_enabled_motion_modes.
+void write_inter_params(
+    BitWriter& writer,
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    References const refs = references(sequence, context, frame);
+    if (!is_switch(frame) && sequence.inter.explicit_ref_frame_map) {
+        writer.put_bit(inter.ref_frame_idx.has_value()); // frame_explicit_ref_frame_map
+    }
+    if (inter.ref_frame_idx) {
+        writer.put_literal(static_cast<uint32_t>(inter.ref_frame_idx->size()), 3);
+        int const bits = ceil_log2(sequence.inter.num_ref_frames);
+        for (uint8_t const slot : *inter.ref_frame_idx) {
+            writer.put_literal(slot, bits);
+        }
+    }
+    write_inter_frame_size(writer, sequence, context, refs, frame);
+    int const total = derived.num_total_refs;
+    if (sequence.inter.enable_bru && frame.frame_type == FrameType::Inter
+        && !is_tip_obu(frame.obu_type)) {
+        writer.put_bit(inter.bru.has_value()); // use_bru
+        if (inter.bru) {
+            writer.put_literal(inter.bru->ref, ceil_log2(static_cast<uint32_t>(total)));
+            writer.put_bit(inter.bru->inactive);
+        }
+    }
+    if (!is_switch(frame) && sequence.inter.enable_ref_frame_mvs && !bru_inactive(frame)) {
+        writer.put_bit(inter.use_ref_frame_mvs);
+    }
+    if (inter.use_ref_frame_mvs && total > 1 && frame_sb_mi_log2(sequence, frame) != 4) {
+        writer.put_bit(inter.tmvp_sample_step == 2); // tmvp_sample_step_minus_1
+    }
+    if (tip_signaled(sequence, frame, derived)) {
+        write_tip_params(writer, sequence, frame, derived);
+    } else if (!bru_inactive(frame)) {
+        write_opfl_refine_type(writer, sequence, frame);
+    }
+    if (header_only(frame)) {
+        return;
+    }
+    write_screen_content_params(writer, sequence, frame);
+    write_intrabc_params(writer, sequence, frame);
+    write_mv_params(writer, sequence, frame);
 }
 
 void write_uniform_log2(BitWriter& writer, int const value, int const min, int const max) {
@@ -631,7 +1693,7 @@ void write_tile_info(
             max_tile_height_sb(limits, widest)
         );
     }
-    if (layout.count() > 1) {
+    if (layout.count() > 1 && !tip_output(frame)) {
         if (context_update_tile_id_signaled(sequence, layout)) {
             writer.put_literal(info.context_update_tile_id, layout.rows_log2 + layout.cols_log2);
         }
@@ -647,7 +1709,7 @@ void put_delta_q(BitWriter& writer, int8_t const delta_q) {
     }
 }
 
-// AV2 spec 5.18.6.1
+// AV2 spec 5.18.6.1. A TIP output frame reads no DC delta.
 void write_quantization_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
@@ -655,26 +1717,27 @@ void write_quantization_params(
 ) {
     TransformQuantEntropyTools const& tools = sequence.transform_quant_entropy;
     QuantizationParams const& q = frame.quantization;
+    bool const tip = tip_output(frame);
+    bool const uv_dc = !tip && tools.uv_dc_delta_q_enabled;
     writer.put_literal(q.base_q_idx, sequence.bit_depth == BitDepth::Eight ? 8 : 9);
-    if (tools.y_dc_delta_q_enabled) {
+    if (!tip && tools.y_dc_delta_q_enabled) {
         put_delta_q(writer, q.delta_q_y_dc);
     }
-    if (num_planes(sequence) == 1
-        || (!tools.uv_ac_delta_q_enabled && !tools.uv_dc_delta_q_enabled)) {
+    if (num_planes(sequence) == 1 || (!tools.uv_ac_delta_q_enabled && !uv_dc)) {
         return;
     }
     bool const diff_uv_delta = q.delta_q_u_dc != q.delta_q_v_dc || q.delta_q_u_ac != q.delta_q_v_ac;
     if (tools.separate_uv_delta_q) {
         writer.put_bit(diff_uv_delta);
     }
-    if (tools.uv_dc_delta_q_enabled) {
+    if (uv_dc) {
         put_delta_q(writer, q.delta_q_u_dc);
     }
     if (tools.uv_ac_delta_q_enabled) {
         put_delta_q(writer, q.delta_q_u_ac);
     }
     if (diff_uv_delta) {
-        if (tools.uv_dc_delta_q_enabled) {
+        if (uv_dc) {
             put_delta_q(writer, q.delta_q_v_dc);
         }
         if (tools.uv_ac_delta_q_enabled) {
@@ -700,11 +1763,18 @@ void write_seg_info(
     }
 }
 
-// AV2 spec 5.18.7.1 for an intra frame (DerivedPrimaryRefFrame is PRIMARY_REF_NONE).
+// Whether segmentation_params() reads segmentation_update_map: DerivedPrimaryRefFrame is not
+// PRIMARY_REF_NONE.
+bool segmentation_map_signaled(DerivedReferences const* const derived) {
+    return derived != nullptr && derived->derived_primary_ref_frame != primary_ref_none;
+}
+
+// AV2 spec 5.18.7.1
 void write_segmentation_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
-    FrameHeader const& frame
+    FrameHeader const& frame,
+    DerivedReferences const* const derived
 ) {
     writer.put_bit(frame.segmentation.has_value());
     if (!frame.segmentation) {
@@ -718,6 +1788,12 @@ void write_segmentation_params(
     }
     if (!reuse) {
         write_seg_info(writer, sequence, *frame.segmentation);
+    }
+    if (segmentation_map_signaled(derived)) {
+        writer.put_bit(frame.segmentation->update_map);
+        if (frame.segmentation->update_map && !is_switch(frame)) {
+            writer.put_bit(frame.segmentation->temporal_update);
+        }
     }
 }
 
@@ -778,12 +1854,20 @@ void write_tcq_and_parity_hiding(
     }
 }
 
-// AV2 spec 5.18.5.2 for an intra frame with cur_mfh_id 0.
+// Whether deblocking_filter_params() reads allow_df_sub_pu (the frame is not coded lossless).
+bool df_sub_pu_signaled(SequenceHeader const& sequence, FrameHeader const& frame) {
+    return sequence.inter.enable_df_sub_pu && frame.frame_type == FrameType::Inter;
+}
+
+// AV2 spec 5.18.5.2 with cur_mfh_id 0, for a frame that is not coded lossless.
 void write_deblocking_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
     FrameHeader const& frame
 ) {
+    if (df_sub_pu_signaled(sequence, frame)) {
+        writer.put_bit(inter_of(frame).allow_df_sub_pu);
+    }
     DeblockingParams const& df = frame.deblocking;
     writer.put_bit(df.apply[0]);
     writer.put_bit(df.apply[1]);
@@ -862,7 +1946,6 @@ void write_cdef_params(
 // --- Frame-level Wiener filters (AV2 spec 5.18.7.11 and 5.20.10.6) -----------------------------
 
 constexpr int match_groups = 3; // the zero and earlier classes, reference frames, PC Wiener
-constexpr int frame_filter_slots = 64; // matchIndices are below 64 with PC Wiener filters
 constexpr int pc_wiener_translated_taps = 12; // get_translated_pc_wiener is 0 from tap 12 on
 
 // get_translated_pc_wiener without the shuffle: Pc_Wiener_Filters[0][filt][j] for j < 12,
@@ -946,16 +2029,15 @@ constexpr std::array<uint8_t, frame_filter_slots> shuffled_index{
 // Decode_Num_Filter_Classes; num_filter_classes_idx is the position of NumFilterClasses.
 constexpr std::array<uint8_t, 8> decode_num_filter_classes{1, 2, 3, 4, 6, 8, 12, 16};
 
-// The group counts read_wienerns_filter starts from in an intra frame (search_frame_filters
-// finds no reference frame filters): NumFilterClasses, 0, and the PC Wiener filters.
+// The group counts read_wienerns_filter starts from: NumFilterClasses, the reference frame
+// filters and the PC Wiener filters.
 std::array<int, match_groups> frame_filter_group_counts(
-    SequenceHeader const& sequence,
-    int const plane,
-    int const num_classes
+    FrameFilterSources const& sources,
+    int const plane
 ) {
-    auto const& tools = sequence.filter.restoration;
-    bool const nopcw = !tools || tools->disable_pc_wiener;
-    return {num_classes, 0, plane > 0 || nopcw ? 0 : frame_filter_slots - num_classes};
+    int const classes = sources.num_classes;
+    int const refs = sources.num_ref_filters;
+    return {classes, refs, plane > 0 || sources.nopcw ? 0 : frame_filter_slots - classes - refs};
 }
 
 // predict_group: the first group with the highest count.
@@ -985,7 +2067,11 @@ int match_group(std::array<int, match_groups> const& counts, int const c, int co
 }
 
 // fill_first_slot_of_bank_with_filter_match: the filter class c is predicted from.
-WienerNsCoeffs predicted_frame_filter(WienerNsFrameFilters const& filters, int const match) {
+WienerNsCoeffs predicted_frame_filter(
+    WienerNsFrameFilters const& filters,
+    FrameFilterSources const& sources,
+    int const match
+) {
     WienerNsCoeffs coeffs{};
     if (match == 0) {
         return coeffs;
@@ -993,8 +2079,11 @@ WienerNsCoeffs predicted_frame_filter(WienerNsFrameFilters const& filters, int c
     if (std::cmp_less(match, filters.num_classes)) {
         return filters.classes[static_cast<size_t>(match - 1)].coeffs;
     }
-    auto const& pc =
-        translated_pc_wiener[shuffled_index[static_cast<size_t>(match - filters.num_classes)]];
+    int const pc_index = match - filters.num_classes - sources.num_ref_filters;
+    if (pc_index < 0) {
+        return sources.ref_filters[static_cast<size_t>(match - filters.num_classes)];
+    }
+    auto const& pc = translated_pc_wiener[shuffled_index[static_cast<size_t>(pc_index)]];
     std::ranges::copy(pc, coeffs.begin());
     return coeffs;
 }
@@ -1037,13 +2126,13 @@ void put_signed_subexp_with_ref(
 // the coefficients of the classes that are not merged.
 void write_frame_filters(
     BitWriter& writer,
-    SequenceHeader const& sequence,
+    FrameFilterSources const& sources,
     int const plane,
     WienerNsFrameFilters const& filters
 ) {
     bool const chroma = plane > 0;
     int const num_classes = filters.num_classes;
-    std::array<int, match_groups> counts = frame_filter_group_counts(sequence, plane, num_classes);
+    std::array<int, match_groups> counts = frame_filter_group_counts(sources, plane);
     std::array<int, match_groups> const base{0, counts[0], counts[0] + counts[1]};
     std::array<int, match_groups> hits{};
     for (int c = 0; c < num_classes; ++c) {
@@ -1053,8 +2142,7 @@ void write_frame_filters(
         if (c == 0) {
             pred = counts[1] > 2 ? 1 : predict_group(counts);
         }
-        int const group =
-            match_group(frame_filter_group_counts(sequence, plane, num_classes), c, match);
+        int const group = match_group(frame_filter_group_counts(sources, plane), c, match);
         int zeros = 0;
         for (int i = 0; i < match_groups; ++i) {
             zeros += i != pred && counts[static_cast<size_t>(i)] == 0 ? 1 : 0;
@@ -1076,7 +2164,7 @@ void write_frame_filters(
     for (int c = 0; c < num_classes; ++c) {
         WienerNsFrameClass const& cls = filters.classes[static_cast<size_t>(c)];
         merged[static_cast<size_t>(c)] =
-            cls.coeffs == predicted_frame_filter(filters, cls.match_index);
+            cls.coeffs == predicted_frame_filter(filters, sources, cls.match_index);
         writer.put_bit(merged[static_cast<size_t>(c)]); // merged_param
     }
     for (int c = 0; c < num_classes; ++c) {
@@ -1084,7 +2172,7 @@ void write_frame_filters(
             continue;
         }
         WienerNsFrameClass const& cls = filters.classes[static_cast<size_t>(c)];
-        WienerNsCoeffs const ref = predicted_frame_filter(filters, cls.match_index);
+        WienerNsCoeffs const ref = predicted_frame_filter(filters, sources, cls.match_index);
         int const subset = wiener_ns_subset(chroma, cls.coeffs);
         for (int s = 0; s < wiener_ns_subset_count(chroma) - 1; ++s) {
             writer.put_bit(s < subset); // wiener_ns_length
@@ -1119,7 +2207,7 @@ void write_frame_filters(
 }
 
 std::expected<void, std::string_view> validate_frame_filters(
-    SequenceHeader const& sequence,
+    FrameFilterSources const& sources,
     int const plane,
     WienerNsFrameFilters const& filters
 ) {
@@ -1131,8 +2219,7 @@ std::expected<void, std::string_view> validate_frame_filters(
             "NumFilterClasses is one of Decode_Num_Filter_Classes for luma and 1 for chroma"
         };
     }
-    std::array<int, match_groups> const counts =
-        frame_filter_group_counts(sequence, plane, num_classes);
+    std::array<int, match_groups> const counts = frame_filter_group_counts(sources, plane);
     for (int c = 0; c < wiener_ns_classes; ++c) {
         WienerNsFrameClass const& cls = filters.classes[static_cast<size_t>(c)];
         if (c >= num_classes) {
@@ -1152,8 +2239,7 @@ std::expected<void, std::string_view> validate_frame_filters(
 }
 
 // lr_luma_use_* and lr_chroma_use_*
-void put_restoration_shift(BitWriter& writer, SequenceHeader const& sequence, uint8_t const shift) {
-    int const sb_mi_log2 = frame_sb_mi_log2(sequence);
+void put_restoration_shift(BitWriter& writer, int const sb_mi_log2, uint8_t const shift) {
     writer.put_bit(shift == 1); // use_half_size
     if (shift == 1 || sb_mi_log2 == 6) {
         return;
@@ -1165,14 +2251,22 @@ void put_restoration_shift(BitWriter& writer, SequenceHeader const& sequence, ui
     writer.put_bit(shift == 2); // use_quarter_size
 }
 
-// AV2 spec 5.18.7.11 for an intra frame: numRefFrames is 0, so temporal_pred_flag is 0.
+// numRefFrames of lr_params(): the references temporal_pred_flag can copy filters from.
+int lr_ref_frames(FrameHeader const& frame, DerivedReferences const* const derived) {
+    return derived == nullptr || is_switch(frame) ? 0 : derived->num_total_refs;
+}
+
+// AV2 spec 5.18.7.11
 void write_lr_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
     LoopRestorationTools const& disable,
-    FrameHeader const& frame
+    FrameHeader const& frame,
+    References const& refs,
+    DerivedReferences const* const derived
 ) {
     RestorationParams const& lr = frame.restoration;
+    int const ref_frames = lr_ref_frames(frame, derived);
     for (int plane = 0; plane < num_planes(sequence); ++plane) {
         RestorationTools const tools = restoration_tools(disable, plane);
         auto const p = static_cast<size_t>(plane);
@@ -1181,22 +2275,33 @@ void write_lr_params(
         if (type == RestorationType::WienerNonsep || type == RestorationType::Switchable) {
             writer.put_bit(lr.frame_filters[p].has_value()); // frame_filters_on
         }
-        if (auto const& filters = lr.frame_filters[p]; plane == 0 && filters) {
+        std::optional<uint8_t> const temporal = lr.temporal_ref[p];
+        if (lr.frame_filters[p] && ref_frames > 0) {
+            writer.put_bit(temporal.has_value()); // temporal_pred_flag
+        }
+        if (temporal && ref_frames > 1) {
+            writer.put_literal(*temporal, ceil_log2(static_cast<uint32_t>(ref_frames)));
+        }
+        if (auto const& filters = lr.frame_filters[p]; plane == 0 && filters && !temporal) {
             auto const index = std::ranges::find(decode_num_filter_classes, filters->num_classes)
                                - decode_num_filter_classes.begin();
             writer.put_literal(static_cast<uint32_t>(index), 3); // num_filter_classes_idx
         }
     }
+    int const sb_mi_log2 = frame_sb_mi_log2(sequence, frame);
     if (plane_uses_restoration(frame, 0, 0)) {
-        put_restoration_shift(writer, sequence, lr.luma_unit_shift);
+        put_restoration_shift(writer, sb_mi_log2, lr.luma_unit_shift);
     }
     if (plane_uses_restoration(frame, 1, 2)) {
-        put_restoration_shift(writer, sequence, lr.chroma_unit_shift);
+        put_restoration_shift(writer, sb_mi_log2, lr.chroma_unit_shift);
     }
     for (int plane = 0; plane < num_planes(sequence); ++plane) {
-        if (std::optional<WienerNsFrameFilters> const& filters =
-                lr.frame_filters[static_cast<size_t>(plane)]) {
-            write_frame_filters(writer, sequence, plane, *filters);
+        auto const p = static_cast<size_t>(plane);
+        std::optional<WienerNsFrameFilters> const& filters = lr.frame_filters[p];
+        if (filters && !lr.temporal_ref[p]) {
+            FrameFilterSources const sources =
+                frame_filter_sources(sequence, refs, frame, derived, plane, filters->num_classes);
+            write_frame_filters(writer, sources, plane, *filters);
         }
     }
 }
@@ -1224,11 +2329,17 @@ void write_ccso_plane(BitWriter& writer, CcsoPlaneParams const& params) {
     }
 }
 
-// AV2 spec 5.18.7.12 for an intra frame (no reuse).
+// Whether ccso_params() reads reuse_ccso and sb_reuse_ccso.
+bool ccso_reuse_signaled(FrameHeader const& frame) {
+    return !frame_is_intra(frame) && !is_switch(frame);
+}
+
+// AV2 spec 5.18.7.12
 void write_ccso_params(
     BitWriter& writer,
     SequenceHeader const& sequence,
-    FrameHeader const& frame
+    FrameHeader const& frame,
+    DerivedReferences const* const derived
 ) {
     if (!sequence.single_picture_header) {
         writer.put_bit(frame.ccso.has_value());
@@ -1239,7 +2350,18 @@ void write_ccso_params(
     for (size_t plane = 0; std::cmp_less(plane, num_planes(sequence)); ++plane) {
         std::optional<CcsoPlaneParams> const& params = frame.ccso->planes[plane];
         writer.put_bit(params.has_value());
-        if (params) {
+        if (!params) {
+            continue;
+        }
+        CcsoReuse const& reuse = frame.ccso->reuse[plane];
+        if (ccso_reuse_signaled(frame)) {
+            writer.put_bit(reuse.params); // reuse_ccso
+            writer.put_bit(reuse.blocks); // sb_reuse_ccso
+        }
+        if (reuse.params || reuse.blocks) {
+            writer.put_literal(reuse.ref, ceil_log2(derived->num_total_refs)); // ccso_ref_idx
+        }
+        if (!reuse.params) {
             write_ccso_plane(writer, *params);
         }
     }
@@ -1273,8 +2395,10 @@ void write_filter_params(
     SequenceHeader const& sequence,
     FrameHeader const& frame,
     TileLayout const& layout,
-    bool const lossless
+    References const& refs,
+    DerivedReferences const* const derived
 ) {
+    bool const lossless = coded_lossless(sequence, frame);
     if (lossless) {
         return;
     }
@@ -1287,10 +2411,71 @@ void write_filter_params(
         write_cdef_params(writer, sequence, frame);
     }
     if (tools.restoration) {
-        write_lr_params(writer, sequence, *tools.restoration, frame);
+        write_lr_params(writer, sequence, *tools.restoration, frame, refs, derived);
     }
     if (tools.enable_ccso) {
-        write_ccso_params(writer, sequence, frame);
+        write_ccso_params(writer, sequence, frame, derived);
+    }
+}
+
+// read_global_param(ref, idx)
+void put_global_param(
+    BitWriter& writer,
+    WarpParams const& prev,
+    WarpParams const& params,
+    int const idx
+) {
+    GmParamCoding const coding = gm_param_coding(idx);
+    auto const at = static_cast<size_t>(idx);
+    int const r = asr(prev[at] - coding.center, coding.prec_diff);
+    int const v = asr(params[at] - coding.center, coding.prec_diff);
+    put_signed_subexp_with_ref(writer, -coding.max, coding.max + 1, r, 3, v);
+}
+
+// AV2 spec 5.18.9.1
+void write_global_motion_params(
+    BitWriter& writer,
+    SequenceHeader const& sequence,
+    References const& refs,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    if (!sequence.inter.enable_global_motion) {
+        return;
+    }
+    std::optional<GlobalMotionParams> const& gm = inter_of(frame).global_motion;
+    writer.put_bit(gm.has_value()); // use_global_motion
+    if (!gm) {
+        return;
+    }
+    int const total = derived.num_total_refs;
+    if (!is_switch(frame)) {
+        writer.put_ns(static_cast<uint32_t>(total + 1), gm->our_ref);
+    }
+    if (std::cmp_not_equal(gm->our_ref, total)) {
+        ReferenceFrame const& ref = refs.at(derived.ref_frame_idx[gm->our_ref]);
+        if (ref.num_total_refs > 0) {
+            writer.put_ns(ref.num_total_refs, gm->their_ref);
+        }
+    }
+    GmBase const base = gm_base(refs, derived, *gm);
+    for (int r = 0; r < total; ++r) {
+        if (!gm_model_signaled(frame, derived, r)) {
+            continue;
+        }
+        int const dist = relative_dist(
+            static_cast<int32_t>(frame.order_hint),
+            derived.order_hints[static_cast<size_t>(r)]
+        );
+        WarpParams const prev = scale_warp_model(base.params, base.distance, dist);
+        GlobalMotionModel const& model = gm->models[static_cast<size_t>(r)];
+        writer.put_bit(model.type != GlobalMotionType::Identity); // is_global
+        if (model.type != GlobalMotionType::Identity) {
+            writer.put_bit(model.type == GlobalMotionType::RotZoom); // is_rot_zoom
+        }
+        for (int const idx : gm_coded_params(model.type)) {
+            put_global_param(writer, prev, model.params, idx);
+        }
     }
 }
 
@@ -1305,11 +2490,26 @@ std::expected<void, std::string_view> validate_frame_type(
             return Error{"a key OBU carries a KEY_FRAME"};
         }
     } else if (is_tile_group_obu(frame.obu_type)) {
-        if (frame.frame_type != FrameType::IntraOnly) {
-            return Error{"only INTRA_ONLY_FRAME is ported for tile group OBUs"};
+        if (frame.frame_type != FrameType::IntraOnly && frame.frame_type != FrameType::Inter) {
+            return Error{"a tile group OBU carries an INTRA_ONLY_FRAME or an INTER_FRAME"};
+        }
+    } else if (frame.obu_type == ObuType::Switch) {
+        if (frame.frame_type != FrameType::Switch) {
+            return Error{"a switch OBU carries a SWITCH_FRAME"};
+        }
+    } else if (is_tip_obu(frame.obu_type)) {
+        if (frame.frame_type != FrameType::Inter) {
+            return Error{"a TIP OBU carries an INTER_FRAME"};
         }
     } else {
-        return Error{"the OBU type does not carry a ported frame header"};
+        return Error{"the OBU type does not carry a ported frame header (not bridge, RAS or SEF)"};
+    }
+    bool const inter_type = frame.frame_type == FrameType::Inter || is_switch(frame);
+    if (inter_type != frame.inter.has_value()) {
+        return Error{"inter holds the syntax of INTER_FRAME and SWITCH_FRAME headers exactly"};
+    }
+    if (frame.inter && frame.inter->restricted_prediction_switch && !is_switch(frame)) {
+        return Error{"restricted_prediction_switch is read for switch frames only"};
     }
     if (sequence.single_picture_header && frame.obu_type != ObuType::ClosedLoopKey) {
         return Error{"a single picture header frame is a closed loop key"};
@@ -1335,8 +2535,79 @@ std::expected<void, std::string_view> validate_frame_type(
     return {};
 }
 
+// Layer ids within the sequence header's maxima (6.2.2), on a layer the OBU header can carry.
+std::expected<void, std::string_view> validate_layers(
+    SequenceHeader const& sequence,
+    FrameLayerIds const& layers,
+    ObuType const obu_type
+) {
+    if (layers.tlayer_id > sequence.layers.max_tlayer_id
+        || layers.mlayer_id > sequence.layers.max_mlayer_id
+        || layers.xlayer_id >= global_xlayer_id) {
+        return Error{
+            "OBU layer ids must be at most max_tlayer_id and max_mlayer_id, xlayer below 31"
+        };
+    }
+    // Spec 6.2.2 and 6.4 (mlayer_dependency_map).
+    bool const key_or_switch = obu_type == ObuType::ClosedLoopKey
+                               || obu_type == ObuType::OpenLoopKey || obu_type == ObuType::Switch;
+    if (key_or_switch && layers.tlayer_id != 0) {
+        return Error{"a key or switch OBU has obu_tlayer_id 0"};
+    }
+    if (obu_type == ObuType::Switch) {
+        for (int m = 0; m < max_num_mlayers; ++m) {
+            if (std::cmp_not_equal(m, layers.mlayer_id)
+                && mlayer_depends(sequence.layers, layers.mlayer_id, m)) {
+                return Error{"a switch frame's embedded layer depends on no other"};
+            }
+        }
+    }
+    return {};
+}
+
+// What a frame header reads from the reference slots must be what 7.23 can have saved.
+std::expected<void, std::string_view> validate_context(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context
+) {
+    for (std::optional<ReferenceFrame> const& slot : context.slots) {
+        if (!slot) {
+            continue;
+        }
+        ReferenceFrame const& ref = *slot;
+        if (ref.num_total_refs > refs_per_frame || ref.frame_width < 1 || ref.frame_height < 1
+            || ref.order_hint < restricted_order_hint || ref.order_hint >= max_display_order_hint
+            || ref.tlayer_id > sequence.layers.max_tlayer_id
+            || ref.mlayer_id > sequence.layers.max_mlayer_id) {
+            return Error{"a reference slot holds values 7.23 cannot save"};
+        }
+        for (std::optional<WienerNsFrameFilters> const& filters : ref.frame_filters) {
+            if (filters && (filters->num_classes < 1 || filters->num_classes > wiener_ns_classes)) {
+                return Error{"a reference slot holds values 7.23 cannot save"};
+            }
+        }
+    }
+    // Slots with one RefCounter hold one decoded frame, which a refresh stored in all of them at
+    // once: they agree, and the open loop key refresh holds all of them or none.
+    for (size_t i = 0; i < context.slots.size(); ++i) {
+        for (size_t j = 0; j < i; ++j) {
+            auto const& a = context.slots[i];
+            auto const& b = context.slots[j];
+            if (!a || !b || a->counter != b->counter) {
+                continue;
+            }
+            if (*a != *b
+                || ((context.olk_refresh >> i) & 1U) != ((context.olk_refresh >> j) & 1U)) {
+                return Error{"slots holding one frame (RefCounter) agree, in OlkRefresh too"};
+            }
+        }
+    }
+    return {};
+}
+
 std::expected<void, std::string_view> validate_output_and_refresh(
     SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
     FrameHeader const& frame
 ) {
     bool const sph = sequence.single_picture_header;
@@ -1350,8 +2621,10 @@ std::expected<void, std::string_view> validate_output_and_refresh(
         && (frame.immediate_output || sequence.layers.monotonic_output_order || sph)) {
         return Error{"implicit_output_frame is 0 unless read"};
     }
-    if (frame.order_hint >= (uint64_t{1} << sequence.inter.order_hint_bits)) {
-        return Error{"order_hint must fit OrderHintBits"};
+    References const refs = references(sequence, context, frame);
+    if (frame.order_hint >= max_display_order_hint
+        || frame.order_hint != frame_display_order_hint(sequence, refs, frame)) {
+        return Error{"OrderHint is what get_disp_order_hint gives for its low OrderHintBits bits"};
     }
     int const ref_frames = sequence.inter.num_ref_frames;
     uint32_t const all_frames = (1U << static_cast<unsigned>(ref_frames)) - 1;
@@ -1364,10 +2637,14 @@ std::expected<void, std::string_view> validate_output_and_refresh(
     if (refresh_all && flags != all_frames) {
         return Error{"a closed loop key with one embedded layer refreshes every frame"};
     }
-    bool const short_flags = sequence.inter.enable_short_refresh_frame_flags && !refresh_all;
-    bool const zero_allowed = frame.frame_type == FrameType::IntraOnly;
+    bool const short_flags =
+        sequence.inter.enable_short_refresh_frame_flags && !refresh_all && !is_switch(frame);
+    bool const zero_allowed = frame.frame_type != FrameType::Key;
     if (short_flags && std::popcount(flags) != 1 && (!zero_allowed || flags != 0)) {
-        return Error{"short refresh frame flags refresh exactly one frame (or none, intra only)"};
+        return Error{"short refresh frame flags refresh exactly one frame (or none, not for keys)"};
+    }
+    if (!is_regular_obu(frame.obu_type) && (flags & context.olk_refresh) != 0) {
+        return Error{"a leading frame does not refresh the slots open loop keys refreshed"};
     }
     if (frame.frame_type == FrameType::IntraOnly && ref_frames > 1 && flags == all_frames) {
         return Error{"an intra only frame cannot refresh every frame"};
@@ -1411,10 +2688,240 @@ std::expected<void, std::string_view> validate_frame_size(
     return {};
 }
 
+// The reference map, primary reference, frame size ratios and backward reference update of an
+// inter frame (6.17 and 6.17.4), before anything is derived from them.
+std::expected<void, std::string_view> validate_references(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    FrameHeader const& frame
+) {
+    References const refs = references(sequence, context, frame);
+    InterFrameParams const& inter = inter_of(frame);
+    if (is_switch(frame) ? !inter.ref_frame_idx
+                         : inter.ref_frame_idx && !sequence.inter.explicit_ref_frame_map) {
+        return Error{
+            "switch frames signal their references, others only with explicit_ref_frame_map"
+        };
+    }
+    uint32_t const allowed = allowed_frames(context, frame);
+    if (inter.ref_frame_idx) {
+        std::vector<uint8_t> const& slots = *inter.ref_frame_idx;
+        if (std::cmp_greater(slots.size(), active_num_ref_frames(sequence))) {
+            return Error{"num_total_refs is at most ActiveNumRefFrames"};
+        }
+        for (uint8_t const slot : slots) {
+            if (!refs.valid(slot)) {
+                return Error{"ref_frame_idx names a valid slot below NumRefFrames"};
+            }
+            if (!refs.dependent(slot)) {
+                return Error{"a reference's layers are in the layer dependency maps"};
+            }
+            // The spec restricts only the implicit references (AllowedFrames); AVM's decoder
+            // rejects explicit ones outside the open loop key's refresh too.
+            if (!slot_allowed(allowed, slot)) {
+                return Error{"in an open loop key's temporal unit, references are in OlkRefresh"};
+            }
+        }
+    }
+    RefList const list = ref_list(sequence, context, refs, frame);
+    for (int i = 0; i < list.count; ++i) {
+        if (!valid_ref_frame_size(
+                refs.at(list.slots[static_cast<size_t>(i)]),
+                frame.frame_width,
+                frame.frame_height
+            )) {
+            return Error{"the frame is at most 2x smaller and 16x larger than each reference"};
+        }
+    }
+    uint8_t const primary = inter.primary_ref_frame;
+    if (is_switch(frame) ? primary != primary_ref_none : primary > primary_ref_choose) {
+        return Error{"primary_ref_frame is f(3) or chosen, PRIMARY_REF_NONE in switch frames"};
+    }
+    if (primary < primary_ref_none
+        && (std::cmp_greater_equal(primary, list.count) || refs.restricted(list.slots[primary]))) {
+        return Error{"primary_ref_frame names a reference below NumTotalRefs, not restricted"};
+    }
+    if ((is_switch(frame) || is_tip_obu(frame.obu_type)) && inter.disable_cross_frame_cdf_init) {
+        return Error{"disable_cross_frame_cdf_init is 0 unless read"};
+    }
+    if (!inter.bru) {
+        return {};
+    }
+    BruParams const& bru = *inter.bru;
+    if (!sequence.inter.enable_bru || frame.frame_type != FrameType::Inter
+        || is_tip_obu(frame.obu_type)) {
+        return Error{"use_bru needs enable_bru and an INTER_FRAME in a tile group OBU"};
+    }
+    if (std::cmp_greater_equal(bru.ref, list.count) || refs.restricted(list.slots[bru.ref])) {
+        return Error{"bru_ref names a reference below NumTotalRefs that is not restricted"};
+    }
+    int const slot = list.slots[bru.ref];
+    ReferenceFrame const& ref = refs.at(slot);
+    if (ref.frame_width != frame.frame_width || ref.frame_height != frame.frame_height
+        || !frame.immediate_output
+        || (frame.refresh_frame_flags & (1U << static_cast<unsigned>(slot))) == 0) {
+        return Error{"a BRU frame has its reference's size, is output and refreshes its slot"};
+    }
+    for (int i = 0; i < refs.count(); ++i) {
+        if (refs.valid(i) && std::cmp_less(frame.order_hint, refs.order_hint(i))) {
+            return Error{"a BRU frame's OrderHint is at least every valid RefOrderHint"};
+        }
+    }
+    for (int i = 0; i < list.count; ++i) {
+        if (std::cmp_not_equal(i, bru.ref)
+            && refs.at(list.slots[static_cast<size_t>(i)]).counter == ref.counter) {
+            return Error{"no other reference holds the frame bru_ref names"};
+        }
+    }
+    return {};
+}
+
+// The conformance requirements of the setup TIP motion field process (AV2 spec 7.10.1), which a
+// frame with TIP_FRAME_AS_REF or TIP_FRAME_AS_OUTPUT invokes.
+std::expected<void, std::string_view> validate_tip_references(
+    References const& refs,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    if (derived.tip_past < 0 || derived.tip_future < 0) {
+        return Error{"TIP needs ClosestPast and ClosestFuture after motion field estimation"};
+    }
+    bool const has_both_refs = derived.closest_past >= 0 && derived.closest_future >= 0;
+    if (!has_both_refs && derived.num_past_refs < 2) {
+        return Error{"TIP needs references on both sides or two past references"};
+    }
+    ReferenceFrame const& past = refs.at(slot_of(derived, derived.tip_past));
+    ReferenceFrame const& future = refs.at(slot_of(derived, derived.tip_future));
+    auto const by_type = [](ReferenceFrame const& ref) {
+        return ref.frame_type != FrameType::IntraOnly && ref.frame_type != FrameType::Key;
+    };
+    auto const by_size = [&](ReferenceFrame const& ref) {
+        return ref.frame_width == frame.frame_width && ref.frame_height == frame.frame_height;
+    };
+    if (!(by_type(past) || by_type(future)) || !by_size(past) || !by_size(future)) {
+        return Error{"TIP interpolates frames of the frame's size, one of them not intra"};
+    }
+    return {};
+}
+
+// The inter syntax from use_ref_frame_mvs to frame_enabled_motion_modes.
+std::expected<void, std::string_view> validate_inter_tools(
+    SequenceHeader const& sequence,
+    References const& refs,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    InterTools const& tools = sequence.inter;
+    int const total = derived.num_total_refs;
+    bool const mvs_read = !is_switch(frame) && tools.enable_ref_frame_mvs && !bru_inactive(frame);
+    if (!mvs_read && inter.use_ref_frame_mvs) {
+        return Error{"use_ref_frame_mvs is 0 unless read"};
+    }
+    bool const step_read =
+        inter.use_ref_frame_mvs && total > 1 && frame_sb_mi_log2(sequence, frame) != 4;
+    if (inter.tmvp_sample_step != 1 && (!step_read || inter.tmvp_sample_step != 2)) {
+        return Error{"ProjStep is 1, or 2 when tmvp_sample_step_minus_1 is read"};
+    }
+    bool const tip_read = tip_signaled(sequence, frame, derived);
+    bool const as_output = tip_output_enabled(sequence) && is_tip_obu(frame.obu_type);
+    if (is_tip_obu(frame.obu_type) && (!tip_read || !as_output)) {
+        return Error{"a TIP OBU needs TIP_FRAME_AS_OUTPUT (EnableTipOutput, two references, MVs)"};
+    }
+    if (inter.tip && !tip_read) {
+        return Error{"TipFrameMode is TIP_FRAME_DISABLED unless tip_frame_mode is read"};
+    }
+    if (inter.tip) {
+        TipParams const& tip = *inter.tip;
+        if ((tip.mode == TipFrameMode::AsOutput) != as_output
+            || (tip.mode != TipFrameMode::AsOutput && tip.mode != TipFrameMode::AsRef)) {
+            return Error{"TIP_FRAME_AS_OUTPUT exactly in TIP OBUs, TIP_FRAME_AS_REF otherwise"};
+        }
+        if ((!tools.enable_tip_hole_fill && tip.allow_hole_fill) || tip.global_wtd_index > 7
+            || (tip_uses_equal_weight(sequence, inter, derived) && tip.global_wtd_index != 0)) {
+            return Error{"allow_tip_hole_fill and tip_global_wtd_index are 0 unless read"};
+        }
+        bool const mv_ok = std::ranges::all_of(tip.global_mv, [](int8_t const mv) {
+            return mv >= -max_tip_global_mv && mv <= max_tip_global_mv;
+        });
+        bool const filter_ok = tip.interp_filter == InterpolationFilter::EightTap
+                               || tip.interp_filter == InterpolationFilter::Smooth
+                               || tip.interp_filter == InterpolationFilter::Sharp;
+        if (tip.mode == TipFrameMode::AsRef
+            && (tip.global_mv != std::array<int8_t, 2>{}
+                || tip.interp_filter != InterpolationFilter::Sharp || tip.apply_deblocking)) {
+            return Error{"TIP_FRAME_AS_REF holds no TIP global MV, EIGHTTAP_SHARP, no deblocking"};
+        }
+        if (!mv_ok || !filter_ok || (tip.apply_deblocking && !inter.allow_df_sub_pu)) {
+            return Error{"TipGlobalMv within 15, TipInterpFilter regular, smooth or sharp"};
+        }
+        if (auto const ok = validate_tip_references(refs, frame, derived); !ok) {
+            return ok;
+        }
+    }
+    OpflRefine const opfl = inter.opfl_refine;
+    auto const opfl_ok = [&] {
+        if (tip_output(frame)) {
+            return opfl == tip_output_opfl_refine(sequence);
+        }
+        if (!tip_read && bru_inactive(frame)) {
+            return opfl == OpflRefine::None;
+        }
+        return tools.opfl_refine == OpflRefine::Auto ? opfl != OpflRefine::Auto
+                                                     : opfl == tools.opfl_refine;
+    };
+    if (!opfl_ok()) {
+        return Error{"opfl_refine_type is the sequence's unless read or derived"};
+    }
+    if (header_only(frame)) {
+        if (inter.max_drl_bits != tools.max_drl_bits || inter.mv_precision != MvPrecision::OnePel
+            || inter.interpolation_filter != InterpolationFilter::EightTap
+            || inter.motion_modes.any()) {
+            return Error{"TIP output and BRU inactive frames hold the documented MV defaults"};
+        }
+        return {};
+    }
+    if (inter.max_drl_bits < 1 || inter.max_drl_bits > max_ref_mv_stack_size - 1
+        || (!tools.allow_frame_max_drl_bits && inter.max_drl_bits != tools.max_drl_bits)) {
+        return Error{"max_drl_bits is 1..5, the sequence's without allow_frame_max_drl_bits"};
+    }
+    MvPrecision const precision = inter.mv_precision;
+    bool const precision_ok = frame.force_integer_mv ? precision == MvPrecision::OnePel
+                                                     : precision == MvPrecision::HalfPel
+                                                           || precision == MvPrecision::QuarterPel
+                                                           || precision == MvPrecision::EighthPel;
+    if (!precision_ok) {
+        return Error{"FrameMvPrecision is ONE_PEL with force_integer_mv, else half to eighth"};
+    }
+    if (inter.interpolation_filter > InterpolationFilter::Switchable) {
+        return Error{"interpolation_filter is f(2) or SWITCHABLE"};
+    }
+    MotionModes const& seq_modes = tools.enabled_motion_modes;
+    MotionModes const& modes = inter.motion_modes;
+    bool const modes_ok = tools.frame_motion_modes_present
+                              ? (seq_modes.interintra || !modes.interintra)
+                                    && (seq_modes.local_warp || !modes.local_warp)
+                                    && (seq_modes.delta_warp || !modes.delta_warp)
+                                    && (seq_modes.extend_warp || !modes.extend_warp)
+                              : modes == seq_modes;
+    if (!modes_ok) {
+        return Error{"frame_enabled_motion_modes are among the sequence's, equal unless read"};
+    }
+    return {};
+}
+
 std::expected<void, std::string_view> validate_screen_content_and_intrabc(
     SequenceHeader const& sequence,
     FrameHeader const& frame
 ) {
+    if (header_only(frame)) {
+        if (frame.allow_screen_content_tools || frame.force_integer_mv || frame.intrabc) {
+            return Error{
+                "TIP output and BRU inactive frames hold no screen content tools or IntraBC"
+            };
+        }
+        return {};
+    }
     SeqForce const scc = sequence.screen_content.screen_content_tools;
     if (scc != SeqForce::PerFrame && frame.allow_screen_content_tools != (scc == SeqForce::On)) {
         return Error{"allow_screen_content_tools is inferred from seq_force_screen_content_tools"};
@@ -1432,6 +2939,9 @@ std::expected<void, std::string_view> validate_screen_content_and_intrabc(
     if (!intrabc.allow_global && !intrabc.allow_local) {
         return Error{"allow_local_intrabc is inferred as 1 without allow_global_intrabc"};
     }
+    if (!frame_is_intra(frame) && intrabc.allow_global) {
+        return Error{"inter frames infer allow_global_intrabc 0"};
+    }
     if (intrabc.max_bvp_drl_bits < 1 || intrabc.max_bvp_drl_bits > 3) {
         return Error{"max_bvp_drl_bits_minus_1 is in [0, 2]"};
     }
@@ -1448,7 +2958,8 @@ std::expected<void, std::string_view> validate_tile_info(
     TileLayout const& layout
 ) {
     TileInfo const& info = frame.tile_info;
-    bool const id_signaled = context_update_tile_id_signaled(sequence, layout);
+    bool const id_signaled =
+        context_update_tile_id_signaled(sequence, layout) && !tip_output(frame);
     if (std::cmp_greater_equal(info.context_update_tile_id, layout.count())
         || (!id_signaled && info.context_update_tile_id != 0)) {
         return Error{"context_update_tile_id must be below the tile count, 0 unless read"};
@@ -1475,8 +2986,10 @@ std::expected<void, std::string_view> validate_quantization(
         || !in_range(q.delta_q_v_dc) || !in_range(q.delta_q_v_ac)) {
         return Error{"delta q is su(7)"};
     }
-    if (!tools.y_dc_delta_q_enabled && q.delta_q_y_dc != 0) {
-        return Error{"DeltaQYDc is 0 without y_dc_delta_q_enabled"};
+    // A TIP output frame reads no DC delta.
+    bool const tip = tip_output(frame);
+    if ((tip || !tools.y_dc_delta_q_enabled) && q.delta_q_y_dc != 0) {
+        return Error{"DeltaQYDc is 0 unless read"};
     }
     bool const mono = num_planes(sequence) == 1;
     auto const dc_ok = [&](int8_t const dc, int8_t const ac) {
@@ -1486,7 +2999,7 @@ std::expected<void, std::string_view> validate_quantization(
         if (tools.equal_ac_dc_q) {
             return dc == ac;
         }
-        return tools.uv_dc_delta_q_enabled || dc == 0;
+        return (!tip && tools.uv_dc_delta_q_enabled) || dc == 0;
     };
     auto const ac_ok = [&](int8_t const ac) {
         return (!mono && tools.uv_ac_delta_q_enabled) || ac == 0;
@@ -1507,14 +3020,18 @@ std::expected<void, std::string_view> validate_quantization(
 
 std::expected<void, std::string_view> validate_segmentation(
     SequenceHeader const& sequence,
-    FrameHeader const& frame
+    FrameHeader const& frame,
+    DerivedReferences const* const derived
 ) {
     if (!frame.segmentation) {
         return {};
     }
     SegmentationParams const& seg = *frame.segmentation;
-    if (!seg.update_map || seg.temporal_update) {
-        return Error{"intra frames infer segmentation_update_map 1 and no temporal update"};
+    if (!segmentation_map_signaled(derived) && (!seg.update_map || seg.temporal_update)) {
+        return Error{"without a DerivedPrimaryRefFrame, update_map is 1 and temporal_update 0"};
+    }
+    if (seg.temporal_update && (!seg.update_map || is_switch(frame))) {
+        return Error{"segmentation_temporal_update needs update_map, and is 0 in switch frames"};
     }
     for (int i = 0; i < max_segments; ++i) {
         SegmentFeatures const& features = seg.segments[static_cast<size_t>(i)];
@@ -1606,6 +3123,10 @@ std::expected<void, std::string_view> validate_deblocking(
     FrameHeader const& frame,
     bool const lossless
 ) {
+    if (frame.inter && frame.inter->allow_df_sub_pu
+        && (lossless || !df_sub_pu_signaled(sequence, frame))) {
+        return Error{"allow_df_sub_pu is 0 unless read"};
+    }
     DeblockingParams const& df = frame.deblocking;
     bool const chroma_read = !lossless && num_planes(sequence) > 1 && (df.apply[0] || df.apply[1]);
     if ((lossless && (df.apply[0] || df.apply[1]))
@@ -1700,7 +3221,9 @@ std::expected<void, std::string_view> validate_restoration(
     SequenceHeader const& sequence,
     FrameHeader const& frame,
     TileLayout const& layout,
-    bool const lossless
+    bool const lossless,
+    References const& refs,
+    DerivedReferences const* const derived
 ) {
     RestorationParams const& lr = frame.restoration;
     bool const read = !lossless && sequence.filter.restoration.has_value();
@@ -1717,16 +3240,42 @@ std::expected<void, std::string_view> validate_restoration(
         }
     }
     for (int plane = 0; plane < 3; ++plane) {
-        std::optional<WienerNsFrameFilters> const& filters =
-            lr.frame_filters[static_cast<size_t>(plane)];
+        auto const p = static_cast<size_t>(plane);
+        std::optional<WienerNsFrameFilters> const& filters = lr.frame_filters[p];
+        std::optional<uint8_t> const temporal = lr.temporal_ref[p];
         if (!filters) {
+            if (temporal) {
+                return Error{"temporal_pred_flag needs frame_filters_on"};
+            }
             continue;
         }
-        RestorationType const type = lr.types[static_cast<size_t>(plane)];
+        RestorationType const type = lr.types[p];
         if (type != RestorationType::WienerNonsep && type != RestorationType::Switchable) {
             return Error{"frame_filters_on only for a plane of type WienerNonsep or Switchable"};
         }
-        if (auto const valid = validate_frame_filters(sequence, plane, *filters); !valid) {
+        if (temporal) {
+            if (*temporal >= lr_ref_frames(frame, derived)) {
+                return Error{
+                    "rst_ref_pic_idx is below numRefFrames (0 in intra and switch frames)"
+                };
+            }
+            // The spec allows a restricted reference; AVM's decoder rejects it.
+            if (derived->order_hints[*temporal] == restricted_order_hint) {
+                return Error{"temporal_pred_flag copies from a reference that is not restricted"};
+            }
+            std::optional<WienerNsFrameFilters> const copy =
+                temporal_frame_filters(refs.at(derived->ref_frame_idx[*temporal]), plane);
+            if (!copy) {
+                return Error{"temporal_pred_flag needs RefFrameFiltersOn[refIdx][refPlane]"};
+            }
+            if (*filters != *copy) {
+                return Error{"temporally predicted frame filters are the reference's"};
+            }
+            continue;
+        }
+        FrameFilterSources const sources =
+            frame_filter_sources(sequence, refs, frame, derived, plane, filters->num_classes);
+        if (auto const valid = validate_frame_filters(sources, plane, *filters); !valid) {
             return valid;
         }
     }
@@ -1735,8 +3284,9 @@ std::expected<void, std::string_view> validate_restoration(
     if ((!luma && lr.luma_unit_shift != 3) || (!chroma && lr.chroma_unit_shift != 3)) {
         return Error{"a restoration size shift is 3 when no plane of its kind uses restoration"};
     }
-    if ((luma && !restoration_shift_allowed(sequence, lr.luma_unit_shift))
-        || (chroma && !restoration_shift_allowed(sequence, lr.chroma_unit_shift))) {
+    int const sb_mi_log2 = frame_sb_mi_log2(sequence, frame);
+    if ((luma && !restoration_shift_allowed(sb_mi_log2, lr.luma_unit_shift))
+        || (chroma && !restoration_shift_allowed(sb_mi_log2, lr.chroma_unit_shift))) {
         return Error{"restoration unit size not expressible for this superblock size"};
     }
     uint32_t const chroma_size = (static_cast<uint32_t>(restoration_tilesize_max)
@@ -1775,10 +3325,84 @@ std::expected<void, std::string_view> validate_ccso_plane(CcsoPlaneParams const&
     return {};
 }
 
+// CcsoLumaSizeLog2
+int ccso_luma_size_log2(
+    SequenceHeader const& sequence,
+    FrameHeader const& frame,
+    TileLayout const& layout
+) {
+    if (sequence.filter.ccso_unit_matches_sb_size) {
+        return frame_sb_mi_log2(sequence, frame) + 2; // + MI_SIZE_LOG2
+    }
+    uint32_t starts = 0;
+    for (size_t i = 0; std::cmp_less(i, layout.cols); ++i) {
+        starts |= layout.mi_col_starts[i];
+    }
+    for (size_t i = 0; std::cmp_less(i, layout.rows); ++i) {
+        starts |= layout.mi_row_starts[i];
+    }
+    if ((starts & 63U) == 0) {
+        return 8;
+    }
+    return (starts & 31U) == 0 ? 7 : 6;
+}
+
+// reuse_ccso, sb_reuse_ccso and ccso_ref_idx of one plane with CCSO.
+// One plane of CcsoParams that has CCSO.
+struct CcsoReusePlane {
+    int index = 0;
+    CcsoPlaneParams const& params;
+    CcsoReuse const& reuse;
+};
+
+std::expected<void, std::string_view> validate_ccso_reuse(
+    SequenceHeader const& sequence,
+    FrameHeader const& frame,
+    TileLayout const& layout,
+    References const& refs,
+    DerivedReferences const* const derived,
+    CcsoReusePlane const& plane
+) {
+    CcsoPlaneParams const& params = plane.params;
+    CcsoReuse const& reuse = plane.reuse;
+    if (!reuse.params && !reuse.blocks) {
+        if (reuse.ref != 0) {
+            return Error{"ccso_ref_idx is 0 unless read"};
+        }
+        return validate_ccso_plane(params);
+    }
+    if (!ccso_reuse_signaled(frame)) {
+        return Error{"reuse_ccso and sb_reuse_ccso are 0 in intra and switch frames"};
+    }
+    if (reuse.ref >= derived->num_total_refs
+        || derived->order_hints[reuse.ref] == restricted_order_hint) {
+        return Error{"ccso_ref_idx names a reference below NumTotalRefs, not restricted"};
+    }
+    ReferenceFrame const& ref = refs.at(derived->ref_frame_idx[reuse.ref]);
+    std::optional<CcsoPlaneParams> const& saved = ref.ccso[static_cast<size_t>(plane.index)];
+    if (!saved) {
+        return Error{"SavedCcsoPlanes of the CCSO reference is 1"};
+    }
+    if (reuse.params ? params != *saved : !validate_ccso_plane(params)) {
+        return Error{"reused CCSO parameters are the reference's, others are in range"};
+    }
+    int const size_log2 = ccso_luma_size_log2(sequence, frame, layout);
+    if (reuse.blocks
+        && (mi_count(ref.frame_width) != mi_count(frame.frame_width)
+            || mi_count(ref.frame_height) != mi_count(frame.frame_height)
+            || std::cmp_not_equal(ref.ccso_luma_size_log2, size_log2) || size_log2 != 8)) {
+        return Error{"sb_reuse_ccso needs the reference's MiRows, MiCols and 256x256 CCSO blocks"};
+    }
+    return {};
+}
+
 std::expected<void, std::string_view> validate_ccso_and_film_grain(
     SequenceHeader const& sequence,
     FrameHeader const& frame,
-    bool const lossless
+    TileLayout const& layout,
+    bool const lossless,
+    References const& refs,
+    DerivedReferences const* const derived
 ) {
     bool const sph = sequence.single_picture_header;
     bool const ccso_read = !lossless && sequence.filter.enable_ccso;
@@ -1787,15 +3411,27 @@ std::expected<void, std::string_view> validate_ccso_and_film_grain(
     }
     if (frame.ccso) {
         for (int plane = 0; plane < 3; ++plane) {
-            std::optional<CcsoPlaneParams> const& params =
-                frame.ccso->planes[static_cast<size_t>(plane)];
+            auto const p = static_cast<size_t>(plane);
+            std::optional<CcsoPlaneParams> const& params = frame.ccso->planes[p];
+            CcsoReuse const& reuse = frame.ccso->reuse[p];
             if (!params) {
+                if (reuse.params || reuse.blocks || reuse.ref != 0) {
+                    return Error{"CCSO reuse only for planes with CCSO"};
+                }
                 continue;
             }
             if (plane >= num_planes(sequence)) {
                 return Error{"ccso_planes beyond NumPlanes"};
             }
-            if (auto const ok = validate_ccso_plane(*params); !ok) {
+            auto const ok = validate_ccso_reuse(
+                sequence,
+                frame,
+                layout,
+                refs,
+                derived,
+                CcsoReusePlane{.index = plane, .params = *params, .reuse = reuse}
+            );
+            if (!ok) {
                 return ok;
             }
         }
@@ -1810,35 +3446,256 @@ std::expected<void, std::string_view> validate_ccso_and_film_grain(
     return {};
 }
 
+// The quantizer a frame derives instead of reading it: from bru_ref for an inactive BRU frame,
+// the average of ClosestPast and ClosestFuture (after 7.9) for a TIP output frame without
+// explicit QP.
+QuantizationParams derived_quantizer(
+    References const& refs,
+    DerivedReferences const& derived,
+    FrameHeader const& frame
+) {
+    QuantizationParams q;
+    std::optional<BruParams> const& bru = inter_of(frame).bru;
+    if (bru && bru->inactive) {
+        ReferenceFrame const& ref = refs.at(slot_of(derived, bru->ref));
+        q.base_q_idx = ref.base_q_idx;
+        q.delta_q_u_ac = ref.delta_q_u_ac;
+        q.delta_q_v_ac = ref.delta_q_v_ac;
+        return q;
+    }
+    ReferenceFrame const& past = refs.at(slot_of(derived, derived.tip_past));
+    ReferenceFrame const& future = refs.at(slot_of(derived, derived.tip_future));
+    q.base_q_idx = static_cast<uint16_t>((past.base_q_idx + future.base_q_idx + 1) / 2);
+    q.delta_q_u_ac = static_cast<int8_t>(asr(past.delta_q_u_ac + future.delta_q_u_ac + 1, 1));
+    q.delta_q_v_ac = static_cast<int8_t>(asr(past.delta_q_v_ac + future.delta_q_v_ac + 1, 1));
+    return q;
+}
+
+bool same_quantizer(QuantizationParams const& a, QuantizationParams const& b) {
+    return a.base_q_idx == b.base_q_idx && a.delta_q_y_dc == b.delta_q_y_dc
+           && a.delta_q_u_dc == b.delta_q_u_dc && a.delta_q_u_ac == b.delta_q_u_ac
+           && a.delta_q_v_dc == b.delta_q_v_dc && a.delta_q_v_ac == b.delta_q_v_ac;
+}
+
+bool default_tile_info(TileInfo const& info) {
+    auto const* uniform = std::get_if<UniformTileSpacing>(&info.spacing);
+    return uniform != nullptr && uniform->cols_log2 == 0 && uniform->rows_log2 == 0
+           && info.context_update_tile_id == 0 && info.tile_size_bytes == 4;
+}
+
+// A TIP output frame or one with bru_inactive: what it reads after the motion vector syntax,
+// and the defaults of everything else.
+std::expected<void, std::string_view> validate_header_only(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    bool const tip = tip_output(frame);
+    if (tip && sequence.inter.enable_tip_explicit_qp) {
+        if (auto const ok = validate_quantization(sequence, frame); !ok) {
+            return ok;
+        }
+        if (frame.delta_q_res) {
+            return Error{"a TIP output frame reads no delta_q_present"};
+        }
+    } else if (!same_quantizer(
+                   frame.quantization,
+                   derived_quantizer(references(sequence, context, frame), derived, frame)
+               )) {
+        return Error{"a quantizer that is not read is derived from the references"};
+    }
+    if (inter.allow_df_sub_pu && (!tip || !sequence.inter.enable_df_sub_pu)) {
+        return Error{"allow_df_sub_pu is 0 unless read"};
+    }
+    if (tip && tip_of(inter).apply_deblocking) {
+        auto const layout = tile_layout(sequence, frame);
+        if (!layout) {
+            return Error{layout.error()};
+        }
+        if (auto const ok = validate_tile_info(sequence, frame, *layout); !ok) {
+            return ok;
+        }
+    } else if (!default_tile_info(frame.tile_info)) {
+        return Error{"tile info that is not read holds the defaults"};
+    }
+    FrameHeader const defaults;
+    RestorationParams const& lr = frame.restoration;
+    bool const restoration_default = lr.types == defaults.restoration.types
+                                     && lr.luma_unit_shift == 3 && lr.chroma_unit_shift == 3
+                                     && lr.frame_filters == defaults.restoration.frame_filters
+                                     && lr.temporal_ref == defaults.restoration.temporal_ref;
+    bool const deblocking_default = frame.deblocking.apply == defaults.deblocking.apply
+                                    && frame.deblocking.delta_q == defaults.deblocking.delta_q;
+    if (frame.disable_cdf_update || frame.segmentation || frame.qm || frame.delta_q_res
+        || frame.allow_tcq || frame.allow_parity_hiding || !deblocking_default || frame.gdf
+        || frame.cdef || !restoration_default || frame.ccso || frame.tx_mode != TxMode::Select
+        || frame.reduced_tx_set != 0 || inter.reference_select || inter.skip_mode_present
+        || inter.allow_bawp || inter.allow_warpmv_mode || inter.global_motion) {
+        return Error{"TIP output and BRU inactive frames hold the defaults of what they skip"};
+    }
+    if (inter.bru && !inter.bru->tile_active.empty()) {
+        return Error{"bru_tile_active is not read for an inactive frame"};
+    }
+    return validate_ccso_and_film_grain(
+        sequence,
+        frame,
+        TileLayout{},
+        true,
+        references(sequence, context, frame),
+        &derived
+    );
+}
+
+// use_global_motion with our_ref, their_ref and the models, AV2 spec 6.17.9.
+std::expected<void, std::string_view> validate_global_motion(
+    SequenceHeader const& sequence,
+    References const& refs,
+    FrameHeader const& frame,
+    DerivedReferences const& derived
+) {
+    std::optional<GlobalMotionParams> const& gm = inter_of(frame).global_motion;
+    if (!gm) {
+        return {};
+    }
+    if (!sequence.inter.enable_global_motion) {
+        return Error{"use_global_motion needs enable_global_motion"};
+    }
+    int const total = derived.num_total_refs;
+    if (std::cmp_greater(gm->our_ref, total)
+        || (is_switch(frame) && std::cmp_not_equal(gm->our_ref, total))) {
+        return Error{"our_ref is at most NumTotalRefs, and NumTotalRefs in switch frames"};
+    }
+    int their_count = 0;
+    if (std::cmp_less(gm->our_ref, total)) {
+        if (derived.order_hints[gm->our_ref] == restricted_order_hint) {
+            return Error{"our_ref names a reference that is not restricted"};
+        }
+        ReferenceFrame const& ref = refs.at(derived.ref_frame_idx[gm->our_ref]);
+        their_count = ref.num_total_refs;
+        if (std::cmp_less(gm->their_ref, their_count)
+            && ref.saved_order_hints[gm->their_ref] == restricted_order_hint) {
+            return Error{"SavedOrderHints[refIdx][their_ref] is not restricted"};
+        }
+    }
+    if (their_count == 0 ? gm->their_ref != 0
+                         : std::cmp_greater_equal(gm->their_ref, their_count)) {
+        return Error{"their_ref is below RefNumTotalRefs of our_ref, 0 unless read"};
+    }
+    for (int r = 0; r < refs_per_frame; ++r) {
+        GlobalMotionModel const& model = gm->models[static_cast<size_t>(r)];
+        if (r >= total || !gm_model_signaled(frame, derived, r)) {
+            if (model != GlobalMotionModel{}) {
+                return Error{"a global motion model that is not read is the identity"};
+            }
+            continue;
+        }
+        WarpParams const& params = model.params;
+        bool ok = false;
+        switch (model.type) {
+        case GlobalMotionType::Identity:
+            ok = params == default_warp_params;
+            break;
+        case GlobalMotionType::RotZoom:
+            ok = params[4] == -params[3] && params[5] == params[2];
+            break;
+        case GlobalMotionType::Affine:
+            ok = true;
+            break;
+        }
+        for (int const idx : gm_coded_params(model.type)) {
+            ok = ok && gm_param_codable(params, idx);
+        }
+        if (!ok) {
+            return Error{"a global motion model's parameters are codable for its type"};
+        }
+    }
+    return {};
+}
+
+// The syntax of an inter frame after the filters: frame_reference_mode() to
+// global_motion_params(), and bru_tile_active.
+std::expected<void, std::string_view> validate_inter_tail(
+    SequenceHeader const& sequence,
+    References const& refs,
+    FrameHeader const& frame,
+    TileLayout const& layout,
+    DerivedReferences const& derived
+) {
+    InterFrameParams const& inter = inter_of(frame);
+    if ((is_switch(frame) && inter.skip_mode_present)
+        || (!sequence.inter.enable_bawp && inter.allow_bawp)
+        || (!inter.motion_modes.delta_warp && inter.allow_warpmv_mode)) {
+        return Error{"skip_mode_present, allow_bawp and allow_warpmv_mode are 0 unless read"};
+    }
+    if (inter.bru) {
+        size_t const expected = layout.count() > 1 ? static_cast<size_t>(layout.count()) : 0;
+        if (inter.bru->tile_active.size() != expected) {
+            return Error{"bru_tile_active has one flag per tile with more than one tile"};
+        }
+    }
+    return validate_global_motion(sequence, refs, frame, derived);
+}
+
 } // namespace
 
 // AV2 spec 6.17 (frame header semantics)
 std::expected<void, std::string_view> validate(
     SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
     FrameHeader const& frame
 ) {
+    auto const start_ok = validate_frame_type(sequence, frame)
+                              .and_then([&] {
+                                  return validate_layers(sequence, context.layers, frame.obu_type);
+                              })
+                              .and_then([&] {
+                                  return validate_context(sequence, context);
+                              })
+                              .and_then([&] {
+                                  return validate_output_and_refresh(sequence, context, frame);
+                              })
+                              .and_then([&] {
+                                  return validate_frame_size(sequence, frame);
+                              });
+    if (!start_ok) {
+        return start_ok;
+    }
+    std::optional<DerivedReferences> derived;
+    if (frame.inter) {
+        if (auto const ok = validate_references(sequence, context, frame); !ok) {
+            return ok;
+        }
+        derived = derive(sequence, context, frame);
+        if (auto const ok = validate_inter_tools(
+                sequence,
+                references(sequence, context, frame),
+                frame,
+                *derived
+            );
+            !ok) {
+            return ok;
+        }
+    }
+    if (auto const ok = validate_screen_content_and_intrabc(sequence, frame); !ok) {
+        return ok;
+    }
+    if (derived && header_only(frame)) {
+        return validate_header_only(sequence, context, frame, *derived);
+    }
+    DerivedReferences const* const derived_refs = derived ? &*derived : nullptr;
+    References const refs = references(sequence, context, frame);
     auto const layout = tile_layout(sequence, frame);
-    auto const header_ok = validate_frame_type(sequence, frame)
-                               .and_then([&] {
-                                   return validate_output_and_refresh(sequence, frame);
-                               })
-                               .and_then([&] {
-                                   return validate_frame_size(sequence, frame);
-                               })
-                               .and_then([&] {
-                                   return validate_screen_content_and_intrabc(sequence, frame);
-                               })
-                               .and_then([&] -> std::expected<void, std::string_view> {
-                                   if (!layout) {
-                                       return Error{layout.error()};
-                                   }
-                                   return validate_tile_info(sequence, frame, *layout);
-                               })
+    if (!layout) {
+        return Error{layout.error()};
+    }
+    auto const header_ok = validate_tile_info(sequence, frame, *layout)
                                .and_then([&] {
                                    return validate_quantization(sequence, frame);
                                })
                                .and_then([&] {
-                                   return validate_segmentation(sequence, frame);
+                                   return validate_segmentation(sequence, frame, derived_refs);
                                });
     if (!header_ok) {
         return header_ok;
@@ -1855,35 +3712,124 @@ std::expected<void, std::string_view> validate(
             return validate_gdf_cdef(sequence, frame, *layout, lossless);
         })
         .and_then([&] {
-            return validate_restoration(sequence, frame, *layout, lossless);
+            return validate_restoration(sequence, frame, *layout, lossless, refs, derived_refs);
         })
         .and_then([&] {
-            return validate_ccso_and_film_grain(sequence, frame, lossless);
+            return validate_ccso_and_film_grain(
+                sequence,
+                frame,
+                *layout,
+                lossless,
+                refs,
+                derived_refs
+            );
+        })
+        .and_then([&] -> std::expected<void, std::string_view> {
+            if (!derived) {
+                return {};
+            }
+            return validate_inter_tail(sequence, refs, frame, *layout, *derived);
         });
 }
 
-// AV2 spec 5.18.2, the intra frame path with cur_mfh_id 0.
+std::expected<void, std::string_view> validate(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    ShowExistingFrameHeader const& frame
+) {
+    if (!is_sef_obu(frame.obu_type) || sequence.single_picture_header) {
+        return Error{"a show existing frame is an SEF OBU, not with a single picture header"};
+    }
+    auto const start_ok = validate_layers(sequence, context.layers, frame.obu_type).and_then([&] {
+        return validate_context(sequence, context);
+    });
+    if (!start_ok) {
+        return start_ok;
+    }
+    References const refs{sequence, context, false};
+    if (!refs.valid(frame.frame_to_show_map_idx)) {
+        return Error{"frame_to_show_map_idx names a valid slot below NumRefFrames"};
+    }
+    ReferenceFrame const& ref = refs.at(frame.frame_to_show_map_idx);
+    // AVM rejects a restricted frame either way (see Docs/avm-spec-divergences.md).
+    if (ref.order_hint == restricted_order_hint) {
+        return Error{"frame_to_show_map_idx names a slot that is not restricted"};
+    }
+    if (!frame.order_hint) {
+        if (ref.shown || ref.implicit_output || ref.immediate_output) {
+            return Error{"derive_sef_order_hint shows a frame not yet output nor marked for it"};
+        }
+    } else if (
+        *frame.order_hint >= max_display_order_hint
+        || *frame.order_hint
+               != display_order_hint(sequence, refs, *frame.order_hint & order_hint_mask(sequence))
+    ) {
+        return Error{"OrderHint is what get_disp_order_hint gives for sef_order_hint"};
+    }
+    if (frame.film_grain
+        && (!sequence.film_grain_params_present || frame.film_grain->model_id > 7)) {
+        return Error{"apply_grain is 0 without film grain; fgm_id is 3 bits"};
+    }
+    return {};
+}
+
+DerivedReferences derive_references(
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    FrameHeader const& frame
+) {
+    return derive(sequence, context, frame);
+}
+
+// AV2 spec 5.18.2 with cur_mfh_id 0.
 void write_frame_header(
     BitWriter& writer,
     SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
     FrameHeader const& frame
 ) {
-    TileLayout const layout = *tile_layout(sequence, frame);
-    bool const lossless = coded_lossless(sequence, frame);
+    std::optional<DerivedReferences> const derived =
+        frame.inter ? std::optional{derive(sequence, context, frame)} : std::nullopt;
+    DerivedReferences const* const derived_refs = derived ? &*derived : nullptr;
+    References const refs = references(sequence, context, frame);
     writer.put_uvlc(0); // cur_mfh_id
     writer.put_uvlc(sequence.seq_header_id); // seq_header_id_in_frame_header
     write_frame_type_and_order(writer, sequence, frame);
     write_refresh_frame_flags(writer, sequence, frame);
-    if (frame_size_override(sequence, frame)) {
-        writer.put_literal(frame.frame_width - 1, sequence.frame_width_bits);
-        writer.put_literal(frame.frame_height - 1, sequence.frame_height_bits);
+    if (derived) {
+        write_inter_params(writer, sequence, context, frame, *derived);
+    } else {
+        if (frame_size_override(sequence, frame)) {
+            put_frame_size(writer, sequence, frame);
+        }
+        write_screen_content_params(writer, sequence, frame);
+        write_intrabc_params(writer, sequence, frame);
     }
-    write_screen_content_params(writer, sequence, frame);
-    write_intrabc_params(writer, sequence, frame);
+    if (tip_output(frame)) {
+        InterFrameParams const& inter = inter_of(frame);
+        if (sequence.inter.enable_tip_explicit_qp) {
+            write_quantization_params(writer, sequence, frame);
+        }
+        if (sequence.inter.enable_df_sub_pu) {
+            writer.put_bit(inter.allow_df_sub_pu);
+        }
+        if (inter.allow_df_sub_pu) {
+            writer.put_bit(tip_of(inter).apply_deblocking); // apply_deblocking_filter_tip
+        }
+        if (tip_of(inter).apply_deblocking) {
+            write_tile_info(writer, sequence, frame, *tile_layout(sequence, frame));
+        }
+    }
+    if (header_only(frame)) {
+        write_film_grain_config(writer, sequence, frame);
+        return;
+    }
+    TileLayout const layout = *tile_layout(sequence, frame);
+    bool const lossless = coded_lossless(sequence, frame);
     writer.put_bit(frame.disable_cdf_update);
     write_tile_info(writer, sequence, frame, layout);
     write_quantization_params(writer, sequence, frame);
-    write_segmentation_params(writer, sequence, frame);
+    write_segmentation_params(writer, sequence, frame, derived_refs);
     write_qm_params(writer, sequence, frame);
     if (frame.quantization.base_q_idx > 0) {
         writer.put_bit(frame.delta_q_res.has_value()); // delta_q_present
@@ -1893,30 +3839,61 @@ void write_frame_header(
     }
     write_qm_index(writer, sequence, frame);
     write_tcq_and_parity_hiding(writer, sequence, frame, lossless);
-    write_filter_params(writer, sequence, frame, layout, lossless);
+    write_filter_params(writer, sequence, frame, layout, refs, derived_refs);
     if (!lossless) {
         writer.put_bit(frame.tx_mode == TxMode::Select); // tx_mode_select
     }
+    if (derived) {
+        InterFrameParams const& inter = inter_of(frame);
+        writer.put_bit(inter.reference_select);
+        if (!is_switch(frame)) {
+            writer.put_bit(inter.skip_mode_present);
+        }
+        if (sequence.inter.enable_bawp) {
+            writer.put_bit(inter.allow_bawp);
+        }
+        if (inter.motion_modes.delta_warp) {
+            writer.put_bit(inter.allow_warpmv_mode);
+        }
+    }
     writer.put_literal(frame.reduced_tx_set, 2);
+    if (derived) {
+        write_global_motion_params(writer, sequence, refs, frame, *derived);
+    }
     write_film_grain_config(writer, sequence, frame);
 }
 
 void write_frame_header_obu(
     std::vector<uint8_t>& out,
     SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
     FrameHeader const& frame,
-    FrameLayerIds const layers,
     std::span<uint8_t const> const tile_group_payload
 ) {
     BitWriter header;
-    header.put_bit(true); // is_first_tile_group
-    write_frame_header(header, sequence, frame);
-    if (tile_layout(sequence, frame)->count() > 1) {
-        header.put_bit(false); // tile_start_and_end_present_flag
+    if (!is_tip_obu(frame.obu_type)) {
+        header.put_bit(true); // is_first_tile_group
     }
-    header.put_byte_alignment();
-    std::vector<uint8_t> payload(header.bytes().begin(), header.bytes().end());
-    payload.insert(payload.end(), tile_group_payload.begin(), tile_group_payload.end());
+    write_frame_header(header, sequence, context, frame);
+    std::vector<uint8_t> payload;
+    if (header_only(frame)) {
+        header.put_trailing_bits();
+        payload.assign(header.bytes().begin(), header.bytes().end());
+    } else {
+        int const tiles = tile_layout(sequence, frame)->count();
+        if (tiles > 1) {
+            header.put_bit(false); // tile_start_and_end_present_flag
+        }
+        if (frame.inter && frame.inter->bru && tiles > 1) {
+            for (bool const active : frame.inter->bru->tile_active) {
+                header.put_bit(active); // bru_tile_active
+            }
+        }
+        header.put_byte_alignment();
+        payload.assign(header.bytes().begin(), header.bytes().end());
+        payload.insert(payload.end(), tile_group_payload.begin(), tile_group_payload.end());
+    }
+    FrameLayerIds const layers = context.layers;
     ObuHeader const obu_header{
         .type = frame.obu_type,
         .tlayer_id = layers.tlayer_id,
@@ -1924,6 +3901,41 @@ void write_frame_header_obu(
         .xlayer_id = layers.xlayer_id,
     };
     write_obu(out, obu_header, payload);
+}
+
+void write_show_existing_frame_obu(
+    std::vector<uint8_t>& out,
+    SequenceHeader const& sequence,
+    FrameHeaderContext const& context,
+    ShowExistingFrameHeader const& frame
+) {
+    BitWriter header;
+    header.put_uvlc(0); // cur_mfh_id
+    header.put_uvlc(sequence.seq_header_id); // seq_header_id_in_frame_header
+    header.put_literal(frame.frame_to_show_map_idx, ceil_log2(sequence.inter.num_ref_frames));
+    header.put_bit(!frame.order_hint.has_value()); // derive_sef_order_hint
+    if (frame.order_hint) {
+        header.put_literal(
+            *frame.order_hint & order_hint_mask(sequence),
+            sequence.inter.order_hint_bits
+        );
+    }
+    if (sequence.film_grain_params_present) {
+        header.put_bit(frame.film_grain.has_value()); // apply_grain
+        if (frame.film_grain) {
+            header.put_literal(frame.film_grain->model_id, 3);
+            header.put_literal(frame.film_grain->grain_seed, 16);
+        }
+    }
+    header.put_trailing_bits();
+    FrameLayerIds const layers = context.layers;
+    ObuHeader const obu_header{
+        .type = frame.obu_type,
+        .tlayer_id = layers.tlayer_id,
+        .mlayer_id = layers.mlayer_id,
+        .xlayer_id = layers.xlayer_id,
+    };
+    write_obu(out, obu_header, header.bytes());
 }
 
 } // namespace nyav2

@@ -301,7 +301,7 @@ Scene::Scene(FrameSetup setup, Rng& rng)
     for (int r = 0; r < INTER_REFS_PER_FRAME; ++r) {
         RefCntBuffer& buf = buffers_[static_cast<size_t>(r)];
         int const hint = r < setup_.num_refs ? f.order_hints[static_cast<size_t>(r)] : 0;
-        buf.is_restricted = hint == restricted_oh;
+        buf.is_restricted = hint == restricted_order_hint;
         coverage.restricted += buf.is_restricted;
         // AVM marks a restricted reference with a display order hint far in the future.
         auto const avm_hint =
@@ -329,7 +329,9 @@ Scene::Scene(FrameSetup setup, Rng& rng)
         // As the decoder: a restricted reference has no global motion; the spec gives it the
         // identity model.
         gm.invalid =
-            r < setup_.num_refs && f.order_hints[static_cast<size_t>(r)] == restricted_oh ? 1 : 0;
+            r < setup_.num_refs && f.order_hints[static_cast<size_t>(r)] == restricted_order_hint
+                ? 1
+                : 0;
     }
     av2_setup_ref_frame_sides(cm_.get());
     cm.has_both_sides_refs = f.num_past_refs > 0 && f.num_future_refs > 0 ? 1 : 0;
@@ -1145,7 +1147,7 @@ void Scene::test_block(MiTile const& tile, int const row, int const col, BlockSi
                 // AVM leaves out the global model of a restricted reference, which the spec
                 // lists as the identity; every slot still holds the same parameters, since the
                 // unused slots start as the identity on both sides.
-                bool const restricted = f.order_hints[ref] == restricted_oh;
+                bool const restricted = f.order_hints[ref] == restricted_order_hint;
                 int const their_count = warp_counts[ref];
                 bool ok = restricted ? ours.warp_count
                                                == std::min(their_count + 1, max_warp_ref_candidates)
@@ -1243,16 +1245,17 @@ FrameSetup random_frame(Rng& rng, bool const intra) {
             hint = f.order_hint - rng.uniform(1, spread);
         }
         if (rng.chance(8)) {
-            hint = restricted_oh;
+            hint = restricted_order_hint;
         }
         f.order_hints[static_cast<size_t>(r)] = hint;
-        int const distance = get_relative_dist(f.order_hint, hint);
-        f.frame_distance[static_cast<size_t>(r)] = hint == restricted_oh ? -distance : distance;
+        int const distance = relative_dist(f.order_hint, hint);
+        f.frame_distance[static_cast<size_t>(r)] =
+            hint == restricted_order_hint ? -distance : distance;
     }
     // Closest references by order hint (spec 7.20, the reference frame update setup).
     for (int r = 0; r < s.num_refs; ++r) {
         int const hint = f.order_hints[static_cast<size_t>(r)];
-        if (hint == restricted_oh) {
+        if (hint == restricted_order_hint) {
             continue;
         }
         if (hint < f.order_hint) {
@@ -1280,8 +1283,8 @@ FrameSetup random_frame(Rng& rng, bool const intra) {
             RefFrame second = RefFrame::None;
             for (int r = 0; r < s.num_refs; ++r) {
                 int const hint = f.order_hints[static_cast<size_t>(r)];
-                if (inter_ref(r) == f.closest_past || hint == restricted_oh || hint >= f.order_hint
-                    || hint == f.order_hints[ref_index(f.closest_past)]) {
+                if (inter_ref(r) == f.closest_past || hint == restricted_order_hint
+                    || hint >= f.order_hint || hint == f.order_hints[ref_index(f.closest_past)]) {
                     continue;
                 }
                 if (second == RefFrame::None || f.order_hints[ref_index(second)] < hint) {
@@ -1297,7 +1300,7 @@ FrameSetup random_frame(Rng& rng, bool const intra) {
         s.enable_tip_refinemv = rng.chance(50);
     }
     for (size_t r = 0; r < refs_per_frame; ++r) {
-        int const kind = f.order_hints[r] == restricted_oh ? 0 : rng.uniform(0, 2);
+        int const kind = f.order_hints[r] == restricted_order_hint ? 0 : rng.uniform(0, 2);
         f.gm_type[r] = static_cast<WarpModelType>(kind);
         if (kind == 0) {
             f.gm_params[r] = default_warp_model;

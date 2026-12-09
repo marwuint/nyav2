@@ -170,14 +170,14 @@ void derive_ref_lists(Scene& sc) {
     int closest_future = -1;
     for (int i = 0; i < sc.params.num_total_refs; ++i) {
         int const hint = f.order_hints[static_cast<size_t>(i)];
-        if (hint == restricted_oh) {
+        if (hint == restricted_order_hint) {
             continue;
         }
-        int const dist = get_relative_dist(sc.cur_hint, hint);
+        int const dist = relative_dist(sc.cur_hint, hint);
         if (dist > 0) {
             ++f.num_past_refs;
             if (closest_past < 0
-                || dist < get_relative_dist(
+                || dist < relative_dist(
                        sc.cur_hint,
                        f.order_hints[static_cast<size_t>(closest_past)]
                    )) {
@@ -238,7 +238,7 @@ std::vector<int> saved_hints(Rng& rng, Scene const& sc, int const own, int const
     std::vector<int> pool;
     for (int i = 0; i < sc.params.num_total_refs; ++i) {
         int const hint = sc.frame.order_hints[static_cast<size_t>(i)];
-        if (hint != restricted_oh && hint != own) {
+        if (hint != restricted_order_hint && hint != own) {
             pool.push_back(hint);
         }
     }
@@ -296,9 +296,9 @@ void fill_saved_field(
 void make_saved(Rng& rng, Scene& sc, int const index) {
     SavedMotionField& saved = sc.saved[static_cast<size_t>(index)];
     int const hint = sc.frame.order_hints[static_cast<size_t>(index)];
-    if (hint == restricted_oh) {
+    if (hint == restricted_order_hint) {
         saved.kind = SavedFrameKind::Intra;
-        saved.order_hint = restricted_oh;
+        saved.order_hint = restricted_order_hint;
         return;
     }
     saved.order_hint = hint;
@@ -330,7 +330,7 @@ void make_saved(Rng& rng, Scene& sc, int const index) {
     int const restricted = rng.chance(25) ? rng.uniform(1, 7 - valid + 1) - 1 : 0;
     std::vector<int> const hints = saved_hints(rng, sc, hint, valid);
     saved.num_total_refs = static_cast<int>(hints.size()) + restricted;
-    saved.saved_order_hints.fill(restricted_oh);
+    saved.saved_order_hints.fill(restricted_order_hint);
     for (size_t i = 0; i < hints.size(); ++i) {
         saved.saved_order_hints[i] = hints[i];
     }
@@ -376,7 +376,7 @@ Scene make_scene(Rng& rng) {
     int const spread = rng.chance(60) ? 8 : rng.chance(70) ? 24 : 80;
     std::vector<int> const hints = pick_hints(rng, sc.cur_hint, std::max(spread, valid), valid);
     for (size_t i = 0; i < static_cast<size_t>(sc.params.num_total_refs); ++i) {
-        sc.frame.order_hints[i] = i < hints.size() ? hints[i] : restricted_oh;
+        sc.frame.order_hints[i] = i < hints.size() ? hints[i] : restricted_order_hint;
     }
     sc.frame.order_hint = sc.cur_hint;
     sc.frame.enable_mv_traj = sc.focus || rng.chance(65);
@@ -389,7 +389,7 @@ Scene make_scene(Rng& rng) {
     derive_ref_lists(sc);
     for (int i = 0; i < sc.params.num_total_refs; ++i) {
         sc.restricted[static_cast<size_t>(i)] =
-            sc.frame.order_hints[static_cast<size_t>(i)] == restricted_oh;
+            sc.frame.order_hints[static_cast<size_t>(i)] == restricted_order_hint;
         make_saved(rng, sc, i);
     }
     return sc;
@@ -446,8 +446,9 @@ void set_avm_buffer(Scene const& sc, AvmFrame& avm, int const index) {
     // The decoder saves its references into the buffer (av2_setup_frame_buf_refs): a restricted
     // reference or a missing one is -1 with the restricted status set.
     for (int k = 0; k < INTER_REFS_PER_FRAME; ++k) {
-        bool const used = !sc.restricted[i] && k < saved.num_total_refs
-                          && saved.saved_order_hints[static_cast<size_t>(k)] != restricted_oh;
+        bool const used =
+            !sc.restricted[i] && k < saved.num_total_refs
+            && saved.saved_order_hints[static_cast<size_t>(k)] != restricted_order_hint;
         buf.ref_display_order_hint[k] = used ? saved.saved_order_hints[static_cast<size_t>(k)] : -1;
         buf.ref_order_hints[k] = buf.ref_display_order_hint[k];
         buf.refs_restricted_status[k] = used ? 0 : 1;
@@ -625,10 +626,10 @@ size_t sb_index(BlockSize const size) {
 void note_edges(Scene const& sc) {
     for (int i = 0; i < sc.params.num_total_refs; ++i) {
         int const hint = sc.frame.order_hints[static_cast<size_t>(i)];
-        if (hint == restricted_oh) {
+        if (hint == restricted_order_hint) {
             continue;
         }
-        int const dist = std::abs(get_relative_dist(hint, sc.cur_hint));
+        int const dist = std::abs(relative_dist(hint, sc.cur_hint));
         coverage.distance_31 += dist == max_frame_distance ? 1 : 0;
         coverage.distance_32 += dist == max_frame_distance + 1 ? 1 : 0;
         for (auto const& entry : sc.saved[static_cast<size_t>(i)].mvs) {

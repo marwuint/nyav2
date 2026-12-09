@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common/block_size.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
 #include <cstddef>
@@ -21,9 +22,6 @@ inline constexpr int tip_frame = 7; // TIP_FRAME
 // INTRA_FRAME: RefFrame[ 0 ] of an intra block, RefFrame[ 1 ] of an inter-intra block.
 inline constexpr int intra_frame = 8;
 
-// Spec MAX_REF_MV_STACK_SIZE: entries of a motion vector candidate list; drl_idx codes at
-// most this minus one bits.
-inline constexpr int max_ref_mv_stack_size = 6;
 // Spec MAX_WARP_REF_CANDIDATES: entries of a warp candidate list; warp_idx codes at most
 // this minus one bits.
 inline constexpr int max_warp_ref_candidates = 4;

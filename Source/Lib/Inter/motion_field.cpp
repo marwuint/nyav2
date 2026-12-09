@@ -200,7 +200,7 @@ void MotionFieldEstimator::sort_refs() {
     }
     for (int i = 0; i < num_total(); ++i) {
         for (int j = i + 1; j < num_total(); ++j) {
-            if (get_relative_dist(
+            if (relative_dist(
                     order_hint_of(sort_ref_[mf_index(j)]),
                     order_hint_of(sort_ref_[mf_index(i)])
                 )
@@ -211,7 +211,7 @@ void MotionFieldEstimator::sort_refs() {
     }
     cur_idx_ = no_ref;
     for (int i = 0; i < num_total(); ++i) {
-        if (get_relative_dist(order_hint_of(sort_ref_[mf_index(i)]), frame_.order_hint) < 0) {
+        if (relative_dist(order_hint_of(sort_ref_[mf_index(i)]), frame_.order_hint) < 0) {
             cur_idx_ = i;
         } else {
             break;
@@ -240,7 +240,7 @@ void MotionFieldEstimator::topo_sort_refs(int const rf) {
     if (saved.kind == SavedFrameKind::Inter) {
         for (int i = 0; i < saved.num_total_refs; ++i) {
             int const hint = saved.saved_order_hints[mf_index(i)];
-            if (hint == restricted_oh) {
+            if (hint == restricted_order_hint) {
                 continue;
             }
             for (int j = 0; j < num_total(); ++j) {
@@ -269,20 +269,20 @@ void MotionFieldEstimator::topo_sort_all() {
     }
     stack_count_ = 0;
     for (int rf = 0; rf < num_total(); ++rf) {
-        if (order_hint_of(rf) != restricted_oh) {
+        if (order_hint_of(rf) != restricted_order_hint) {
             topo_sort_refs(rf);
         }
     }
 }
 
 bool MotionFieldEstimator::has_future_ref(int const ref) const {
-    if (order_hint_of(ref) == restricted_oh) {
+    if (order_hint_of(ref) == restricted_order_hint) {
         return false;
     }
     SavedMotionField const& saved = saved_of(ref);
     for (int i = 0; i < saved.num_total_refs; ++i) {
         int const hint = saved.saved_order_hints[mf_index(i)];
-        if (hint != restricted_oh && hint > saved.order_hint) {
+        if (hint != restricted_order_hint && hint > saved.order_hint) {
             return true;
         }
     }
@@ -290,13 +290,13 @@ bool MotionFieldEstimator::has_future_ref(int const ref) const {
 }
 
 bool MotionFieldEstimator::has_past_ref(int const ref) const {
-    if (order_hint_of(ref) == restricted_oh) {
+    if (order_hint_of(ref) == restricted_order_hint) {
         return false;
     }
     SavedMotionField const& saved = saved_of(ref);
     for (int i = 0; i < saved.num_total_refs; ++i) {
         int const hint = saved.saved_order_hints[mf_index(i)];
-        if (hint != restricted_oh && hint < saved.order_hint) {
+        if (hint != restricted_order_hint && hint < saved.order_hint) {
             return true;
         }
     }
@@ -320,11 +320,11 @@ int MotionFieldEstimator::dist_to_closest_interp_ref(
     int closest = far;
     for (int ref = 0; ref < saved.num_total_refs; ++ref) {
         int const offset = saved.saved_order_hints[mf_index(ref)];
-        if (offset == restricted_oh) {
+        if (offset == restricted_order_hint) {
             continue;
         }
-        int const start_to_ref = get_relative_dist(order_hint_of(start_frame), offset);
-        int const cur_to_ref = get_relative_dist(frame_.order_hint, offset);
+        int const start_to_ref = relative_dist(order_hint_of(start_frame), offset);
+        int const cur_to_ref = relative_dist(frame_.order_hint, offset);
         bool const two_sides = find_forward ? (start_to_ref > 0 && cur_to_ref > 0)
                                             : (start_to_ref < 0 && cur_to_ref < 0);
         if (two_sides) {
@@ -347,7 +347,7 @@ void MotionFieldEstimator::record_projection_with_type(
                                                : trace_.ineligible_size_skips);
         return;
     }
-    if (mf_abs(get_relative_dist(order_hint_of(ref), frame_.order_hint)) > max_frame_distance) {
+    if (mf_abs(relative_dist(order_hint_of(ref), frame_.order_hint)) > max_frame_distance) {
         ++trace_.distance_skips;
         return;
     }
@@ -690,8 +690,8 @@ void MotionFieldEstimator::project_position(MfSource const& state, int const y8,
         check_traj_intersect(projection.ref, x8, y8, cand.end_frame, cand.mv);
     }
     int const saved_hint = saved.saved_order_hints[ref_index(src_ref)];
-    cand.ref_offset = get_relative_dist(order_hint_of(projection.ref), saved_hint);
-    if (saved_hint == restricted_oh) {
+    cand.ref_offset = relative_dist(order_hint_of(projection.ref), saved_hint);
+    if (saved_hint == restricted_order_hint) {
         cand.ref_offset = 0;
         ++trace_.saved_restricted;
     }
@@ -730,13 +730,13 @@ void MotionFieldEstimator::project(RecordedProjection const& projection) {
     state.saved = &saved;
     state.projection = projection;
     state.dst_sign = projection.bwd ? -1 : 1;
-    state.ref_to_cur = get_relative_dist(order_hint_of(projection.ref), frame_.order_hint);
+    state.ref_to_cur = relative_dist(order_hint_of(projection.ref), frame_.order_hint);
     state.start_ref_map.fill(no_ref);
     for (int k = 0; k < saved.num_total_refs; ++k) {
         int const hint = saved.saved_order_hints[mf_index(k)];
         for (int rf = 0; rf < num_total(); ++rf) {
             if (hint == order_hint_of(rf) && order_hint_of(rf) != order_hint_of(projection.ref)
-                && hint != restricted_oh && order_hint_of(rf) != restricted_oh) {
+                && hint != restricted_order_hint && order_hint_of(rf) != restricted_order_hint) {
                 state.start_ref_map[mf_index(k)] = rf;
                 break;
             }

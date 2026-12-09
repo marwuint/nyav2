@@ -31,9 +31,6 @@ namespace {
 
 using enum PredictionMode;
 
-constexpr int restricted_order_hint = -1; // RESTRICTED_OH
-constexpr int max_relative_dist = 127;
-
 // Spec WEDGE_QUADS, QUAD_WEDGE_ANGLES, NUM_WEDGE_DIST, H_WEDGE_ANGLES, WEDGE_0 and WEDGE_90.
 constexpr int wedge_quads = 4;
 constexpr int quad_wedge_angles = 5;
@@ -868,19 +865,6 @@ void write_inter_block_mode_info(Encoder& encoder, FrameContext& fc, InterBlockS
 }
 
 } // namespace
-
-int relative_dist(int const a, int const b) {
-    if (a == restricted_order_hint && b == restricted_order_hint) {
-        return 0;
-    }
-    if (a == restricted_order_hint) {
-        return max_relative_dist;
-    }
-    if (b == restricted_order_hint) {
-        return -max_relative_dist;
-    }
-    return std::clamp(a - b, -max_relative_dist, max_relative_dist);
-}
 
 int frame_distance(InterFrameTools const& tools, int const ref) {
     int const hint = tools.ref_order_hints[static_cast<size_t>(ref)];

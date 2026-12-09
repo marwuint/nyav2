@@ -9,6 +9,7 @@
 #include "Common/block_size.hpp"
 #include "Common/inter_mode.hpp"
 #include "Common/mv.hpp"
+#include "Common/order_hint.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/intra_mode_writer.hpp"
@@ -194,9 +195,6 @@ struct InterBlockSyntax {
     bool is_inter = false;
     InterModeSyntax inter;
 };
-
-// 5.18.3.1 get_relative_dist: the clipped difference, with the RESTRICTED_OH rules.
-[[nodiscard]] int relative_dist(int a, int b);
 
 // FrameDistance[ ref ] (5.18.2).
 [[nodiscard]] int frame_distance(InterFrameTools const& tools, int ref) NY_PRE(

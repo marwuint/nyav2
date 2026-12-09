@@ -28,7 +28,7 @@
 // - Both tools of a compound block: the block's position and size in the plane, its two
 //   vectors (Mvs[ candRow ][ candCol ], 1/8 luma), the coded planes of both references
 //   (RefMiCols * MI_SIZE >> subX by RefMiRows * MI_SIZE >> subY, as `predict_inter` takes
-//   them), the order hint distances to both references (get_relative_dist( OrderHint,
+//   them), the order hint distances to both references (relative_dist( OrderHint,
 //   OrderHints[ refFrames[ i ] ] )) and whether the search may keep the centre
 //   (!is_switchable_refinemv()). Luma before chroma: chroma reads the vectors luma stored in
 //   `RefinedMvs`. The result is the spec's Preds[ 0 ] and Preds[ 1 ]; the caller combines them
@@ -267,7 +267,7 @@ struct RefinedCompoundBlock {
     PlaneSubsampling sub; // the plane's
     MvPair mvs{}; // Mvs[ candRow ][ candCol ], 1/8 of a luma sample
     std::array<ConstPlaneView, 2> references{};
-    std::array<int, 2> distances{}; // get_relative_dist( OrderHint, OrderHints[ ref ] )
+    std::array<int, 2> distances{}; // relative_dist( OrderHint, OrderHints[ ref ] )
     bool optflow = false; // useOptflowRefinement (LumaUseOptflowRefinement outside TIP)
     bool refinemv = false; // useRefinemv (use_refinemv outside TIP)
     bool keep_centre = true; // the search may keep the signalled vectors: !is_switchable_refinemv()
@@ -346,7 +346,7 @@ enum class BawpAlpha : uint8_t {
 
 // 7.13.3.25 explicit alpha: 256 + 16 * scale, with scale list_index + 1 (0 for NEARMV, 1 for
 // NEWMV with use_amvd, 2 otherwise), one more when the first reference is more than 4 away
-// (Abs( get_relative_dist(...) )), and negative unless explicit_bawp_scale.
+// (Abs( relative_dist(...) )), and negative unless explicit_bawp_scale.
 [[nodiscard]] constexpr int bawp_explicit_alpha(
     int list_index,
     int first_ref_dist,

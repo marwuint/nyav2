@@ -126,12 +126,12 @@ TipOffsets tip_offsets(MvPredFrame const& frame) {
     int const past_hint = frame.order_hints[ref_index(frame.closest_past)];
     int const future_hint = frame.order_hints[ref_index(frame.closest_future)];
     int const ref = frame.num_future_refs > 0 && frame.num_past_refs > 0
-                        ? get_relative_dist(future_hint, past_hint)
-                        : get_relative_dist(past_hint, future_hint);
+                        ? relative_dist(future_hint, past_hint)
+                        : relative_dist(past_hint, future_hint);
     return {
         .ref = std::min(ref, max_frame_distance),
-        .past = get_relative_dist(frame.order_hint, past_hint),
-        .future = get_relative_dist(frame.order_hint, future_hint),
+        .past = relative_dist(frame.order_hint, past_hint),
+        .future = relative_dist(frame.order_hint, future_hint),
     };
 }
 
@@ -326,7 +326,7 @@ Mv StackBuilder::motion_field_mv(RefFrame const dst, int const y8, int const x8)
         return trajectory.mv;
     }
     MotionFieldSample const& sample = field_.at(y8, x8);
-    int const ref_to_dst = get_relative_dist(frame_.order_hint, frame_.order_hints[ref_index(dst)]);
+    int const ref_to_dst = relative_dist(frame_.order_hint, frame_.order_hints[ref_index(dst)]);
     return get_mv_projection(sample.mv, ref_to_dst, sample.offset);
 }
 
@@ -514,7 +514,7 @@ void StackBuilder::temporal_sample(int const delta_row, int const delta_col) {
                 }
             }
         }
-        int const dist = get_relative_dist(frame_.order_hint, frame_.order_hints[ref_index(ref0_)]);
+        int const dist = relative_dist(frame_.order_hint, frame_.order_hints[ref_index(ref0_)]);
         int const weight = abs_int(dist) <= 2 ? 2 : 1;
         if (idx < out_.count) {
             weight_[at_index(idx)] += weight;
@@ -1111,7 +1111,7 @@ MvStack StackBuilder::run() {
         && ref1_ == RefFrame::None && is_frame_ref(ref0_)
         && (frame_.orig_closest_future == RefFrame::None
             || frame_.orig_closest_past == RefFrame::None)
-        && abs_int(get_relative_dist(frame_.order_hint, frame_.order_hints[ref_index(ref0_)])) <= 2;
+        && abs_int(relative_dist(frame_.order_hint, frame_.order_hints[ref_index(ref0_)])) <= 2;
 
     for (int list = 0; list < (is_compound_ ? 2 : 1); ++list) {
         // AV2 spec 7.12.2.1, setup global MV process.

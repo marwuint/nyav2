@@ -232,7 +232,6 @@ void write_bvp_drl_bits(BitWriter& writer, InterTools const& tools) {
 // The motion vector and reference syntax of AV2 spec 5.4.6, from the motion modes to
 // allow_frame_max_bvp_drl_bits, without a single picture header.
 void write_motion_and_references(BitWriter& writer, InterTools const& tools) {
-    constexpr uint32_t max_ref_mv_stack_size = 6; // MAX_REF_MV_STACK_SIZE
     MotionModes const& modes = tools.enabled_motion_modes;
     writer.put_bit(modes.interintra);
     writer.put_bit(modes.local_warp);
