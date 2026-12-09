@@ -1,0 +1,672 @@
+#include "Inter/motion_search.hpp"
+
+#include "Common/mv.hpp"
+#include "Common/picture.hpp"
+#include "Common/sample.hpp"
+#include "Dsp/block_match.hpp"
+#include "Inter/convolve.hpp"
+#include "Inter/inter_types.hpp"
+#include "Inter/interp_filters.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <utility>
+
+// Vectors and positions are signed; their shifts are floor, as C++20 defines them.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
+namespace nyav2 {
+
+namespace {
+
+// --- Shared pieces ---------------------------------------------------------------------------
+
+// `rect` of the padded plane, in plane coordinates (0, 0 is the coded area's corner).
+ConstPlaneView padded_region(SearchPlane const ref, int x, int y, int width, int height) {
+    return ref.padded.subview(x + ref.border_x, y + ref.border_y, width, height);
+}
+
+// The SAD of `source` against the same-sized block at (x, y) of the plane, every row or every
+// other row doubled.
+uint32_t block_sad(
+    ConstPlaneView const source,
+    ConstPlaneView const candidate,
+    SadRows const rows,
+    MotionSearchKernels const& kernels
+) {
+    if (rows == SadRows::All || source.height % 2 != 0) {
+        return kernels.sad(source, candidate);
+    }
+    ConstPlaneView const a(source.data, source.stride * 2, source.width, source.height / 2);
+    ConstPlaneView const
+        b(candidate.data, candidate.stride * 2, candidate.width, candidate.height / 2);
+    return 2 * kernels.sad(a, b);
+}
+
+FullpelMv clamp_to(FullpelBounds const& bounds, FullpelMv const v) {
+    return {
+        .row = std::clamp(v.row, bounds.min_row, bounds.max_row),
+        .col = std::clamp(v.col, bounds.min_col, bounds.max_col),
+    };
+}
+
+// The best of a sequence of candidates: the first of least cost.
+template<typename Match>
+struct Best {
+    Match match{};
+    bool found = false;
+
+    bool offer(Match const& candidate) {
+        if (found && candidate.cost >= match.cost) {
+            return false;
+        }
+        match = candidate;
+        found = true;
+        return true;
+    }
+};
+
+// Evaluates `visit(mv)` for every vector of `window` inside `bounds`, in scan order.
+template<typename Visit>
+void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit visit) {
+    // In 64 bits: a centre from outside may lie anywhere in 32 bits.
+    auto const low = [](int32_t centre, int radius, int32_t bound) {
+        return static_cast<int32_t>(std::max<int64_t>(int64_t{centre} - radius, bound));
+    };
+    auto const high = [](int32_t centre, int radius, int32_t bound) {
+        return static_cast<int32_t>(std::min<int64_t>(int64_t{centre} + radius, bound));
+    };
+    int32_t const top = low(window.centre.row, window.radius.y, bounds.min_row);
+    int32_t const bottom = high(window.centre.row, window.radius.y, bounds.max_row);
+    int32_t const left = low(window.centre.col, window.radius.x, bounds.min_col);
+    int32_t const right = high(window.centre.col, window.radius.x, bounds.max_col);
+    for (int32_t row = top; row <= bottom; ++row) {
+        for (int32_t col = left; col <= right; ++col) {
+            visit(FullpelMv{.row = row, .col = col});
+        }
+    }
+}
+
+// SAD + rate of one full-sample vector.
+struct FullpelEvaluator {
+    SearchBlock block;
+    SearchPlane ref;
+    SadRows rows{};
+    MvCostFn mv_cost;
+    MotionSearchKernels const& kernels;
+
+    [[nodiscard]] FullpelMatch operator()(FullpelMv const mv) const {
+        ConstPlaneView const candidate = padded_region(
+            ref,
+            block.x + mv.col,
+            block.y + mv.row,
+            block.source.width,
+            block.source.height
+        );
+        MotionCost const sad = block_sad(block.source, candidate, rows, kernels);
+        return {.mv = mv, .cost = sad + mv_cost(to_mv(mv))};
+    }
+};
+
+MotionCost no_rate(Mv /*mv*/) {
+    return 0;
+}
+
+} // namespace
+
+SearchPlane search_plane(Picture const& picture, int const index) {
+    ConstPlaneView const coded = picture.coded_plane(index);
+    int const bx = picture.plane_border_x(index);
+    int const by = picture.plane_border_y(index);
+    // The border lies before the coded area's first sample in the same allocation.
+    Sample const* const corner = coded.data - (by * coded.stride) - bx;
+    return {
+        .padded =
+            ConstPlaneView(corner, coded.stride, coded.width + (2 * bx), coded.height + (2 * by)),
+        .border_x = bx,
+        .border_y = by,
+    };
+}
+
+// --- Full-sample search ------------------------------------------------------------------------
+
+FullpelMatch fullpel_search(
+    SearchBlock const block,
+    SearchPlane const ref,
+    FullpelPlan const& plan,
+    MvCostFn const mv_cost,
+    MotionSearchKernels const& kernels
+) {
+    FullpelBounds const bounds =
+        fullpel_bounds(ref, block.x, block.y, block.source.width, block.source.height);
+    FullpelEvaluator const evaluate{
+        .block = block,
+        .ref = ref,
+        .rows = plan.rows,
+        .mv_cost = mv_cost,
+        .kernels = kernels,
+    };
+    Best<FullpelMatch> best;
+    for (SearchWindow const& window : plan.windows) {
+        scan_window(window, bounds, [&](FullpelMv const mv) {
+            best.offer(evaluate(mv));
+        });
+    }
+    if (!best.found) {
+        best.offer(evaluate(clamp_to(bounds, plan.windows.front().centre)));
+    }
+    return best.match;
+}
+
+// --- Multi-size search ---------------------------------------------------------------------
+
+GridBlocks aligned_grid_blocks(int const cols, int const rows, bool const halves) {
+    GridBlocks blocks;
+    auto const add = [&](int size_cols, int size_rows) {
+        for (int r = 0; r + size_rows <= rows; r += size_rows) {
+            for (int c = 0; c + size_cols <= cols; c += size_cols) {
+                blocks.push_back({
+                    .col = static_cast<uint8_t>(c),
+                    .row = static_cast<uint8_t>(r),
+                    .cols = static_cast<uint8_t>(size_cols),
+                    .rows = static_cast<uint8_t>(size_rows),
+                });
+            }
+        }
+    };
+    for (int side = 1; side <= 16; side *= 2) {
+        if (halves && side >= 2) {
+            add(side, side / 2);
+            add(side / 2, side);
+        }
+        add(side, side);
+    }
+    return blocks;
+}
+
+namespace {
+
+// Summed-area table of a grid of cell SADs: sums[(r * (cols + 1)) + c] is the sum of the cells
+// above and left of (r, c).
+constexpr int grid_sum_side = (sad_grid_max_side / 8) + 1;
+
+struct GridSums {
+    std::array<uint32_t, static_cast<size_t>(grid_sum_side) * grid_sum_side> sums{};
+    ptrdiff_t stride = 0;
+
+    void build(std::span<uint32_t const> cells, int cols, int rows) {
+        stride = cols + 1;
+        std::fill_n(sums.begin(), stride, 0U);
+        size_t cell = 0;
+        for (int r = 0; r < rows; ++r) {
+            uint32_t row_sum = 0;
+            uint32_t* const out = sums.data() + ((r + 1) * stride);
+            uint32_t const* const above = out - stride;
+            out[0] = 0;
+            for (int c = 0; c < cols; ++c) {
+                row_sum += cells[cell++];
+                out[c + 1] = above[c + 1] + row_sum;
+            }
+        }
+    }
+
+    [[nodiscard]] uint32_t block(GridBlock const b) const {
+        auto const at = [&](int r, int c) {
+            return sums[static_cast<size_t>((r * stride) + c)];
+        };
+        int const r1 = b.row + b.rows;
+        int const c1 = b.col + b.cols;
+        return at(r1, c1) - at(b.row, c1) - at(r1, b.col) + at(b.row, b.col);
+    }
+};
+
+} // namespace
+
+GridMatches multi_size_search(
+    SearchBlock const area,
+    SearchPlane const ref,
+    FullpelPlan const& plan,
+    std::span<GridBlock const> const blocks,
+    MotionSearchKernels const& kernels
+) {
+    int const cols = area.source.width / 8;
+    int const rows = area.source.height / 8;
+    bool const alternate = plan.rows == SadRows::Alternate;
+    int const cell_rows = alternate ? 4 : 8;
+    int const row_step = alternate ? 2 : 1;
+    MotionCost const row_weight = alternate ? 2 : 1;
+    ConstPlaneView const source(
+        area.source.data,
+        area.source.stride * row_step,
+        area.source.width,
+        area.source.height / row_step
+    );
+    FullpelBounds const bounds =
+        fullpel_bounds(ref, area.x, area.y, area.source.width, area.source.height);
+
+    GridMatches best(blocks.size(), FullpelMatch{.mv = {}, .cost = UINT64_MAX});
+    std::array<uint32_t, sad_grid_max_cells> cells{};
+    GridSums sums;
+    bool any = false;
+    auto const visit = [&](FullpelMv const mv) {
+        ConstPlaneView const candidate = padded_region(
+            ref,
+            area.x + mv.col,
+            area.y + mv.row,
+            area.source.width,
+            area.source.height
+        );
+        ConstPlaneView const strided(
+            candidate.data,
+            candidate.stride * row_step,
+            candidate.width,
+            candidate.height / row_step
+        );
+        kernels.sad_grid(source, strided, cell_rows, cells);
+        sums.build(cells, cols, rows);
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            MotionCost const cost = MotionCost{sums.block(blocks[i])} * row_weight;
+            if (cost < best[i].cost) {
+                best[i] = {.mv = mv, .cost = cost};
+            }
+        }
+        any = true;
+    };
+    for (SearchWindow const& window : plan.windows) {
+        scan_window(window, bounds, visit);
+    }
+    if (!any) {
+        visit(clamp_to(bounds, plan.windows.front().centre));
+    }
+    return best;
+}
+
+// --- Hierarchical search -------------------------------------------------------------------
+
+MotionPyramid MotionPyramid::create(
+    int const width,
+    int const height,
+    int const levels,
+    int const border
+) {
+    MotionPyramid pyramid;
+    pyramid.levels_ = levels;
+    for (int level = 1; level < levels; ++level) {
+        Level& data = pyramid.levels_data_[static_cast<size_t>(level - 1)];
+        data.width = width >> level;
+        data.height = height >> level;
+        data.border = std::max(border >> level, 32);
+        data.samples.assign(
+            static_cast<size_t>(data.stride())
+                * static_cast<size_t>(data.height + (2 * data.border)),
+            0
+        );
+    }
+    return pyramid;
+}
+
+namespace {
+
+// Copies the edge samples of the `width` x `height` area at `border`, `border` of `padded`
+// outward, as `extend_borders` does: left and right first, then whole rows up and down.
+void extend_plane(PlaneView const padded, int const border) {
+    int const width = padded.width - (2 * border);
+    int const height = padded.height - (2 * border);
+    for (int r = border; r < border + height; ++r) {
+        Sample* const row = padded.data + (r * padded.stride);
+        std::fill_n(row, border, row[border]);
+        std::fill_n(row + border + width, border, row[border + width - 1]);
+    }
+    Sample const* const first = padded.data + (border * padded.stride);
+    Sample const* const last = padded.data + ((border + height - 1) * padded.stride);
+    for (int r = 0; r < border; ++r) {
+        std::copy_n(first, padded.width, padded.data + (r * padded.stride));
+        std::copy_n(last, padded.width, padded.data + ((border + height + r) * padded.stride));
+    }
+}
+
+} // namespace
+
+void MotionPyramid::build(ConstPlaneView const luma, MotionSearchKernels const& kernels) {
+    ConstPlaneView above = luma;
+    for (int level = 1; level < levels_; ++level) {
+        Level& data = levels_data_[static_cast<size_t>(level - 1)];
+        PlaneView const padded(
+            data.samples.data(),
+            data.stride(),
+            data.width + (2 * data.border),
+            data.height + (2 * data.border)
+        );
+        PlaneView const coded = padded.subview(data.border, data.border, data.width, data.height);
+        kernels.downsample_2x2(above, coded);
+        extend_plane(padded, data.border);
+        above = coded;
+    }
+}
+
+std::inplace_vector<SearchPlane, max_pyramid_levels> MotionPyramid::planes(
+    SearchPlane const full
+) const {
+    std::inplace_vector<SearchPlane, max_pyramid_levels> out{full};
+    for (int level = 1; level < levels_; ++level) {
+        Level const& data = levels_data_[static_cast<size_t>(level - 1)];
+        out.push_back({
+            .padded = ConstPlaneView(
+                data.samples.data(),
+                data.stride(),
+                data.width + (2 * data.border),
+                data.height + (2 * data.border)
+            ),
+            .border_x = data.border,
+            .border_y = data.border,
+        });
+    }
+    return out;
+}
+
+namespace {
+
+// The `keep` best distinct vectors seen so far, least cost first; an equal cost goes after the
+// vectors already kept.
+class KeptMatches {
+  public:
+    explicit KeptMatches(int keep)
+        : keep_(static_cast<size_t>(keep)) {}
+
+    void offer(FullpelMatch const& candidate) {
+        for (FullpelMatch const& kept : matches_) {
+            if (kept.mv == candidate.mv) {
+                return;
+            }
+        }
+        auto const at = std::ranges::upper_bound(matches_, candidate.cost, {}, &FullpelMatch::cost);
+        if (std::cmp_greater_equal(at - matches_.begin(), keep_)) {
+            return;
+        }
+        if (matches_.size() == keep_) {
+            matches_.pop_back();
+        }
+        matches_.insert(at, candidate);
+    }
+
+    [[nodiscard]] HierarchicalMatches const& matches() const {
+        return matches_;
+    }
+
+  private:
+    size_t keep_;
+    HierarchicalMatches matches_;
+};
+
+// A level-0 vector at `level`, rounded to the nearest sample (half up).
+FullpelMv scale_down(FullpelMv const v, int const level) {
+    if (level == 0) {
+        return v;
+    }
+    int32_t const half = int32_t{1} << (level - 1);
+    return {.row = (v.row + half) >> level, .col = (v.col + half) >> level};
+}
+
+} // namespace
+
+HierarchicalMatches hierarchical_search(
+    SearchRect const area,
+    std::span<SearchPlane const> const source,
+    std::span<SearchPlane const> const references,
+    HierarchicalPlan const& plan,
+    MotionSearchKernels const& kernels
+) {
+    int const coarsest = static_cast<int>(plan.radii.size()) - 1;
+    HierarchicalMatches centres;
+    for (int level = coarsest; level >= 0; --level) {
+        SearchPlane const src = source[static_cast<size_t>(level)];
+        SearchPlane const ref = references[static_cast<size_t>(level)];
+        int const x = area.x >> level;
+        int const y = area.y >> level;
+        SearchBlock const block{
+            .source = padded_region(src, x, y, area.width >> level, area.height >> level),
+            .x = x,
+            .y = y,
+        };
+        FullpelBounds const bounds =
+            fullpel_bounds(ref, x, y, block.source.width, block.source.height);
+        FullpelEvaluator const evaluate{
+            .block = block,
+            .ref = ref,
+            .rows = plan.rows,
+            .mv_cost = no_rate,
+            .kernels = kernels,
+        };
+        SearchRadius const radius = plan.radii[static_cast<size_t>(coarsest - level)];
+        KeptMatches kept(plan.keep);
+        auto const search_around = [&](FullpelMv const centre) {
+            bool any = false;
+            scan_window({.centre = centre, .radius = radius}, bounds, [&](FullpelMv const mv) {
+                kept.offer(evaluate(mv));
+                any = true;
+            });
+            if (!any) {
+                kept.offer(evaluate(clamp_to(bounds, centre)));
+            }
+        };
+        if (level == coarsest) {
+            for (FullpelMv const seed : plan.seeds) {
+                search_around(scale_down(seed, level));
+            }
+        } else {
+            for (FullpelMatch const& above : centres) {
+                search_around({.row = above.mv.row * 2, .col = above.mv.col * 2});
+            }
+        }
+        centres = kept.matches();
+    }
+    return centres;
+}
+
+// --- Pattern search ------------------------------------------------------------------------
+
+FullpelMatch pattern_search(
+    SearchBlock const block,
+    SearchPlane const ref,
+    PatternPlan const& plan,
+    MvCostFn const mv_cost,
+    MotionSearchKernels const& kernels
+) {
+    FullpelBounds const bounds =
+        fullpel_bounds(ref, block.x, block.y, block.source.width, block.source.height);
+    FullpelEvaluator const evaluate{
+        .block = block,
+        .ref = ref,
+        .rows = plan.rows,
+        .mv_cost = mv_cost,
+        .kernels = kernels,
+    };
+    Best<FullpelMatch> best;
+    for (FullpelMv const start : plan.starts) {
+        best.offer(evaluate(clamp_to(bounds, start)));
+    }
+    for (int const step : plan.steps) {
+        for (int move = 0; move < plan.max_moves; ++move) {
+            FullpelMv const centre = best.match.mv;
+            bool moved = false;
+            for (FullpelMv const offset : plan.pattern) {
+                FullpelMv const mv{
+                    .row = centre.row + (step * offset.row),
+                    .col = centre.col + (step * offset.col),
+                };
+                if (bounds.contains(mv)) {
+                    moved = best.offer(evaluate(mv)) || moved;
+                }
+            }
+            if (!moved) {
+                break;
+            }
+        }
+    }
+    return best.match;
+}
+
+// --- Sub-sample search ---------------------------------------------------------------------
+
+namespace {
+
+// The prediction is made and compared in tiles of at most this side, so the buffers stay small.
+// Kernels are chosen from the whole block's size, so tiling does not change the prediction.
+constexpr int motion_tile_side = 64;
+constexpr int motion_tile_rows = motion_tile_side + inter_extra_rows;
+
+// Distortion of the prediction of `block` from `ref` at `mv` (7.13.3.18 with the single
+// rounding), in `metric`.
+// The tile buffers of one search, cleared once per search rather than once per vector.
+struct SubpelScratch {
+    std::array<InterIntermediate, static_cast<size_t>(motion_tile_rows) * motion_tile_side>
+        intermediate{};
+    std::array<Sample, static_cast<size_t>(motion_tile_side) * motion_tile_side> prediction{};
+};
+
+struct SubpelEvaluator {
+    SubpelScratch& scratch;
+    SearchBlock block;
+    SearchPlane ref;
+    InterpFilter filter{};
+    SubpelMetric metric{};
+    BitDepth depth = BitDepth::Ten;
+    MotionSearchKernels const& kernels;
+
+    [[nodiscard]] MotionCost distortion(Mv const mv) const {
+        constexpr int phase_shift = scale_subpel_bits - subpel_bits;
+        constexpr int lead = (subpel_taps / 2) - 1;
+        int const width = block.source.width;
+        int const height = block.source.height;
+        InterPosition const position =
+            inter_position(block.x, block.y, mv, MvUnit::EighthLuma, PlaneSubsampling{});
+        int const x0 = position.x >> scale_subpel_bits;
+        int const y0 = position.y >> scale_subpel_bits;
+        SubpelKernel const kernel_x =
+            subpel_kernel(filter, width, (position.x >> phase_shift) & (subpel_phases - 1));
+        SubpelKernel const kernel_y =
+            subpel_kernel(filter, height, (position.y >> phase_shift) & (subpel_phases - 1));
+
+        MotionCost total = 0;
+        for (int ty = 0; ty < height; ty += motion_tile_side) {
+            int const th = std::min(motion_tile_side, height - ty);
+            for (int tx = 0; tx < width; tx += motion_tile_side) {
+                int const tw = std::min(motion_tile_side, width - tx);
+                ConstPlaneView const src = padded_region(
+                    ref,
+                    x0 + tx - lead,
+                    y0 + ty - lead,
+                    tw + subpel_taps - 1,
+                    th + inter_extra_rows
+                );
+                InterIntermediateView const
+                    im(scratch.intermediate.data(), tw, tw, th + inter_extra_rows);
+                PlaneView const pred(scratch.prediction.data(), tw, tw, th);
+                kernels.convolve_horizontal(src, kernel_x, im, depth);
+                kernels.convolve_vertical(ConstInterIntermediateView(im), kernel_y, pred, depth);
+                ConstPlaneView const original = block.source.subview(tx, ty, tw, th);
+                total += metric == SubpelMetric::Sad
+                             ? MotionCost{kernels.sad(original, pred)}
+                             : static_cast<MotionCost>(kernels.sse(original, pred));
+            }
+        }
+        return total;
+    }
+};
+
+} // namespace
+
+SubpelMatch subpel_search(
+    SearchBlock const block,
+    SearchPlane const ref,
+    SubpelPlan const& plan,
+    BitDepth const depth,
+    MvCostFn const mv_cost,
+    MotionSearchKernels const& kernels
+) {
+    FullpelBounds const bounds =
+        fullpel_bounds(ref, block.x, block.y, block.source.width, block.source.height);
+    SubpelScratch scratch;
+    SubpelEvaluator const evaluator{
+        .scratch = scratch,
+        .block = block,
+        .ref = ref,
+        .filter = plan.filter,
+        .metric = plan.metric,
+        .depth = depth,
+        .kernels = kernels,
+    };
+    auto const evaluate = [&](Mv const mv) {
+        MotionCost const distortion = evaluator.distortion(mv);
+        return SubpelMatch{.mv = mv, .cost = distortion + mv_cost(mv), .distortion = distortion};
+    };
+
+    // Starts are clamped to the whole-sample bounds, which are multiples of every step down to
+    // one sample, so lowering keeps them inside.
+    Best<SubpelMatch> best;
+    for (Mv const start : plan.starts) {
+        Mv const clamped{
+            .row = std::clamp(start.row, bounds.min_row * 8, bounds.max_row * 8),
+            .col = std::clamp(start.col, bounds.min_col * 8, bounds.max_col * 8),
+        };
+        best.offer(evaluate(lower_mv_precision(clamped, plan.precision)));
+    }
+    int const finest = 1 << precision_shift(plan.precision);
+    for (int step = 4; step >= finest; step /= 2) {
+        for (int move = 0; move < plan.max_moves; ++move) {
+            Mv const centre = best.match.mv;
+            bool moved = false;
+            for (FullpelMv const offset : plan.pattern) {
+                Mv const mv{
+                    .row = centre.row + (step * offset.row),
+                    .col = centre.col + (step * offset.col),
+                };
+                if (bounds.contains(mv)) {
+                    moved = best.offer(evaluate(mv)) || moved;
+                }
+            }
+            if (!moved) {
+                break;
+            }
+        }
+    }
+    return best.match;
+}
+
+// --- Default candidate policy --------------------------------------------------------------
+
+SearchWindows default_search_windows(
+    MotionPriorInputs const& inputs,
+    MotionWindowSettings const& settings
+) {
+    SearchWindows windows;
+    auto const add = [&](FullpelMv const centre, int radius) {
+        if (radius < 0 || std::cmp_greater_equal(windows.size(), settings.max_windows)) {
+            return;
+        }
+        for (SearchWindow const& window : windows) {
+            if (window.centre == centre) {
+                return;
+            }
+        }
+        windows.push_back({.centre = centre, .radius = {.x = radius, .y = radius}});
+    };
+    for (FullpelMv const hint : inputs.hints) {
+        add(hint, settings.hint_radius);
+    }
+    for (FullpelMatch const& coarse : inputs.coarse) {
+        add(coarse.mv, settings.coarse_radius);
+    }
+    for (FullpelMv const predictor : inputs.predictors) {
+        add(predictor, settings.predictor_radius);
+    }
+    add({}, settings.zero_radius);
+    return windows;
+}
+
+} // namespace nyav2
+
+// NOLINTEND(bugprone-signed-bitwise)

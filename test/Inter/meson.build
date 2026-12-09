@@ -4,4 +4,5 @@ module_tests = [
   'blend_oracle',
   'inter_types_test',
   'inter_chain_oracle',
+  'motion_search_test',
 ]

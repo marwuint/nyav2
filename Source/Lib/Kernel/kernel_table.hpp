@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
@@ -35,6 +36,13 @@ struct KernelTable {
     VarianceResult (*variance)(ConstPlaneView a, ConstPlaneView b, BitDepth depth);
     void (*hadamard_8x8)(ConstResidualView diff, std::span<Coeff> coeff);
     int (*satd)(std::span<Coeff const> coeff);
+    void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
+    void (*sad_grid)(
+        ConstPlaneView src,
+        ConstPlaneView ref,
+        int cell_rows,
+        std::span<uint32_t> sads
+    );
 
     // Intra: indexed by `IntraPredictor`.
     std::array<IntraPredictFn, intra_predictor_count> predict_intra;

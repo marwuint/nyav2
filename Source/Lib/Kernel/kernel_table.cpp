@@ -15,6 +15,8 @@ constexpr KernelTable scalar_table{
     .variance = variance,
     .hadamard_8x8 = hadamard_8x8,
     .satd = satd,
+    .downsample_2x2 = downsample_2x2,
+    .sad_grid = sad_grid,
     .predict_intra = scalar_intra_predictors,
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,
