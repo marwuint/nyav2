@@ -1,7 +1,5 @@
 #include "Bitstream/bit_writer.hpp"
 
-#include <bit>
-
 namespace nyav2 {
 
 void BitWriter::put_bit(bool const bit) {
@@ -32,6 +30,36 @@ void BitWriter::put_svlc(int32_t const value) {
         put_uvlc(2 * static_cast<uint32_t>(-value));
     } else {
         put_uvlc((2 * static_cast<uint32_t>(value)) - 1);
+    }
+}
+
+void BitWriter::put_su(int32_t const value, int const bits) {
+    uint32_t const mask = (uint32_t{1} << static_cast<unsigned>(bits)) - 1;
+    put_literal(static_cast<uint32_t>(value) & mask, bits);
+}
+
+void BitWriter::put_ns(uint32_t const n, uint32_t const value) {
+    if (n <= 1) {
+        return;
+    }
+    int const w = std::bit_width(n);
+    uint32_t const m = (2 * std::bit_floor(n)) - n; // (1 << w) - n
+    if (value < m) {
+        put_literal(value, w - 1);
+        return;
+    }
+    put_literal(m + ((value - m) >> 1U), w - 1);
+    put_bit(((value - m) & 1U) != 0);
+}
+
+void BitWriter::put_trailing_bits() {
+    put_bit(true);
+    put_byte_alignment();
+}
+
+void BitWriter::put_byte_alignment() {
+    while (!byte_aligned()) {
+        put_bit(false);
     }
 }
 
