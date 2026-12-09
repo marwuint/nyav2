@@ -38,21 +38,25 @@ int main() {
                     == av2_dc_quant_QTX(qindex, delta, 0, to_avm(depth))
                 );
                 CHECK(
-                    nyav2::ac_quant(qindex, delta, depth)
+                    nyav2::ac_quant(qindex, delta, 0, depth)
                     == av2_ac_quant_QTX(qindex, delta, 0, to_avm(depth))
                 );
             }
         }
-        // Random qindex with random DC base delta, to cover the DC base term.
+        // Random qindex with a random base delta, to cover the base term.
         std::uniform_int_distribution<int> qindex_dist(nyav2::min_qindex, max_q);
         std::uniform_int_distribution<int> delta_dist(-max_delta, max_delta);
         for (int round = 0; round < 20000; ++round) {
             int const qindex = qindex_dist(rng);
             int const delta = delta_dist(rng);
-            int const base_dc_delta_q = delta_dist(rng);
+            int const base_delta = delta_dist(rng);
             CHECK(
-                nyav2::dc_quant(qindex, delta, base_dc_delta_q, depth)
-                == av2_dc_quant_QTX(qindex, delta, base_dc_delta_q, to_avm(depth))
+                nyav2::dc_quant(qindex, delta, base_delta, depth)
+                == av2_dc_quant_QTX(qindex, delta, base_delta, to_avm(depth))
+            );
+            CHECK(
+                nyav2::ac_quant(qindex, delta, base_delta, depth)
+                == av2_ac_quant_QTX(qindex, delta, base_delta, to_avm(depth))
             );
         }
     }

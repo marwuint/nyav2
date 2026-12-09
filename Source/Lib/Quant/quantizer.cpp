@@ -41,8 +41,8 @@ int32_t dc_quant(int qindex, int delta, int base_dc_delta_q, BitDepth depth) {
     return get_q(qindex, delta + base_dc_delta_q, depth);
 }
 
-int32_t ac_quant(int qindex, int delta, BitDepth depth) {
-    return get_q(qindex, delta, depth);
+int32_t ac_quant(int qindex, int delta, int base_ac_delta_q, BitDepth depth) {
+    return get_q(qindex, delta + base_ac_delta_q, depth);
 }
 
 } // namespace nyav2

@@ -30,8 +30,8 @@ constexpr int max_qindex_12bit = 351;
     qindex >= min_qindex && qindex <= max_qindex(depth)
 );
 
-// Quantizer step for AC coefficients (AVM av2_ac_quant_QTX with a zero AC base delta).
-[[nodiscard]] int32_t ac_quant(int qindex, int delta, BitDepth depth) NY_PRE(
+// Quantizer step for AC coefficients (AVM av2_ac_quant_QTX ).
+[[nodiscard]] int32_t ac_quant(int qindex, int delta, int base_ac_delta_q, BitDepth depth) NY_PRE(
     qindex >= min_qindex && qindex <= max_qindex(depth)
 );
 
