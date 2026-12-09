@@ -24,3 +24,21 @@ test(
     dependencies: avm_oracle_dep,
   ),
 )
+
+test(
+  'picture',
+  executable(
+    'picture_test',
+    files('picture_test.cpp'),
+    dependencies: test_dep,
+  ),
+)
+
+test(
+  'picture_oracle',
+  executable(
+    'picture_oracle',
+    files('picture_oracle.cpp'),
+    dependencies: avm_oracle_dep,
+  ),
+)
