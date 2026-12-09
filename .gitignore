@@ -1,0 +1,12 @@
+build*/
+subprojects/packagecache/
+out/
+compile_commands.json
+.cache/
+*.obu
+*.ivf
+*.y4m
+*.yuv
+/test/Sources/
+__pycache__/
+.scratch/
