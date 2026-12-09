@@ -126,7 +126,7 @@ bool contains(std::span<uint16_t const> const starts, int const value) {
 
 // Whether the filter choice, which reads Clip3( 3, 8, width + 1 ) samples on each side of the
 // edge (spec 7.17.7.2), stays inside the plane.
-bool reads_inside(
+[[maybe_unused]] bool reads_inside(
     PlaneView const& view,
     int const pass,
     int const x_p,
