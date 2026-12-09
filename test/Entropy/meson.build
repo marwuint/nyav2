@@ -1,6 +1,7 @@
 module_tests = [
   'cdf_oracle',
   'default_cdfs_oracle',
+  'frame_context_oracle',
   'range_encoder_oracle',
   'range_encoder_test',
   'scan_oracle',
