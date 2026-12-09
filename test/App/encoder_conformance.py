@@ -17,8 +17,16 @@ differ from the unfiltered one. One more encode runs every filter inside 2x2 ind
 (disable_loopfilters_across_tiles); only avmdec judges it, because dav2d does not implement
 that flag.
 
-Every stream is encoded at 1, 2 and 32 threads, and the three streams and the three
-reconstructions must be byte-identical.
+Mode decision gets cases too: the full policy, a slow preset that tries every partition kind,
+the fastest preset, and superblocks sampled for a full search (the decision log must mark some
+and not others). A preset run records its decision map; replaying the map must give the same
+stream, even with a full fallback that would change it if the map missed a decision. The same
+map is also replayed at another qp (a stale map) and at another picture size (ignored), and
+garbled: every answer replaced by random bytes and a random coarse layer added. Decoders judge
+every one of these streams.
+
+Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
+reconstructions, and any decision maps and logs must be byte-identical.
 
 Exits 0 when everything matches, 1 on a mismatch, 2 on a harness error, and 77 (a skip to
 meson) when avmdec, dav2d or the clip is missing.
@@ -28,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -76,6 +85,9 @@ TILINGS = (["--sb-size", "128"], ["--sb-size", "64", "--tile-rows", "2", "--tile
 FILTER_PICTURES = tuple((size, depth, tiles) for size in SIZES for depth in (8, 10) for tiles in TILINGS)
 FILTER_QP = 150
 BOTH = ("avmdec", "dav2d")
+# A seed that samples the second of the two superblocks of a 72x40 picture and not the first, at
+# 500 per mille (see full_search_sampled in Codec/mode_decision.cpp).
+SAMPLE_SEED = "3"
 
 
 @dataclass
@@ -89,6 +101,13 @@ class Case:
     # The case with every filter off on the same picture, whose reconstruction this one's must
     # differ from.
     unfiltered: int | None = None
+    # The case whose recorded decision map `{map_in}` names, garbled first if `garble`.
+    map_from: int | None = None
+    garble: bool = False
+    # The case whose stream this one's must equal.
+    same_stream_as: int | None = None
+    # The decision log must mark some superblocks as sampled for a full search, and not all.
+    sampled: bool = False
 
 
 def cases() -> list[Case]:
@@ -104,7 +123,89 @@ def cases() -> list[Case]:
             )
     size, depth, tiles = (202, 118), 8, TILINGS[1]
     matrix.append(Case(size, depth, FILTER_QP, [*tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",)))
+    matrix += decision_cases(len(matrix))
     return matrix
+
+
+def decision_cases(first: int) -> list[Case]:
+    """The mode decision cases; `first` is the index of the first. `{map_out}`, `{map_in}` and
+    `{log}` in the options name files of the case."""
+    one = ["--frames", "1"]
+    record = first + 4
+    return [
+        Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", *one]),
+        # Extended and uneven 4-way partitions, angle deltas, every transform partition.
+        Case((176, 144), 8, QPS[0], ["--preset", "3", *one]),
+        Case((202, 118), 10, FILTER_QP, ["--preset", "13"]),
+        Case(
+            (72, 40), 10, QPS[0],
+            ["--sb-size", "64", "--preset", "12", "--full-search-per-mille", "500",
+             "--full-search-seed", SAMPLE_SEED, "--decision-log", "{log}", *one],
+            sampled=True,
+        ),
+        Case((202, 118), 10, QPS[0], ["--decision-map-out", "{map_out}", "--decision-log", "{log}"]),
+        Case(
+            (202, 118), 10, QPS[0], ["--decision-map-in", "{map_in}", "--map-fallback", "full"],
+            map_from=record, same_stream_as=record,
+        ),
+        Case((202, 118), 10, QPS[1], ["--decision-map-in", "{map_in}"], map_from=record),
+        Case((176, 144), 10, QPS[0], ["--decision-map-in", "{map_in}"], map_from=record),
+        Case((202, 118), 10, QPS[0], ["--decision-map-in", "{map_in}"], map_from=record, garble=True),
+    ]
+
+
+def garble_map(source: Path, target: Path, seed: int) -> None:
+    """Writes the maps of `source` with every exact answer replaced by random bytes, keys kept so
+    the map policy meets a garbage answer at each decision point the recording saw, and with a
+    random coarse layer. The layout is append_picture_map's in Codec/decision_map.cpp."""
+    rng = random.Random(seed)
+    data = source.read_bytes()
+    if data[:8] != b"SVTDMAP1":
+        raise conformance.HarnessError(f"{source} is not a file of decision maps")
+    out = bytearray(data[:8])
+    pos = 8
+
+    def take(count: int) -> bytes:
+        nonlocal pos
+        chunk = data[pos:pos + count]
+        pos += count
+        return chunk
+
+    def u32() -> int:
+        return int.from_bytes(take(4), "little")
+
+    def noise(count: int) -> bytes:
+        return bytes(rng.randrange(256) for _ in range(count))
+
+    while pos < len(data):
+        head = take(20)  # display order, then mi_rows, mi_cols and superblock_mi
+        mi_rows, mi_cols, sb_mi = (int.from_bytes(head[8 + 4 * i:12 + 4 * i], "little") for i in range(3))
+        take(7 * u32())  # cells
+        take(2 * u32())  # superblocks
+        take(8 * u32())  # motion
+        cells = -(-mi_rows // 2) * -(-mi_cols // 2)
+        superblocks = -(-mi_rows // sb_mi) * -(-mi_cols // sb_mi)
+        out += head
+        out += cells.to_bytes(4, "little") + noise(7 * cells)
+        out += superblocks.to_bytes(4, "little") + noise(2 * superblocks)
+        out += (0).to_bytes(4, "little")
+        entries = u32()
+        out += entries.to_bytes(4, "little")
+        for _ in range(entries):
+            out += take(8)  # kind, size, mi_row, mi_col, sub
+            counts = take(4)  # exact_count, refine_count, early_exit, candidate count
+            take(counts[3])
+            candidates = rng.randrange(9)
+            out += bytes([rng.randrange(4), rng.randrange(4), rng.randrange(2), candidates])
+            out += noise(candidates)
+    target.write_bytes(bytes(out))
+
+
+def full_search_marks(log: Path) -> set[str]:
+    """The values of the decision log's full_search column."""
+    lines = log.read_text().splitlines()
+    column = lines[0].split("\t").index("full_search")
+    return {line.split("\t")[column] for line in lines[1:]}
 
 
 def encode(encoder: Path, clip: Path, stream: Path, recon: Path, qp: int, threads: int, extra: list[str]) -> None:
@@ -132,17 +233,31 @@ def check(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="encoder-conformance-") as name:
         scratch = Path(name)
         recons: dict[int, bytes] = {}
+        coded: dict[int, bytes] = {}
         for index, case in enumerate(cases()):
             size, depth, qp = case.size, case.depth, case.qp
             label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {' '.join(case.extra)}".rstrip()
             cut = scratch / f"clip{index}.y4m"
             fmt = conformance.write_cut_clip(cut, source_fmt, frames, size, depth)
+            map_in = scratch / f"map{case.map_from}-{THREADS[0]}.bin"
+            if case.garble:
+                garbled = scratch / f"garbled{index}.bin"
+                garble_map(map_in, garbled, index)
+                map_in = garbled
             streams = []
+            outputs = []
             for threads in THREADS:
                 stream = scratch / f"stream{index}-{threads}.ivf"
                 recon = scratch / f"recon{index}-{threads}.yuv"
-                encode(encoder, cut, stream, recon, qp, threads, case.extra)
+                files = {
+                    "{map_out}": scratch / f"map{index}-{threads}.bin",
+                    "{map_in}": map_in,
+                    "{log}": scratch / f"log{index}-{threads}.tsv",
+                }
+                extra = [str(files.get(option, option)) for option in case.extra]
+                encode(encoder, cut, stream, recon, qp, threads, extra)
                 streams.append((stream.read_bytes(), recon.read_bytes()))
+                outputs.append([files[name].read_bytes() for name in ("{map_out}", "{log}") if name in case.extra])
             if any(other[0] != streams[0][0] for other in streams[1:]):
                 print(f"{label}: the stream differs between {THREADS} threads")
                 status = conformance.FAIL
@@ -151,10 +266,20 @@ def check(args: argparse.Namespace) -> int:
                 print(f"{label}: the reconstruction differs between {THREADS} threads")
                 status = conformance.FAIL
                 continue
+            if any(other != outputs[0] for other in outputs[1:]):
+                print(f"{label}: the decision map or log differs between {THREADS} threads")
+                status = conformance.FAIL
             recons[index] = streams[0][1]
+            coded[index] = streams[0][0]
             print(f"{label}: {len(streams[0][0])} bytes, equal at {THREADS} threads")
             if case.unfiltered is not None and recons.get(case.unfiltered) == recons[index]:
                 print(f"{label}: the filters left the reconstruction unchanged")
+                status = conformance.FAIL
+            if case.same_stream_as is not None and coded.get(case.same_stream_as) != coded[index]:
+                print(f"{label}: the replayed map does not give the recorded stream")
+                status = conformance.FAIL
+            if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log{index}-{THREADS[0]}.tsv"):
+                print(f"{label}: the log does not mark some superblocks sampled and some not")
                 status = conformance.FAIL
             stream = scratch / f"stream{index}-{THREADS[0]}.ivf"
             recon = scratch / f"recon{index}-{THREADS[0]}.yuv"
