@@ -1,0 +1,268 @@
+#include "Pipeline/pipeline.hpp"
+
+#include <utility>
+
+namespace nyav2 {
+
+std::string_view stage_name(StageId stage) {
+    constexpr std::array<std::string_view, stage_count> names{
+        "resource coordination",
+        "picture analysis",
+        "picture decision",
+        "motion estimation",
+        "initial rate control",
+        "source-based operations",
+        "picture manager",
+        "rate control",
+        "mode decision configuration",
+        "encode-decode",
+        "deblock",
+        "cdef",
+        "ccso",
+        "loop restoration",
+        "gdf",
+        "entropy coding",
+        "packetization",
+    };
+    return names[static_cast<size_t>(stage)];
+}
+
+void OrderedStage::wake(Emitter& /*out*/) {}
+
+void OrderedStage::flush(Emitter& /*out*/) {}
+
+WorkShape ParallelStage::shape(PictureControl const& /*picture*/) const {
+    return {};
+}
+
+void ParallelStage::finish(PictureControl& /*picture*/) const {}
+
+namespace {
+
+// A picture has no decode order before the picture decision.
+[[nodiscard]] int64_t priority_order(PictureControl const& picture) {
+    return picture.decode_order >= 0 ? picture.decode_order : picture.display_order;
+}
+
+// Units that become ready when `unit` finishes: the one to its right and the one below and to
+// its left. In the last column the unit below waits for it too, having no unit above right.
+template<typename Visit>
+void for_each_dependent(WorkShape shape, int unit, Visit visit) {
+    if (shape.dependency == UnitDependency::None) {
+        return;
+    }
+    int const row = unit / shape.cols;
+    int const col = unit % shape.cols;
+    if (col + 1 < shape.cols) {
+        visit(unit + 1);
+    }
+    if (row + 1 < shape.rows) {
+        if (col > 0) {
+            visit(unit + shape.cols - 1);
+        }
+        if (col == shape.cols - 1) {
+            visit(unit + shape.cols);
+        }
+    }
+}
+
+[[nodiscard]] uint8_t dependency_count(WorkShape shape, int unit) {
+    if (shape.dependency == UnitDependency::None) {
+        return 0;
+    }
+    int const row = unit / shape.cols;
+    int const col = unit % shape.cols;
+    return static_cast<uint8_t>((col > 0 ? 1 : 0) + (row > 0 ? 1 : 0));
+}
+
+} // namespace
+
+class Pipeline::StageEmitter final : public Emitter {
+  public:
+    StageEmitter(Pipeline& pipeline, size_t stage)
+        : pipeline_(pipeline)
+        , stage_(stage) {}
+
+    void emit(PicturePtr picture) override {
+        pipeline_.deliver(stage_ + 1, std::move(picture));
+    }
+
+  private:
+    Pipeline& pipeline_;
+    size_t stage_;
+};
+
+Pipeline::Pipeline(TaskPool& tasks, size_t picture_capacity)
+    : tasks_(tasks)
+    , jobs_(picture_capacity) {}
+
+void Pipeline::set_stage(StageId id, std::unique_ptr<OrderedStage> stage) {
+    nodes_[static_cast<size_t>(id)].ordered = std::move(stage);
+}
+
+void Pipeline::set_stage(StageId id, std::unique_ptr<ParallelStage> stage) {
+    nodes_[static_cast<size_t>(id)].parallel = std::move(stage);
+}
+
+void Pipeline::push(PicturePtr picture) {
+    deliver(0, std::move(picture));
+}
+
+void Pipeline::end_of_stream(int64_t picture_count) {
+    total_.store(picture_count);
+    // A stage that already consumed every picture is idle and would never notice.
+    for (size_t stage = 0; stage < stage_count; ++stage) {
+        Node& node = nodes_[stage];
+        if (node.ordered != nullptr) {
+            std::scoped_lock const lock(node.mutex);
+            schedule_locked(stage);
+        }
+    }
+}
+
+void Pipeline::wake(StageId id) {
+    auto const stage = static_cast<size_t>(id);
+    Node& node = nodes_[stage];
+    NY_ASSERT(node.ordered != nullptr);
+    std::scoped_lock const lock(node.mutex);
+    node.wake_requested = true;
+    schedule_locked(stage);
+}
+
+void Pipeline::deliver(size_t stage, PicturePtr picture) {
+    NY_ASSERT(stage < stage_count);
+    Node& node = nodes_[stage];
+    if (node.parallel != nullptr) {
+        start_job(stage, std::move(picture));
+        return;
+    }
+    NY_ASSERT(node.ordered != nullptr);
+    int64_t const key = node.ordered->order() == StageOrder::Display ? picture->display_order
+                                                                     : picture->decode_order;
+    std::scoped_lock const lock(node.mutex);
+    NY_ASSERT(key >= node.next_key);
+    node.inbox.emplace(key, std::move(picture));
+    schedule_locked(stage);
+}
+
+void Pipeline::schedule_locked(size_t stage) {
+    Node& node = nodes_[stage];
+    if (node.running) {
+        return;
+    }
+    node.running = true;
+    tasks_.submit(
+        {.stage = static_cast<int32_t>(stage), .order = node.next_key},
+        {
+            .run =
+                [](
+                    void* self,
+                    int32_t index,
+                    int32_t /*unused*/
+                ) {
+                    static_cast<Pipeline*>(self)->drain(static_cast<size_t>(index));
+                },
+            .target = this,
+            .a = static_cast<int32_t>(stage),
+            .b = 0,
+        }
+    );
+}
+
+// Runs an ordered stage until it has nothing to do. `running` keeps a second drain of the same
+// stage from starting, so the stage needs no lock of its own. Stage code runs unlocked.
+void Pipeline::drain(size_t stage) {
+    Node& node = nodes_[stage];
+    StageEmitter out(*this, stage);
+    while (true) {
+        std::unique_lock lock(node.mutex);
+        if (auto const next = node.inbox.find(node.next_key); next != node.inbox.end()) {
+            PicturePtr picture = std::move(next->second);
+            node.inbox.erase(next);
+            ++node.next_key;
+            lock.unlock();
+            node.ordered->process(std::move(picture), out);
+        } else if (node.wake_requested) {
+            node.wake_requested = false;
+            lock.unlock();
+            node.ordered->wake(out);
+        } else if (!node.flushed && node.next_key == total_.load()) {
+            node.flushed = true;
+            lock.unlock();
+            node.ordered->flush(out);
+        } else {
+            node.running = false;
+            return;
+        }
+    }
+}
+
+void Pipeline::start_job(size_t stage, PicturePtr picture) {
+    ParallelStage const& worker = *nodes_[stage].parallel;
+    Job& job = jobs_[static_cast<size_t>(picture->slot)];
+    NY_ASSERT(!job.picture);
+    job.picture = std::move(picture);
+    job.stage = stage;
+    job.shape = worker.shape(*job.picture);
+    NY_ASSERT(job.shape.rows >= 1 && job.shape.cols >= 1);
+    auto const units = static_cast<size_t>(job.shape.rows) * static_cast<size_t>(job.shape.cols);
+    if (units > job.pending.size()) {
+        job.pending = std::vector<std::atomic<uint8_t>>(units);
+    }
+    for (size_t unit = 0; unit < units; ++unit) {
+        job.pending[unit].store(dependency_count(job.shape, static_cast<int>(unit)));
+    }
+    job.finished.store(0);
+    // A unit task may finish the job and move the picture on before this loop ends, so the
+    // loop reads only what it copied.
+    WorkShape const shape = job.shape;
+    int const independent = shape.dependency == UnitDependency::None ? static_cast<int>(units) : 1;
+    for (int unit = 0; unit < independent; ++unit) {
+        submit_unit(job, unit);
+    }
+}
+
+void Pipeline::submit_unit(Job const& job, int unit) {
+    tasks_.submit(
+        {.stage = static_cast<int32_t>(job.stage), .order = priority_order(*job.picture)},
+        {
+            .run =
+                [](void* self, int32_t slot, int32_t index) {
+                    auto* const pipeline = static_cast<Pipeline*>(self);
+                    pipeline->run_unit(pipeline->jobs_[static_cast<size_t>(slot)], index);
+                },
+            .target = this,
+            .a = job.picture->slot,
+            .b = unit,
+        }
+    );
+}
+
+void Pipeline::run_unit(Job& job, int unit) {
+    ParallelStage const& worker = *nodes_[job.stage].parallel;
+    worker.run_unit(*job.picture, unit / job.shape.cols, unit % job.shape.cols);
+    release_unit(job, unit);
+    // After the count reaches the total, only the task that got it there may touch the job.
+    int const units = job.shape.rows * job.shape.cols;
+    if (job.finished.fetch_add(1) + 1 == units) {
+        complete_job(job);
+    }
+}
+
+void Pipeline::release_unit(Job& job, int unit) {
+    for_each_dependent(job.shape, unit, [&](int dependent) {
+        if (job.pending[static_cast<size_t>(dependent)].fetch_sub(1) == 1) {
+            submit_unit(job, dependent);
+        }
+    });
+}
+
+void Pipeline::complete_job(Job& job) {
+    nodes_[job.stage].parallel->finish(*job.picture);
+    size_t const stage = job.stage;
+    // The job is free for the next stage before the picture reaches it.
+    PicturePtr picture = std::move(job.picture);
+    deliver(stage + 1, std::move(picture));
+}
+
+} // namespace nyav2

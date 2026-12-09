@@ -1,0 +1,238 @@
+#include "Pipeline/encoder.hpp"
+#include "check.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <print>
+#include <thread>
+#include <utility>
+#include <vector>
+
+// Pushes synthetic pictures through the whole stage graph and compares what comes out for
+// different thread counts. The stages are stubs, but each one hashes the data it read, so two
+// runs agree only if every stage of every picture saw the same data.
+
+namespace {
+
+using nyav2::Encoder;
+using nyav2::EncoderConfig;
+using nyav2::FrameType;
+using nyav2::Packet;
+using nyav2::PicturePtr;
+using nyav2::PlaneView;
+using nyav2::Sample;
+
+struct Input {
+    int picture_count = 0;
+    // Picture and sample whose value is changed, to show that the output depends on the input.
+    int spoiled_picture = -1;
+};
+
+void fill(nyav2::Picture& picture, int index, bool spoil) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample> const row = view.row(y);
+            for (int x = 0; x < view.width; ++x) {
+                int const value = (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
+                row[static_cast<size_t>(x)] = static_cast<Sample>(value % 1024);
+            }
+        }
+    }
+    if (spoil) {
+        picture.plane(0).row(0)[0] ^= 1U;
+    }
+}
+
+std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input) {
+    config.thread_count = threads;
+    auto created = Encoder::create(config);
+    CHECK(created.has_value());
+    if (!created) {
+        return {};
+    }
+    std::unique_ptr<Encoder> const encoder = std::move(*created);
+    std::vector<Packet> packets;
+    {
+        // A second thread takes packets while this one feeds pictures, as an application would.
+        std::jthread const reader([&] {
+            while (auto packet = encoder->next_packet()) {
+                packets.push_back(std::move(*packet));
+            }
+        });
+        for (int i = 0; i < input.picture_count; ++i) {
+            PicturePtr picture = encoder->acquire_picture();
+            fill(picture->source, i, i == input.spoiled_picture);
+            encoder->submit(std::move(picture));
+        }
+        encoder->finish();
+    }
+    return packets;
+}
+
+bool same(Packet const& a, Packet const& b) {
+    return a.decode_order == b.decode_order && a.display_order == b.display_order
+           && a.type == b.type && a.temporal_layer == b.temporal_layer && a.qindex == b.qindex
+           && a.data == b.data && a.digest == b.digest;
+}
+
+// Decode order counts up from 0 and every input picture comes out once.
+void check_stream(std::vector<Packet> const& packets, int picture_count) {
+    CHECK(std::cmp_equal(packets.size(), picture_count));
+    std::vector<int64_t> displayed;
+    for (size_t i = 0; i < packets.size(); ++i) {
+        CHECK(std::cmp_equal(packets[i].decode_order, i));
+        displayed.push_back(packets[i].display_order);
+    }
+    std::ranges::sort(displayed);
+    for (size_t i = 0; i < displayed.size(); ++i) {
+        CHECK(std::cmp_equal(displayed[i], i));
+    }
+    if (!packets.empty()) {
+        CHECK(packets.front().type == FrameType::Key);
+        CHECK(packets.front().display_order == 0);
+    }
+}
+
+void identical_for_every_thread_count(char const* name, EncoderConfig const& config, int count) {
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    std::vector<Packet> const reference = encode(config, 1, {.picture_count = count});
+    check_stream(reference, count);
+    for (int const threads : {2, 3, 8, hardware}) {
+        // Twice per count: a race shows up as a difference between two runs as well.
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            std::vector<Packet> const packets = encode(config, threads, {.picture_count = count});
+            bool const equal = std::ranges::equal(reference, packets, same);
+            CHECK(equal);
+            if (!equal) {
+                std::println(stderr, "{}: {} threads differ from 1 thread", name, threads);
+            }
+        }
+    }
+    std::println(
+        "{}: {} pictures, stream digest {:016x}",
+        name,
+        count,
+        reference.empty() ? 0 : reference.back().digest
+    );
+}
+
+EncoderConfig small() {
+    return {.width = 328, .height = 200, .preset = 6, .superblock_size = 64};
+}
+
+EncoderConfig all_intra() {
+    EncoderConfig config = small();
+    config.intra_period = 1;
+    return config;
+}
+
+EncoderConfig hierarchical() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 4;
+    config.lookahead = 6;
+    return config;
+}
+
+EncoderConfig tiled_with_key_pictures() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 3;
+    config.lookahead = 0;
+    config.intra_period = 11;
+    config.tile_columns = 3;
+    config.tile_rows = 2;
+    config.superblock_size = 128;
+    return config;
+}
+
+EncoderConfig low_delay() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 1;
+    config.format = nyav2::ChromaFormat::Yuv444;
+    return config;
+}
+
+// The digests are not constants: they follow the samples, the references and the preset.
+void output_depends_on_input() {
+    EncoderConfig const config = hierarchical();
+    constexpr int count = 20;
+    std::vector<Packet> const clean = encode(config, 4, {.picture_count = count});
+    // One sample of the first picture changes every packet: every later picture refers to it
+    // directly or through another picture.
+    std::vector<Packet> const spoiled_first =
+        encode(config, 4, {.picture_count = count, .spoiled_picture = 0});
+    CHECK(clean.size() == spoiled_first.size());
+    for (size_t i = 0; i < std::min(clean.size(), spoiled_first.size()); ++i) {
+        CHECK(clean[i].digest != spoiled_first[i].digest);
+    }
+    // One sample of the last picture in display order changes that packet and nothing before it.
+    std::vector<Packet> const spoiled_last =
+        encode(config, 4, {.picture_count = count, .spoiled_picture = count - 1});
+    bool reached = false;
+    for (size_t i = 0; i < std::min(clean.size(), spoiled_last.size()) && !reached; ++i) {
+        reached = clean[i].display_order == count - 1;
+        CHECK((clean[i].digest != spoiled_last[i].digest) == reached);
+    }
+    CHECK(reached);
+    // The preset reaches the stages through the feature levels.
+    EncoderConfig faster = config;
+    faster.preset = 12;
+    faster.superblock_size = 64;
+    faster.hierarchical_levels = 4;
+    faster.lookahead = 6;
+    std::vector<Packet> const fast = encode(faster, 4, {.picture_count = count});
+    CHECK(!fast.empty());
+    CHECK(!clean.empty());
+    CHECK(fast.back().digest != clean.back().digest);
+}
+
+// The hierarchical structure reorders: pictures leave in decode order, not display order.
+void decode_order_differs_from_display_order() {
+    std::vector<Packet> const packets = encode(hierarchical(), 4, {.picture_count = 17});
+    std::vector<int64_t> display(packets.size());
+    std::ranges::transform(packets, display.begin(), &Packet::display_order);
+    CHECK(
+        (display == std::vector<int64_t>{0, 8, 4, 2, 1, 3, 6, 5, 7, 16, 12, 10, 9, 11, 14, 13, 15})
+    );
+    CHECK(packets.size() > 4);
+    CHECK(packets[4].temporal_layer == 3);
+    // A lower layer gets a lower quantizer index.
+    CHECK(packets.size() > 4);
+    CHECK(packets[1].qindex < packets[4].qindex);
+}
+
+void shutdown_is_clean() {
+    // No pictures at all.
+    CHECK(encode(hierarchical(), 4, {.picture_count = 0}).empty());
+    // Destroyed with pictures in flight and nobody reading: the destructor finishes the stream.
+    for (int const threads : {1, 8}) {
+        EncoderConfig config = hierarchical();
+        config.thread_count = threads;
+        auto created = Encoder::create(config);
+        CHECK(created.has_value());
+        if (!created) {
+            continue;
+        }
+        for (int i = 0; i < 13; ++i) {
+            PicturePtr picture = (*created)->acquire_picture();
+            fill(picture->source, i, false);
+            (*created)->submit(std::move(picture));
+        }
+    }
+    // A bad configuration is an error value, not an encoder.
+    CHECK(!Encoder::create({.width = 0, .height = 0}).has_value());
+}
+
+} // namespace
+
+int main() {
+    identical_for_every_thread_count("all intra", all_intra(), 24);
+    identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
+    identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
+    identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
+    output_depends_on_input();
+    decode_order_differs_from_display_order();
+    shutdown_is_clean();
+    return check_result();
+}

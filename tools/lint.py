@@ -86,6 +86,10 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "Quant": ("Globals", "Common", "Dsp"),
     "Intra": ("Globals", "Common", "Dsp"),
     "Filter": ("Globals", "Common", "Dsp"),
+    "Runtime": ("Globals",),
+    "Kernel": ("Globals", "Common", "Dsp", "Transform", "Quant", "Intra", "Filter"),
+    "Codec": ("Globals", "Common", "Quant", "Runtime", "Kernel"),
+    "Pipeline": ("Globals", "Common", "Runtime", "Kernel", "Codec"),
 }
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([A-Za-z0-9_]+)/', re.MULTILINE)
 
@@ -105,6 +109,35 @@ def layers() -> int:
                 if used != module and used in LAYERS and used not in LAYERS[module]:
                     print(f"{path}: {module} may not include {used}", file=sys.stderr)
                     failures += 1
+    return 1 if failures else 0
+
+
+# The only library files that may name the `Preset` type: the speed ladder itself and the code
+# that turns the user's configuration into a sequence. Everything else reads feature levels.
+PRESET_FILES = (
+    "Codec/speed_features.hpp",
+    "Codec/speed_features.cpp",
+    "Codec/sequence_control.hpp",
+    "Codec/sequence_control.cpp",
+)
+PRESET = re.compile(r"\bPreset\b")
+
+
+def presets() -> int:
+    """Search code reads feature levels, never the preset number (Docs/architecture.md)."""
+    failures = 0
+    lib = ROOT / "Source" / "Lib"
+    for path in sorted(lib.rglob("*.[ch]pp")):
+        if path.relative_to(lib).as_posix() in PRESET_FILES:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if PRESET.search(line.split("//")[0]):
+                print(
+                    f"{path}:{number}: only Codec/speed_features and Codec/sequence_control "
+                    "may use Preset; read a feature level instead",
+                    file=sys.stderr,
+                )
+                failures += 1
     return 1 if failures else 0
 
 
@@ -136,7 +169,9 @@ def main() -> int:
         return layers()
     if mode == "provenance":
         return provenance()
-    return layers() or provenance() or format_files(write=False) or tidy()
+    if mode == "presets":
+        return presets()
+    return layers() or provenance() or presets() or format_files(write=False) or tidy()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,6 @@
+nyav2_sources += files('mode_info.cpp')
+nyav2_sources += files('picture_control.cpp')
+nyav2_sources += files('prediction_structure.cpp')
+nyav2_sources += files('rate_control.cpp')
+nyav2_sources += files('sequence_control.cpp')
+nyav2_sources += files('speed_features.cpp')
