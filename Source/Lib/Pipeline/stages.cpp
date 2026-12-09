@@ -7,16 +7,16 @@ namespace nyav2 {
 
 namespace {
 
-// Allocates `count` picture buffers of the sequence's format, or nothing.
+// Allocates `count` picture buffers of the sequence's size and format, or nothing.
 [[nodiscard]] std::expected<std::vector<Picture>, ConfigError> allocate_pictures(
     SequenceControl const& sequence,
-    size_t count
+    size_t count,
+    int border
 ) {
     std::vector<Picture> pictures;
     pictures.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        auto picture =
-            Picture::create(sequence.width, sequence.height, sequence.format, sequence.border);
+        auto picture = Picture::create(sequence.width, sequence.height, sequence.format, border);
         if (!picture) {
             return std::unexpected(ConfigError::OutOfMemory);
         }
@@ -30,7 +30,8 @@ namespace {
 EncoderPools::EncoderPools(
     SequenceControl const& sequence,
     std::vector<Picture>& sources,
-    std::vector<Picture>& buffers
+    std::vector<Picture>& buffers,
+    std::vector<Picture>& cdef_frames
 )
     : reconstructions(
           buffers.size(),
@@ -46,8 +47,8 @@ EncoderPools::EncoderPools(
       )
     , coding_states(
           sequence.coding_state_count,
-          [&](size_t) {
-              return CodingState(sequence);
+          [&](size_t index) {
+              return CodingState(sequence, std::move(cdef_frames[index]));
           }
       )
     , pictures(sources.size(), [&](size_t index) {
@@ -57,12 +58,14 @@ EncoderPools::EncoderPools(
 std::expected<std::unique_ptr<EncoderPools>, ConfigError> EncoderPools::create(
     SequenceControl const& sequence
 ) {
-    auto sources = allocate_pictures(sequence, sequence.picture_count);
-    auto buffers = allocate_pictures(sequence, sequence.reconstruction_count);
-    if (!sources || !buffers) {
+    auto sources = allocate_pictures(sequence, sequence.picture_count, sequence.border);
+    auto buffers = allocate_pictures(sequence, sequence.reconstruction_count, sequence.border);
+    // CdefFrame of each coding state (`LoopFilterState`), read and written without a border.
+    auto cdef_frames = allocate_pictures(sequence, sequence.coding_state_count, 0);
+    if (!sources || !buffers || !cdef_frames) {
         return std::unexpected(ConfigError::OutOfMemory);
     }
-    return std::make_unique<EncoderPools>(sequence, *sources, *buffers);
+    return std::make_unique<EncoderPools>(sequence, *sources, *buffers, *cdef_frames);
 }
 
 void install_stages(StageContext const& context) {

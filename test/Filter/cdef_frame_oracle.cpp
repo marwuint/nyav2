@@ -43,7 +43,7 @@ using nyav2::CdefFrameInput;
 using nyav2::CdefFrameParams;
 using nyav2::CdefMiFacts;
 using nyav2::CdefRowRange;
-using nyav2::CdefStrength;
+using nyav2::CdefStrengths;
 using nyav2::Sample;
 
 constexpr std::array<BitDepth, 3> depths{BitDepth::Eight, BitDepth::Ten, BitDepth::Twelve};
@@ -134,7 +134,7 @@ struct Spec {
     int damping = 3;
     bool on_skip_txfm = false;
     int strength_count = 1;
-    std::array<CdefStrength, nyav2::cdef_max_strengths> strengths{};
+    std::array<CdefStrengths, nyav2::cdef_max_strengths> strengths{};
     double idx_none = 0.0; // chance that a unit has no cdef_idx
     double skip_chance = 0.0;
     double lossless_chance = 0.0;
@@ -379,7 +379,7 @@ void setup_sequence(AvmFrame& avm, Spec const& spec, ModeInfo const& mode) {
     cm.cdef_info.cdef_on_skip_txfm_frame_enable = spec.on_skip_txfm ? 1 : 0;
     cm.cdef_info.nb_cdef_strengths = spec.strength_count;
     for (size_t i = 0; i < static_cast<size_t>(spec.strength_count); ++i) {
-        CdefStrength const& s = spec.strengths[i];
+        CdefStrengths const& s = spec.strengths[i];
         // AVM keeps the coded secondary value 0 to 3 and maps 3 to 4 when it filters.
         cm.cdef_info.cdef_strengths[i] =
             (s.y_pri * CDEF_SEC_STRENGTHS) + (s.y_sec == 4 ? 3 : s.y_sec);
@@ -613,7 +613,7 @@ BlockFacts block_facts(ModeInfo const& mode, int r, int c) {
 void count_filtered_block(
     Spec const& spec,
     std::array<Plane, 3> const& src,
-    CdefStrength const& s,
+    CdefStrengths const& s,
     BlockFacts const& facts,
     BlockPos pos,
     Coverage& cov
@@ -823,7 +823,7 @@ void check_frame(std::mt19937& rng, Spec const& spec, Coverage& cov) {
 
 constexpr std::array<int, 4> sec_values{0, 1, 2, 4};
 
-CdefStrength random_strength(std::mt19937& rng) {
+CdefStrengths random_strength(std::mt19937& rng) {
     auto const pri = [&] {
         return rng() % 4U == 0 ? 0 : static_cast<int>(rng() % 16U);
     };
@@ -852,7 +852,7 @@ Spec random_spec(std::mt19937& rng, BitDepth depth, size_t format_index, bool ti
     spec.damping = 3 + static_cast<int>(rng() % 4U);
     spec.on_skip_txfm = (rng() & 1U) != 0;
     spec.strength_count = 1 + static_cast<int>(rng() % 8U);
-    for (CdefStrength& strength : spec.strengths) {
+    for (CdefStrengths& strength : spec.strengths) {
         strength = random_strength(rng);
     }
     spec.idx_none = std::array<double, 3>{0.0, 0.2, 0.7}[rng() % 3U];

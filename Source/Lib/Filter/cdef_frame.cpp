@@ -139,7 +139,7 @@ void filter_block(
     CdefFrameInput const& input,
     CdefSource const& src,
     CdefDestination const& dst,
-    CdefStrength const& strength,
+    CdefStrengths const& strength,
     BlockPos pos,
     Window& window
 ) {
@@ -243,7 +243,7 @@ void cdef_filter_unit_rows(
             }
             auto const idx = static_cast<size_t>(static_cast<unsigned char>(unit));
             NY_ASSERT(idx < static_cast<size_t>(p.strength_count));
-            CdefStrength const& strength = p.strengths[idx];
+            CdefStrengths const& strength = p.strengths[idx];
             int const row_end = std::min((unit_row + 1) * cdef_unit_mi, p.mi_rows);
             int const col_end = std::min((unit_col + 1) * cdef_unit_mi, p.mi_cols);
             for (int r = unit_row * cdef_unit_mi; r < row_end; r += 2) {

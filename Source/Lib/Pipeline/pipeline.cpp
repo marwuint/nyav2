@@ -44,35 +44,53 @@ namespace {
     return picture.decode_order >= 0 ? picture.decode_order : picture.display_order;
 }
 
-// Units that become ready when `unit` finishes: the one to its right and the one below and to
-// its left. In the last column the unit below waits for it too, having no unit above right.
+// Units that become ready when `unit` finishes. Wavefront: the one to its right and the one
+// below and to its left; in the last column the unit below waits for it too, having no unit
+// above right. TwoPass: a first pass unit releases the second pass of its row and of the row
+// below.
 template<typename Visit>
 void for_each_dependent(WorkShape shape, int unit, Visit visit) {
-    if (shape.dependency == UnitDependency::None) {
-        return;
-    }
     int const row = unit / shape.cols;
     int const col = unit % shape.cols;
-    if (col + 1 < shape.cols) {
-        visit(unit + 1);
-    }
-    if (row + 1 < shape.rows) {
-        if (col > 0) {
-            visit(unit + shape.cols - 1);
+    switch (shape.dependency) {
+    case UnitDependency::None:
+        return;
+    case UnitDependency::Wavefront:
+        if (col + 1 < shape.cols) {
+            visit(unit + 1);
         }
-        if (col == shape.cols - 1) {
-            visit(unit + shape.cols);
+        if (row + 1 < shape.rows) {
+            if (col > 0) {
+                visit(unit + shape.cols - 1);
+            }
+            if (col == shape.cols - 1) {
+                visit(unit + shape.cols);
+            }
         }
+        return;
+    case UnitDependency::TwoPass:
+        if (col == 0) {
+            visit(unit + 1);
+            if (row + 1 < shape.rows) {
+                visit(unit + shape.cols + 1);
+            }
+        }
+        return;
     }
 }
 
 [[nodiscard]] uint8_t dependency_count(WorkShape shape, int unit) {
-    if (shape.dependency == UnitDependency::None) {
-        return 0;
-    }
     int const row = unit / shape.cols;
     int const col = unit % shape.cols;
-    return static_cast<uint8_t>((col > 0 ? 1 : 0) + (row > 0 ? 1 : 0));
+    switch (shape.dependency) {
+    case UnitDependency::None:
+        return 0;
+    case UnitDependency::Wavefront:
+        return static_cast<uint8_t>((col > 0 ? 1 : 0) + (row > 0 ? 1 : 0));
+    case UnitDependency::TwoPass:
+        return static_cast<uint8_t>(col == 0 ? 0 : (row > 0 ? 2 : 1));
+    }
+    return 0;
 }
 
 } // namespace
@@ -205,6 +223,7 @@ void Pipeline::start_job(size_t stage, PicturePtr picture) {
     job.stage = stage;
     job.shape = worker.shape(*job.picture);
     NY_ASSERT(job.shape.rows >= 1 && job.shape.cols >= 1);
+    NY_ASSERT(job.shape.dependency != UnitDependency::TwoPass || job.shape.cols == 2);
     auto const units = static_cast<size_t>(job.shape.rows) * static_cast<size_t>(job.shape.cols);
     if (units > job.pending.size()) {
         job.pending = std::vector<std::atomic<uint8_t>>(units);
@@ -216,9 +235,10 @@ void Pipeline::start_job(size_t stage, PicturePtr picture) {
     // A unit task may finish the job and move the picture on before this loop ends, so the
     // loop reads only what it copied.
     WorkShape const shape = job.shape;
-    int const independent = shape.dependency == UnitDependency::None ? static_cast<int>(units) : 1;
-    for (int unit = 0; unit < independent; ++unit) {
-        submit_unit(job, unit);
+    for (int unit = 0; std::cmp_less(unit, units); ++unit) {
+        if (dependency_count(shape, unit) == 0) {
+            submit_unit(job, unit);
+        }
     }
 }
 
