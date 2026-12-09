@@ -1,10 +1,9 @@
 // Copyright (c) 2021, Alliance for Open Media. All rights reserved.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Derived from avm: av2/encoder/bitstream.c (av2_write_sequence_header_obu and the
-// write_sequence_*_tool_flags group), avm_dsp/bitwriter_buffer.c (avm_wb_write_primitive_quniform)
+// write_sequence_*_tool_flags group)
 #include "Bitstream/sequence_header.hpp"
 
-#include <bit>
 #include <cstddef>
 
 namespace nyav2 {
@@ -12,42 +11,6 @@ namespace nyav2 {
 namespace {
 
 using Error = std::unexpected<std::string_view>;
-
-// --- Descriptors -------------------------------------------------------------------------------
-
-// ns(n), AV2 spec 4.11.8: `value` in [0, n).
-void put_ns(BitWriter& writer, uint32_t const n, uint32_t const value) {
-    if (n <= 1) {
-        return;
-    }
-    int const w = std::bit_width(n);
-    uint32_t const m = (2 * std::bit_floor(n)) - n; // (1 << w) - n
-    if (value < m) {
-        writer.put_literal(value, w - 1);
-        return;
-    }
-    writer.put_literal(m + ((value - m) >> 1U), w - 1);
-    writer.put_bit(((value - m) & 1U) != 0);
-}
-
-// su(bits), AV2 spec 4.11.7: two's complement in `bits` bits.
-void put_su(BitWriter& writer, int32_t const value, int const bits) {
-    uint32_t const mask = (uint32_t{1} << static_cast<unsigned>(bits)) - 1;
-    writer.put_literal(static_cast<uint32_t>(value) & mask, bits);
-}
-
-// trailing_bits(), AV2 spec 5.2.3: a one, then zeros up to the byte boundary.
-void put_trailing_bits(BitWriter& writer) {
-    writer.put_bit(true);
-    while (!writer.byte_aligned()) {
-        writer.put_bit(false);
-    }
-}
-
-// CeilLog2(x), AV2 spec 4.8.
-int ceil_log2(uint32_t const x) {
-    return x < 2 ? 0 : std::bit_width(x - 1);
-}
 
 // --- Derived values ----------------------------------------------------------------------------
 
@@ -232,7 +195,7 @@ void write_segment_config(BitWriter& writer, SegmentTools const& tools) {
         SegmentFeatures const& features = tools.seg_info->segments[static_cast<size_t>(i)];
         writer.put_bit(features.alt_q.has_value());
         if (features.alt_q) {
-            put_su(writer, *features.alt_q, 1 + alt_q_bits);
+            writer.put_su(*features.alt_q, 1 + alt_q_bits);
         }
         writer.put_bit(features.skip);
         writer.put_bit(features.global_mv);
@@ -262,7 +225,7 @@ void write_drl_reorder(BitWriter& writer, DrlReorder const reorder) {
 
 void write_bvp_drl_bits(BitWriter& writer, InterTools const& tools) {
     constexpr uint32_t max_ref_bv_stack_size = 4; // MAX_REF_BV_STACK_SIZE
-    put_ns(writer, max_ref_bv_stack_size - 1, tools.max_bvp_drl_bits - 1U);
+    writer.put_ns(max_ref_bv_stack_size - 1, tools.max_bvp_drl_bits - 1U);
     writer.put_bit(tools.allow_frame_max_bvp_drl_bits);
 }
 
@@ -297,7 +260,7 @@ void write_motion_and_references(BitWriter& writer, InterTools const& tools) {
         writer.put_literal(tools.num_ref_frames - 1U, 4);
     }
     writer.put_literal(tools.long_term_frame_id_bits, 3);
-    put_ns(writer, max_ref_mv_stack_size - 1, tools.max_drl_bits - 1U);
+    writer.put_ns(max_ref_mv_stack_size - 1, tools.max_drl_bits - 1U);
     writer.put_bit(tools.allow_frame_max_drl_bits);
     write_bvp_drl_bits(writer, tools);
 }
@@ -905,7 +868,7 @@ void write_sequence_header(BitWriter& writer, SequenceHeader const& header) {
 
     writer.put_bit(header.film_grain_params_present);
     writer.put_bit(false); // obu_extension_flag
-    put_trailing_bits(writer);
+    writer.put_trailing_bits();
 }
 
 void write_sequence_header_obu(
