@@ -97,6 +97,12 @@ FullPolicy const full_policy{};
     return x ^ (x >> 31U);
 }
 
+// How many of `available` candidates a stage keeps when the policy asks for `count`: at least
+// one, so a policy cannot leave a decision without a candidate.
+[[nodiscard]] size_t stage_size(uint8_t count, size_t available) {
+    return std::min<size_t>(std::max<size_t>(count, 1), available);
+}
+
 // The coefficients a transform block of `size` codes (at most 32x32).
 [[nodiscard]] size_t coded_coefficients(TxSize size) {
     return static_cast<size_t>(coded_tx_width(size)) * static_cast<size_t>(coded_tx_height(size));
@@ -1467,7 +1473,7 @@ class SuperblockSearch {
             }
         }
         if (partitions.empty()) {
-            partitions.push_back(TxPartition::None);
+            partitions.push_back(static_cast<TxPartition>(std::countr_zero(legal)));
         }
         DecisionNote partition_note = note(partition_key, decides);
         bool const logging = decides && log_ != nullptr;
@@ -1692,7 +1698,7 @@ class SuperblockSearch {
         }
         out.order.resize(out.modes.size());
         std::ranges::iota(out.order, size_t{0});
-        size_t const exact = std::min<size_t>(answer.exact_count, out.modes.size());
+        size_t const exact = stage_size(answer.exact_count, out.modes.size());
         if (exact == out.modes.size()) {
             return out;
         }
@@ -1767,7 +1773,7 @@ class SuperblockSearch {
         DecisionNote luma_note = note(luma_key);
         LumaShortlist list = luma_shortlist(block, features, answer, luma_note);
         push_checkpoint(block, 0, 1);
-        size_t const refine = std::min<size_t>(answer.refine_count, list.order.size());
+        size_t const refine = stage_size(answer.refine_count, list.order.size());
         if (refine < list.order.size() && (legal_tx_partitions(block.size) & 1U) != 0) {
             plain_stage(block, features, list, refine, luma_note);
         }
@@ -1850,7 +1856,7 @@ class SuperblockSearch {
         }
         out.order.resize(out.modes.size());
         std::ranges::iota(out.order, size_t{0});
-        size_t const exact = std::min<size_t>(answer.exact_count, out.modes.size());
+        size_t const exact = stage_size(answer.exact_count, out.modes.size());
         if (exact == out.modes.size()) {
             return out;
         }
@@ -2282,13 +2288,30 @@ bool full_search_sampled(DecisionConfig const& config, int64_t display_order, in
     return hash % 1000U < static_cast<uint64_t>(config.full_search_per_mille);
 }
 
+void keep_superblock_rates(SequenceControl const& sequence, PictureControl& picture) {
+    picture.superblock_rates.clear();
+    if (sequence.decisions.sink == nullptr) {
+        return;
+    }
+    for (SuperblockState const& superblock : picture.coding->superblocks) {
+        picture.superblock_rates.push_back({
+            .cost = superblock.cost,
+            .estimated = superblock.estimated_rate,
+            .committed = superblock.committed_rate,
+            .written = superblock.written_rate,
+        });
+    }
+}
+
 PictureDecisions collect_decisions(SequenceControl const& sequence, PictureControl& picture) {
     PictureDecisions out{
         .display_order = picture.display_order,
         .reproducibility = sequence.reproducibility(),
         .log = {},
         .map = std::nullopt,
+        .superblocks = std::move(picture.superblock_rates),
     };
+    picture.superblock_rates.clear();
     for (std::vector<DecisionRecord>& records : picture.decision_log) {
         std::ranges::move(records, std::back_inserter(out.log));
         records.clear();

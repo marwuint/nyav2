@@ -239,6 +239,7 @@ class EntropyCoding final : public ParallelStage {
         for (uint8_t const byte : picture.temporal_unit) {
             picture.digest = digest_mix(picture.digest, byte);
         }
+        keep_superblock_rates(sequence_, picture);
         picture.coding.reset();
         picture.references.clear();
         picture.reference.reset();

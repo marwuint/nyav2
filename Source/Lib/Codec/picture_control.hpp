@@ -181,6 +181,9 @@ struct PictureControl {
     // and the policy's answers. Packetization hands them to the sink.
     std::vector<std::vector<DecisionRecord>> decision_log;
     std::vector<std::vector<DecisionEntry>> recorded_answers;
+    // What mode decision and the tile writer measured of each superblock, kept from the coding
+    // state when a sink takes the decisions.
+    std::vector<SuperblockRates> superblock_rates;
 
     // Entropy coding: the picture's temporal unit, OBUs ready for the output.
     std::vector<uint8_t> temporal_unit;

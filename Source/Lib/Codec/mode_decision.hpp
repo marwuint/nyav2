@@ -67,6 +67,13 @@ void decide_superblock(
     int sb_index
 );
 
+// Keeps what mode decision and the tile writer measured of each superblock for
+// `collect_decisions`, when the configuration has a sink. Call it while the picture has its
+// coding state.
+void keep_superblock_rates(SequenceControl const& sequence, PictureControl& picture) NY_PRE(
+    static_cast<bool>(picture.coding)
+);
+
 // The decisions the picture's superblocks collected, in superblock raster order, for the sink.
 // Empties the picture's buffers.
 [[nodiscard]] PictureDecisions collect_decisions(

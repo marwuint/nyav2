@@ -75,6 +75,18 @@ struct DecisionRecord {
     int chosen = -1;
 };
 
+// What mode decision measured of one superblock, and what the tile writer wrote of it.
+struct SuperblockRates {
+    // D + lambda * R of the chosen tree.
+    RdCost cost = 0;
+    // Its rate with the entropy state the superblock started from, as the search estimated it.
+    Rate estimated;
+    // Its rate with the entropy state adapting symbol by symbol, filter syntax left out.
+    Rate committed;
+    // What the tile writer wrote, filter syntax included.
+    Rate written;
+};
+
 // What one picture's search leaves for the sink.
 struct PictureDecisions {
     int64_t display_order = 0;
@@ -84,6 +96,8 @@ struct PictureDecisions {
     std::vector<DecisionRecord> log;
     // The policy's answers as a decision map, when recording was asked for.
     std::optional<DecisionMap> map;
+    // Per superblock, in raster order.
+    std::vector<SuperblockRates> superblocks;
 };
 
 // Receives each picture's decisions in decode order, from one thread at a time.
