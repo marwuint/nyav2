@@ -6,4 +6,5 @@ module_tests = [
   'range_encoder_test',
   'scan_oracle',
   'txb_context_oracle',
+  'partition_writer_oracle',
 ]
