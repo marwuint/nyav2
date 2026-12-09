@@ -24,3 +24,12 @@ test(
     dependencies: avm_oracle_dep,
   ),
 )
+
+test(
+  'scan_oracle',
+  executable(
+    'scan_oracle',
+    files('scan_oracle.cpp'),
+    dependencies: avm_oracle_dep,
+  ),
+)
