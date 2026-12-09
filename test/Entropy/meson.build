@@ -1,5 +1,6 @@
 module_tests = [
   'cdf_oracle',
+  'coeff_writer_oracle',
   'default_cdfs_oracle',
   'frame_context_oracle',
   'range_encoder_oracle',
