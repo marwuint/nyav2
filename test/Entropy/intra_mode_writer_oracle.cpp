@@ -330,6 +330,7 @@ IntraFrameTools random_tools(Rng& rng) {
     t.bit_depth = coin(rng) ? nyav2::BitDepth::Eight : nyav2::BitDepth::Ten;
     t.monochrome = coin(rng, 10);
     t.allow_screen_content_tools = coin(rng);
+    t.allow_intrabc = coin(rng, 40);
     t.enable_mrls = coin(rng, 70);
     t.enable_idtx_intra = coin(rng, 70);
     t.enable_cfl_intra = coin(rng, 70);
@@ -469,9 +470,13 @@ Case random_case(Rng& rng, IntraFrameTools const& t) {
             continue;
         }
         MB_MODE_INFO m = intra_mbmi();
-        bool const fsc = coin(rng);
-        int const mrl = below(rng, 4);
+        // An intra block copy neighbour has no fsc_mode or mrl_index.
+        bool const intrabc = coin(rng, 25);
+        bool const fsc = !intrabc && coin(rng);
+        int const mrl = intrabc ? 0 : below(rng, 4);
         bool const sec = mrl > 0 && coin(rng);
+        m.use_intrabc[PLANE_TYPE_Y] = intrabc ? 1 : 0;
+        b.neighbours[n].intrabc = intrabc;
         m.fsc_mode[PLANE_TYPE_Y] = fsc ? 1 : 0;
         m.mrl_index = static_cast<uint8_t>(mrl);
         m.multi_line_mrl = sec;
@@ -496,15 +501,20 @@ Case random_case(Rng& rng, IntraFrameTools const& t) {
         }
     }
 
-    // get_joint_mode neighbours: missing, inter (both read as DC_PRED) or intra.
+    // get_joint_mode neighbours: missing, inter or intra block copy (all read as DC_PRED), or
+    // intra.
     auto const joint_neighbour = [&](std::optional<MB_MODE_INFO>& slot) {
-        int const pick = below(rng, 4);
+        int const pick = below(rng, 5);
         if (pick == 0) {
             return 0;
         }
         MB_MODE_INFO m = intra_mbmi();
-        if (pick == 1) {
-            m.ref_frame[0] = 0;
+        if (pick <= 2) {
+            if (pick == 1) {
+                m.ref_frame[0] = 0;
+            } else {
+                m.use_intrabc[PLANE_TYPE_Y] = 1;
+            }
             m.joint_y_mode_delta_angle = static_cast<uint8_t>(below(rng, LUMA_MODE_COUNT));
             slot = m;
             return 0;
@@ -824,6 +834,7 @@ struct Avm {
 struct Coverage {
     std::array<std::array<int, BLOCK_SIZES_ALL>, 3> sizes{}; // per tree
     int segment_ids = 0;
+    std::array<int, 3> intrabc_contexts{};
     int extended_segment_ids = 0;
     int gdf = 0;
     int cdef_index = 0;
@@ -852,6 +863,9 @@ struct Coverage {
         ++sizes[static_cast<size_t>(b.tree)][nyav2::to_index(b.size)];
         if (b.tree != TreeType::Chroma) {
             segment_ids += t.segmentation_enabled ? 1 : 0;
+            if (nyav2::intrabc_flag_coded(b)) {
+                ++intrabc_contexts[static_cast<size_t>(nyav2::intrabc_context(b.neighbours))];
+            }
             extended_segment_ids += t.segmentation_enabled && b.segment_id >= 8 ? 1 : 0;
             gdf += nyav2::gdf_flag_coded(b) ? 1 : 0;
             if (nyav2::cdef_index_coded(b)) {
@@ -941,7 +955,10 @@ struct Coverage {
                 );
             }
         }
-        std::array<std::pair<char const*, int>, 25> const paths{{
+        std::array<std::pair<char const*, int>, 28> const paths{{
+            {"use_intrabc, context 0", intrabc_contexts[0]},
+            {"use_intrabc, context 1", intrabc_contexts[1]},
+            {"use_intrabc, context 2", intrabc_contexts[2]},
             {"palette", palette},
             {"palette color from the cache", palette_from_cache},
             {"palette color repeated in the cache", palette_cache_repeat},
@@ -1017,6 +1034,7 @@ void check_decoded(Avm const& avm, Case const& k, int const index, int const max
                 std::clamp(k.scene.base_qindex + b.filters.delta_qindex, 1, max_qindex);
             same("delta_qindex", expected, avm.xd().current_base_qindex, index);
         }
+        same("use_intrabc", 0, m.use_intrabc[PLANE_TYPE_Y], index);
         same("use_dpcm_y", b.luma.dpcm != Dpcm::Off ? 1 : 0, m.use_dpcm_y, index);
         if (b.luma.dpcm != Dpcm::Off) {
             same("dpcm_mode_y", b.luma.dpcm == Dpcm::Horizontal ? 1 : 0, m.dpcm_mode_y, index);

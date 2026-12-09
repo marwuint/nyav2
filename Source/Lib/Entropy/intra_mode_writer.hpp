@@ -29,7 +29,9 @@
 // `PaletteSizes`, `PaletteColors`);
 // the caller looks them up at the positions 8.3.2 names.
 //
-// Not covered (the writer's preconditions exclude them): intra block copy and DIP.
+// Not covered (the writer's preconditions exclude them): DIP, and intra block copy blocks. The
+// writer codes use_intrabc as 0 where it is present; a block with use_intrabc 1 continues
+// with read_intrabc_info, which is not ported.
 
 namespace nyav2 {
 
@@ -144,6 +146,9 @@ struct SegmentNeighbours {
 struct IntraNeighbour {
     bool fsc_mode = false; // FscModes
     int uses_mrl = 0; // UsesMrls: 0, 1 (mrl_index > 0) or 2 (and mrl_sec_index)
+    // An intra block copy block: RefFrames[0] is INTRA_FRAME and IsInters is 1. Its FscModes
+    // and UsesMrls are 0.
+    bool intrabc = false;
 };
 
 // A luma palette: PaletteSizeY colors (palette_colors_y), ascending, distinct and below
@@ -258,6 +263,9 @@ luma_mode_list(BlockSize size, int left_joint_mode, int above_joint_mode) NY_PRE
 [[nodiscard]] int mrl_index_context(std::array<IntraNeighbour, 2> const& neighbours);
 [[nodiscard]] int mrl_sec_index_context(std::array<IntraNeighbour, 2> const& neighbours);
 
+// 8.3.2 use_intrabc.
+[[nodiscard]] int intrabc_context(std::array<IntraNeighbour, 2> const& neighbours);
+
 // 8.3.2 is_cfl.
 [[nodiscard]] int is_cfl_context(bool chroma_above_cfl, bool chroma_left_cfl);
 
@@ -304,6 +312,9 @@ struct PaletteCache {
 
 [[nodiscard]] PaletteCache palette_cache(IntraBlockSyntax const& block);
 
+// 5.20.5.3: whether the block codes use_intrabc.
+[[nodiscard]] bool intrabc_flag_coded(IntraBlockSyntax const& block);
+
 // Whether the block carries the chroma mode syntax (HasChroma in 5.20.5.3).
 [[nodiscard]] bool codes_chroma(IntraBlockSyntax const& block);
 
@@ -320,8 +331,7 @@ void write_intra_frame_mode_info(
     RangeEncoder& encoder,
     FrameContext& fc,
     IntraBlockSyntax const& block
-) NY_PRE(is_valid(block.size)) NY_PRE(!block.tools.allow_intrabc)
-    NY_PRE(!block.tools.enable_intra_dip)
+) NY_PRE(is_valid(block.size)) NY_PRE(!block.tools.enable_intra_dip)
         NY_PRE(block.palette.size == 0 || palette_allowed(block))
             NY_PRE(block.palette.size == 0
                     || (block.palette.size >= palette_min_size

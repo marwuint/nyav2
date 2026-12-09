@@ -135,8 +135,8 @@ void write_bool(RangeEncoder& encoder, bool const value, std::span<CdfProb> cons
     return tools.monochrome ? 1 : 3;
 }
 
-// AV2 spec 5.20.5.7 and 5.20.5.8 (AVM write_segment_id). An intra frame without intra block
-// copy has skip_flag 0, so the id is always coded.
+// AV2 spec 5.20.5.7 and 5.20.5.8 (AVM write_segment_id). A block that is not an intra block
+// copy block has skip_flag 0, so the id is always coded.
 void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     IntraFrameTools const& tools = block.tools;
     NY_ASSERT(block.segment_id >= 0 && block.segment_id <= tools.last_active_segid);
@@ -156,6 +156,15 @@ void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax 
         cdf,
         segment_id_alphabet_size
     );
+}
+
+// AV2 spec 5.20.5.3 use_intrabc (AVM write_mb_modes_kf), always 0.
+void write_use_intrabc(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (!intrabc_flag_coded(block)) {
+        return;
+    }
+    auto const ctx = static_cast<size_t>(intrabc_context(block.neighbours));
+    write_bool(encoder, false, fc.intrabc_cdf[ctx]);
 }
 
 // AV2 spec 5.20.10.3 (AVM write_gdf).
@@ -591,6 +600,14 @@ int mrl_sec_index_context(std::array<IntraNeighbour, 2> const& neighbours) {
     return ctx;
 }
 
+int intrabc_context(std::array<IntraNeighbour, 2> const& neighbours) {
+    int ctx = 0;
+    for (IntraNeighbour const& n : neighbours) {
+        ctx += n.intrabc ? 1 : 0;
+    }
+    return ctx;
+}
+
 int is_cfl_context(bool const chroma_above_cfl, bool const chroma_left_cfl) {
     return (chroma_above_cfl ? 1 : 0) + (chroma_left_cfl ? 1 : 0);
 }
@@ -727,6 +744,14 @@ PaletteCache palette_cache(IntraBlockSyntax const& block) {
     return cache;
 }
 
+// AV2 spec 5.20.5.3.
+bool intrabc_flag_coded(IntraBlockSyntax const& block) {
+    int const w = block_width(block.size);
+    int const h = block_height(block.size);
+    return block.tools.allow_intrabc && block.tree != TreeType::Chroma && w <= 64 && h <= 64
+           && block.size != BlockSize::Block64x64;
+}
+
 bool codes_chroma(IntraBlockSyntax const& block) {
     return !block.tools.monochrome && block.tree != TreeType::Luma && block.is_chroma_ref;
 }
@@ -776,6 +801,7 @@ void write_intra_frame_mode_info(
     if (codes_segment && tools.segid_preskip) {
         write_segment_id(encoder, fc, block);
     }
+    write_use_intrabc(encoder, fc, block);
     if (codes_segment && !tools.segid_preskip) {
         write_segment_id(encoder, fc, block);
     }
