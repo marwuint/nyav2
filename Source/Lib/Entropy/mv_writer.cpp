@@ -1,0 +1,593 @@
+#include "Entropy/mv_writer.hpp"
+
+#include "Common/mv.hpp"
+#include "Common/prediction_mode.hpp"
+#include "Entropy/cdf.hpp"
+#include "Entropy/frame_context.hpp"
+#include "Entropy/range_encoder.hpp"
+#include "Globals/contracts.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
+#include <optional>
+#include <span>
+
+// Shifts and masks below work on non-negative values: magnitudes, shell indices, class counts
+// and the sign parity.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
+namespace nyav2 {
+
+namespace {
+
+using enum PredictionMode;
+
+// MV_JOINT_* (6.19.7.18): bit 1 is a non-zero row, bit 0 a non-zero col.
+constexpr int mv_joint_count = 4;
+// MAX_COL_TRUNCATED_UNARY_VAL, NUM_CTX_COL_MV_INDEX.
+constexpr int max_col_truncated_unary = 2;
+constexpr int col_mv_index_contexts = 4;
+// The 8.3.2 pb_mv_precision CDF row for FrameMvPrecision HalfPel.
+constexpr int pb_mv_precision_symbols = 3;
+
+void write_bit(RangeEncoder& encoder, bool const bit) {
+    encoder.encode_bypass(bit ? 1U : 0U, 1);
+}
+
+// L(n), most significant bit first, in bypass chunks of at most 8 (avm_write_literal).
+void write_literal(RangeEncoder& encoder, uint32_t const value, int bits) NY_PRE(
+    bits >= 0 && bits <= 16
+) NY_PRE(value < (uint32_t{1} << static_cast<unsigned>(bits))) {
+    uint32_t data = value;
+    while (bits > 0) {
+        int const n = std::min(bits, 8);
+        encoder.encode_bypass(data >> static_cast<unsigned>(bits - n), n);
+        bits -= n;
+        data &= (uint32_t{1} << static_cast<unsigned>(bits)) - 1U;
+    }
+}
+
+// NS(n) (4.10.10): `value` below `n`.
+void write_ns(RangeEncoder& encoder, uint32_t const n, uint32_t const value) NY_PRE(
+    n >= 1
+) NY_PRE(value < n) {
+    int const w = std::bit_width(n); // FloorLog2( n ) + 1
+    uint32_t const m = (uint32_t{1} << static_cast<unsigned>(w)) - n;
+    if (value < m) {
+        write_literal(encoder, value, w - 1);
+        return;
+    }
+    write_literal(encoder, m + ((value - m) >> 1U), w - 1);
+    write_bit(encoder, ((value - m) & 1U) != 0);
+}
+
+void write_bool(RangeEncoder& encoder, bool const value, std::span<CdfProb> const cdf) {
+    encoder.encode_symbol(value ? 1 : 0, cdf, 2);
+}
+
+[[nodiscard]] NmvContext& nmv_context(FrameContext& fc, MvContext const context) {
+    return context == MvContext::Inter ? fc.nmvc : fc.ndvc;
+}
+
+// Index of |component| in Amvd_Index_To_Mvd, or -1.
+[[nodiscard]] int amvd_index(int32_t const component) {
+    int32_t const magnitude = component < 0 ? -component : component;
+    auto const* const it = std::ranges::find(amvd_index_to_mvd, magnitude);
+    return it == amvd_index_to_mvd.end()
+               ? -1
+               : static_cast<int>(std::distance(amvd_index_to_mvd.begin(), it));
+}
+
+// 5.20.7.20, IsAdaptiveMvd branch, and 5.20.7.21.
+void write_adaptive_magnitudes(RangeEncoder& encoder, NmvContext& ctx, Mv const diff) {
+    int const joint = (diff.row != 0 ? 2 : 0) | (diff.col != 0 ? 1 : 0);
+    encoder.encode_symbol(joint, ctx.amvd_joints_cdf, mv_joint_count);
+    if (diff.row != 0) {
+        encoder.encode_symbol(amvd_index(diff.row), ctx.comps[0].amvd_indices_cdf, max_amvd_index);
+    }
+    if (diff.col != 0) {
+        encoder.encode_symbol(amvd_index(diff.col), ctx.comps[1].amvd_indices_cdf, max_amvd_index);
+    }
+}
+
+// shell_set, shell_class and joint_shell_last_two_classes for `shell_class`.
+void write_shell_class(
+    RangeEncoder& encoder,
+    NmvContext& ctx,
+    int const shell_class,
+    MvPrecision const precision
+) {
+    auto const p = static_cast<size_t>(to_int(precision));
+    int const classes = shell_class_count(precision);
+    int const first_set = classes >> 1; // (11 + MvPrecision) >> 1
+    if (shell_class < first_set) {
+        write_bool(encoder, false, ctx.joint_shell_set_cdf);
+        encoder.encode_symbol(shell_class, ctx.joint_shell_class_cdf_0[p], first_set);
+        return;
+    }
+    write_bool(encoder, true, ctx.joint_shell_set_cdf);
+    int const second_set = classes - first_set;
+    if (precision != MvPrecision::EighthPel) {
+        encoder.encode_symbol(shell_class - first_set, ctx.joint_shell_class_cdf_1[p], second_set);
+        return;
+    }
+    // The last two classes share the last symbol; a flag tells them apart.
+    int const last_shared = second_set - 2;
+    int const coded = std::min(shell_class - first_set, last_shared);
+    encoder.encode_symbol(coded, ctx.joint_shell_class_cdf_1[p], second_set - 1);
+    if (coded == last_shared) {
+        write_bool(
+            encoder,
+            shell_class - first_set > last_shared,
+            ctx.joint_shell_last_two_classes_cdf
+        );
+    }
+}
+
+// shellClassOffset: shell_offset_low_class, shell_offset_class2(_high) or
+// shell_offset_other_class.
+void write_shell_offset(
+    RangeEncoder& encoder,
+    NmvContext& ctx,
+    int const shell_class,
+    int const offset
+) {
+    if (shell_class < 2) {
+        write_bool(
+            encoder,
+            offset != 0,
+            ctx.shell_offset_low_class_cdf[static_cast<size_t>(shell_class)]
+        );
+        return;
+    }
+    if (shell_class == 2) {
+        // Truncated unary over 0 to 3: the first bin adaptive, the rest bypass.
+        write_bool(encoder, offset != 0, ctx.shell_offset_class2_cdf);
+        for (int i = 1; i < 3 && offset >= i; ++i) {
+            write_bit(encoder, offset != i);
+        }
+        return;
+    }
+    for (int i = 0; i < shell_class; ++i) {
+        write_bool(
+            encoder,
+            ((offset >> i) & 1) != 0,
+            ctx.shell_offset_other_class_cdf[0][static_cast<size_t>(i)]
+        );
+    }
+}
+
+// col_mv_greater, col_remainder and col_mv_index: which split of `shell_index` into row + col.
+void write_col(
+    RangeEncoder& encoder,
+    NmvContext& ctx,
+    int const shell_index,
+    int const shell_class,
+    int const col
+) {
+    int const max_pair = shell_index >> 1; // maximumPairIndex
+    int const pair = col <= max_pair ? col : shell_index - col;
+    if (max_pair > 0) {
+        int const coded = std::min(pair, max_col_truncated_unary);
+        int const bins = std::min(max_pair, max_col_truncated_unary);
+        for (int i = 0; i < bins; ++i) {
+            write_bool(encoder, coded != i, ctx.col_mv_greater_flags_cdf[static_cast<size_t>(i)]);
+            if (coded == i) {
+                break;
+            }
+        }
+        if (max_pair > max_col_truncated_unary && pair >= max_col_truncated_unary) {
+            write_ns(
+                encoder,
+                static_cast<uint32_t>(max_pair - 1),
+                static_cast<uint32_t>(pair - max_col_truncated_unary)
+            );
+        }
+    }
+    bool const skip_col_bit = pair == max_pair && (shell_index & 1) == 0;
+    if (!skip_col_bit) {
+        auto const ctx_index =
+            static_cast<size_t>(std::min(shell_class, col_mv_index_contexts - 1));
+        write_bool(encoder, col > max_pair, ctx.col_mv_index_cdf[ctx_index]);
+    }
+}
+
+[[nodiscard]] int threshold(MvdSyntax const& syntax) {
+    return syntax.new_new ? 4 : 1;
+}
+
+} // namespace
+
+bool mv_difference_codable(Mv const diff, MvPrecision const precision, bool const adaptive) {
+    if (adaptive) {
+        return (diff.row == 0 || amvd_index(diff.row) >= 0)
+               && (diff.col == 0 || amvd_index(diff.col) >= 0);
+    }
+    if (!is_precision_compliant(diff, precision)) {
+        return false;
+    }
+    int const shift = precision_shift(precision);
+    int64_t const shell_index =
+        (std::abs(int64_t{diff.row}) >> shift) + (std::abs(int64_t{diff.col}) >> shift);
+    return shell_index < (int64_t{1} << shell_class_count(precision));
+}
+
+Mv mv_difference(Mv const mv, Mv const pred, MvPrecision const precision, bool const adaptive) {
+    Mv const base =
+        !adaptive && precision < MvPrecision::HalfPel ? lower_mv_precision(pred, precision) : pred;
+    return {.row = mv.row - base.row, .col = mv.col - base.col};
+}
+
+void write_mv_magnitudes(
+    RangeEncoder& encoder,
+    NmvContext& ctx,
+    Mv const diff,
+    MvPrecision const precision,
+    bool const adaptive
+) {
+    if (adaptive) {
+        write_adaptive_magnitudes(encoder, ctx, diff);
+        return;
+    }
+    int const shift = precision_shift(precision);
+    int const row = std::abs(diff.row) >> shift;
+    int const col = std::abs(diff.col) >> shift;
+    int const shell_index = row + col;
+    int const shell_class =
+        shell_index < 2 ? 0 : std::bit_width(static_cast<unsigned>(shell_index)) - 1;
+    int const offset = shell_index - (shell_class == 0 ? 0 : 1 << shell_class);
+    write_shell_class(encoder, ctx, shell_class, precision);
+    write_shell_offset(encoder, ctx, shell_class, offset);
+    if (shell_index > 0) {
+        write_col(encoder, ctx, shell_index, shell_class, col);
+    }
+}
+
+std::optional<DerivedSign> derived_sign(MvdSyntax const& syntax) {
+    if (!syntax.sign_derivation_allowed) {
+        return std::nullopt;
+    }
+    int const shift = precision_shift(syntax.precision);
+    int nonzero = 0;
+    uint32_t sum = 0; // lastSign; only its parity is read
+    DerivedSign last;
+    for (size_t i = 0; i < syntax.diffs.size(); ++i) {
+        std::optional<Mv> const& diff = syntax.diffs[i];
+        if (!diff.has_value()) {
+            continue;
+        }
+        std::array<int32_t, 2> const components{diff->row, diff->col};
+        for (size_t comp = 0; comp < 2; ++comp) {
+            if (components[comp] == 0) {
+                continue;
+            }
+            last = {
+                .list = static_cast<int>(i),
+                .component = static_cast<int>(comp),
+                .negative = components[comp] < 0,
+            };
+            sum += static_cast<uint32_t>(std::abs(components[comp]) >> shift);
+            ++nonzero;
+        }
+    }
+    if (nonzero < threshold(syntax)) {
+        return std::nullopt;
+    }
+    last.negative = (sum & 1U) != 0;
+    return last;
+}
+
+bool mvd_syntax_codable(MvdSyntax const& syntax) {
+    if (syntax.adaptive && syntax.context != MvContext::Inter) {
+        return false;
+    }
+    for (std::optional<Mv> const& diff : syntax.diffs) {
+        if (diff && !mv_difference_codable(*diff, syntax.precision, syntax.adaptive)) {
+            return false;
+        }
+    }
+    std::optional<DerivedSign> const derived = derived_sign(syntax);
+    if (!derived) {
+        return true;
+    }
+    std::optional<Mv> const& diff = syntax.diffs[static_cast<size_t>(derived->list)];
+    if (!diff.has_value()) {
+        return false;
+    }
+    int32_t const component = derived->component == 0 ? diff->row : diff->col;
+    return (component < 0) == derived->negative;
+}
+
+void write_mv_differences(RangeEncoder& encoder, FrameContext& fc, MvdSyntax const& syntax) {
+    NmvContext& ctx = nmv_context(fc, syntax.context);
+    for (std::optional<Mv> const& diff : syntax.diffs) {
+        if (diff) {
+            write_mv_magnitudes(encoder, ctx, *diff, syntax.precision, syntax.adaptive);
+        }
+    }
+    std::optional<DerivedSign> const derived = derived_sign(syntax);
+    for (int i = 0; i < std::ssize(syntax.diffs); ++i) {
+        std::optional<Mv> const& diff = syntax.diffs[static_cast<size_t>(i)];
+        if (!diff.has_value()) {
+            continue;
+        }
+        std::array<int32_t, 2> const components{diff->row, diff->col};
+        for (int comp = 0; comp < 2; ++comp) {
+            if (components[static_cast<size_t>(comp)] == 0) {
+                continue;
+            }
+            if (derived && derived->list == i && derived->component == comp) {
+                continue;
+            }
+            write_bit(encoder, components[static_cast<size_t>(comp)] < 0); // mv_sign
+        }
+    }
+}
+
+bool has_newmv(PredictionMode const mode) {
+    switch (mode) {
+    case NewMv:
+    case NewNewMv:
+    case NearNewMv:
+    case NewNearMv:
+    case WarpNewMv:
+    case JointNewMv:
+    case NewNewMvOptflow:
+    case NearNewMvOptflow:
+    case NewNearMvOptflow:
+    case JointNewMvOptflow:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool has_nearmv(PredictionMode const mode) {
+    switch (mode) {
+    case NearMv:
+    case NearNearMv:
+    case NearNewMv:
+    case NewNearMv:
+    case NearNearMvOptflow:
+    case NearNewMvOptflow:
+    case NewNearMvOptflow:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool mvd_sign_derivation_allowed(SignDerivationInputs const& in) {
+    if (in.use_intrabc || !in.enable_mvd_sign_derive || !in.simple_motion || in.adaptive_mvd
+        || in.skip_mode || in.allow_screen_content_tools
+        || in.frame_precision > MvPrecision::QuarterPel || in.precision >= MvPrecision::QuarterPel
+        || has_nearmv(in.mode)) {
+        return false;
+    }
+    return !in.compound || in.ref_mv_idx == 0;
+}
+
+bool amvd_allowed(bool const enable_adaptive_mvd, PredictionMode const mode) {
+    if (!enable_adaptive_mvd) {
+        return false;
+    }
+    switch (mode) {
+    case NewMv:
+    case NewNewMv:
+    case NearNewMv:
+    case NewNearMv:
+    case JointNewMv:
+    case NewNewMvOptflow:
+    case NearNewMvOptflow:
+    case NewNearMvOptflow:
+    case JointNewMvOptflow:
+        return true;
+    default:
+        return false;
+    }
+}
+
+int amvd_cdf_index(PredictionMode const mode) {
+    switch (mode) {
+    case NearNewMv:
+        return 0;
+    case NewNearMv:
+        return 1;
+    case NearNewMvOptflow:
+        return 2;
+    case NewNearMvOptflow:
+        return 3;
+    case NewMv:
+        return 4;
+    case JointNewMv:
+        return 5;
+    case JointNewMvOptflow:
+        return 6;
+    case NewNewMv:
+        return 7;
+    default:
+        return 8; // NEW_NEWMV with use_optflow
+    }
+}
+
+int amvd_context(std::span<AmvdNeighbour const> const neighbours, int const ref_frame) {
+    return static_cast<int>(std::ranges::count_if(neighbours, [&](AmvdNeighbour const& n) {
+        return n.ref_frame == ref_frame && n.use_amvd;
+    }));
+}
+
+void write_use_amvd(
+    RangeEncoder& encoder,
+    FrameContext& fc,
+    PredictionMode const mode,
+    bool const use_amvd,
+    int const context
+) {
+    write_bool(
+        encoder,
+        use_amvd,
+        fc.amvd_mode_cdf[static_cast<size_t>(amvd_cdf_index(mode))][static_cast<size_t>(context)]
+    );
+}
+
+bool mv_precision_coded(bool const flex_mvres, PredictionMode const mode, bool const adaptive_mvd) {
+    return !adaptive_mvd && flex_mvres && has_newmv(mode);
+}
+
+MvPrecision precision_from_pb_index(MvPrecision const frame, int const pb_mv_precision) {
+    // adjustedPrecision, which skips TwoPel.
+    using enum MvPrecision;
+    constexpr std::array<MvPrecision, mv_precision_count> by_value{
+        EightPel,
+        FourPel,
+        TwoPel,
+        OnePel,
+        HalfPel,
+        QuarterPel,
+        EighthPel,
+    };
+    int const adjusted = std::max(to_int(OnePel), to_int(frame) - 2) - pb_mv_precision;
+    return by_value[static_cast<size_t>(adjusted <= to_int(TwoPel) ? adjusted - 1 : adjusted)];
+}
+
+bool per_block_precision_codable(MvPrecision const frame, MvPrecision const precision) {
+    return is_valid(frame) && is_valid(precision) && frame >= MvPrecision::HalfPel
+           && block_precision_allowed(frame, precision);
+}
+
+bool block_precision_allowed(MvPrecision const frame, MvPrecision const precision) {
+    if (precision == frame) {
+        return true;
+    }
+    if (frame < MvPrecision::HalfPel) {
+        return false;
+    }
+    for (int i = 0; i < pb_mv_precision_symbols; ++i) {
+        if (precision_from_pb_index(frame, i) == precision) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int pb_index_from_precision(MvPrecision const frame, MvPrecision const precision) {
+    int index = 0;
+    while (precision_from_pb_index(frame, index) != precision) {
+        ++index;
+    }
+    return index;
+}
+
+int most_probable_precision_context(std::span<PrecisionNeighbour const> const neighbours) {
+    return static_cast<int>(std::ranges::count_if(neighbours, [](PrecisionNeighbour const& n) {
+        return n.use_most_probable_precision;
+    }));
+}
+
+int pb_mv_precision_context(
+    std::span<PrecisionNeighbour const> const neighbours,
+    MvPrecision const frame
+) {
+    return std::ranges::any_of(
+               neighbours,
+               [&](PrecisionNeighbour const& n) {
+                   return n.precision < frame;
+               }
+           )
+               ? 1
+               : 0;
+}
+
+void write_mv_precision(
+    RangeEncoder& encoder,
+    FrameContext& fc,
+    MvPrecision const frame,
+    MvPrecision const precision,
+    std::span<PrecisionNeighbour const> const neighbours
+) {
+    bool const most_probable = precision == frame;
+    auto const mpp_ctx = static_cast<size_t>(most_probable_precision_context(neighbours));
+    write_bool(encoder, most_probable, fc.pb_mv_mpp_flag_cdf[mpp_ctx]);
+    if (most_probable) {
+        return;
+    }
+    auto const down_ctx = static_cast<size_t>(pb_mv_precision_context(neighbours, frame));
+    auto const row = static_cast<size_t>(to_int(frame) - to_int(MvPrecision::HalfPel));
+    encoder.encode_symbol(
+        pb_index_from_precision(frame, precision),
+        fc.pb_mv_precision_cdf[down_ctx][row],
+        pb_mv_precision_symbols
+    );
+}
+
+int morph_pred_context(std::span<bool const> const neighbour_morph_preds) {
+    return static_cast<int>(std::ranges::count(neighbour_morph_preds, true));
+}
+
+bool intrabc_syntax_codable(IntrabcSyntax const& block) {
+    IntrabcTools const& tools = block.tools;
+    if (tools.max_bvp_drl_bits < 1 || tools.max_bvp_drl_bits >= max_ref_bv_stack_size) {
+        return false;
+    }
+    if (block.ref_mv_idx < 0 || block.ref_mv_idx > tools.max_bvp_drl_bits) {
+        return false;
+    }
+    if (block.morph_context < 0 || block.morph_context > 2
+        || (block.morph_pred && !tools.morph_pred_allowed)) {
+        return false;
+    }
+    bool const precision_coded = !block.intrabc_mode && !tools.force_integer_mv;
+    MvPrecision const default_precision =
+        tools.force_integer_mv ? MvPrecision::OnePel : MvPrecision::QuarterPel;
+    if (precision_coded
+            ? block.precision != MvPrecision::OnePel && block.precision != MvPrecision::QuarterPel
+            : block.precision != default_precision) {
+        return false;
+    }
+    return block.intrabc_mode || mv_difference_codable(block.diff, block.precision, false);
+}
+
+void write_intrabc_info(RangeEncoder& encoder, FrameContext& fc, IntrabcSyntax const& block) {
+    IntrabcTools const& tools = block.tools;
+    write_bool(encoder, block.intrabc_mode, fc.intrabc_mode_cdf);
+    for (int idx = 0; idx < tools.max_bvp_drl_bits; ++idx) {
+        write_bit(encoder, block.ref_mv_idx != idx); // intrabc_drl_mode
+        if (block.ref_mv_idx == idx) {
+            break;
+        }
+    }
+    if (!block.intrabc_mode && !tools.force_integer_mv) {
+        write_bool(
+            encoder,
+            block.precision == MvPrecision::QuarterPel,
+            fc.intrabc_bv_precision_cdf[0]
+        );
+    }
+    if (!block.intrabc_mode) {
+        MvdSyntax const syntax{
+            .diffs = {block.diff, std::nullopt},
+            .precision = block.precision,
+            .adaptive = false,
+            .context = MvContext::IntraBlockCopy,
+            .sign_derivation_allowed = false,
+            .new_new = false,
+        };
+        write_mv_differences(encoder, fc, syntax);
+    }
+    if (tools.morph_pred_allowed) {
+        write_bool(
+            encoder,
+            block.morph_pred,
+            fc.morph_pred_cdf[static_cast<size_t>(block.morph_context)]
+        );
+    }
+}
+
+} // namespace nyav2
+
+// NOLINTEND(bugprone-signed-bitwise)
