@@ -4,5 +4,6 @@ module_tests = [
   'deblock_kernels_oracle',
   'gdf_block_oracle',
   'gdf_frame_oracle',
+  'restoration_frame_oracle',
   'restoration_kernels_oracle',
 ]

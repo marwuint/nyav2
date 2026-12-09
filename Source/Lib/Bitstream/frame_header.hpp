@@ -9,6 +9,7 @@
 #include "Bitstream/frame_type.hpp"
 #include "Bitstream/obu.hpp"
 #include "Bitstream/sequence_header.hpp"
+#include "Common/restoration_type.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
@@ -141,14 +142,6 @@ struct CdefParams {
     bool on_skip_txfm = true; // cdef_on_skip_txfm_frame_enable
     std::array<CdefStrength, max_cdef_strengths> luma{}; // entries from strength_count on are 0
     std::array<CdefStrength, max_cdef_strengths> chroma{}; // all 0 for monochrome
-};
-
-// FrameRestorationType, with the values of RESTORE_*.
-enum class RestorationType : uint8_t {
-    None = 0,
-    PcWiener = 1,
-    WienerNonsep = 2,
-    Switchable = 3,
 };
 
 // AV2 spec 5.18.7.11 without frame filters. LoopRestorationSize[0] is
