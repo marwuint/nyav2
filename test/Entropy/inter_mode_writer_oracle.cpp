@@ -344,6 +344,7 @@ struct Frame {
     IntraFrameTools intra;
     InterFrameTools inter;
     std::array<int, 2> skip_mode_frames{}; // SkipModeFrame
+    std::array<int, 2> tip_refs{}; // ClosestPast and ClosestFuture, the frames TIP projects
     int max_bvp_drl_bits = 1;
     // The (RefFrame[ 0 ], RefFrame[ 1 ]) pairs read_compound_ref can return.
     std::vector<std::array<int, 2>> compound_pairs;
@@ -453,10 +454,25 @@ Frame random_frame(Rng& rng) {
         t.ref_scaled[i] = coin(rng, 10);
         t.global_motion[i] = coin(rng, 30);
     }
+    // Distinct order hints, none the current one: where AVM's TIP reference pair (the sorted
+    // neighbours of the current frame) is the spec's ClosestPast and ClosestFuture.
+    bool const distinct = coin(rng, 40);
+    if (distinct) {
+        std::vector<int> offsets;
+        for (int d = 1; d <= 12; ++d) {
+            offsets.push_back(d);
+            offsets.push_back(-d);
+        }
+        std::ranges::shuffle(offsets, rng);
+        for (size_t i = 0; i < t.ref_order_hints.size(); ++i) {
+            t.ref_order_hints[i] = t.order_hint + offsets[i];
+        }
+    }
     // FurthestFuture and SkipSegFrame (7.8), as get_furthest_future_ref_index and
     // get_closest_pastcur_ref_or_ref0 pick them.
     t.furthest_future = nyav2::no_ref_frame;
     int closest_past = -1;
+    int closest_future = -1;
     int cur_ref = -1;
     for (int i = 0; i < t.num_total_refs; ++i) {
         int const hint = t.ref_order_hints[static_cast<size_t>(i)];
@@ -469,6 +485,11 @@ Frame random_frame(Rng& rng) {
         if (dist > 0 && (closest_past < 0 || dist < nyav2::frame_distance(t, closest_past))) {
             closest_past = i;
         }
+        if (dist < 0
+            && (closest_future < 0
+                || hint < t.ref_order_hints[static_cast<size_t>(closest_future)])) {
+            closest_future = i;
+        }
         if (dist == 0 && cur_ref < 0) {
             cur_ref = i;
         }
@@ -477,7 +498,9 @@ Frame random_frame(Rng& rng) {
     t.switch_frame = coin(rng, 5);
     t.reference_select = t.num_total_refs >= 2 && coin(rng, 80);
     t.skip_mode_present = t.reference_select && !t.switch_frame && coin(rng, 70);
-    t.tip_enabled = false;
+    t.tip_enabled = distinct && t.num_total_refs >= 2 && closest_past >= 0 && closest_future >= 0
+                    && !t.switch_frame && coin(rng, 60);
+    f.tip_refs = {closest_past, closest_future};
     t.enable_six_param_warp_delta = coin(rng);
     t.enabled_motion_modes[static_cast<size_t>(MotionMode::Simple)] = true;
     for (size_t m = 1; m < t.enabled_motion_modes.size(); ++m) {
@@ -548,6 +571,7 @@ struct Cell {
 enum class Kind : uint8_t {
     Intra,
     Intrabc,
+    Tip,
     Single,
     Compound
 };
@@ -627,10 +651,16 @@ Cell random_cell(Rng& rng, Frame const& f, int const row, int const col) {
     n.precision = t.frame_precision;
 
     int const pick_kind = below(rng, 100);
-    Kind kind =
-        pick_kind < 30
-            ? Kind::Intra
-            : (pick_kind < 40 ? Kind::Intrabc : (pick_kind < 75 ? Kind::Single : Kind::Compound));
+    Kind kind = Kind::Compound;
+    if (pick_kind < 30) {
+        kind = Kind::Intra;
+    } else if (pick_kind < 40) {
+        kind = Kind::Intrabc;
+    } else if (pick_kind < 50 && t.tip_enabled) {
+        kind = Kind::Tip;
+    } else if (pick_kind < 75) {
+        kind = Kind::Single;
+    }
     // An intra block copy neighbour stores its block vector precision; AVM leaves intra block
     // copy blocks out of the pb_mv_precision context (see Docs/avm-spec-divergences.md), so the
     // random scenes keep them where the two agree: at or above FrameMvPrecision.
@@ -682,6 +712,30 @@ Cell random_cell(Rng& rng, Frame const& f, int const row, int const col) {
         n.skip = m.skip_txfm[0] != 0;
         n.interp_filter = InterpFilter::Bilinear;
         n.precision = bv_precision;
+        break;
+    }
+    case Kind::Tip: {
+        m.mode = coin(rng) ? NEARMV : NEWMV;
+        auto const mode = static_cast<PM>(m.mode);
+        n.is_inter = true;
+        n.ref_frames = {nyav2::tip_frame, nyav2::no_ref_frame};
+        n.skip = coin(rng);
+        n.use_amvd = nyav2::amvd_allowed(true, mode) && coin(rng, 30);
+        n.interp_filter = InterpFilter::EightTapSharp;
+        if (nyav2::mv_precision_coded(
+                t.per_block_precision,
+                mode,
+                n.use_amvd && t.enable_adaptive_mvd
+            )) {
+            n.precision = random_block_precision(rng, t);
+        }
+        n.use_most_probable_precision = n.precision == t.frame_precision;
+        m.ref_frame[0] = TIP_FRAME;
+        m.ref_frame[1] = NONE_FRAME;
+        m.skip_txfm[0] = n.skip ? 1 : 0;
+        m.use_amvd = n.use_amvd ? 1 : 0;
+        m.interp_fltr = MULTITAP_SHARP;
+        m.pb_mv_precision = static_cast<MvSubpelPrecision>(nyav2::to_int(n.precision));
         break;
     }
     case Kind::Single:
@@ -815,12 +869,16 @@ struct Avm {
     DecoderCodingBlock* dcb =
         static_cast<DecoderCodingBlock*>(std::calloc(1, sizeof(DecoderCodingBlock)));
     RefCntBuffer* frame = static_cast<RefCntBuffer*>(std::calloc(1, sizeof(RefCntBuffer)));
+    RefCntBuffer* tip_frame = static_cast<RefCntBuffer*>(std::calloc(1, sizeof(RefCntBuffer)));
     std::array<RefCntBuffer*, nyav2::max_inter_refs> refs{};
     std::vector<MB_MODE_INFO*> grid = std::vector<MB_MODE_INFO*>(frame_mi * frame_mi);
     std::vector<SUBMB_INFO> submi = std::vector<SUBMB_INFO>(frame_mi * frame_mi);
     std::vector<SUBMB_INFO*> submi_grid = std::vector<SUBMB_INFO*>(frame_mi * frame_mi);
     std::vector<uint8_t> seg_map = std::vector<uint8_t>(frame_mi * frame_mi);
     std::vector<uint8_t> prev_seg_map = std::vector<uint8_t>(frame_mi * frame_mi);
+    // The temporal motion field AVM reads for the candidates of a TIP neighbour: all zero, so a
+    // TIP block's vectors are its own (zero) ones.
+    std::vector<TPL_MV_REF> tpl_mvs = std::vector<TPL_MV_REF>(frame_mi * frame_mi);
     std::array<std::unique_ptr<bool[]>, 3> ccso_control;
     std::vector<int> gdf_flags = std::vector<int>(frame_mi * frame_mi);
     std::unique_ptr<MB_MODE_INFO> background = std::make_unique<MB_MODE_INFO>();
@@ -849,6 +907,7 @@ struct Avm {
         for (RefCntBuffer* ref : refs) {
             std::free(ref);
         }
+        std::free(tip_frame);
         std::free(frame);
         std::free(dcb);
         std::free(pbi);
@@ -901,6 +960,7 @@ struct Avm {
         seq.enable_flex_mvres = in.per_block_precision ? 1 : 0;
         seq.enable_opfl_refine = AVM_OPFL_REFINE_AUTO;
         seq.enable_tip_refinemv = 1;
+        seq.enable_tip = in.tip_enabled ? 1 : 0;
         seq.num_same_ref_compound = in.num_same_ref_compound;
         seq.sb_size = static_cast<BLOCK_SIZE>(t.sb_size);
 
@@ -911,6 +971,31 @@ struct Avm {
         ft.coded_lossless = 0;
         ft.allow_ref_frame_mvs = 0;
         ft.tip_frame_mode = in.tip_enabled ? TIP_FRAME_AS_REF : TIP_FRAME_DISABLED;
+        // The frames TIP projects between; AVM derives them in av2_setup_motion_field, which
+        // needs the temporal motion field the oracle leaves out (allow_ref_frame_mvs 0).
+        c.tip_ref.ref_frame[0] = static_cast<MV_REFERENCE_FRAME>(f.tip_refs[0]);
+        c.tip_ref.ref_frame[1] = static_cast<MV_REFERENCE_FRAME>(f.tip_refs[1]);
+        c.tpl_mvs = tpl_mvs.data();
+        tip_frame->order_hint = static_cast<unsigned int>(in.order_hint);
+        tip_frame->display_order_hint = static_cast<unsigned int>(in.order_hint);
+        tip_frame->buf.y_crop_width = frame_size;
+        tip_frame->buf.y_crop_height = frame_size;
+        c.tip_ref.tip_frame = tip_frame;
+        av2_setup_scale_factors_for_frame(
+            &c.tip_ref.scale_factor,
+            frame_size,
+            frame_size,
+            frame_size,
+            frame_size
+        );
+        for (size_t i = 0; i < 2; ++i) {
+            int const ref = std::max(f.tip_refs[i], 0);
+            int const hint = in.ref_order_hints[static_cast<size_t>(ref)];
+            c.tip_ref.ref_offset[i] = nyav2::relative_dist(in.order_hint, hint);
+            c.tip_ref.ref_order_hint[i] = hint;
+            c.tip_ref.ref_frame_buffer[i] = refs[static_cast<size_t>(ref)];
+            c.tip_ref.ref_scale_factor[i] = &c.ref_scale_factors[ref];
+        }
         ft.opfl_refine_type = static_cast<OPTFLOW_REFINE_TYPE>(in.opfl_refine);
         int enabled = 0;
         for (size_t m = 0; m < in.enabled_motion_modes.size(); ++m) {
@@ -1180,7 +1265,9 @@ struct Avm {
         if (!compound && m.ref_frame[0] != TIP_FRAME) {
             p.warp_mv_count = inter_warpmv_mode_ctx(&c, &x, &m);
         }
-        p.warp_sample_found[0] = av2_is_warp_causal_allowed(&c, &x, m.ref_frame[0]) != 0;
+        if (m.ref_frame[0] != TIP_FRAME) {
+            p.warp_sample_found[0] = av2_is_warp_causal_allowed(&c, &x, m.ref_frame[0]) != 0;
+        }
         if (compound) {
             p.warp_sample_found[1] = av2_is_warp_causal_allowed(&c, &x, m.ref_frame[1]) != 0;
         }
@@ -1401,6 +1488,9 @@ void choose_segment(Rng& rng, Case& k, bool const skip_flag) {
 std::array<int, 2> skip_mode_refs(Frame const& f, Case const& k) {
     for (size_t p : neighbour_cells(k, true)) {
         InterNeighbour const& n = k.cells[p]->inter;
+        if (n.ref_frames[0] == nyav2::tip_frame) {
+            return {std::ranges::min(f.tip_refs), std::ranges::max(f.tip_refs)};
+        }
         if (!nyav2::is_inter_ref_frame(n.ref_frames[0])) {
             continue;
         }
@@ -1433,15 +1523,19 @@ void random_inter_modes(Rng& rng, Frame const& f, Avm& avm, Case& k, Coverage& c
     } else if (seg_forced) {
         in.ref_frames = {t.skip_seg_frame, nyav2::no_ref_frame};
     } else {
+        bool const tip_coded = t.tip_enabled && std::min(w, h) >= 8 && size == b.chroma_size;
         bool const compound =
             t.reference_select && nyav2::compound_reference_allowed(size) && coin(rng, 45);
-        if (compound) {
+        if (tip_coded && coin(rng, 25)) {
+            in.ref_frames = {nyav2::tip_frame, nyav2::no_ref_frame};
+        } else if (compound) {
             in.ref_frames = pick(rng, std::span<std::array<int, 2> const>(f.compound_pairs));
         } else {
             in.ref_frames = {below(rng, t.num_total_refs), nyav2::no_ref_frame};
         }
     }
     bool const compound = is_compound(in);
+    bool const tip = in.ref_frames[0] == nyav2::tip_frame;
     bool const same_refs = compound && in.ref_frames[0] == in.ref_frames[1];
     k.block.inter.mode = compound ? PM::NearNearMv : PM::NewMv;
     Prediction const pred = avm.predict(k);
@@ -1454,6 +1548,8 @@ void random_inter_modes(Rng& rng, Frame const& f, Avm& avm, Case& k, Coverage& c
         in.mode = PM::NearNearMv;
     } else if (seg_forced) {
         in.mode = PM::GlobalMv;
+    } else if (tip) {
+        in.mode = coin(rng) ? PM::NearMv : PM::NewMv;
     } else if (same_refs) {
         std::array<PM, 4> const
             modes{PM::NearNearMv, PM::NearNewMv, PM::GlobalGlobalMv, PM::NewNewMv};
@@ -1483,8 +1579,8 @@ void random_inter_modes(Rng& rng, Frame const& f, Avm& avm, Case& k, Coverage& c
                   && nyav2::amvd_allowed(t.enable_adaptive_mvd, early) && coin(rng, 40);
 
     // BAWP.
-    bool const plain_single = !ib.skip_mode && !seg_forced && !compound && in.mode != PM::WarpMv
-                              && in.mode != PM::WarpNewMv;
+    bool const plain_single = !ib.skip_mode && !seg_forced && !compound && !tip
+                              && in.mode != PM::WarpMv && in.mode != PM::WarpNewMv;
     bool const bawp_coded = plain_single && t.allow_bawp
                             && !nyav2::reference_scaled(t, in.ref_frames[0]) && min_side >= 8
                             && !t.switch_frame && in.mode != PM::GlobalMv;
@@ -1907,6 +2003,13 @@ void count(Coverage& cov, Case const& k) {
     cov.flag("intra region", b.intra_region);
     if (nyav2::skip_mode_coded(ib)) {
         cov.flag("skip_mode", ib.skip_mode);
+        if (ib.skip_mode && t.tip_enabled) {
+            bool tip_neighbour = false;
+            for (nyav2::InterNeighbour const& n : ib.npos_buf.list()) {
+                tip_neighbour = tip_neighbour || n.ref_frames[0] == nyav2::tip_frame;
+            }
+            cov.flag("skip_mode next to a TIP block", tip_neighbour);
+        }
         cov.see("skip_mode context", nyav2::skip_mode_context(ib), 3);
     }
     if (nyav2::is_inter_coded(ib)) {
@@ -1945,7 +2048,7 @@ void count(Coverage& cov, Case const& k) {
     cov.flag("compound", compound);
     cov.flag("switch frame", t.switch_frame);
     for (int const ref : in.ref_frames) {
-        if (nyav2::is_inter_ref_frame(ref)) {
+        if (nyav2::is_inter_ref_frame(ref) && ref != nyav2::tip_frame) {
             cov.flag("scaled reference", nyav2::reference_scaled(t, ref));
             cov.flag("global motion reference", t.global_motion[static_cast<size_t>(ref)]);
         }
@@ -1958,7 +2061,18 @@ void count(Coverage& cov, Case const& k) {
             cov.see("comp_mode context", nyav2::comp_mode_context(ib), 5);
         }
     }
-    if (!ib.skip_mode && !segment_skip_or_globalmv(ib)) {
+    bool const tip = in.ref_frames[0] == nyav2::tip_frame;
+    if (t.tip_enabled && !ib.skip_mode
+        && std::min(nyav2::block_width(b.size), nyav2::block_height(b.size)) >= 8
+        && b.size == b.chroma_size) {
+        cov.flag("TIP block", tip);
+        cov.see("tip_mode context", nyav2::tip_mode_context(ib), 3);
+    }
+    if (tip) {
+        cov.flag("TIP NEWMV", in.mode == PM::NewMv);
+        cov.see("TIP RefMvIdx", in.ref_mv_idx[0], nyav2::max_ref_mv_stack_size);
+    }
+    if (!ib.skip_mode && !segment_skip_or_globalmv(ib) && !tip) {
         cov.see("reference context", nyav2::reference_context(ib, 0), 3);
     }
     cov.see("YMode", static_cast<int>(in.mode) - static_cast<int>(PM::NearMv), 11);
@@ -2426,7 +2540,7 @@ int main() {
     Coverage coverage;
     // TwoPel is in none of the precision sets; is_inter context 2 needs a lone neighbour, and
     // NPosBuf holds both units of a side.
-    std::array<std::pair<char const*, int>, 62> const required{{
+    std::array<std::pair<char const*, int>, 67> const required{{
         {"8-bit or 10-bit", 2},
         {"MvPrecision", 6},
         {"NewMvContext", nyav2::new_mv_contexts},
@@ -2489,6 +2603,11 @@ int main() {
         {"scaled reference", 2},
         {"global motion reference", 2},
         {"switch frame", 2},
+        {"TIP block", 2},
+        {"tip_mode context", 3},
+        {"TIP NEWMV", 2},
+        {"TIP RefMvIdx", nyav2::max_ref_mv_stack_size},
+        {"skip_mode next to a TIP block", 2},
     }};
     for (auto const& [what, count] : required) {
         coverage.expect(what, count);
