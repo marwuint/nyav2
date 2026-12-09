@@ -13,4 +13,5 @@ module_tests = [
   'palette_tokens_oracle',
   'mv_writer_oracle',
   'restoration_writer_oracle',
+  'inter_mode_writer_oracle',
 ]

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Derived from avm: av2/encoder/bitstream.c, av2/common/reconintra.c, av2/common/reconintra.h,
 // av2/common/pred_common.h, av2/common/pred_common.c, av2/common/av2_common_int.h,
-// av2/common/cfl.h, av2/common/intra_dip.h, av2/encoder/palette.c
+// av2/common/cfl.h, av2/common/intra_dip.h, av2/encoder/palette.c, av2/decoder/decodemv.c
 
 #include "Entropy/intra_mode_writer.hpp"
 
@@ -11,6 +11,7 @@
 #include "Common/sample.hpp"
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/mv_writer.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Globals/contracts.hpp"
 
@@ -118,36 +119,24 @@ constexpr int palette_cache_rows = 16;
     return tools.monochrome ? 1 : 3;
 }
 
-// AV2 spec 5.20.5.7 and 5.20.5.8 (AVM write_segment_id). A block that is not an intra block
-// copy block has skip_flag 0, so the id is always coded.
-void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
-    IntraFrameTools const& tools = block.tools;
-    NY_ASSERT(block.segment_id >= 0 && block.segment_id <= tools.last_active_segid);
-    SegmentPrediction const prediction = predict_segment_id(block.segment_neighbours);
-    int const coded_id =
-        neg_interleave(block.segment_id, prediction.pred, tools.last_active_segid + 1);
-    auto const ctx = static_cast<size_t>(prediction.context);
-    bool const extended = coded_id >= segment_id_alphabet_size;
-    if (tools.enable_ext_seg) {
-        encoder.encode_flag(extended, fc.seg.seg_id_ext_flag_cdf[ctx]);
-    } else {
-        NY_ASSERT(!extended);
-    }
-    Cdf<8>& cdf = extended ? fc.seg.spatial_pred_seg_cdf1[ctx] : fc.seg.spatial_pred_seg_cdf[ctx];
-    encoder.encode_symbol(
-        extended ? coded_id - segment_id_alphabet_size : coded_id,
-        cdf,
-        segment_id_alphabet_size
-    );
-}
-
-// AV2 spec 5.20.5.3 use_intrabc (AVM write_mb_modes_kf), always 0.
+// AV2 spec 5.20.5.3 use_intrabc (AVM write_mb_modes_kf).
 void write_use_intrabc(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     if (!intrabc_flag_coded(block)) {
+        NY_ASSERT(!block.use_intrabc);
         return;
     }
     auto const ctx = static_cast<size_t>(intrabc_context(block.neighbours));
-    encoder.encode_flag(false, fc.intrabc_cdf[ctx]);
+    encoder.encode_flag(block.use_intrabc, fc.intrabc_cdf[ctx]);
+}
+
+// AV2 spec 5.20.5.10 read_skip (AVM write_skip_txfm), for an intra block copy block.
+void write_skip(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (!skip_flag_coded(block)) {
+        NY_ASSERT(block.skip);
+        return;
+    }
+    auto const ctx = static_cast<size_t>(skip_context(block.neighbour_skips, false));
+    encoder.encode_flag(block.skip, fc.skip_txfm_cdfs[ctx]);
 }
 
 // AV2 spec 5.20.10.3 (AVM write_gdf).
@@ -157,9 +146,11 @@ void write_gdf(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& 
     }
 }
 
-// AV2 spec 5.20.10.1 (AVM write_cdef).
+// AV2 spec 5.20.10.1 (AVM write_cdef). A skipped block reads no index unless
+// cdef_on_skip_txfm_frame_enable; the caller leaves the unit's index to a later block.
 void write_cdef(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     std::optional<int> const& coded = block.filters.cdef_index;
+    NY_ASSERT(!coded || !block.skip || block.tools.cdef_on_skip || !block.tools.cdef_frame_enable);
     if (!coded || !cdef_index_coded(block)) {
         return;
     }
@@ -269,7 +260,7 @@ void write_intra_y_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSynta
         write_luma_mode(encoder, fc, block);
     }
     if (fsc_allowed(block.tools, block.size)) {
-        auto const ctx = static_cast<size_t>(fsc_mode_context(block.neighbours));
+        auto const ctx = static_cast<size_t>(fsc_mode_context(block));
         auto const group = static_cast<size_t>(fsc_size_group(block.size));
         encoder.encode_flag(luma.fsc_mode, fc.fsc_mode_cdf[ctx][group]);
     } else {
@@ -579,6 +570,12 @@ int fsc_mode_context(std::array<IntraNeighbour, 2> const& neighbours) {
     return ctx;
 }
 
+int fsc_mode_context(IntraBlockSyntax const& block) {
+    constexpr int inter_context = 3;
+    return block.tools.frame_is_intra || block.intra_region ? fsc_mode_context(block.neighbours)
+                                                            : inter_context;
+}
+
 int fsc_size_group(BlockSize const size) {
     return fsc_bsize_groups[to_index(size)];
 }
@@ -613,6 +610,43 @@ int intrabc_context(std::array<IntraNeighbour, 2> const& neighbours) {
         ctx += n.intrabc ? 1 : 0;
     }
     return ctx;
+}
+
+int skip_context(std::array<bool, 2> const& neighbour_skips, bool const skip_mode) {
+    constexpr int skip_mode_offset = 3; // SKIP_CONTEXTS >> 1
+    int ctx = skip_mode ? skip_mode_offset : 0;
+    for (bool const skip : neighbour_skips) {
+        ctx += skip ? 1 : 0;
+    }
+    return ctx;
+}
+
+bool segment_skip_active(IntraBlockSyntax const& block) {
+    return block.tools.segmentation_enabled
+           && block.tools.seg_skip[static_cast<size_t>(block.segment_id)];
+}
+
+bool segment_globalmv_active(IntraBlockSyntax const& block) {
+    return block.tools.segmentation_enabled
+           && block.tools.seg_globalmv[static_cast<size_t>(block.segment_id)];
+}
+
+// AV2 spec 5.18.2: HasLosslessSegment over the MaxSegments segments (16 with enable_ext_seg,
+// 8 without), as AVM's decoder computes has_lossless_segment.
+bool has_lossless_segment(IntraFrameTools const& tools) {
+    auto const segments =
+        static_cast<size_t>(tools.enable_ext_seg ? max_segments : segment_id_alphabet_size);
+    return std::ranges::any_of(std::span(tools.lossless).first(segments), [](bool const lossless) {
+        return lossless;
+    });
+}
+
+bool skip_flag_coded(IntraBlockSyntax const& block) {
+    return !(block.tools.segid_preskip && segment_skip_active(block));
+}
+
+bool segment_id_coded(IntraFrameTools const& tools, bool const skip_flag) {
+    return !skip_flag || has_lossless_segment(tools);
 }
 
 int is_cfl_context(bool const chroma_above_cfl, bool const chroma_left_cfl) {
@@ -692,7 +726,7 @@ bool cfl_allowed(IntraBlockSyntax const& block) {
     if (!tools.enable_cfl_intra) {
         return false;
     }
-    if (block.tree == TreeType::Chroma && !block.cfl_allowed_in_sdp) {
+    if (block.tree == TreeType::Chroma && tools.frame_is_intra && !block.cfl_allowed_in_sdp) {
         return false;
     }
     BlockSize const plane_size = subsampled_size(block.chroma_size, tools.ss_x, tools.ss_y);
@@ -709,7 +743,7 @@ bool mhccp_allowed(IntraBlockSyntax const& block) {
     if (!tools.enable_mhccp) {
         return false;
     }
-    if (block.tree == TreeType::Chroma && !block.cfl_allowed_in_sdp) {
+    if (block.tree == TreeType::Chroma && tools.frame_is_intra && !block.cfl_allowed_in_sdp) {
         return false;
     }
     BlockSize const plane_size = subsampled_size(block.chroma_size, tools.ss_x, tools.ss_y);
@@ -784,10 +818,10 @@ bool gdf_flag_coded(IntraBlockSyntax const& block) {
     return (block.mi_row / sb_mi) % sb_per_gdf == 0 && (block.mi_col / sb_mi) % sb_per_gdf == 0;
 }
 
-// AV2 spec 5.20.10.1. The caller tracks cdef_idx; skip_flag is 0 without intra block copy.
+// AV2 spec 5.20.10.1. The caller tracks cdef_idx.
 bool cdef_index_coded(IntraBlockSyntax const& block) {
     return block.tools.cdef_frame_enable && block.tree != TreeType::Chroma
-           && block.filters.cdef_index.has_value();
+           && (!block.skip || block.tools.cdef_on_skip) && block.filters.cdef_index.has_value();
 }
 
 // AV2 spec 5.20.10.2.
@@ -800,10 +834,74 @@ bool ccso_flags_coded(IntraBlockSyntax const& block) {
 }
 
 // AV2 spec 5.20.5.11. ReadDeltas holds for the first block of a superblock, the one at its
-// corner; skip_flag is 0.
+// corner; a skipped block as large as the superblock reads no delta.
 bool delta_qindex_coded(IntraBlockSyntax const& block) {
     return block.tools.delta_q_present && block.tree != TreeType::Chroma
-           && at_superblock_start(block);
+           && at_superblock_start(block) && (block.size != block.tools.sb_size || !block.skip);
+}
+
+// AV2 spec 5.20.5.7 and 5.20.5.8 (AVM write_segment_id).
+void write_segment_id(
+    RangeEncoder& encoder,
+    FrameContext& fc,
+    IntraBlockSyntax const& block,
+    bool const skip_flag
+) {
+    IntraFrameTools const& tools = block.tools;
+    NY_ASSERT(block.segment_id >= 0 && block.segment_id <= tools.last_active_segid);
+    SegmentPrediction const prediction = predict_segment_id(block.segment_neighbours);
+    if (!segment_id_coded(tools, skip_flag)) {
+        NY_ASSERT(block.segment_id == prediction.pred);
+        return;
+    }
+    int const coded_id =
+        neg_interleave(block.segment_id, prediction.pred, tools.last_active_segid + 1);
+    auto const ctx = static_cast<size_t>(prediction.context);
+    bool const extended = coded_id >= segment_id_alphabet_size;
+    if (tools.enable_ext_seg) {
+        encoder.encode_flag(extended, fc.seg.seg_id_ext_flag_cdf[ctx]);
+    } else {
+        NY_ASSERT(!extended);
+    }
+    Cdf<8>& cdf = extended ? fc.seg.spatial_pred_seg_cdf1[ctx] : fc.seg.spatial_pred_seg_cdf[ctx];
+    encoder.encode_symbol(
+        extended ? coded_id - segment_id_alphabet_size : coded_id,
+        cdf,
+        segment_id_alphabet_size
+    );
+}
+
+// AV2 spec 5.20.5.3 and 5.20.7.1.
+void write_block_filters(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (block.tree == TreeType::Chroma) {
+        return;
+    }
+    write_gdf(encoder, fc, block);
+    write_cdef(encoder, fc, block);
+    write_ccso(encoder, fc, block);
+    write_delta_qindex(encoder, fc, block);
+}
+
+// AV2 spec 5.20.5.3 (after read_intrabc_info's branch) and 5.20.7.5.
+void write_intra_block_mode_info(
+    RangeEncoder& encoder,
+    FrameContext& fc,
+    IntraBlockSyntax const& block
+) {
+    if (block.tree != TreeType::Chroma) {
+        write_intra_y_mode(encoder, fc, block);
+    }
+    if (codes_chroma(block)) {
+        write_intra_uv_mode(encoder, fc, block);
+    }
+    write_palette(encoder, fc, block);
+    write_dip(encoder, fc, block);
+}
+
+bool intrabc_block_codable(IntraBlockSyntax const& block) {
+    return intrabc_flag_coded(block) && intrabc_syntax_codable(block.intrabc)
+           && (block.skip || skip_flag_coded(block)) && block.palette.size == 0
+           && !block.luma.use_dip && !block.luma.fsc_mode && block.luma.dpcm == Dpcm::Off;
 }
 
 // AV2 spec 5.20.5.3 (AVM write_mb_modes_kf).
@@ -814,25 +912,24 @@ void write_intra_frame_mode_info(
 ) {
     IntraFrameTools const& tools = block.tools;
     bool const codes_segment = tools.segmentation_enabled && block.tree != TreeType::Chroma;
+    // An intra block reads no skip_flag; SEG_LVL_SKIP is for inter and intra block copy blocks.
+    NY_ASSERT(block.use_intrabc || (!block.skip && !segment_skip_active(block)));
     if (codes_segment && tools.segid_preskip) {
-        write_segment_id(encoder, fc, block);
+        write_segment_id(encoder, fc, block, false);
     }
     write_use_intrabc(encoder, fc, block);
+    if (block.use_intrabc) {
+        write_skip(encoder, fc, block);
+    }
     if (codes_segment && !tools.segid_preskip) {
-        write_segment_id(encoder, fc, block);
+        write_segment_id(encoder, fc, block, block.skip);
     }
-    if (block.tree != TreeType::Chroma) {
-        write_gdf(encoder, fc, block);
-        write_cdef(encoder, fc, block);
-        write_ccso(encoder, fc, block);
-        write_delta_qindex(encoder, fc, block);
-        write_intra_y_mode(encoder, fc, block);
+    write_block_filters(encoder, fc, block);
+    if (block.use_intrabc) {
+        write_intrabc_info(encoder, fc, block.intrabc);
+    } else {
+        write_intra_block_mode_info(encoder, fc, block);
     }
-    if (codes_chroma(block)) {
-        write_intra_uv_mode(encoder, fc, block);
-    }
-    write_palette(encoder, fc, block);
-    write_dip(encoder, fc, block);
 }
 
 } // namespace nyav2

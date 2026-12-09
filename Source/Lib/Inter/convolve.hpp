@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/inter_mode.hpp"
 #include "Common/mv.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
@@ -35,9 +36,9 @@ using InterIntermediateView = BasicPlaneView<InterIntermediate>;
 using ConstInterIntermediateView = BasicPlaneView<InterIntermediate const>;
 
 // Weight of the first prediction in COMPOUND_AVERAGE (CwpIdx, or a Tip_Weighting_Factor):
-// the second gets (1 << cwp_weight_bits) - weight. CWP_EQUAL is 8. The tables reach -4 and 20.
+// the second gets (1 << cwp_weight_bits) - weight. CWP_EQUAL (cwp_equal, Common/inter_mode.hpp)
+// is 8. The tables reach -4 and 20.
 inline constexpr int cwp_weight_bits = 4;
-inline constexpr int cwp_equal = 8;
 inline constexpr int cwp_weight_min = -4;
 inline constexpr int cwp_weight_max = 20;
 
