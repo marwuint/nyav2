@@ -102,12 +102,6 @@ constexpr std::array<int, 3> lossless_idtx_multiplier = {8, 4, 2};
     // NOLINTEND(bugprone-signed-bitwise)
 }
 
-// AVM: av2_get_tx_scale.
-[[nodiscard]] constexpr int tx_scale(TxSize const tx_size) {
-    int const pels = tx_area(tx_size);
-    return static_cast<int>(pels > 256) + static_cast<int>(pels > 1024);
-}
-
 } // namespace
 
 bool residual_in_range(ConstResidualView const residual, BitDepth const depth) {

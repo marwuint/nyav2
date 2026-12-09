@@ -61,12 +61,6 @@ struct Inverse2dParams {
            && supported(vertical_kernel(type), coded_tx_height(size));
 }
 
-// Upstream: av2_get_tx_scale. 0 up to 256 samples, 1 up to 1024, otherwise 2.
-[[nodiscard]] constexpr int tx_scale(TxSize size) NY_PRE(is_valid(size)) {
-    int const area = tx_area(size);
-    return static_cast<int>(area > 256) + static_cast<int>(area > 1024);
-}
-
 // Upstream: inv_txfm_c. Adds the inverse transform of `coeffs` to `dest`, clipping each
 // sample to the bit depth.
 //

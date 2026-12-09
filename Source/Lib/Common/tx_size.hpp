@@ -344,4 +344,11 @@ inline constexpr std::array<TxType1d, tx_type_count> horizontal_1d{
     return tx_height(size) < 32 ? tx_height(size) : 32;
 }
 
+// Shift that scales the coefficients of a transform: 0 up to 256 samples, 1 up to 1024 and 2
+// above. AVM: av2_get_tx_scale. AV2 spec 7.14.4 (`shift`).
+[[nodiscard]] constexpr int tx_scale(TxSize size) NY_PRE(is_valid(size)) {
+    int const area = tx_area(size);
+    return static_cast<int>(area > 256) + static_cast<int>(area > 1024);
+}
+
 } // namespace nyav2

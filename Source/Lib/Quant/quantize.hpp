@@ -82,15 +82,8 @@ struct QuantMatrices {
     std::span<QmVal const> inverse;
 };
 
-// Shift that scales the coefficients of a transform: 0 up to 256 samples, 1 up to 1024 and 2
-// above. AVM: av2_get_tx_scale. AV2 spec 7.14.4 (`shift`).
-[[nodiscard]] constexpr int quant_log_scale(TxSize size) NY_PRE(is_valid(size)) {
-    int const pels = tx_width(size) * tx_height(size);
-    return static_cast<int>(pels > 256) + static_cast<int>(pels > 1024);
-}
-
 // What a quantization kernel needs besides the coefficients: the plane's quantizer, the
-// transform's `quant_log_scale` and the matrices (empty for none).
+// transform's `tx_scale` and the matrices (empty for none).
 struct QuantParams {
     PlaneQuantizer quantizer;
     int log_scale = 0;
@@ -176,7 +169,7 @@ inline constexpr int32_t max_level = 1048575; // 2^20 - 1
 ) NY_PRE(position >= 0 && (inverse.empty() || static_cast<size_t>(position) < inverse.size()));
 
 // Dequantize one level with step `step` (from `dequant_step`) and clamp to the coefficient
-// range of `depth`. `shift` is `quant_log_scale`, plus 1 for a transform coded with
+// range of `depth`. `shift` is `tx_scale`, plus 1 for a transform coded with
 // trellis-coded quantization (whose `level` is then the doubled index). AVM: the dq_coeff
 // expression of av2_read_coeffs_txb. AV2 spec 7.14.4 steps 4 to 8.
 [[nodiscard]] int32_t

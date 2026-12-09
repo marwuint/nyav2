@@ -510,7 +510,7 @@ void check_all_sizes(std::mt19937& rng) {
     constexpr int trials = 48;
     for (size_t size_index = 0; size_index < nyav2::tx_size_count; ++size_index) {
         TxSize const size{static_cast<uint8_t>(size_index)};
-        int const log_scale = nyav2::quant_log_scale(size);
+        int const log_scale = nyav2::tx_scale(size);
         CHECK(log_scale == av2_get_tx_scale(static_cast<TX_SIZE>(size_index)));
         for (TxType const type : types) {
             nyav2::ScanOrder const order = nyav2::scan_order(size, type);
@@ -654,7 +654,7 @@ void check_dequantization(std::mt19937& rng) {
             PlaneQuantizer const quantizer =
                 nyav2::build_quantizer(qindex, depth, random_deltas(rng)).planes[plane];
             // Trellis-coded quantization adds one to the shift.
-            int const shift = nyav2::quant_log_scale(size) + random_int(rng, 0, 1);
+            int const shift = nyav2::tx_scale(size) + random_int(rng, 0, 1);
 
             std::span<QmVal const> inverse;
             if ((trial % 2) == 1) {
