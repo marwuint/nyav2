@@ -8,6 +8,7 @@
 #include "Bitstream/bit_writer.hpp"
 #include "Bitstream/obu.hpp"
 #include "Bitstream/sequence_header.hpp"
+#include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
@@ -190,13 +191,6 @@ struct FilmGrainConfig {
     uint16_t grain_seed = 0;
 };
 
-// TxMode; ONLY_4X4 exactly for coded lossless frames.
-enum class TxMode : uint8_t {
-    Only4x4,
-    Largest,
-    Select,
-};
-
 // The defaults describe a lossy closed loop key frame that is legal after the default
 // SequenceHeader.
 struct FrameHeader {
@@ -230,7 +224,7 @@ struct FrameHeader {
     std::optional<CdefParams> cdef; // cdef_frame_enable
     RestorationParams restoration;
     std::optional<CcsoParams> ccso; // ccso_frame_flag
-    TxMode tx_mode = TxMode::Select;
+    TxMode tx_mode = TxMode::Select; // ONLY_4X4 exactly for coded lossless frames
     uint8_t reduced_tx_set = 0; // 0..3
     std::optional<FilmGrainConfig> film_grain; // apply_grain
 };
