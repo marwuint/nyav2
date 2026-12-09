@@ -74,9 +74,8 @@ void partitions_cover_the_picture_with_codable_blocks() {
             }
             for (int r = 0; r < nyav2::block_height_mi(block.size); ++r) {
                 for (int c = 0; c < nyav2::block_width_mi(block.size); ++c) {
-                    ++covered[static_cast<size_t>(
-                        ((block.mi_row + r) * picture.mi_cols) + block.mi_col + c
-                    )];
+                    int const index = ((block.mi_row + r) * picture.mi_cols) + block.mi_col + c;
+                    ++covered[static_cast<size_t>(index)];
                 }
             }
         };

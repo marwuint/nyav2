@@ -6,4 +6,5 @@ module_tests = [
   'prediction_structure_test',
   'sequence_control_test',
   'speed_features_test',
+  'stream_headers_test',
 ]

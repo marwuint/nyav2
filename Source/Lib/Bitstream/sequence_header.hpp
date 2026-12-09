@@ -8,6 +8,7 @@
 #include "Bitstream/obu.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
@@ -34,7 +35,6 @@ inline constexpr int max_num_tlayers = max_tlayer_id + 1; // MAX_NUM_TLAYERS
 inline constexpr int max_num_mlayers = max_mlayer_id + 1; // MAX_NUM_MLAYERS
 inline constexpr uint8_t defined_level_count = 22; // seq_level_idx 0..21, Table A.7
 inline constexpr uint8_t max_parameters_level = 31; // seq_level_idx "Maximum parameters"
-inline constexpr int max_segments = 16; // MAX_SEGMENTS
 inline constexpr int16_t max_segment_alt_q = 351; // MAXQ_BITS
 inline constexpr int8_t min_dc_delta_q = -23; // DELTA_DCQUANT_MIN
 inline constexpr int8_t max_dc_delta_q = 8; // DELTA_DCQUANT_MAX

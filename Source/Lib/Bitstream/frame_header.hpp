@@ -9,6 +9,7 @@
 #include "Bitstream/frame_type.hpp"
 #include "Bitstream/obu.hpp"
 #include "Bitstream/sequence_header.hpp"
+#include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
 
@@ -39,7 +40,6 @@ namespace nyav2 {
 // state (NumTotalRefs is 0 and primary_ref_frame is PRIMARY_REF_NONE), so there is no context
 // argument yet.
 
-inline constexpr int max_cdef_strengths = 8; // CDEF_MAX_STRENGTHS
 inline constexpr int max_qm_count = 4; // pic_qm_num_minus_1 + 1
 inline constexpr int max_tile_cols = 64; // MAX_TILE_COLS
 inline constexpr int max_tile_rows = 64; // MAX_TILE_ROWS
