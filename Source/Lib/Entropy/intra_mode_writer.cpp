@@ -1,0 +1,678 @@
+// Copyright (c) 2021, Alliance for Open Media. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+// Derived from avm: av2/encoder/bitstream.c, av2/common/reconintra.c, av2/common/reconintra.h,
+// av2/common/pred_common.h, av2/common/pred_common.c, av2/common/av2_common_int.h,
+// av2/common/cfl.h
+
+#include "Entropy/intra_mode_writer.hpp"
+
+#include "Common/block_size.hpp"
+#include "Common/prediction_mode.hpp"
+#include "Entropy/cdf.hpp"
+#include "Entropy/frame_context.hpp"
+#include "Entropy/range_encoder.hpp"
+#include "Globals/contracts.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
+
+namespace nyav2 {
+
+namespace {
+
+using enum PredictionMode;
+
+// Spec Reordered_Y_Mode (AVM reordered_y_mode).
+constexpr std::array<PredictionMode, intra_mode_count> reordered_y_mode{
+    Dc,
+    Smooth,
+    SmoothV,
+    SmoothH,
+    Paeth,
+    D45,
+    D67,
+    V,
+    D113,
+    D135,
+    D157,
+    H,
+    D203,
+};
+
+// Spec Default_Mode_List_Y (AVM default_mode_list_y): directional joint modes minus 5.
+constexpr int directional_joint_mode_count = luma_joint_mode_count - non_directional_mode_count;
+constexpr std::array<uint8_t, directional_joint_mode_count> default_mode_list_y{
+    // clang-format off
+    17, 45, 3, 10, 24, 31, 38, 52,
+    15, 19, 43, 47, 1, 5, 8, 12, 22, 26, 29, 33, 36, 40, 50, 54,
+    16, 18, 44, 46, 2, 4, 9, 11, 23, 25, 30, 32, 37, 39, 51, 53,
+    14, 20, 42, 48, 0, 6, 7, 13, 21, 27, 28, 34, 35, 41, 49, 55,
+    // clang-format on
+};
+
+// Spec Default_Mode_List_Uv.
+constexpr std::array<UvPredictionMode, chroma_mode_list_size> default_mode_list_uv{
+    UvPredictionMode::Dc,
+    UvPredictionMode::Smooth,
+    UvPredictionMode::SmoothV,
+    UvPredictionMode::SmoothH,
+    UvPredictionMode::Paeth,
+    UvPredictionMode::V,
+    UvPredictionMode::H,
+    UvPredictionMode::D45,
+    UvPredictionMode::D135,
+    UvPredictionMode::D67,
+    UvPredictionMode::D113,
+    UvPredictionMode::D157,
+    UvPredictionMode::D203,
+};
+
+// Spec Fsc_Bsize_Groups (AVM fsc_bsize_groups).
+constexpr std::array<uint8_t, block_size_count> fsc_bsize_groups{
+    // clang-format off
+    0, 1, 1, 2, 3, 3, 4, 5, 5, 5, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 3, 3, 4, 4, 6, 6, 4, 4, 6, 6,
+    // clang-format on
+};
+
+// AVM size_group_lookup (spec Size_Group).
+constexpr std::array<uint8_t, block_size_count> size_group_lookup{
+    // clang-format off
+    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2,
+    // clang-format on
+};
+
+// AVM: CFL_SIGN_ZERO, CFL_SIGN_NEG, CFL_SIGN_POS.
+constexpr int cfl_sign_zero = 0;
+constexpr int cfl_sign_neg = 1;
+constexpr int cfl_sign_pos = 2;
+constexpr int cfl_sign_count = 3;
+
+// avm_write_literal: `bits` bits, most significant first, in bypass chunks of at most 8.
+void write_literal(RangeEncoder& encoder, int const value, int bits) NY_PRE(
+    bits >= 0 && bits <= 16
+) NY_PRE(value >= 0 && value < (1 << bits)) {
+    auto data = static_cast<uint32_t>(value);
+    while (bits > 0) {
+        int const n = bits >= 8 ? 8 : bits;
+        encoder.encode_bypass(data >> static_cast<unsigned>(bits - n), n);
+        bits -= n;
+        data &= (1U << static_cast<unsigned>(bits)) - 1U;
+    }
+}
+
+void write_bool(RangeEncoder& encoder, bool const value, std::span<CdfProb> const cdf) {
+    encoder.encode_symbol(value ? 1 : 0, cdf, 2);
+}
+
+[[nodiscard]] int lossless_segment(IntraBlockSyntax const& block) {
+    return block.tools.lossless[static_cast<size_t>(block.segment_id)] ? 1 : 0;
+}
+
+[[nodiscard]] bool at_superblock_start(IntraBlockSyntax const& block) {
+    int const sb_mi = block_width_mi(block.tools.sb_size);
+    return block.mi_row % sb_mi == 0 && block.mi_col % sb_mi == 0;
+}
+
+[[nodiscard]] int num_planes(IntraFrameTools const& tools) {
+    return tools.monochrome ? 1 : 3;
+}
+
+// AV2 spec 5.20.5.7 and 5.20.5.8 (AVM write_segment_id). An intra frame without intra block
+// copy has skip_flag 0, so the id is always coded.
+void write_segment_id(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    IntraFrameTools const& tools = block.tools;
+    NY_ASSERT(block.segment_id >= 0 && block.segment_id <= tools.last_active_segid);
+    SegmentPrediction const prediction = predict_segment_id(block.segment_neighbours);
+    int const coded_id =
+        neg_interleave(block.segment_id, prediction.pred, tools.last_active_segid + 1);
+    auto const ctx = static_cast<size_t>(prediction.context);
+    bool const extended = coded_id >= segment_id_alphabet_size;
+    if (tools.enable_ext_seg) {
+        write_bool(encoder, extended, fc.seg.seg_id_ext_flag_cdf[ctx]);
+    } else {
+        NY_ASSERT(!extended);
+    }
+    Cdf<8>& cdf = extended ? fc.seg.spatial_pred_seg_cdf1[ctx] : fc.seg.spatial_pred_seg_cdf[ctx];
+    encoder.encode_symbol(
+        extended ? coded_id - segment_id_alphabet_size : coded_id,
+        cdf,
+        segment_id_alphabet_size
+    );
+}
+
+// AV2 spec 5.20.10.3 (AVM write_gdf).
+void write_gdf(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (gdf_flag_coded(block)) {
+        write_bool(encoder, block.filters.use_gdf, fc.gdf_cdf);
+    }
+}
+
+// AV2 spec 5.20.10.1 (AVM write_cdef).
+void write_cdef(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    std::optional<int> const& coded = block.filters.cdef_index;
+    if (!coded || !cdef_index_coded(block)) {
+        return;
+    }
+    int const strengths = block.tools.cdef_strengths;
+    int const index = *coded;
+    NY_ASSERT(index >= 0 && index < strengths);
+    if (strengths == 1) {
+        return;
+    }
+    auto const ctx =
+        static_cast<size_t>(cdef_index0_context(block.filters.cdef_left, block.filters.cdef_above));
+    write_bool(encoder, index == 0, fc.cdef_strength_index0_cdf[ctx]);
+    if (index != 0 && strengths > 2) {
+        encoder.encode_symbol(
+            index - 1,
+            fc.cdef_cdf[static_cast<size_t>(strengths - 3)],
+            strengths - 1
+        );
+    }
+}
+
+// AV2 spec 5.20.10.2 (AVM write_ccso).
+void write_ccso(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (!ccso_flags_coded(block)) {
+        return;
+    }
+    for (int plane = 0; plane < num_planes(block.tools); ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        if (block.tools.ccso_planes[p]) {
+            auto const ctx = static_cast<size_t>(ccso_context(block.filters.ccso_left[p]));
+            write_bool(encoder, block.filters.ccso_blk[p], fc.ccso_cdf[p][ctx]);
+        }
+    }
+}
+
+// AV2 spec 5.20.5.11 (AVM write_delta_qindex).
+void write_delta_qindex(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (!delta_qindex_coded(block)) {
+        return;
+    }
+    int const delta = block.filters.delta_qindex;
+    NY_ASSERT(delta >= -max_delta_qindex && delta <= max_delta_qindex);
+    int const abs = std::abs(delta);
+    encoder.encode_symbol(
+        abs < delta_q_small ? abs : delta_q_small,
+        fc.delta_q_cdf,
+        delta_q_small + 1
+    );
+    if (abs >= delta_q_small) {
+        // delta_q_abs = delta_q_abs_bits + (1 << delta_q_rem_bits) + DELTA_Q_SMALL - 2.
+        auto const above = static_cast<unsigned>(abs - (delta_q_small - 2));
+        int const rem_bits = std::bit_width(above) - 1;
+        write_literal(encoder, rem_bits - 1, 3);
+        write_literal(encoder, static_cast<int>(above - std::bit_floor(above)), rem_bits);
+    }
+    if (abs > 0) {
+        write_literal(encoder, delta < 0 ? 1 : 0, 1);
+    }
+}
+
+// AV2 spec 5.20.5.5, the y_mode_set to y_second_mode part (AVM write_intra_luma_mode).
+void write_luma_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    int const joint = luma_joint_mode(block.luma.mode, block.luma.angle_delta);
+    std::array<uint8_t, luma_joint_mode_count> const list =
+        luma_mode_list(block.size, block.left_joint_mode, block.above_joint_mode);
+    auto const* const found = std::ranges::find(list, joint);
+    NY_ASSERT(found != list.end());
+    auto const mode_idx = static_cast<int>(found - list.begin());
+    auto const ctx =
+        static_cast<size_t>(y_mode_index_context(block.left_joint_mode, block.above_joint_mode));
+    int const mode_set =
+        mode_idx < first_mode_count ? 0 : 1 + ((mode_idx - first_mode_count) / second_mode_count);
+    encoder.encode_symbol(mode_set, fc.y_mode_set_cdf, intra_mode_set_count);
+    if (mode_set == 0) {
+        int const low = mode_idx < luma_mode_index_count - 1 ? mode_idx : luma_mode_index_count - 1;
+        encoder.encode_symbol(low, fc.y_mode_idx_cdf[ctx], luma_mode_index_count);
+        if (low == luma_mode_index_count - 1) {
+            encoder.encode_symbol(
+                mode_idx - low,
+                fc.y_mode_idx_offset_cdf[ctx],
+                luma_mode_offset_count
+            );
+        }
+    } else {
+        write_literal(
+            encoder,
+            mode_idx - first_mode_count - ((mode_set - 1) * second_mode_count),
+            4
+        );
+    }
+}
+
+// AV2 spec 5.20.5.5 (AVM write_intra_prediction_modes, the luma part).
+void write_intra_y_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    LumaModeSyntax const& luma = block.luma;
+    bool const lossless = lossless_segment(block) != 0;
+    if (lossless) {
+        write_bool(encoder, luma.dpcm != Dpcm::Off, fc.dpcm_cdf);
+    } else {
+        NY_ASSERT(luma.dpcm == Dpcm::Off);
+    }
+    if (luma.dpcm != Dpcm::Off) {
+        NY_ASSERT(luma.mode == (luma.dpcm == Dpcm::Horizontal ? H : V) && luma.angle_delta == 0);
+        write_bool(encoder, luma.dpcm == Dpcm::Horizontal, fc.dpcm_vert_horz_cdf);
+    } else {
+        write_luma_mode(encoder, fc, block);
+    }
+    if (fsc_allowed(block.tools, block.size)) {
+        auto const ctx = static_cast<size_t>(fsc_mode_context(block.neighbours));
+        auto const group = static_cast<size_t>(fsc_size_group(block.size));
+        write_bool(encoder, luma.fsc_mode, fc.fsc_mode_cdf[ctx][group]);
+    } else {
+        NY_ASSERT(!luma.fsc_mode);
+    }
+    if (luma.dpcm == Dpcm::Off && block.tools.enable_mrls && is_directional_mode(luma.mode)) {
+        NY_ASSERT(luma.mrl_index >= 0 && luma.mrl_index < mrl_line_count);
+        auto const ctx = static_cast<size_t>(mrl_index_context(block.neighbours));
+        encoder.encode_symbol(luma.mrl_index, fc.mrl_index_cdf[ctx], mrl_line_count);
+        if (luma.mrl_index > 0) {
+            auto const sec_ctx = static_cast<size_t>(mrl_sec_index_context(block.neighbours));
+            write_bool(encoder, luma.mrl_sec_index, fc.multi_line_mrl_cdf[sec_ctx]);
+        } else {
+            NY_ASSERT(!luma.mrl_sec_index);
+        }
+    } else {
+        NY_ASSERT(luma.mrl_index == 0 && !luma.mrl_sec_index);
+    }
+}
+
+[[nodiscard]] int cfl_sign(int const alpha) {
+    if (alpha == 0) {
+        return cfl_sign_zero;
+    }
+    return alpha < 0 ? cfl_sign_neg : cfl_sign_pos;
+}
+
+// AV2 spec 5.20.7.32 (AVM write_cfl_index, write_mh_dir and write_cfl_alphas).
+void write_cfl_alphas(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    ChromaModeSyntax const& chroma = block.chroma;
+    if (mhccp_allowed(block)) {
+        if (block.tools.enable_cfl_intra) {
+            write_bool(encoder, chroma.cfl_type == CflType::MultiHypothesis, fc.cfl_mhccp_cdf);
+        } else {
+            NY_ASSERT(chroma.cfl_type == CflType::MultiHypothesis);
+        }
+    } else {
+        NY_ASSERT(chroma.cfl_type != CflType::MultiHypothesis);
+    }
+    if (chroma.cfl_type != CflType::MultiHypothesis) {
+        encoder.encode_symbol(static_cast<int>(chroma.cfl_type), fc.cfl_index_cdf, 2);
+    }
+    if (chroma.cfl_type == CflType::MultiHypothesis) {
+        NY_ASSERT(chroma.mh_dir >= 0 && chroma.mh_dir < mhccp_direction_count);
+        auto const group = static_cast<size_t>(size_group(block.size));
+        encoder.encode_symbol(chroma.mh_dir, fc.filter_dir_cdf[group], mhccp_direction_count);
+    }
+    if (chroma.cfl_type != CflType::Explicit) {
+        return;
+    }
+    NY_ASSERT(chroma.alpha_u >= -cfl_alphabet_size && chroma.alpha_u <= cfl_alphabet_size);
+    NY_ASSERT(chroma.alpha_v >= -cfl_alphabet_size && chroma.alpha_v <= cfl_alphabet_size);
+    NY_ASSERT(chroma.alpha_u != 0 || chroma.alpha_v != 0);
+    int const sign_u = cfl_sign(chroma.alpha_u);
+    int const sign_v = cfl_sign(chroma.alpha_v);
+    // cfl_alpha_signs: signU = (signs + 1) / 3, signV = (signs + 1) % 3.
+    encoder.encode_symbol((sign_u * cfl_sign_count) + sign_v - 1, fc.cfl_sign_cdf, 8);
+    if (sign_u != cfl_sign_zero) {
+        int const ctx = ((sign_u - 1) * cfl_sign_count) + sign_v;
+        encoder.encode_symbol(
+            std::abs(chroma.alpha_u) - 1,
+            fc.cfl_alpha_cdf[static_cast<size_t>(ctx)],
+            cfl_alphabet_size
+        );
+    }
+    if (sign_v != cfl_sign_zero) {
+        int const ctx = ((sign_v - 1) * cfl_sign_count) + sign_u;
+        encoder.encode_symbol(
+            std::abs(chroma.alpha_v) - 1,
+            fc.cfl_alpha_cdf[static_cast<size_t>(ctx)],
+            cfl_alphabet_size
+        );
+    }
+}
+
+// AV2 spec 5.20.5.6 and 5.20.7.32 (AVM write_intra_prediction_modes, the chroma part, and
+// write_intra_uv_mode).
+void write_intra_uv_mode(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    ChromaModeSyntax const& chroma = block.chroma;
+    NY_ASSERT(is_valid(chroma.mode));
+    if (lossless_segment(block) != 0) {
+        write_bool(encoder, chroma.dpcm != Dpcm::Off, fc.dpcm_uv_cdf);
+        if (chroma.dpcm != Dpcm::Off) {
+            NY_ASSERT(
+                chroma.mode
+                == (chroma.dpcm == Dpcm::Horizontal ? UvPredictionMode::H : UvPredictionMode::V)
+            );
+            write_bool(encoder, chroma.dpcm == Dpcm::Horizontal, fc.dpcm_uv_vert_horz_cdf);
+            return;
+        }
+    } else {
+        NY_ASSERT(chroma.dpcm == Dpcm::Off);
+    }
+    if (cfl_allowed(block) || mhccp_allowed(block)) {
+        auto const ctx =
+            static_cast<size_t>(is_cfl_context(block.chroma_above_cfl, block.chroma_left_cfl));
+        write_bool(encoder, chroma.mode == UvPredictionMode::Cfl, fc.cfl_cdf[ctx]);
+        if (chroma.mode == UvPredictionMode::Cfl) {
+            write_cfl_alphas(encoder, fc, block);
+            return;
+        }
+    } else {
+        NY_ASSERT(chroma.mode != UvPredictionMode::Cfl);
+    }
+    std::array<UvPredictionMode, chroma_mode_list_size> const list =
+        chroma_mode_list(block.luma.mode);
+    int uv_mode = 0;
+    while (list[static_cast<size_t>(uv_mode)] != chroma.mode) {
+        ++uv_mode;
+    }
+    auto const ctx = static_cast<size_t>(is_directional_mode(block.luma.mode) ? 1 : 0);
+    int const low = uv_mode < chroma_mode_index_count - 1 ? uv_mode : chroma_mode_index_count - 1;
+    encoder.encode_symbol(low, fc.uv_mode_cdf[ctx], chroma_mode_index_count);
+    if (low == chroma_mode_index_count - 1) {
+        write_literal(encoder, uv_mode - low, 3);
+    }
+}
+
+} // namespace
+
+int luma_joint_mode(PredictionMode const mode, int const angle_delta) {
+    int position = 0;
+    while (reordered_y_mode[static_cast<size_t>(position)] != mode) {
+        ++position;
+    }
+    if (position < non_directional_mode_count) {
+        return position;
+    }
+    return non_directional_mode_count
+           + ((position - non_directional_mode_count) * angle_delta_count) + angle_delta
+           + max_angle_delta;
+}
+
+// AV2 spec 5.20.5.5, get_intra_y_mode_set.
+std::array<uint8_t, luma_joint_mode_count> luma_mode_list(
+    BlockSize const size,
+    int const left_joint_mode,
+    int const above_joint_mode
+) {
+    std::array<uint8_t, luma_joint_mode_count> list{};
+    std::array<bool, luma_joint_mode_count> selected{};
+    size_t count = 0;
+    auto const add = [&](int const joint) {
+        list[count++] = static_cast<uint8_t>(joint);
+        selected[static_cast<size_t>(joint)] = true;
+    };
+    for (int mode = 0; mode < non_directional_mode_count; ++mode) {
+        add(mode);
+    }
+    if (to_index(size) >= to_index(BlockSize::Block8x8)) {
+        std::array<int, 2> dir_modes{};
+        int dir_count = 0;
+        for (int const joint : {left_joint_mode, above_joint_mode}) {
+            if (joint >= non_directional_mode_count && (dir_count == 0 || joint != dir_modes[0])) {
+                dir_modes[static_cast<size_t>(dir_count++)] = joint;
+                add(joint);
+            }
+        }
+        if (block_width(size) * block_height(size) > 64) {
+            for (int i = 1; i <= 4; ++i) {
+                for (int j = 0; j < dir_count; ++j) {
+                    for (int const sign : {-1, 1}) {
+                        int mode = dir_modes[static_cast<size_t>(j)] - non_directional_mode_count
+                                   + (i * sign);
+                        if (mode < 0) {
+                            mode += directional_joint_mode_count;
+                        } else if (mode >= directional_joint_mode_count) {
+                            mode -= directional_joint_mode_count;
+                        }
+                        int const joint = mode + non_directional_mode_count;
+                        if (!selected[static_cast<size_t>(joint)]) {
+                            add(joint);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (uint8_t const mode : default_mode_list_y) {
+        if (!selected[mode + size_t{non_directional_mode_count}]) {
+            add(mode + non_directional_mode_count);
+        }
+    }
+    NY_ASSERT(count == list.size());
+    return list;
+}
+
+// AV2 spec 5.20.5.6, get_intra_uv_mode_set.
+std::array<UvPredictionMode, chroma_mode_list_size> chroma_mode_list(PredictionMode const y_mode) {
+    std::array<UvPredictionMode, chroma_mode_list_size> list{};
+    size_t count = 0;
+    bool const directional = is_directional_mode(y_mode);
+    if (directional) {
+        list[count++] = static_cast<UvPredictionMode>(to_index(y_mode));
+    }
+    for (UvPredictionMode const mode : default_mode_list_uv) {
+        if (!directional || to_index(mode) != to_index(y_mode)) {
+            list[count++] = mode;
+        }
+    }
+    NY_ASSERT(count == list.size());
+    return list;
+}
+
+// AV2 spec 8.3.2.
+int y_mode_index_context(int const left_joint_mode, int const above_joint_mode) {
+    return (left_joint_mode >= non_directional_mode_count ? 1 : 0)
+           + (above_joint_mode >= non_directional_mode_count ? 1 : 0);
+}
+
+int fsc_mode_context(std::array<IntraNeighbour, 2> const& neighbours) {
+    int ctx = 0;
+    for (IntraNeighbour const& n : neighbours) {
+        ctx += n.fsc_mode ? 1 : 0;
+    }
+    return ctx;
+}
+
+int fsc_size_group(BlockSize const size) {
+    return fsc_bsize_groups[to_index(size)];
+}
+
+int mrl_index_context(std::array<IntraNeighbour, 2> const& neighbours) {
+    int ctx = 0;
+    for (IntraNeighbour const& n : neighbours) {
+        ctx += n.uses_mrl > 0 ? 1 : 0;
+    }
+    return ctx;
+}
+
+int mrl_sec_index_context(std::array<IntraNeighbour, 2> const& neighbours) {
+    int ctx = 0;
+    for (IntraNeighbour const& n : neighbours) {
+        ctx += n.uses_mrl == 2 ? 1 : 0;
+    }
+    return ctx;
+}
+
+int is_cfl_context(bool const chroma_above_cfl, bool const chroma_left_cfl) {
+    return (chroma_above_cfl ? 1 : 0) + (chroma_left_cfl ? 1 : 0);
+}
+
+int size_group(BlockSize const size) {
+    return size_group_lookup[to_index(size)];
+}
+
+// AV2 spec 5.20.5.8 and 8.3.2 seg_id_ext_flag / segment_id.
+SegmentPrediction predict_segment_id(SegmentNeighbours const& neighbours) {
+    int const ul = neighbours.above_left;
+    int const u = neighbours.above;
+    int const l = neighbours.left;
+    SegmentPrediction prediction;
+    if (u == -1) {
+        prediction.pred = l == -1 ? 0 : l;
+    } else if (l == -1) {
+        prediction.pred = u;
+    } else {
+        prediction.pred = ul == u ? u : l;
+    }
+    if (ul < 0) {
+        prediction.context = 0;
+    } else if (ul == u && ul == l) {
+        prediction.context = 2;
+    } else if (ul == u || ul == l || u == l) {
+        prediction.context = 1;
+    }
+    return prediction;
+}
+
+int neg_interleave(int const segment_id, int const pred, int const max) {
+    int const diff = segment_id - pred;
+    if (pred == 0) {
+        return segment_id;
+    }
+    if (pred >= max - 1) {
+        return -segment_id + max - 1;
+    }
+    bool const near = 2 * pred < max ? std::abs(diff) <= pred : std::abs(diff) < max - pred;
+    if (near) {
+        return diff > 0 ? (diff * 2) - 1 : -diff * 2;
+    }
+    return 2 * pred < max ? segment_id : max - segment_id - 1;
+}
+
+int cdef_index0_context(std::optional<int> const left, std::optional<int> const above) {
+    int ctx = 0;
+    int count = 0;
+    for (std::optional<int> const neighbour : {left, above}) {
+        if (neighbour) {
+            ctx += *neighbour == 0 ? 1 : 0;
+            ++count;
+        }
+    }
+    if (ctx != 0 && count == ctx) {
+        ++ctx;
+    }
+    return ctx;
+}
+
+int ccso_context(std::optional<bool> const left) {
+    return left && *left ? 2 : 0;
+}
+
+// AV2 spec 5.20.5.5, allow_fsc_intra.
+bool fsc_allowed(IntraFrameTools const& tools, BlockSize const size) {
+    constexpr int fsc_max = 32;
+    return tools.enable_idtx_intra && block_width(size) <= fsc_max && block_height(size) <= fsc_max;
+}
+
+// AV2 spec 5.20.5.6, cflAllowed.
+bool cfl_allowed(IntraBlockSyntax const& block) {
+    IntraFrameTools const& tools = block.tools;
+    if (!tools.enable_cfl_intra) {
+        return false;
+    }
+    if (block.tree == TreeType::Chroma && !block.cfl_allowed_in_sdp) {
+        return false;
+    }
+    BlockSize const plane_size = subsampled_size(block.chroma_size, tools.ss_x, tools.ss_y);
+    NY_ASSERT(is_valid(plane_size));
+    if (lossless_segment(block) != 0) {
+        return plane_size == BlockSize::Block4x4;
+    }
+    return block_width(plane_size) <= 64 && block_height(plane_size) <= 64;
+}
+
+// AV2 spec 5.20.5.6, is_mhccp_allowed.
+bool mhccp_allowed(IntraBlockSyntax const& block) {
+    IntraFrameTools const& tools = block.tools;
+    if (!tools.enable_mhccp) {
+        return false;
+    }
+    if (block.tree == TreeType::Chroma && !block.cfl_allowed_in_sdp) {
+        return false;
+    }
+    BlockSize const plane_size = subsampled_size(block.chroma_size, tools.ss_x, tools.ss_y);
+    NY_ASSERT(is_valid(plane_size));
+    if (lossless_segment(block) != 0) {
+        return plane_size == BlockSize::Block4x4;
+    }
+    int const w = block_width(plane_size);
+    int const h = block_height(plane_size);
+    return (w > 4 || h > 4) && w <= 32 && h <= 32;
+}
+
+bool codes_chroma(IntraBlockSyntax const& block) {
+    return !block.tools.monochrome && block.tree != TreeType::Luma && block.is_chroma_ref;
+}
+
+// AV2 spec 5.20.10.3.
+bool gdf_flag_coded(IntraBlockSyntax const& block) {
+    IntraFrameTools const& tools = block.tools;
+    if (!tools.gdf_per_block || block.tree == TreeType::Chroma || !at_superblock_start(block)) {
+        return false;
+    }
+    int const sb_mi = block_width_mi(tools.sb_size);
+    int const sb_per_gdf = tools.gdf_block_size / block_width(tools.sb_size);
+    NY_ASSERT(sb_per_gdf >= 1);
+    return (block.mi_row / sb_mi) % sb_per_gdf == 0 && (block.mi_col / sb_mi) % sb_per_gdf == 0;
+}
+
+// AV2 spec 5.20.10.1. The caller tracks cdef_idx; skip_flag is 0 without intra block copy.
+bool cdef_index_coded(IntraBlockSyntax const& block) {
+    return block.tools.cdef_frame_enable && block.tree != TreeType::Chroma
+           && block.filters.cdef_index.has_value();
+}
+
+// AV2 spec 5.20.10.2.
+bool ccso_flags_coded(IntraBlockSyntax const& block) {
+    IntraFrameTools const& tools = block.tools;
+    unsigned const unit_mi = 1U << static_cast<unsigned>(tools.ccso_unit_log2 - 2);
+    return tools.enable_ccso && block.tree != TreeType::Chroma
+           && static_cast<unsigned>(block.mi_row) % unit_mi == 0
+           && static_cast<unsigned>(block.mi_col) % unit_mi == 0;
+}
+
+// AV2 spec 5.20.5.11. ReadDeltas holds for the first block of a superblock, the one at its
+// corner; skip_flag is 0.
+bool delta_qindex_coded(IntraBlockSyntax const& block) {
+    return block.tools.delta_q_present && block.tree != TreeType::Chroma
+           && at_superblock_start(block);
+}
+
+// AV2 spec 5.20.5.3 (AVM write_mb_modes_kf).
+void write_intra_frame_mode_info(
+    RangeEncoder& encoder,
+    FrameContext& fc,
+    IntraBlockSyntax const& block
+) {
+    IntraFrameTools const& tools = block.tools;
+    bool const codes_segment = tools.segmentation_enabled && block.tree != TreeType::Chroma;
+    if (codes_segment && tools.segid_preskip) {
+        write_segment_id(encoder, fc, block);
+    }
+    if (codes_segment && !tools.segid_preskip) {
+        write_segment_id(encoder, fc, block);
+    }
+    if (block.tree != TreeType::Chroma) {
+        write_gdf(encoder, fc, block);
+        write_cdef(encoder, fc, block);
+        write_ccso(encoder, fc, block);
+        write_delta_qindex(encoder, fc, block);
+        write_intra_y_mode(encoder, fc, block);
+    }
+    if (codes_chroma(block)) {
+        write_intra_uv_mode(encoder, fc, block);
+    }
+}
+
+} // namespace nyav2
