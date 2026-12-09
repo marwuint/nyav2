@@ -6,3 +6,11 @@ test(
     dependencies: avm_oracle_dep,
   ),
 )
+test(
+  'qmatrix_oracle',
+  executable(
+    'qmatrix_oracle',
+    files('qmatrix_oracle.cpp'),
+    dependencies: avm_oracle_dep,
+  ),
+)
