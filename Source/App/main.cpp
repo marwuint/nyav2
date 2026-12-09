@@ -22,13 +22,14 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
     std::println(
-        "{} pictures, {} bytes in {:.3f} s ({:.2f} fps), {} threads, stream digest {:016x}",
+        "{} pictures, {} bytes in {:.3f} s ({:.2f} fps), {} threads, stream digest {:016x}, {}",
         summary->pictures,
         summary->bytes,
         summary->seconds,
         summary->seconds > 0.0 ? static_cast<double>(summary->pictures) / summary->seconds : 0.0,
         summary->thread_count,
-        summary->stream_digest
+        summary->stream_digest,
+        summary->reproducible ? "reproducible" : "non-reproducible"
     );
     return EXIT_SUCCESS;
 }

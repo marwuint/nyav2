@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/reproducibility.hpp"
 #include "Common/sample.hpp"
 
 #include <cstddef>
@@ -76,12 +77,6 @@ enum class Numeric : uint8_t {
     Integer = 0,
     Float = 1,
     External = 2,
-};
-
-// Whether the same input gives the same scores on every machine and at every thread count.
-enum class Reproducibility : uint8_t {
-    Reproducible,
-    NonReproducible,
 };
 
 [[nodiscard]] constexpr Reproducibility reproducibility_of(Numeric numeric) {

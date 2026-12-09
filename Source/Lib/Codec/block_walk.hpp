@@ -33,8 +33,8 @@ namespace nyav2 {
         .ss_y = subsampling_y(sequence.format),
         .monochrome = monochrome,
         .max_pb_aspect_ratio = 8,
-        .enable_ext_partitions = false,
-        .enable_uneven_4way_partitions = false,
+        .enable_ext_partitions = sequence.ext_partitions,
+        .enable_uneven_4way_partitions = sequence.uneven_4way_partitions,
     };
 }
 
@@ -146,6 +146,11 @@ struct TxBlockPlace {
     // Offset from the top-left of the block's plane area, in 4x4 units of the plane.
     int row_off = 0;
     int col_off = 0;
+    // Place in the plane's coding order within the block.
+    int index = 0;
+    // False for a luma transform block after the first of a HORZ5 or VERT5 partition, whose
+    // corners are never available (spec LumaTxMiddle).
+    bool allow_corners = true;
 };
 
 // True for the blocks the encoder codes: at most 64x64 (one transform chunk), carrying their
@@ -160,39 +165,91 @@ struct TxBlockPlace {
            && block.mi_col + block_width_mi(block.size) <= picture.mi_cols;
 }
 
-// AV2 spec 5.20.7.23, residual, for an intra block with TX_MODE_LARGEST: calls `visit` with
-// each transform block of each plane, in coding order. Luma uses the largest transform of the
-// block, chroma the largest of its plane block (get_tx_size).
+// AV2 spec 5.20.7.23, residual, for one plane of an intra block: calls `visit` with each
+// transform block of the plane in coding order. Luma splits the block's largest transform by
+// `luma_partition` (read_tx_partition); chroma uses the largest transform of its plane block
+// (get_tx_size).
+template<typename Visit>
+void for_each_plane_tx_block(
+    PartitionPicture const& picture,
+    PartitionBlock const& block,
+    int plane,
+    TxPartition luma_partition,
+    Visit&& visit
+) NY_PRE(is_coded_block(picture, block)) NY_PRE(plane >= 0 && plane < (picture.monochrome ? 1 : 3)) {
+    int const ss_x = plane == 0 ? 0 : picture.ss_x;
+    int const ss_y = plane == 0 ? 0 : picture.ss_y;
+    int const x0 = (block.mi_col * 4) / (1 + ss_x);
+    int const y0 = (block.mi_row * 4) / (1 + ss_y);
+    if (plane == 0) {
+        TxPartitionBlocks const blocks =
+            tx_partition_blocks(luma_partition, max_rect_tx_size(block.size));
+        bool const middle =
+            luma_partition == TxPartition::Horz5 || luma_partition == TxPartition::Vert5;
+        int index = 0;
+        for (TxBlock const& tx : blocks.view()) {
+            visit(
+                TxBlockPlace{
+                    .plane = 0,
+                    .size = tx.size,
+                    .x = x0 + (tx.col4 * 4),
+                    .y = y0 + (tx.row4 * 4),
+                    .row_off = tx.row4,
+                    .col_off = tx.col4,
+                    .index = index,
+                    .allow_corners = !middle || index == 0,
+                }
+            );
+            ++index;
+        }
+        return;
+    }
+    BlockSize const plane_size = subsampled_size(block.size, ss_x, ss_y);
+    TxSize const tx = chroma_tx_size(block.size, ss_x, ss_y, false);
+    int index = 0;
+    for (int y = 0; y < block_height(plane_size); y += tx_height(tx)) {
+        for (int x = 0; x < block_width(plane_size); x += tx_width(tx)) {
+            visit(
+                TxBlockPlace{
+                    .plane = plane,
+                    .size = tx,
+                    .x = x0 + x,
+                    .y = y0 + y,
+                    .row_off = y / 4,
+                    .col_off = x / 4,
+                    .index = index++,
+                    .allow_corners = true,
+                }
+            );
+        }
+    }
+}
+
+// Every transform block of every plane of an intra block, in coding order.
 template<typename Visit>
 void for_each_tx_block(
     PartitionPicture const& picture,
     PartitionBlock const& block,
+    TxPartition luma_partition,
     Visit&& visit
 ) NY_PRE(is_coded_block(picture, block)) {
     int const planes = picture.monochrome ? 1 : 3;
     for (int plane = 0; plane < planes; ++plane) {
-        int const ss_x = plane == 0 ? 0 : picture.ss_x;
-        int const ss_y = plane == 0 ? 0 : picture.ss_y;
-        BlockSize const plane_size = subsampled_size(block.size, ss_x, ss_y);
-        TxSize const tx = plane == 0 ? max_rect_tx_size(block.size)
-                                     : chroma_tx_size(block.size, ss_x, ss_y, false);
-        int const x0 = (block.mi_col * 4) / (1 + ss_x);
-        int const y0 = (block.mi_row * 4) / (1 + ss_y);
-        for (int y = 0; y < block_height(plane_size); y += tx_height(tx)) {
-            for (int x = 0; x < block_width(plane_size); x += tx_width(tx)) {
-                visit(
-                    TxBlockPlace{
-                        .plane = plane,
-                        .size = tx,
-                        .x = x0 + x,
-                        .y = y0 + y,
-                        .row_off = y / 4,
-                        .col_off = x / 4,
-                    }
-                );
-            }
-        }
+        for_each_plane_tx_block(picture, block, plane, luma_partition, visit);
     }
+}
+
+// The tile columns of the sequence, and the column of `tile` among them.
+[[nodiscard]] inline size_t tile_column_count(SequenceControl const& sequence) {
+    return static_cast<size_t>(std::ranges::count_if(sequence.tiles, [](TileRect const& tile) {
+        return tile.sb_row_begin == 0;
+    }));
+}
+
+[[nodiscard]] inline size_t tile_column(SequenceControl const& sequence, TileRect const& tile) {
+    return static_cast<size_t>(std::ranges::count_if(sequence.tiles, [&](TileRect const& other) {
+        return other.sb_row_begin == 0 && other.sb_col_begin < tile.sb_col_begin;
+    }));
 }
 
 } // namespace nyav2

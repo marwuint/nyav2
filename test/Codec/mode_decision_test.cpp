@@ -1,0 +1,849 @@
+#include "Codec/candidate_policy.hpp"
+#include "Codec/decision_log.hpp"
+#include "Codec/decision_map.hpp"
+#include "Codec/mode_decision.hpp"
+#include "Pipeline/encoder.hpp"
+#include "check.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <print>
+#include <span>
+#include <utility>
+#include <vector>
+
+// Properties of the mode decision search, observed through the encoder and its decision sink:
+// a candidate costs the same whatever was tried before it, the search keeps the cheapest, a
+// wider candidate set never costs more, the rates the search counts agree with what the tile
+// writer writes, recorded decision maps replay the same stream, garbage answers still code a
+// stream, superblocks are sampled for a full search as configured, and the search takes every
+// kind of choice.
+
+namespace {
+
+using nyav2::BlockRect;
+using nyav2::BlockSize;
+using nyav2::CandidatePolicy;
+using nyav2::ChromaModeCandidates;
+using nyav2::ChromaModeFeatures;
+using nyav2::DecisionAnswer;
+using nyav2::DecisionCell;
+using nyav2::DecisionConfig;
+using nyav2::DecisionEntry;
+using nyav2::DecisionKind;
+using nyav2::DecisionMap;
+using nyav2::DecisionRecord;
+using nyav2::DecisionSink;
+using nyav2::EarlyExit;
+using nyav2::Encoder;
+using nyav2::EncoderConfig;
+using nyav2::FullPolicy;
+using nyav2::infeasible_cost;
+using nyav2::LumaMode;
+using nyav2::LumaModeCandidates;
+using nyav2::LumaModeFeatures;
+using nyav2::Packet;
+using nyav2::PartitionCandidates;
+using nyav2::PartitionFeatures;
+using nyav2::PartitionType;
+using nyav2::PictureDecisions;
+using nyav2::PictureMap;
+using nyav2::PicturePtr;
+using nyav2::PlaneView;
+using nyav2::PolicyKind;
+using nyav2::PredictionMode;
+using nyav2::RdCost;
+using nyav2::Reproducibility;
+using nyav2::Sample;
+using nyav2::StoredDecisionMaps;
+using nyav2::SuperblockCell;
+using nyav2::SuperblockFeatures;
+using nyav2::SuperblockPrior;
+using nyav2::SuperblockRates;
+using nyav2::TxPartitionCandidates;
+using nyav2::TxPartitionFeatures;
+using nyav2::TxTypeCandidates;
+using nyav2::TxTypeFeatures;
+using nyav2::UvPredictionMode;
+
+[[nodiscard]] uint64_t mix(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31U);
+}
+
+// Edges, ramps and blocky texture, different for each seed.
+void fill(nyav2::Picture& picture, uint64_t seed) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample> const row = view.row(y);
+            for (int x = 0; x < view.width; ++x) {
+                uint64_t const noise =
+                    mix(seed ^ (static_cast<uint64_t>(plane) << 40U)
+                        ^ (static_cast<uint64_t>(y / 4) << 20U) ^ static_cast<uint64_t>(x / 4));
+                int const ramp = ((x * 5) + (y * 3) + static_cast<int>(seed % 97)) % 256;
+                int const edge = ((x / 16) + (y / 16)) % 2 == 0 ? 0 : 300;
+                int const value = 200 + ramp + edge + static_cast<int>(noise % 64);
+                row[static_cast<size_t>(x)] = static_cast<Sample>(std::clamp(value, 0, 1023));
+            }
+        }
+    }
+}
+
+class Collector final : public DecisionSink {
+  public:
+    void picture(PictureDecisions&& decisions) override {
+        pictures.push_back(std::move(decisions));
+    }
+
+    std::vector<PictureDecisions> pictures;
+};
+
+struct Run {
+    std::vector<Packet> packets;
+    std::vector<PictureDecisions> decisions;
+};
+
+// Encodes `count` pictures. The decisions come back when the configuration asks for any.
+Run encode(EncoderConfig config, int count, uint64_t seed = 1) {
+    Collector collector;
+    config.decisions.sink = &collector;
+    auto created = Encoder::create(config);
+    CHECK(created.has_value());
+    if (!created) {
+        return {};
+    }
+    std::unique_ptr<Encoder> const encoder = std::move(*created);
+    for (int i = 0; i < count; ++i) {
+        PicturePtr picture = encoder->acquire_picture();
+        fill(picture->source, seed + static_cast<uint64_t>(i));
+        encoder->submit(std::move(picture));
+    }
+    encoder->finish();
+    Run run;
+    while (auto packet = encoder->next_packet()) {
+        run.packets.push_back(std::move(*packet));
+    }
+    run.decisions = std::move(collector.pictures);
+    return run;
+}
+
+[[nodiscard]] bool same_stream(Run const& a, Run const& b) {
+    return std::ranges::equal(a.packets, b.packets, [](Packet const& x, Packet const& y) {
+        return x.data == y.data && x.digest == y.digest;
+    });
+}
+
+EncoderConfig all_intra(int width, int height) {
+    EncoderConfig config;
+    config.width = width;
+    config.height = height;
+    config.intra_period = 1;
+    config.thread_count = 1;
+    config.superblock_size = 64;
+    config.qp = 120;
+    config.filters.deblocking = false;
+    config.filters.cdef = false;
+    return config;
+}
+
+// ---- A policy narrowed around one superblock.
+
+// The probe: the second superblock of a 128x64 picture, whose left neighbour is coded.
+constexpr BlockRect probe{.mi_row = 0, .mi_col = 16, .size = BlockSize::Block64x64};
+
+[[nodiscard]] bool in_probe(BlockRect const& rect) {
+    return rect.mi_col >= probe.mi_col;
+}
+
+// The full policy's transform partitions and types everywhere. In the probe superblock: the
+// `root` partitions at its root, `luma` and `chroma` modes at its blocks, every one exact.
+// Elsewhere PARTITION_NONE where it is legal and DC_PRED.
+class ProbePolicy final : public CandidatePolicy {
+  public:
+    ProbePolicy(
+        std::vector<PartitionType> root,
+        std::vector<LumaMode> luma,
+        std::vector<UvPredictionMode> chroma
+    )
+        : root_(std::move(root))
+        , luma_(std::move(luma))
+        , chroma_(std::move(chroma)) {}
+
+    [[nodiscard]] Reproducibility reproducibility() const override {
+        return Reproducibility::Reproducible;
+    }
+
+    [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override {
+        return full_.superblock(features);
+    }
+
+    [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override {
+        PartitionCandidates out;
+        BlockRect const& rect = features.block.rect;
+        if (rect.mi_row == probe.mi_row && rect.mi_col == probe.mi_col && rect.size == probe.size) {
+            std::ranges::copy(root_, std::back_inserter(out.items));
+            return out;
+        }
+        if (features.legal.contains(PartitionType::None)) {
+            out.items.push_back(PartitionType::None);
+            return out;
+        }
+        return full_.partitions(features);
+    }
+
+    [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override {
+        LumaModeCandidates out;
+        if (in_probe(features.block.rect)) {
+            std::ranges::copy(luma_, std::back_inserter(out.items));
+        } else {
+            out.items.push_back({});
+        }
+        return out;
+    }
+
+    [[nodiscard]] ChromaModeCandidates chroma_modes(
+        ChromaModeFeatures const& features
+    ) const override {
+        ChromaModeCandidates out;
+        if (in_probe(features.block.rect)) {
+            std::ranges::copy(chroma_, std::back_inserter(out.items));
+        } else {
+            out.items.push_back(UvPredictionMode::Dc);
+        }
+        return out;
+    }
+
+    [[nodiscard]] TxPartitionCandidates tx_partitions(
+        TxPartitionFeatures const& features
+    ) const override {
+        return full_.tx_partitions(features);
+    }
+
+    [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
+        return full_.tx_types(features);
+    }
+
+  private:
+    FullPolicy full_;
+    std::vector<PartitionType> root_;
+    std::vector<LumaMode> luma_;
+    std::vector<UvPredictionMode> chroma_;
+};
+
+[[nodiscard]] Run probe_run(ProbePolicy const& policy) {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.custom_policy = &policy;
+    config.decisions.log = true;
+    return encode(config, 1);
+}
+
+// The record of the decision `kind` at the probe's root block.
+[[nodiscard]] DecisionRecord const* probe_record(Run const& run, DecisionKind kind) {
+    if (run.decisions.size() != 1) {
+        return nullptr;
+    }
+    for (DecisionRecord const& record : run.decisions.front().log) {
+        if (record.key.kind == kind && record.key.size == probe.size
+            && record.key.mi_row == probe.mi_row && record.key.mi_col == probe.mi_col) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+// The cost of the one candidate of `record`.
+[[nodiscard]] RdCost only_cost(DecisionRecord const* record) {
+    CHECK(record != nullptr);
+    if (record == nullptr) {
+        return -1;
+    }
+    CHECK(record->candidates.size() == 1);
+    return record->candidates.empty() ? -1 : record->candidates.front().cost;
+}
+
+std::vector<LumaMode> every_luma_mode() {
+    std::vector<LumaMode> out;
+    out.reserve(nyav2::luma_joint_mode_count);
+    for (int joint = 0; joint < nyav2::luma_joint_mode_count; ++joint) {
+        out.push_back(nyav2::luma_mode_of_joint(joint));
+    }
+    return out;
+}
+
+std::vector<UvPredictionMode> every_chroma_mode() {
+    std::vector<UvPredictionMode> out;
+    out.reserve(nyav2::intra_mode_count);
+    for (size_t uv = 0; uv < nyav2::intra_mode_count; ++uv) {
+        out.push_back(static_cast<UvPredictionMode>(uv));
+    }
+    return out;
+}
+
+// `costs[i]` is what candidate i costs when it is the only one. Tried in `order` with each
+// candidate bounded by the best before it, candidate i costs `costs[i]` when that is below the
+// bound and is infeasible otherwise, and the cheapest is chosen, the first of equals.
+void check_against_alone(
+    DecisionRecord const& record,
+    std::vector<RdCost> const& costs,
+    std::vector<size_t> const& order
+) {
+    CHECK(record.candidates.size() == order.size());
+    if (record.candidates.size() != order.size()) {
+        return;
+    }
+    RdCost best = infeasible_cost;
+    int chosen = -1;
+    int mismatches = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+        RdCost const alone = costs[order[i]];
+        RdCost const expected = alone < best ? alone : infeasible_cost;
+        RdCost const logged = record.candidates[i].cost;
+        if (logged != expected) {
+            ++mismatches;
+            std::println(
+                stderr,
+                "candidate {}: logged {} alone {} bound {}",
+                i,
+                logged,
+                alone,
+                best
+            );
+        }
+        if (alone < best) {
+            best = alone;
+            chosen = static_cast<int>(i);
+        }
+    }
+    CHECK(mismatches == 0);
+    CHECK(record.chosen == chosen);
+    CHECK(best == std::ranges::min(costs));
+}
+
+// Each luma mode alone, then all of them in reverse order: every mode costs the same as alone
+// (the search puts back everything a mode changed before it tries the next), and the search
+// keeps the cheapest of the 61, which the runs with one mode each find by brute force.
+void luma_modes_cost_the_same_whatever_came_before() {
+    std::vector<LumaMode> const modes = every_luma_mode();
+    std::vector<RdCost> alone;
+    for (LumaMode const luma : modes) {
+        ProbePolicy const policy({PartitionType::None}, {luma}, {UvPredictionMode::Dc});
+        Run const run = probe_run(policy);
+        alone.push_back(only_cost(probe_record(run, DecisionKind::LumaMode)));
+    }
+    std::vector<size_t> order(modes.size());
+    std::vector<LumaMode> reversed;
+    for (size_t i = 0; i < modes.size(); ++i) {
+        order[i] = modes.size() - 1 - i;
+        reversed.push_back(modes[order[i]]);
+    }
+    ProbePolicy const policy({PartitionType::None}, reversed, {UvPredictionMode::Dc});
+    Run const run = probe_run(policy);
+    DecisionRecord const* const record = probe_record(run, DecisionKind::LumaMode);
+    CHECK(record != nullptr);
+    if (record != nullptr) {
+        check_against_alone(*record, alone, order);
+    }
+}
+
+// The same for the chroma modes of a block whose luma mode is fixed.
+void chroma_modes_cost_the_same_whatever_came_before() {
+    std::vector<UvPredictionMode> const modes = every_chroma_mode();
+    LumaMode const luma{.mode = PredictionMode::D45, .angle_delta = 0};
+    std::vector<RdCost> alone;
+    for (UvPredictionMode const uv : modes) {
+        ProbePolicy const policy({PartitionType::None}, {luma}, {uv});
+        Run const run = probe_run(policy);
+        alone.push_back(only_cost(probe_record(run, DecisionKind::ChromaMode)));
+    }
+    std::vector<size_t> order(modes.size());
+    std::vector<UvPredictionMode> reversed;
+    for (size_t i = 0; i < modes.size(); ++i) {
+        order[i] = modes.size() - 1 - i;
+        reversed.push_back(modes[order[i]]);
+    }
+    ProbePolicy const policy({PartitionType::None}, {luma}, reversed);
+    Run const run = probe_run(policy);
+    DecisionRecord const* const record = probe_record(run, DecisionKind::ChromaMode);
+    CHECK(record != nullptr);
+    if (record != nullptr) {
+        check_against_alone(*record, alone, order);
+    }
+}
+
+// More partitions at the probe's root: PARTITION_NONE, tried first in both runs, costs the same,
+// and the wider set never chooses a dearer tree. The superblock costs what its root chose.
+void a_wider_partition_set_never_costs_more() {
+    std::vector<LumaMode> const luma{
+        {.mode = PredictionMode::Dc},
+        {.mode = PredictionMode::V},
+        {.mode = PredictionMode::H},
+        {.mode = PredictionMode::Paeth},
+    };
+    std::vector<UvPredictionMode> const chroma{UvPredictionMode::Dc, UvPredictionMode::Paeth};
+    std::vector<PartitionType> wide;
+    wide.reserve(nyav2::partition_type_count);
+    for (size_t p = 0; p < nyav2::partition_type_count; ++p) {
+        wide.push_back(static_cast<PartitionType>(p));
+    }
+    std::vector<RdCost> chosen;
+    std::vector<RdCost> none;
+    for (std::vector<PartitionType> const& root : {std::vector{PartitionType::None}, wide}) {
+        ProbePolicy const policy(root, luma, chroma);
+        Run const run = probe_run(policy);
+        DecisionRecord const* const record = probe_record(run, DecisionKind::Partition);
+        CHECK(record != nullptr);
+        if (record == nullptr) {
+            return;
+        }
+        CHECK(record->chosen >= 0);
+        if (record->chosen < 0) {
+            return;
+        }
+        CHECK(record->candidates.front().value == static_cast<uint8_t>(PartitionType::None));
+        none.push_back(record->candidates.front().cost);
+        chosen.push_back(record->candidates[static_cast<size_t>(record->chosen)].cost);
+        std::vector<SuperblockRates> const& superblocks = run.decisions.front().superblocks;
+        CHECK(superblocks.size() == 2);
+        if (superblocks.size() == 2) {
+            CHECK(superblocks[1].cost == chosen.back());
+        }
+    }
+    CHECK(none[0] == none[1]);
+    CHECK(chosen[1] <= chosen[0]);
+}
+
+// ---- Rates.
+
+// |a - b| <= share_q8 / 256 of `of`, plus `bits`.
+[[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
+    // `bits` in q16, times 256.
+    return std::abs(a - b) * 256 <= (of * share_q8) + (bits * 65536 * 256);
+}
+
+// Three rates per superblock: what the search estimated with the entropy state the superblock
+// started from, what the final pass committed symbol by symbol with the adapting state, and what
+// the tile writer wrote (in-loop filters are off, so it writes nothing more). The rate model
+// codes each query into a fresh range coder, whose start-up rounding the continuous writer does
+// not pay, so the committed rate runs about 0.7% above the written one. The bounds, measured on
+// these pictures at presets 4, 8 and 13 with margin:
+//   written vs committed: within 1.5% per picture; within 4% + 8 bits per superblock;
+//   estimated vs committed: within 3% per picture; within 16% + 8 bits per superblock.
+void the_rates_agree_with_the_writer() {
+    for (int const preset : {4, 8, 13}) {
+        EncoderConfig config = all_intra(328, 200);
+        config.preset = preset;
+        config.thread_count = 3;
+        Run const run = encode(config, 2);
+        CHECK(run.decisions.size() == 2);
+        for (PictureDecisions const& picture : run.decisions) {
+            int64_t estimated = 0;
+            int64_t committed = 0;
+            int64_t written = 0;
+            int outliers = 0;
+            for (SuperblockRates const& superblock : picture.superblocks) {
+                int64_t const c = superblock.committed.q16;
+                estimated += superblock.estimated.q16;
+                committed += c;
+                written += superblock.written.q16;
+                bool const close = within(superblock.written.q16, c, c, 10, 8)
+                                   && within(superblock.estimated.q16, c, c, 41, 8);
+                outliers += close ? 0 : 1;
+            }
+            CHECK(!picture.superblocks.empty());
+            CHECK(outliers == 0);
+            CHECK(within(written, committed, committed, 4, 0));
+            CHECK(within(estimated, committed, committed, 8, 0));
+        }
+    }
+}
+
+// ---- Decision maps.
+
+[[nodiscard]] std::vector<PictureMap> recorded_maps(Run const& run) {
+    std::vector<PictureMap> out;
+    for (PictureDecisions const& picture : run.decisions) {
+        CHECK(picture.map.has_value());
+        if (picture.map) {
+            out.push_back({.display_order = picture.display_order, .map = *picture.map});
+        }
+    }
+    return out;
+}
+
+// The preset's answers, recorded and replayed through the map policy, code the same stream at
+// any thread count, and the replay never asks the fallback (a full fallback would change it).
+void a_recorded_map_replays_the_same_stream() {
+    EncoderConfig config = all_intra(202, 118);
+    config.preset = 6;
+    config.decisions.record = true;
+    Run const recorded = encode(config, 3);
+    StoredDecisionMaps const maps(recorded_maps(recorded));
+    for (int const threads : {1, 3}) {
+        for (PolicyKind const fallback : {PolicyKind::Preset, PolicyKind::Full}) {
+            EncoderConfig replay = all_intra(202, 118);
+            replay.preset = 6;
+            replay.thread_count = threads;
+            replay.decisions.policy = PolicyKind::Map;
+            replay.decisions.map_fallback = fallback;
+            replay.decisions.maps = &maps;
+            CHECK(same_stream(encode(replay, 3), recorded));
+        }
+    }
+}
+
+// Every answer of a recorded map replaced by hashed bytes, and a coarse layer of hashed bytes.
+[[nodiscard]] std::vector<PictureMap> garbled(std::vector<PictureMap> maps, uint64_t seed) {
+    uint64_t state = seed;
+    auto const next = [&state] {
+        state = mix(state);
+        return state;
+    };
+    for (PictureMap& picture : maps) {
+        DecisionMap& map = picture.map;
+        for (DecisionEntry& entry : map.entries) {
+            DecisionAnswer& answer = entry.answer;
+            answer.candidates.clear();
+            uint64_t const count = next() % 9;
+            for (uint64_t i = 0; i < count; ++i) {
+                answer.candidates.push_back(static_cast<uint8_t>(next()));
+            }
+            answer.exact_count = static_cast<uint8_t>(next() % 4);
+            answer.refine_count = static_cast<uint8_t>(next() % 4);
+            answer.early_exit = static_cast<EarlyExit>(next() % 2);
+        }
+        map.cells.resize(
+            static_cast<size_t>(map.cell_rows()) * static_cast<size_t>(map.cell_cols())
+        );
+        for (DecisionCell& cell : map.cells) {
+            cell.block_log2 = static_cast<uint8_t>(next() % 9);
+            for (uint8_t& mode : cell.luma_modes) {
+                mode = static_cast<uint8_t>(next());
+            }
+            for (uint8_t& type : cell.tx_types) {
+                type = static_cast<uint8_t>(next());
+            }
+        }
+        map.superblocks.resize(
+            static_cast<size_t>(map.sb_rows()) * static_cast<size_t>(map.sb_cols())
+        );
+        for (SuperblockCell& cell : map.superblocks) {
+            cell.lambda_scale_q4 = static_cast<uint8_t>(next());
+            cell.qindex_offset = static_cast<int8_t>(static_cast<uint8_t>(next()));
+        }
+    }
+    return maps;
+}
+
+// Hashed bytes for every answer: values the syntax has no meaning for, repeats, empty lists, and
+// stage counts of 0. The search keeps what the syntax can carry and falls back where nothing is
+// left, so it still codes a stream, the same at any thread count.
+class GarbagePolicy final : public CandidatePolicy {
+  public:
+    explicit GarbagePolicy(uint64_t seed)
+        : seed_(seed) {}
+
+    [[nodiscard]] Reproducibility reproducibility() const override {
+        return Reproducibility::Reproducible;
+    }
+
+    [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override {
+        return {.lambda_scale_q4 = static_cast<uint8_t>(hash(features.rect, 0, 0))};
+    }
+
+    [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override {
+        return answer<PartitionCandidates>(features.block.rect, 1, 0, [](uint64_t h) {
+            return static_cast<PartitionType>(h % 16);
+        });
+    }
+
+    [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override {
+        return answer<LumaModeCandidates>(features.block.rect, 2, 0, [](uint64_t h) {
+            return LumaMode{
+                .mode = static_cast<PredictionMode>(h % 24),
+                .angle_delta = static_cast<int8_t>(static_cast<int>((h >> 8U) % 9) - 4),
+            };
+        });
+    }
+
+    [[nodiscard]] ChromaModeCandidates chroma_modes(
+        ChromaModeFeatures const& features
+    ) const override {
+        return answer<ChromaModeCandidates>(features.block.rect, 3, 0, [](uint64_t h) {
+            return static_cast<UvPredictionMode>(h % 20);
+        });
+    }
+
+    [[nodiscard]] TxPartitionCandidates tx_partitions(
+        TxPartitionFeatures const& features
+    ) const override {
+        return answer<TxPartitionCandidates>(
+            features.block.rect,
+            4,
+            static_cast<uint64_t>(joint(features.luma)),
+            [](uint64_t h) {
+                return static_cast<nyav2::TxPartition>(h % 20);
+            }
+        );
+    }
+
+    [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
+        return answer<TxTypeCandidates>(
+            features.block.rect,
+            5,
+            (static_cast<uint64_t>(joint(features.luma)) << 16U)
+                ^ static_cast<uint64_t>(features.index),
+            [](uint64_t h) {
+                return static_cast<nyav2::TxType>(h % 20);
+            }
+        );
+    }
+
+  private:
+    [[nodiscard]] static int joint(LumaMode luma) {
+        return nyav2::is_valid(luma) ? nyav2::joint_index(luma) : 0;
+    }
+
+    [[nodiscard]] uint64_t hash(BlockRect const& rect, uint64_t kind, uint64_t sub) const {
+        return mix(
+            seed_ ^ (kind << 56U) ^ (static_cast<uint64_t>(rect.size) << 48U)
+            ^ (static_cast<uint64_t>(rect.mi_row) << 32U)
+            ^ (static_cast<uint64_t>(rect.mi_col) << 16U) ^ mix(sub)
+        );
+    }
+
+    template<typename Answer, typename Make>
+    [[nodiscard]] Answer answer(
+        BlockRect const& rect,
+        uint64_t kind,
+        uint64_t sub,
+        Make make
+    ) const {
+        uint64_t h = hash(rect, kind, sub);
+        Answer out;
+        out.exact_count = static_cast<uint8_t>(h % 4);
+        out.refine_count = static_cast<uint8_t>((h >> 8U) % 4);
+        out.early_exit = static_cast<EarlyExit>((h >> 16U) % 2);
+        size_t const count = (h >> 24U) % 7;
+        for (size_t i = 0; i < count && out.items.size() < out.items.capacity(); ++i) {
+            h = mix(h);
+            out.items.push_back(make(h));
+        }
+        return out;
+    }
+
+    uint64_t seed_;
+};
+
+void garbage_answers_still_code_a_stream() {
+    for (uint64_t const seed : {1U, 2U, 3U}) {
+        GarbagePolicy const policy(seed);
+        EncoderConfig config = all_intra(202, 118);
+        config.decisions.custom_policy = &policy;
+        Run const one = encode(config, 2, seed);
+        config.thread_count = 3;
+        Run const three = encode(config, 2, seed);
+        CHECK(one.packets.size() == 2);
+        CHECK(same_stream(one, three));
+    }
+    EncoderConfig config = all_intra(202, 118);
+    config.decisions.record = true;
+    Run const recorded = encode(config, 2);
+    for (uint64_t const seed : {7U, 8U}) {
+        StoredDecisionMaps const maps(garbled(recorded_maps(recorded), seed));
+        EncoderConfig replay = all_intra(202, 118);
+        replay.decisions.policy = PolicyKind::Map;
+        replay.decisions.maps = &maps;
+        Run const one = encode(replay, 2);
+        replay.thread_count = 3;
+        Run const three = encode(replay, 2);
+        CHECK(one.packets.size() == 2);
+        CHECK(same_stream(one, three));
+        // A map of another picture size is ignored as a whole.
+        EncoderConfig other = all_intra(200, 118);
+        other.decisions.policy = PolicyKind::Map;
+        other.decisions.maps = &maps;
+        CHECK(encode(other, 2).packets.size() == 2);
+    }
+}
+
+// What a file of maps holds reads back as it was; a cut or garbled file is an error.
+void map_files_round_trip() {
+    EncoderConfig config = all_intra(202, 118);
+    config.decisions.record = true;
+    std::vector<PictureMap> const maps = garbled(recorded_maps(encode(config, 2)), 11);
+    std::vector<uint8_t> bytes = nyav2::decision_map_file_header();
+    for (PictureMap const& picture : maps) {
+        nyav2::append_picture_map(bytes, picture);
+    }
+    auto const parsed = nyav2::parse_decision_maps(bytes);
+    CHECK(parsed.has_value());
+    if (parsed) {
+        CHECK(*parsed == maps);
+    }
+    // The header alone holds no maps.
+    auto const empty = nyav2::parse_decision_maps(std::span{bytes}.first(8));
+    CHECK(empty.has_value());
+    if (empty) {
+        CHECK(empty->empty());
+    }
+    for (size_t const cut : {size_t{3}, size_t{30}, bytes.size() - 1}) {
+        CHECK(!nyav2::parse_decision_maps(std::span{bytes}.first(cut)).has_value());
+    }
+}
+
+// ---- Sampled full searches.
+
+// The sample is close to the asked share, depends on the seed, and is all or nothing at the ends.
+void full_search_samples_the_asked_share() {
+    for (int const per_mille : {0, 50, 300, 1000}) {
+        int sampled = 0;
+        int differ = 0;
+        for (int64_t picture = 0; picture < 200; ++picture) {
+            for (int sb = 0; sb < 500; ++sb) {
+                DecisionConfig const config{
+                    .full_search_per_mille = per_mille,
+                    .full_search_seed = 5,
+                };
+                DecisionConfig const other{
+                    .full_search_per_mille = per_mille,
+                    .full_search_seed = 6,
+                };
+                bool const in = nyav2::full_search_sampled(config, picture, sb);
+                sampled += in ? 1 : 0;
+                differ += in != nyav2::full_search_sampled(other, picture, sb) ? 1 : 0;
+            }
+        }
+        int const expected = per_mille * 100;
+        CHECK(std::abs(sampled - expected) * 10 <= expected);
+        CHECK((per_mille == 0 || per_mille == 1000) == (differ == 0));
+    }
+}
+
+// A superblock sampled for a full search is searched with the full policy, and its log records
+// say so: its luma decisions list all 61 modes.
+void the_log_marks_sampled_superblocks() {
+    // A seed that samples exactly one of the two superblocks.
+    uint64_t seed = 0;
+    while (
+        nyav2::full_search_sampled({.full_search_per_mille = 500, .full_search_seed = seed}, 0, 0)
+        == nyav2::full_search_sampled(
+            {.full_search_per_mille = 500, .full_search_seed = seed},
+            0,
+            1
+        )) {
+        ++seed;
+    }
+    EncoderConfig config = all_intra(72, 16);
+    config.preset = 13;
+    config.decisions.full_search_per_mille = 500;
+    config.decisions.full_search_seed = seed;
+    config.decisions.log = true;
+    Run const run = encode(config, 1);
+    CHECK(run.decisions.size() == 1);
+    if (run.decisions.size() != 1) {
+        return;
+    }
+    int lumas = 0;
+    int wrong = 0;
+    for (DecisionRecord const& record : run.decisions.front().log) {
+        int const sb = record.key.mi_col < 16 ? 0 : 1;
+        bool const sampled = nyav2::full_search_sampled(config.decisions, 0, sb);
+        wrong += record.full_search == sampled ? 0 : 1;
+        if (record.key.kind == DecisionKind::LumaMode) {
+            ++lumas;
+            wrong +=
+                std::cmp_equal(record.candidates.size(), nyav2::luma_joint_mode_count) == sampled
+                    ? 0
+                    : 1;
+        }
+    }
+    CHECK(lumas > 0);
+    CHECK(wrong == 0);
+}
+
+// ---- Coverage.
+
+[[nodiscard]] bool has(uint64_t set, auto value) {
+    return ((set >> static_cast<unsigned>(value)) & 1U) != 0;
+}
+
+// A slow preset on a textured picture takes every kind of choice somewhere: PARTITION_NONE,
+// HORZ, VERT, a 3-way and a 4-way partition (below 128x128 a block does not split), non-
+// directional and directional luma modes with and without an angle delta, a uv mode besides DC,
+// a transform partition besides none, and transform types besides DCT_DCT. A search that never
+// reached one of these would still pass the tests above.
+void the_search_takes_every_kind_of_choice() {
+    EncoderConfig config = all_intra(64, 64);
+    config.preset = 3;
+    config.qp = 60;
+    config.decisions.log = true;
+    Run const run = encode(config, 1);
+    CHECK(run.decisions.size() == 1);
+    if (run.decisions.size() != 1) {
+        return;
+    }
+    // Per kind, a bit per chosen value.
+    std::array<uint64_t, nyav2::decision_kind_count> chosen{};
+    for (DecisionRecord const& record : run.decisions.front().log) {
+        if (record.chosen >= 0) {
+            uint8_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
+            chosen[nyav2::to_index(record.key.kind)] |= uint64_t{1} << value;
+        }
+    }
+    uint64_t const partitions = chosen[nyav2::to_index(DecisionKind::Partition)];
+    CHECK(has(partitions, PartitionType::None));
+    CHECK(has(partitions, PartitionType::Horz));
+    CHECK(has(partitions, PartitionType::Vert));
+    CHECK(has(partitions, PartitionType::Horz3) || has(partitions, PartitionType::Vert3));
+    CHECK(
+        has(partitions, PartitionType::Horz4A) || has(partitions, PartitionType::Horz4B)
+        || has(partitions, PartitionType::Vert4A) || has(partitions, PartitionType::Vert4B)
+    );
+    bool non_directional = false;
+    bool directional = false;
+    bool angle_delta = false;
+    for (int joint = 0; joint < nyav2::luma_joint_mode_count; ++joint) {
+        if (has(chosen[nyav2::to_index(DecisionKind::LumaMode)], joint)) {
+            LumaMode const luma = nyav2::luma_mode_of_joint(joint);
+            non_directional = non_directional || !nyav2::is_directional_mode(luma.mode);
+            directional = directional || nyav2::is_directional_mode(luma.mode);
+            angle_delta = angle_delta || luma.angle_delta != 0;
+        }
+    }
+    CHECK(non_directional);
+    CHECK(directional);
+    CHECK(angle_delta);
+    uint64_t const uv = chosen[nyav2::to_index(DecisionKind::ChromaMode)];
+    CHECK(uv != 0);
+    CHECK(uv != uint64_t{1} << static_cast<unsigned>(UvPredictionMode::Dc));
+    uint64_t const tx_partitions = chosen[nyav2::to_index(DecisionKind::TxPartition)];
+    CHECK(has(tx_partitions, nyav2::TxPartition::None));
+    CHECK(tx_partitions != uint64_t{1} << static_cast<unsigned>(nyav2::TxPartition::None));
+    uint64_t const tx_types = chosen[nyav2::to_index(DecisionKind::TxType)];
+    CHECK(has(tx_types, nyav2::TxType::DctDct));
+    CHECK(tx_types != uint64_t{1} << static_cast<unsigned>(nyav2::TxType::DctDct));
+}
+
+} // namespace
+
+int main() {
+    luma_modes_cost_the_same_whatever_came_before();
+    chroma_modes_cost_the_same_whatever_came_before();
+    a_wider_partition_set_never_costs_more();
+    the_rates_agree_with_the_writer();
+    a_recorded_map_replays_the_same_stream();
+    garbage_answers_still_code_a_stream();
+    map_files_round_trip();
+    full_search_samples_the_asked_share();
+    the_log_marks_sampled_superblocks();
+    the_search_takes_every_kind_of_choice();
+    return check_result();
+}

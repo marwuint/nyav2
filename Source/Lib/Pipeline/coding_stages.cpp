@@ -1,10 +1,12 @@
-#include "Codec/intra_coder.hpp"
+#include "Codec/decision_log.hpp"
 #include "Codec/loop_filter.hpp"
+#include "Codec/mode_decision.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/tile_writer.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
+#include "Runtime/object_pool.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -42,23 +44,30 @@ class RateControl final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// Per-picture setup of mode decision: the quantizer tables, later the lambda tables, the
-// entropy contexts each tile starts from, and the motion-field projection.
+// Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later
+// the motion-field projection.
 class ModeDecisionConfiguration final : public ParallelStage {
   public:
     explicit ModeDecisionConfiguration(SequenceControl const& sequence)
         : sequence_(sequence) {}
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
-        prepare_intra_picture(sequence_, picture);
+        prepare_mode_decision(sequence_, picture);
         choose_loop_filters(sequence_, picture);
         PictureFeatures const& features = picture.features;
         for (uint8_t const level : {
                  features.ext_partition_level,
-                 features.partition_depth_range,
-                 features.intra_mode_level,
-                 features.tx_search_level,
-                 features.candidate_level,
+                 features.rect_partition_level,
+                 features.partition_early_exit,
+                 features.intra_angle_delta_level,
+                 features.intra_gradient_pruning,
+                 features.intra_luma_exact_count,
+                 features.intra_luma_refine_count,
+                 features.intra_chroma_level,
+                 features.intra_chroma_exact_count,
+                 features.tx_partition_level,
+                 features.tx_type_level,
+                 features.tx_type_early_exit,
                  features.motion_search_level,
              }) {
             picture.digest = digest_mix(picture.digest, level);
@@ -73,7 +82,11 @@ class ModeDecisionConfiguration final : public ParallelStage {
 class EncDec final : public ParallelStage {
   public:
     explicit EncDec(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        // One per worker, and one for a caller that helps.
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
+            return ModeDecisionScratch();
+        }) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
         return {
@@ -84,7 +97,9 @@ class EncDec final : public ParallelStage {
     }
 
     void run_unit(PictureControl& picture, int row, int col) const override {
-        code_intra_superblock(sequence_, picture, row, col);
+        PoolPtr<ModeDecisionScratch> scratch = scratch_.try_acquire();
+        NY_ASSERT(static_cast<bool>(scratch));
+        decide_superblock(sequence_, picture, *scratch, row, col);
         int const index = sequence_.superblock_index(row, col);
         picture.coding->superblocks[static_cast<size_t>(index)].digest =
             digest_mix(picture.digest, static_cast<uint64_t>(index));
@@ -92,6 +107,8 @@ class EncDec final : public ParallelStage {
 
   private:
     SequenceControl const& sequence_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<ModeDecisionScratch> scratch_;
 };
 
 // Deblocking in two passes over the superblock rows: unit (row, 0) filters the row's vertical
@@ -222,6 +239,7 @@ class EntropyCoding final : public ParallelStage {
         for (uint8_t const byte : picture.temporal_unit) {
             picture.digest = digest_mix(picture.digest, byte);
         }
+        keep_superblock_rates(sequence_, picture);
         picture.coding.reset();
         picture.references.clear();
         picture.reference.reset();
@@ -231,17 +249,21 @@ class EntropyCoding final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// Emits packets in decode order.
+// Emits packets in decode order, and hands the decisions mode decision collected to the sink.
 class Packetization final : public OrderedStage {
   public:
-    explicit Packetization(PacketQueue& output)
-        : output_(output) {}
+    Packetization(SequenceControl const& sequence, PacketQueue& output)
+        : sequence_(sequence)
+        , output_(output) {}
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Decode;
     }
 
     void process(PicturePtr picture, Emitter& /*out*/) override {
+        if (DecisionSink* const sink = sequence_.decisions.sink) {
+            sink->picture(collect_decisions(sequence_, *picture));
+        }
         stream_digest_ = digest_mix(stream_digest_, picture->digest);
         output_.push({
             .decode_order = picture->decode_order,
@@ -259,6 +281,7 @@ class Packetization final : public OrderedStage {
     }
 
   private:
+    SequenceControl const& sequence_;
     PacketQueue& output_;
     uint64_t stream_digest_ = 0;
 };
@@ -283,7 +306,10 @@ void install_coding_stages(StageContext const& context) {
     );
     pipeline.set_stage(StageId::Gdf, std::make_unique<Gdf>(context));
     pipeline.set_stage(StageId::EntropyCoding, std::make_unique<EntropyCoding>(sequence));
-    pipeline.set_stage(StageId::Packetization, std::make_unique<Packetization>(context.output));
+    pipeline.set_stage(
+        StageId::Packetization,
+        std::make_unique<Packetization>(sequence, context.output)
+    );
 }
 
 } // namespace nyav2

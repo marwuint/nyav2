@@ -193,7 +193,7 @@ class MotionEstimation final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// Holds each picture until the lookahead behind it has arrived, in decode order. Rate control
+// Holds each picture until the lookahead behind it has arrived, in decode order. ExactRate control
 // and the temporal dependency model read that window.
 class InitialRateControl final : public OrderedStage {
   public:

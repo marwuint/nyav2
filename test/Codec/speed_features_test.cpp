@@ -21,10 +21,18 @@ void ladder_is_monotonic() {
             PictureFeatures const fast =
                 nyav2::derive_picture_features(Preset{preset + 1}, traits);
             CHECK(fast.ext_partition_level <= slow.ext_partition_level);
-            CHECK(fast.partition_depth_range <= slow.partition_depth_range);
-            CHECK(fast.intra_mode_level <= slow.intra_mode_level);
-            CHECK(fast.tx_search_level <= slow.tx_search_level);
-            CHECK(fast.candidate_level <= slow.candidate_level);
+            CHECK(fast.rect_partition_level <= slow.rect_partition_level);
+            CHECK(fast.intra_angle_delta_level <= slow.intra_angle_delta_level);
+            CHECK(fast.intra_luma_exact_count <= slow.intra_luma_exact_count);
+            CHECK(fast.intra_luma_refine_count <= slow.intra_luma_refine_count);
+            CHECK(fast.intra_chroma_level <= slow.intra_chroma_level);
+            CHECK(fast.intra_chroma_exact_count <= slow.intra_chroma_exact_count);
+            CHECK(fast.tx_partition_level <= slow.tx_partition_level);
+            CHECK(fast.tx_type_level <= slow.tx_type_level);
+            // The pruning rules only grow with speed.
+            CHECK(fast.partition_early_exit >= slow.partition_early_exit);
+            CHECK(fast.intra_gradient_pruning >= slow.intra_gradient_pruning);
+            CHECK(fast.tx_type_early_exit >= slow.tx_type_early_exit);
             CHECK(fast.motion_search_level <= slow.motion_search_level);
             CHECK(fast.cdef_level <= slow.cdef_level);
             CHECK(fast.ccso_level <= slow.ccso_level);
@@ -55,8 +63,11 @@ void traits_change_the_levels() {
         PictureFeatures const fast = nyav2::derive_picture_features(Preset{preset}, leaf);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
-        CHECK(fast.candidate_level <= reference.candidate_level);
-        CHECK(fast.intra_mode_level >= 1);
+        CHECK(fast.tx_type_level <= reference.tx_type_level);
+        CHECK(fast.intra_luma_exact_count >= 1);
+        CHECK(fast.intra_luma_refine_count >= 1);
+        CHECK(fast.intra_luma_refine_count <= fast.intra_luma_exact_count);
+        CHECK(fast.intra_chroma_exact_count >= 1);
     }
 }
 

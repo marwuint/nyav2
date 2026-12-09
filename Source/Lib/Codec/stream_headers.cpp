@@ -76,18 +76,18 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .sb_size = superblock_size_of(sequence.sequence_superblock_size),
         .enable_sdp = false,
         .enable_extended_sdp = false,
-        .enable_ext_partitions = false,
-        .enable_uneven_4way_partitions = false,
+        .enable_ext_partitions = sequence.ext_partitions,
+        .enable_uneven_4way_partitions = sequence.uneven_4way_partitions,
         .max_pb_aspect_ratio = MaxPbAspectRatio::Eight,
     };
     header.intra = {
         .enable_dip = false,
-        .enable_intra_edge_filter = false,
+        .enable_intra_edge_filter = true,
         .enable_mrls = false,
         .enable_cfl_intra = false,
         .cfl_ds_filter_index = 0,
         .enable_mhccp = false,
-        .enable_ibp = false,
+        .enable_ibp = true,
     };
     header.screen_content = {
         .screen_content_tools = SeqForce::Off,
@@ -98,7 +98,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_idtx_intra = false;
     tools.enable_intra_ist = false;
     tools.enable_inter_ist = false;
-    tools.enable_chroma_dctonly = false;
+    // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
+    tools.enable_chroma_dctonly = true;
     tools.enable_inter_ddt = false;
     tools.reduced_tx_part_set = false;
     tools.enable_cctx = false;
@@ -151,7 +152,8 @@ FrameHeader make_key_frame_header(
     frame.cdef = filters.cdef;
     frame.restoration = filters.restoration;
     frame.ccso = filters.ccso;
-    frame.tx_mode = TxMode::Largest;
+    // Mode decision chooses each block's transform partition.
+    frame.tx_mode = TxMode::Select;
     frame.reduced_tx_set = 0;
     return frame;
 }

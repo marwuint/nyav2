@@ -1,5 +1,8 @@
 #include "Codec/sequence_control.hpp"
 
+#include "Codec/candidate_policy.hpp"
+#include "Codec/decision_map.hpp"
+
 #include <algorithm>
 #include <thread>
 #include <utility>
@@ -122,7 +125,32 @@ constexpr int picture_border = 288;
     if (!loop_filter_config_valid(config.filters)) {
         return std::unexpected(ConfigError::LoopFilter);
     }
+    DecisionConfig const& decisions = config.decisions;
+    if (decisions.full_search_per_mille < 0 || decisions.full_search_per_mille > 1000
+        || decisions.map_fallback == PolicyKind::Map) {
+        return std::unexpected(ConfigError::Decisions);
+    }
     return {};
+}
+
+[[nodiscard]] std::shared_ptr<CandidatePolicy const> make_policy(DecisionConfig const& config) {
+    if (config.custom_policy != nullptr) {
+        // Not owned: the caller keeps it alive.
+        return {std::shared_ptr<void>(), config.custom_policy};
+    }
+    auto const plain = [](PolicyKind kind) -> std::shared_ptr<CandidatePolicy const> {
+        if (kind == PolicyKind::Full) {
+            return std::make_shared<FullPolicy const>();
+        }
+        return std::make_shared<PresetPolicy const>();
+    };
+    if (config.policy != PolicyKind::Map) {
+        return plain(config.policy);
+    }
+    return std::make_shared<MapPolicy const>(
+        plain(config.map_fallback),
+        config.maps_reproducible ? Reproducibility::Reproducible : Reproducibility::NonReproducible
+    );
 }
 
 } // namespace
@@ -153,6 +181,9 @@ std::string_view config_error_message(ConfigError error) {
         return "tile rows and columns must be at least 1 and at most the superblock count";
     case ConfigError::LoopFilter:
         return "an in-loop filter parameter is out of range (see --help)";
+    case ConfigError::Decisions:
+        return "full search per mille must be between 0 and 1000, and the map fallback must be "
+               "full or preset";
     case ConfigError::OutOfMemory:
         break;
     }
@@ -175,6 +206,10 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.frame_rate_den = config.frame_rate_den;
     seq.border = picture_border;
     seq.filters = config.filters;
+    seq.ext_partitions = features.ext_partitions;
+    seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
+    seq.policy = make_policy(config.decisions);
+    seq.decisions = config.decisions;
 
     int const sb_samples =
         config.superblock_size != 0 ? config.superblock_size : features.superblock_size;
@@ -224,6 +259,10 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         static_cast<size_t>(reference_slot_count) + seq.coding_state_count + 1;
     seq.reference_entry_count = seq.picture_count + static_cast<size_t>(reference_slot_count) + 1;
     return seq;
+}
+
+Reproducibility SequenceControl::reproducibility() const {
+    return policy->reproducibility();
 }
 
 PlaneRect SequenceControl::superblock_rect(int plane, int sb_row, int sb_col) const {

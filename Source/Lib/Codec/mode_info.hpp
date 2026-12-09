@@ -24,7 +24,11 @@ struct BlockModeInfo {
     // How the parent was divided to produce this block.
     PartitionType partition = PartitionType::None;
     uint8_t mode = 0;
+    // AngleDeltaY; AngleDeltaUV follows from it (AV2 spec 5.20.5.8).
+    int8_t angle_delta = 0;
     uint8_t uv_mode = 0;
+    // The luma transform partition (TxPartition).
+    uint8_t tx_partition = 0;
     uint8_t segment_id = 0;
     bool skip = false;
     std::array<int8_t, 2> ref_frame{-1, -1};

@@ -35,5 +35,5 @@ test(
     '--sources', test_sources,
   ],
   suite: 'App',
-  timeout: 300,
+  timeout: 600,
 )

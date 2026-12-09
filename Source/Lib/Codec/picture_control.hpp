@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Codec/decision_log.hpp"
+#include "Codec/decision_map.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
 #include "Codec/prediction_structure.hpp"
@@ -8,10 +10,13 @@
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
+#include "Common/tx_size.hpp"
+#include "Entropy/frame_context.hpp"
 #include "Globals/contracts.hpp"
 #include "Quant/quantize.hpp"
 #include "Runtime/object_pool.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <inplace_vector>
@@ -71,8 +76,37 @@ struct SuperblockState {
     // in raster order. Capacity is reserved once, so coding a picture does not allocate.
     std::vector<PartitionType> partitions;
     std::vector<Coeff> coefficients;
+    // The primary transform type of every luma transform block, in coding order; DCT_DCT for
+    // a block without coefficients.
+    std::vector<TxType> tx_types;
+    // What mode decision measured: the cost of the chosen tree, its rate as the search
+    // estimated it (with the entropy state the superblock started from), and its rate with the
+    // entropy state adapting symbol by symbol, as the tile writer codes it, filter syntax
+    // left out. The tile writer adds what it wrote, filter syntax included.
+    RdCost cost = 0;
+    ExactRate estimated_rate;
+    ExactRate committed_rate;
+    ExactRate written_rate;
     // Skeleton only: a hash of what each stage did to this superblock.
     uint64_t digest = 0;
+};
+
+// Mode decision's state between superblocks of one picture (see Codec/mode_decision.cpp). Each
+// value is written by the superblock that finishes it before any superblock reads it, so it
+// needs no clearing between pictures.
+struct DecisionContexts {
+    explicit DecisionContexts(SequenceControl const& sequence);
+
+    // The partition sizes (AboveMiSizes) and coefficient context bytes of each plane above
+    // each 4x4 column, and left of each 4x4 row of each superblock row, as the tile writer
+    // will see them when it reaches the next superblock.
+    std::vector<BlockSize> above_sizes;
+    std::array<std::vector<uint8_t>, 3> above_coefficients;
+    std::vector<BlockSize> left_sizes;
+    std::array<std::vector<uint8_t>, 3> left_coefficients;
+    // Two entropy states per superblock row and tile column: the one the row's next
+    // superblock searches with, and the one the next row starts from.
+    std::vector<FrameContext> entropy;
 };
 
 // The state of a picture while it is being coded (SVT-AV1's child PictureControlSet): block
@@ -91,6 +125,7 @@ struct CodingState {
     std::vector<std::vector<uint8_t>> tiles;
     // The in-loop filters: block facts, parameters and the buffers besides the reconstruction.
     LoopFilterState filters;
+    DecisionContexts decisions;
 };
 
 // One picture on its way through the pipeline (SVT-AV1's PictureParentControlSet). Exactly one
@@ -135,10 +170,20 @@ struct PictureControl {
     PoolRef<ReferenceEntry> reference;
     std::inplace_vector<PoolRef<ReferenceEntry const>, max_references> references;
 
-    // Rate control.
+    // ExactRate control.
     int qindex = 0;
-    // Mode decision configuration: the quantizer of `qindex`.
+    // Mode decision configuration: the quantizer and lambda of `qindex`, and the picture's
+    // decision map, null for none.
     QuantizerTables quantizer;
+    int64_t rdmult = 0;
+    DecisionMap const* decision_map = nullptr;
+    // Mode decision, per superblock, when the configuration collects them: the decision log
+    // and the policy's answers. Packetization hands them to the sink.
+    std::vector<std::vector<DecisionRecord>> decision_log;
+    std::vector<std::vector<DecisionEntry>> recorded_answers;
+    // What mode decision and the tile writer measured of each superblock, kept from the coding
+    // state when a sink takes the decisions.
+    std::vector<SuperblockRates> superblock_rates;
 
     // Entropy coding: the picture's temporal unit, OBUs ready for the output.
     std::vector<uint8_t> temporal_unit;

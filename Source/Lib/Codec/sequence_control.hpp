@@ -5,6 +5,7 @@
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
+#include "Common/reproducibility.hpp"
 #include "Common/restoration_type.hpp"
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
@@ -17,10 +18,15 @@
 #include <cstdint>
 #include <expected>
 #include <inplace_vector>
+#include <memory>
 #include <string_view>
 #include <vector>
 
 namespace nyav2 {
+
+class CandidatePolicy;
+class DecisionMapSource;
+class DecisionSink;
 
 // How CCSO filters one plane: off, with edge and band classes, or with band offsets only.
 enum class CcsoMode : uint8_t {
@@ -60,6 +66,38 @@ struct LoopFilterConfig {
     bool independent_tiles = false;
 };
 
+// The candidate policies the encoder has (see Codec/candidate_policy.hpp).
+enum class PolicyKind : uint8_t {
+    // Every legal candidate: the reference search.
+    Full,
+    // The preset's heuristics.
+    Preset,
+    // A decision map per picture, the fallback where it has no entry.
+    Map,
+};
+
+// How mode decision chooses its candidates, and what it reports.
+struct DecisionConfig {
+    PolicyKind policy = PolicyKind::Preset;
+    // Answers what a map leaves out. Full or Preset.
+    PolicyKind map_fallback = PolicyKind::Preset;
+    // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.
+    CandidatePolicy const* custom_policy = nullptr;
+    // The maps of the `map` policy, owned by the caller, and the reproducibility class of
+    // whatever filled them. Without maps the `map` policy is its fallback.
+    DecisionMapSource const* maps = nullptr;
+    bool maps_reproducible = true;
+    // Superblocks per thousand searched with the `full` policy instead, picked by a hash of
+    // the seed, the picture's display order and the superblock's index. 0 to 1000.
+    int full_search_per_mille = 0;
+    uint64_t full_search_seed = 0;
+    // What to collect for `sink`, which the caller owns: the decision log, and the policy's
+    // answers as a decision map.
+    bool log = false;
+    bool record = false;
+    DecisionSink* sink = nullptr;
+};
+
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
 struct EncoderConfig {
     int width = 0;
@@ -86,6 +124,7 @@ struct EncoderConfig {
     // Highest instruction set the kernels may use.
     CpuLevel max_cpu_level = CpuLevel::Avx512;
     LoopFilterConfig filters{};
+    DecisionConfig decisions{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -102,6 +141,7 @@ enum class ConfigError : uint8_t {
     SuperblockSize,
     TileCount,
     LoopFilter,
+    Decisions,
     OutOfMemory,
 };
 
@@ -176,6 +216,18 @@ class SequenceControl {
 
     // The in-loop filters and their fixed parameters.
     LoopFilterConfig filters{};
+
+    // The partition types the sequence header turns on.
+    bool ext_partitions = false;
+    bool uneven_4way_partitions = false;
+
+    // Mode decision: the policy every superblock asks, and the configuration it came from.
+    std::shared_ptr<CandidatePolicy const> policy;
+    DecisionConfig decisions{};
+
+    // Whether the stream is a function of the input and the configuration on every machine:
+    // the class of the policy, and of the maps it reads.
+    [[nodiscard]] Reproducibility reproducibility() const;
 
     // Prediction structure and rate control.
     PredictionStructure structure = PredictionStructure::hierarchical(1);
