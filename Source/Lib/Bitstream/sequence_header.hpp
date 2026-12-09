@@ -6,6 +6,7 @@
 
 #include "Bitstream/bit_writer.hpp"
 #include "Bitstream/obu.hpp"
+#include "Common/mv.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
@@ -67,13 +68,6 @@ enum class MaxPbAspectRatio : uint8_t {
     Two,
     Four,
     Eight,
-};
-
-// DrlReorder, Table 6.4.
-enum class DrlReorder : uint8_t {
-    Disabled,
-    Constrained,
-    Always,
 };
 
 // enable_tip and disable_tip_output.

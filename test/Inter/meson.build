@@ -6,4 +6,6 @@ module_tests = [
   'inter_chain_oracle',
   'motion_search_test',
   'refinement_oracle',
+  'mv_prediction_oracle',
+  'motion_field_oracle',
 ]
