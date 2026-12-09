@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
@@ -70,12 +71,6 @@ struct SuperblockState {
     // in raster order. Capacity is reserved once, so coding a picture does not allocate.
     std::vector<PartitionType> partitions;
     std::vector<Coeff> coefficients;
-    // Parameters the in-loop filter searches choose for this superblock. Raw numbers until the
-    // filter syntax is ported.
-    uint8_t cdef_strength = 0;
-    uint8_t ccso_mode = 0;
-    uint8_t restoration_type = 0;
-    uint8_t gdf_mode = 0;
     // Skeleton only: a hash of what each stage did to this superblock.
     uint64_t digest = 0;
 };
@@ -85,7 +80,8 @@ struct SuperblockState {
 // so there are few of them; the picture manager lends one to a picture when the picture
 // starts, and entropy coding gives it back.
 struct CodingState {
-    explicit CodingState(SequenceControl const& sequence);
+    // `cdef_frame` has the sequence's size and format, and any border.
+    CodingState(SequenceControl const& sequence, Picture cdef_frame);
 
     void recycle();
 
@@ -93,6 +89,8 @@ struct CodingState {
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
+    // The in-loop filters: block facts, parameters and the buffers besides the reconstruction.
+    LoopFilterState filters;
 };
 
 // One picture on its way through the pipeline (SVT-AV1's PictureParentControlSet). Exactly one

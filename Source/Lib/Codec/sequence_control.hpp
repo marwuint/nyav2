@@ -5,17 +5,60 @@
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
+#include "Common/restoration_type.hpp"
 #include "Common/sample.hpp"
+#include "Common/syntax_limits.hpp"
+#include "Filter/cdef_frame.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <inplace_vector>
 #include <string_view>
 #include <vector>
 
 namespace nyav2 {
+
+// How CCSO filters one plane: off, with edge and band classes, or with band offsets only.
+enum class CcsoMode : uint8_t {
+    Off,
+    Edge,
+    Band,
+};
+
+// The in-loop filters, each on or off, and the fixed parameters each one runs with. There is no
+// filter search yet: `Codec/loop_filter` derives every picture's parameters and per-unit
+// choices from these by a fixed rule. A filter that is off is off in the sequence header.
+struct LoopFilterConfig {
+    bool deblocking = true;
+    // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.
+    std::array<int, 4> deblocking_delta_q{};
+    bool cdef = true;
+    int cdef_damping = 3; // 3 to 6
+    // The strengths cdef_idx chooses from, 1 to 8.
+    std::inplace_vector<CdefStrengths, max_cdef_strengths> cdef_strengths{
+        {.y_pri = 4, .y_sec = 1, .uv_pri = 2, .uv_sec = 0},
+    };
+    bool ccso = false;
+    std::array<CcsoMode, 3> ccso_modes{CcsoMode::Edge, CcsoMode::Band, CcsoMode::Band};
+    bool gdf = false;
+    // gdf_per_block, where the frame codes it.
+    bool gdf_per_block = false;
+    int gdf_qc = 0; // gdf_pic_qc_idx, 0 to 3
+    int gdf_scale = 0; // gdf_pic_scale_idx, 0 to 3
+    bool restoration = false;
+    // FrameRestorationType per plane; PcWiener and Switchable are for luma only.
+    std::array<RestorationType, 3> restoration_types{
+        RestorationType::Switchable,
+        RestorationType::WienerNonsep,
+        RestorationType::WienerNonsep,
+    };
+    // disable_loopfilters_across_tiles.
+    bool independent_tiles = false;
+};
 
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
 struct EncoderConfig {
@@ -42,6 +85,7 @@ struct EncoderConfig {
     int tile_rows = 1;
     // Highest instruction set the kernels may use.
     CpuLevel max_cpu_level = CpuLevel::Avx512;
+    LoopFilterConfig filters{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -57,6 +101,7 @@ enum class ConfigError : uint8_t {
     ThreadCount,
     SuperblockSize,
     TileCount,
+    LoopFilter,
     OutOfMemory,
 };
 
@@ -128,6 +173,9 @@ class SequenceControl {
     int sb_rows = 0;
     int sb_cols = 0;
     std::vector<TileRect> tiles;
+
+    // The in-loop filters and their fixed parameters.
+    LoopFilterConfig filters{};
 
     // Prediction structure and rate control.
     PredictionStructure structure = PredictionStructure::hierarchical(1);

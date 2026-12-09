@@ -31,10 +31,11 @@ inline constexpr int cdef_unit_mi = 16;
 inline constexpr int cdef_unit_luma_size = 64;
 inline constexpr int cdef_max_strengths = 8; // cdef_strengths_minus_1 has three bits
 
-// A strength pair as the frame header codes it: primary 0 to 15, secondary 0, 1, 2 or 4 (the
-// coded value 3 is already mapped to 4, as in the syntax). Primary strength 0 turns the
-// primary taps off, and so does secondary strength 0 for the secondary taps.
-struct CdefStrength {
+// The strengths of one cdef_idx, a luma and a chroma pair as the frame header codes them:
+// primary 0 to 15, secondary 0, 1, 2 or 4 (the coded value 3 is already mapped to 4, as in the
+// syntax). Primary strength 0 turns the primary taps off, and so does secondary strength 0 for
+// the secondary taps.
+struct CdefStrengths {
     int y_pri = 0;
     int y_sec = 0;
     int uv_pri = 0;
@@ -62,7 +63,7 @@ struct CdefFrameParams {
     // cdef_on_skip_txfm_frame_enable: filter 8x8 blocks that are skipped as well.
     bool on_skip_txfm = false;
     int strength_count = 0; // CdefStrengths, 1 to 8
-    std::array<CdefStrength, cdef_max_strengths> strengths{};
+    std::array<CdefStrengths, cdef_max_strengths> strengths{};
     // Set both when disable_loopfilters_across_tiles is 1: the first mode info row and column
     // of each tile, ascending, starting with 0. CDEF then reads nothing outside the tile of
     // the block it filters. Leave both empty to let it read across tiles.

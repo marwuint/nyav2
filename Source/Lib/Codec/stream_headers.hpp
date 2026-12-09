@@ -9,27 +9,28 @@
 #include <span>
 #include <vector>
 
-// The headers and OBUs of an all-intra stream (milestone (a) of Docs/architecture.md): every
-// picture is a shown closed loop key frame with every coding tool and in-loop filter off that
-// the encoder does not use yet.
+// The headers and OBUs of an all-intra stream (milestone (b) of Docs/architecture.md): every
+// picture is a shown closed loop key frame with every coding tool off that the encoder does
+// not use yet.
 
 namespace nyav2 {
 
 // The sequence header of `sequence`: its size, format, bit depth and superblock size, one
-// layer, and these tools off: semi-decoupled and extended partitions, DIP, the intra edge
-// filter, MRL, CfL, MHCCP, IBP, screen content tools, forward skip coding, IDTX for intra,
-// secondary and cross-chroma transforms, TCQ, parity hiding, CDF averaging, CDEF, GDF, loop
-// restoration, CCSO and film grain.
+// layer, the in-loop filters of `sequence.filters`, and these tools off: semi-decoupled and
+// extended partitions, DIP, the intra edge filter, MRL, CfL, MHCCP, IBP, screen content tools,
+// forward skip coding, IDTX for intra, secondary and cross-chroma transforms, TCQ, parity
+// hiding, CDF averaging and film grain.
 [[nodiscard]] SequenceHeader make_sequence_header(SequenceControl const& sequence);
 
-// The header of a shown closed loop key frame of `sequence` at quantizer index `qindex`: one
-// tile per tile of `sequence`, deblocking off, TX_MODE_LARGEST, and no segmentation,
-// quantizer matrices or delta q.
+// The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
+// the in-loop filter parameters of `filters`: one tile per tile of `sequence`,
+// TX_MODE_LARGEST, and no segmentation, quantizer matrices or delta q.
 [[nodiscard]] FrameHeader make_key_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
     int qindex,
-    int64_t display_order
+    int64_t display_order,
+    LoopFilterParams const& filters
 ) NY_PRE(qindex > 0) NY_PRE(display_order >= 0);
 
 // Appends one temporal unit: a temporal delimiter, the sequence header, then the frame's OBU

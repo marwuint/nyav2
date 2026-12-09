@@ -84,6 +84,10 @@ enum class UnitDependency : uint8_t {
     None,
     // Unit (row, col) needs (row, col - 1) and (row - 1, col + 1), as superblocks do.
     Wavefront,
+    // Two columns, a first and a second pass over each row: unit (row, 0) is independent, and
+    // unit (row, 1) needs (row, 0) and (row - 1, 0), as deblocking's horizontal edges need the
+    // vertical edges of their row and of the row above.
+    TwoPass,
 };
 
 // A stage's work on one picture, cut into a grid of units.

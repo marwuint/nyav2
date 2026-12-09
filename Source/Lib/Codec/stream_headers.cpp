@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <utility>
 
 namespace nyav2 {
@@ -104,10 +105,19 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.tcq = TcqMode::Disabled;
     tools.enable_parity_hiding = false;
     tools.cdf_averaging = CdfAveraging::Off;
-    header.filter.enable_cdef = false;
-    header.filter.enable_gdf = false;
-    header.filter.restoration.reset();
-    header.filter.enable_ccso = false;
+    LoopFilterConfig const& filters = sequence.filters;
+    header.filter = {
+        .disable_loopfilters_across_tiles = filters.independent_tiles,
+        .enable_cdef = filters.cdef,
+        .enable_gdf = filters.gdf,
+        .gdf_unit_matches_sb_size = false,
+        .restoration = filters.restoration ? std::optional(LoopRestorationTools{}) : std::nullopt,
+        .enable_ccso = filters.ccso,
+        .ccso_unit_matches_sb_size = false,
+        // So cdef_on_skip_txfm_frame_enable is 1 (`choose_loop_filters`).
+        .cdef_on_skip_txfm = CdefOnSkipTxfm::AlwaysOn,
+        .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(filters)),
+    };
     header.film_grain_params_present = false;
     return header;
 }
@@ -116,7 +126,8 @@ FrameHeader make_key_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
     int qindex,
-    int64_t display_order
+    int64_t display_order,
+    LoopFilterParams const& filters
 ) {
     uint32_t const order_hint_mask = (1U << header.inter.order_hint_bits) - 1;
     FrameHeader frame;
@@ -135,7 +146,11 @@ FrameHeader make_key_frame_header(
     frame.quantization = {.base_q_idx = static_cast<uint16_t>(qindex)};
     frame.allow_tcq = false;
     frame.allow_parity_hiding = false;
-    frame.deblocking = {};
+    frame.deblocking = filters.deblocking;
+    frame.gdf = filters.gdf;
+    frame.cdef = filters.cdef;
+    frame.restoration = filters.restoration;
+    frame.ccso = filters.ccso;
     frame.tx_mode = TxMode::Largest;
     frame.reduced_tx_set = 0;
     return frame;
@@ -172,7 +187,13 @@ void write_temporal_unit(SequenceControl const& sequence, PictureControl& pictur
     write_key_frame_temporal_unit(
         picture.temporal_unit,
         header,
-        make_key_frame_header(sequence, header, picture.qindex, picture.display_order),
+        make_key_frame_header(
+            sequence,
+            header,
+            picture.qindex,
+            picture.display_order,
+            picture.coding->filters.params
+        ),
         picture.coding->tiles
     );
 }

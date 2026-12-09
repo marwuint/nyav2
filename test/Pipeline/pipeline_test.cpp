@@ -51,22 +51,38 @@ class Scramble final : public ParallelStage {
     int64_t picture_count_;
 };
 
-// Checks, inside every unit, that the units it depends on are done.
-class Wavefront final : public ParallelStage {
+// Checks, inside every unit, that the units it depends on under `dependency` are done.
+class Dependencies final : public ParallelStage {
   public:
-    explicit Wavefront(size_t picture_capacity)
-        : done_(picture_capacity * rows * cols) {}
+    Dependencies(size_t picture_capacity, UnitDependency dependency, int unit_cols)
+        : dependency_(dependency)
+        , cols_(unit_cols)
+        , done_(picture_capacity * rows * static_cast<size_t>(unit_cols)) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
-        return {.rows = rows, .cols = cols, .dependency = UnitDependency::Wavefront};
+        return {.rows = rows, .cols = cols_, .dependency = dependency_};
     }
 
     void run_unit(PictureControl& picture, int row, int col) const override {
-        if (col > 0) {
-            CHECK(done(picture, row, col - 1).load());
-        }
-        if (row > 0) {
-            CHECK(done(picture, row - 1, col + 1 < cols ? col + 1 : col).load());
+        switch (dependency_) {
+        case UnitDependency::None:
+            break;
+        case UnitDependency::Wavefront:
+            if (col > 0) {
+                CHECK(done(picture, row, col - 1).load());
+            }
+            if (row > 0) {
+                CHECK(done(picture, row - 1, col + 1 < cols_ ? col + 1 : col).load());
+            }
+            break;
+        case UnitDependency::TwoPass:
+            if (col == 1) {
+                CHECK(done(picture, row, 0).load());
+                if (row > 0) {
+                    CHECK(done(picture, row - 1, 0).load());
+                }
+            }
+            break;
         }
         CHECK(!done(picture, row, col).exchange(true));
         units_.fetch_add(1);
@@ -74,7 +90,7 @@ class Wavefront final : public ParallelStage {
 
     void finish(PictureControl& picture) const override {
         for (int row = 0; row < rows; ++row) {
-            for (int col = 0; col < cols; ++col) {
+            for (int col = 0; col < cols_; ++col) {
                 CHECK(done(picture, row, col).exchange(false));
             }
         }
@@ -91,11 +107,14 @@ class Wavefront final : public ParallelStage {
 
   private:
     [[nodiscard]] std::atomic<bool>& done(PictureControl const& picture, int row, int col) const {
+        auto const stride = static_cast<size_t>(cols_);
         return done_
-            [(((static_cast<size_t>(picture.slot) * rows) + static_cast<size_t>(row)) * cols)
+            [(((static_cast<size_t>(picture.slot) * rows) + static_cast<size_t>(row)) * stride)
              + static_cast<size_t>(col)];
     }
 
+    UnitDependency dependency_;
+    int cols_;
     mutable std::vector<std::atomic<bool>> done_;
     mutable std::atomic<int> units_ = 0;
     mutable std::atomic<int> finishes_ = 0;
@@ -142,12 +161,15 @@ void run(int threads, int picture_count) {
     for (size_t stage = 0; stage + 1 < nyav2::stage_count; ++stage) {
         pipeline.set_stage(static_cast<StageId>(stage), std::make_unique<PassThrough>());
     }
-    auto wavefront = std::make_unique<Wavefront>(capacity);
-    Wavefront const& wavefront_ref = *wavefront;
+    auto wavefront = std::make_unique<Dependencies>(capacity, UnitDependency::Wavefront, cols);
+    Dependencies const& wavefront_ref = *wavefront;
+    auto two_pass = std::make_unique<Dependencies>(capacity, UnitDependency::TwoPass, 2);
+    Dependencies const& two_pass_ref = *two_pass;
     auto sink = std::make_unique<Sink>();
     Sink& sink_ref = *sink;
     pipeline.set_stage(StageId::PictureAnalysis, std::make_unique<Scramble>(picture_count));
     pipeline.set_stage(StageId::EncDec, std::move(wavefront));
+    pipeline.set_stage(StageId::Deblock, std::move(two_pass));
     pipeline.set_stage(StageId::Packetization, std::move(sink));
 
     // `wake` reaches the stage even when no picture is on its way.
@@ -172,6 +194,8 @@ void run(int threads, int picture_count) {
     }
     CHECK(wavefront_ref.units() == picture_count * rows * cols);
     CHECK(wavefront_ref.finishes() == picture_count);
+    CHECK(two_pass_ref.units() == picture_count * rows * 2);
+    CHECK(two_pass_ref.finishes() == picture_count);
     // Every picture went back to its pool.
     CHECK((*pools)->pictures.free_count() == capacity);
 }

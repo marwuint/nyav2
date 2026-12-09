@@ -7,8 +7,18 @@ Cuts three frames of a 4:2:0 test clip to two sizes, one not a multiple of the s
 (176x144) and one not a multiple of 8 (202x118), at 8 and 10 bits. Encodes each at two qp
 values, the higher one leaving most transform blocks all-zero, and checks with
 tools/conformance.py that both decoders output the encoder's reconstruction, frame by frame.
-Two more encodes cover 64x64 superblocks and 256x256 superblocks with 2x2 tiles. Every stream
-is encoded at 1, 2 and 32 threads, and the three must be byte-identical.
+Two more encodes cover 64x64 superblocks and 256x256 superblocks with 2x2 tiles. These use the
+default in-loop filters, deblocking and CDEF.
+
+The in-loop filters get cases of their own, at both sizes and both bit depths, each in one
+tile and in 2x2 tiles. Each of these pictures is encoded with every filter off, with each
+filter alone in each of its modes, and with all of them, and each filtered reconstruction must
+differ from the unfiltered one. One more encode runs every filter inside 2x2 independent tiles
+(disable_loopfilters_across_tiles); only avmdec judges it, because dav2d does not implement
+that flag.
+
+Every stream is encoded at 1, 2 and 32 threads, and the three streams and the three
+reconstructions must be byte-identical.
 
 Exits 0 when everything matches, 1 on a mismatch, 2 on a harness error, and 77 (a skip to
 meson) when avmdec, dav2d or the clip is missing.
@@ -21,6 +31,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -38,13 +49,61 @@ QPS = (63, 255)
 SIZES = ((176, 144), (202, 118))
 
 
-def cases() -> list[tuple[tuple[int, int], int, int, list[str]]]:
-    """(size, bit depth, qp, extra encoder options) of every stream."""
-    matrix = [(size, depth, qp, []) for size in SIZES for depth in (8, 10) for qp in QPS]
-    matrix.append(((176, 144), 10, QPS[0], ["--sb-size", "64"]))
-    matrix.append(
-        ((176, 144), 8, QPS[0], ["--sb-size", "256", "--tile-rows", "2", "--tile-columns", "2"])
-    )
+# Options of each set of in-loop filters, beyond the defaults (deblocking and CDEF on).
+ALL_FILTERS = [
+    "--deblock-delta-q", "2,-3,4,-1",
+    "--cdef-strengths", "6.2.3.1,0.0.0.0,15.4.7.4,3.1.0.2",
+    "--ccso", "1",
+    "--gdf", "1", "--gdf-per-block", "1", "--gdf-qc", "2", "--gdf-scale", "2",
+    "--lr", "1",
+]
+NO_FILTER = ["--deblock", "0", "--cdef", "0"]
+FILTER_SETS = {
+    "off": NO_FILTER,
+    "deblock": ["--cdef", "0", "--deblock-delta-q", "3,-2,5,-7"],
+    "cdef": ["--deblock", "0", "--cdef-damping", "5", "--cdef-strengths", "6.2.3.1,0.0.0.0,15.4.7.4"],
+    "ccso edge": [*NO_FILTER, "--ccso", "1", "--ccso-modes", "edge,edge,edge"],
+    "ccso band": [*NO_FILTER, "--ccso", "1", "--ccso-modes", "band,band,band"],
+    "gdf": [*NO_FILTER, "--gdf", "1", "--gdf-qc", "3", "--gdf-scale", "3"],
+    "gdf per block": [*NO_FILTER, "--gdf", "1", "--gdf-per-block", "1", "--gdf-qc", "3", "--gdf-scale", "3"],
+    "lr": [*NO_FILTER, "--lr", "1", "--lr-types", "switchable,wiener,wiener"],
+    "lr pc-wiener": [*NO_FILTER, "--lr", "1", "--lr-types", "pc-wiener,none,wiener"],
+    "all": ALL_FILTERS,
+}
+# The pictures the filter sets are checked on: every size and bit depth, in one tile and in
+# 2x2 tiles. At this qp deblocking and GDF change many samples; at 63 they change few or none.
+TILINGS = (["--sb-size", "128"], ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"])
+FILTER_PICTURES = tuple((size, depth, tiles) for size in SIZES for depth in (8, 10) for tiles in TILINGS)
+FILTER_QP = 150
+BOTH = ("avmdec", "dav2d")
+
+
+@dataclass
+class Case:
+    size: tuple[int, int]
+    depth: int
+    qp: int
+    extra: list[str]
+    # The decoders that judge the stream.
+    judges: tuple[str, ...] = BOTH
+    # The case with every filter off on the same picture, whose reconstruction this one's must
+    # differ from.
+    unfiltered: int | None = None
+
+
+def cases() -> list[Case]:
+    """Every stream, in order; a filter case comes after its unfiltered case."""
+    matrix = [Case(size, depth, qp, []) for size in SIZES for depth in (8, 10) for qp in QPS]
+    matrix.append(Case((176, 144), 10, QPS[0], ["--sb-size", "64"]))
+    matrix.append(Case((176, 144), 8, QPS[0], ["--sb-size", "256", "--tile-rows", "2", "--tile-columns", "2"]))
+    for size, depth, tiles in FILTER_PICTURES:
+        unfiltered = len(matrix)
+        for name, options in FILTER_SETS.items():
+            matrix.append(
+                Case(size, depth, FILTER_QP, [*tiles, *options], unfiltered=None if name == "off" else unfiltered)
+            )
+    size, depth, tiles = (202, 118), 8, TILINGS[1]
+    matrix.append(Case(size, depth, FILTER_QP, [*tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",)))
     return matrix
 
 
@@ -72,24 +131,35 @@ def check(args: argparse.Namespace) -> int:
     status = conformance.PASS
     with tempfile.TemporaryDirectory(prefix="encoder-conformance-") as name:
         scratch = Path(name)
-        for index, (size, depth, qp, extra) in enumerate(cases()):
-            label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {' '.join(extra)}".rstrip()
+        recons: dict[int, bytes] = {}
+        for index, case in enumerate(cases()):
+            size, depth, qp = case.size, case.depth, case.qp
+            label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {' '.join(case.extra)}".rstrip()
             cut = scratch / f"clip{index}.y4m"
             fmt = conformance.write_cut_clip(cut, source_fmt, frames, size, depth)
             streams = []
             for threads in THREADS:
                 stream = scratch / f"stream{index}-{threads}.ivf"
                 recon = scratch / f"recon{index}-{threads}.yuv"
-                encode(encoder, cut, stream, recon, qp, threads, extra)
-                streams.append(stream.read_bytes())
-            if any(other != streams[0] for other in streams[1:]):
+                encode(encoder, cut, stream, recon, qp, threads, case.extra)
+                streams.append((stream.read_bytes(), recon.read_bytes()))
+            if any(other[0] != streams[0][0] for other in streams[1:]):
                 print(f"{label}: the stream differs between {THREADS} threads")
                 status = conformance.FAIL
                 continue
-            print(f"{label}: {len(streams[0])} bytes, equal at {THREADS} threads")
+            if any(other[1] != streams[0][1] for other in streams[1:]):
+                print(f"{label}: the reconstruction differs between {THREADS} threads")
+                status = conformance.FAIL
+                continue
+            recons[index] = streams[0][1]
+            print(f"{label}: {len(streams[0][0])} bytes, equal at {THREADS} threads")
+            if case.unfiltered is not None and recons.get(case.unfiltered) == recons[index]:
+                print(f"{label}: the filters left the reconstruction unchanged")
+                status = conformance.FAIL
             stream = scratch / f"stream{index}-{THREADS[0]}.ivf"
             recon = scratch / f"recon{index}-{THREADS[0]}.yuv"
-            if conformance.check_stream(stream, recon, fmt, decoders, scratch) != conformance.PASS:
+            judges = {judge: decoders[judge] for judge in case.judges}
+            if conformance.check_stream(stream, recon, fmt, judges, scratch) != conformance.PASS:
                 print(f"{label}: a decoder does not match the reconstruction")
                 status = conformance.FAIL
     return status

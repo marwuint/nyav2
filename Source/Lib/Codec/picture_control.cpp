@@ -5,10 +5,11 @@
 
 namespace nyav2 {
 
-CodingState::CodingState(SequenceControl const& sequence)
+CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     : mode_info(sequence.mi_rows, sequence.mi_cols)
     , superblocks(static_cast<size_t>(sequence.superblock_count()))
-    , tiles(sequence.tiles.size()) {
+    , tiles(sequence.tiles.size())
+    , filters(sequence, std::move(cdef_frame)) {
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
     // than twice its 4x4 units.
     auto const units = static_cast<size_t>(sequence.superblock_size_mi)
@@ -29,15 +30,12 @@ void CodingState::recycle() {
     for (SuperblockState& superblock : superblocks) {
         superblock.partitions.clear();
         superblock.coefficients.clear();
-        superblock.cdef_strength = 0;
-        superblock.ccso_mode = 0;
-        superblock.restoration_type = 0;
-        superblock.gdf_mode = 0;
         superblock.digest = 0;
     }
     for (std::vector<uint8_t>& tile : tiles) {
         tile.clear();
     }
+    filters.recycle();
 }
 
 PictureControl::PictureControl(SequenceControl const& sequence, Picture source_in, int slot_in)

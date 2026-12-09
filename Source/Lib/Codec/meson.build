@@ -1,4 +1,5 @@
 nyav2_sources += files('intra_coder.cpp')
+nyav2_sources += files('loop_filter.cpp')
 nyav2_sources += files('mode_info.cpp')
 nyav2_sources += files('picture_control.cpp')
 nyav2_sources += files('prediction_structure.cpp')

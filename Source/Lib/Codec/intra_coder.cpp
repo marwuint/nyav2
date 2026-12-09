@@ -64,6 +64,14 @@ class SuperblockCoder {
         );
         info.mode = static_cast<uint8_t>(PredictionMode::Dc);
         info.uv_mode = static_cast<uint8_t>(UvPredictionMode::Dc);
+        record_filter_block(
+            sequence_,
+            picture_.coding->filters.facts,
+            block.mi_row,
+            block.mi_col,
+            block.size,
+            picture_.qindex
+        );
         for_each_tx_block(partition_picture_, block, [&](TxBlockPlace const& place) {
             code_tx_block(block, place);
         });
@@ -158,6 +166,7 @@ class SuperblockCoder {
         );
         superblock_.coefficients
             .insert(superblock_.coefficients.end(), qcoeff.begin(), qcoeff.end());
+        record_filter_tx(sequence_, picture_.coding->filters.facts, place, eob);
         if (eob == 0) {
             return;
         }

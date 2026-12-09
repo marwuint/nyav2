@@ -50,6 +50,43 @@ constexpr int picture_border = 288;
     return tiles;
 }
 
+[[nodiscard]] bool cdef_secondary_valid(int secondary) {
+    return (secondary >= 0 && secondary <= 2) || secondary == 4;
+}
+
+// The ranges of the syntax each parameter becomes (AV2 spec 5.18.5.2, 5.18.7.9 to 5.18.7.12).
+[[nodiscard]] bool loop_filter_config_valid(LoopFilterConfig const& filters) {
+    constexpr int delta_q_limit = 16; // df_par_bits is at most 5
+    for (int const delta : filters.deblocking_delta_q) {
+        if (delta < -delta_q_limit || delta >= delta_q_limit) {
+            return false;
+        }
+    }
+    if (filters.cdef_damping < 3 || filters.cdef_damping > 6 || filters.cdef_strengths.empty()) {
+        return false;
+    }
+    for (CdefStrengths const& s : filters.cdef_strengths) {
+        if (s.y_pri < 0 || s.y_pri > 15 || s.uv_pri < 0 || s.uv_pri > 15
+            || !cdef_secondary_valid(s.y_sec) || !cdef_secondary_valid(s.uv_sec)) {
+            return false;
+        }
+    }
+    if (filters.gdf_qc < 0 || filters.gdf_qc > 3 || filters.gdf_scale < 0
+        || filters.gdf_scale > 3) {
+        return false;
+    }
+    for (size_t plane = 0; plane < 3; ++plane) {
+        RestorationType const type = filters.restoration_types[plane];
+        // Chroma has one tool besides RESTORE_NONE, so neither PC Wiener nor switchable.
+        bool const luma_only =
+            type == RestorationType::PcWiener || type == RestorationType::Switchable;
+        if ((plane > 0 && luma_only) || type > RestorationType::Switchable) {
+            return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] std::expected<void, ConfigError> check_ranges(EncoderConfig const& config) {
     auto const size_ok = [](int v) {
         return v >= min_picture_size && v <= max_picture_size;
@@ -82,6 +119,9 @@ constexpr int picture_border = 288;
     if (config.thread_count < 0 || config.thread_count > max_threads) {
         return std::unexpected(ConfigError::ThreadCount);
     }
+    if (!loop_filter_config_valid(config.filters)) {
+        return std::unexpected(ConfigError::LoopFilter);
+    }
     return {};
 }
 
@@ -111,6 +151,8 @@ std::string_view config_error_message(ConfigError error) {
         return "superblock size must be 64, 128 or 256, or 0 for the preset's choice";
     case ConfigError::TileCount:
         return "tile rows and columns must be at least 1 and at most the superblock count";
+    case ConfigError::LoopFilter:
+        return "an in-loop filter parameter is out of range (see --help)";
     case ConfigError::OutOfMemory:
         break;
     }
@@ -132,6 +174,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.frame_rate_num = config.frame_rate_num;
     seq.frame_rate_den = config.frame_rate_den;
     seq.border = picture_border;
+    seq.filters = config.filters;
 
     int const sb_samples =
         config.superblock_size != 0 ? config.superblock_size : features.superblock_size;

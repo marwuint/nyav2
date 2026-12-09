@@ -1,4 +1,5 @@
 #include "Codec/intra_coder.hpp"
+#include "Codec/loop_filter.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/tile_writer.hpp"
@@ -7,17 +8,16 @@
 
 #include <algorithm>
 #include <iterator>
+#include <span>
 #include <utility>
 
 // The stages that code a picture, from rate control to packetization: every picture is coded
-// as an all-intra key frame (milestone (a) of Docs/architecture.md). The in-loop filters are
-// stubs that walk the data the real filter will walk, in the same units, and call a kernel.
+// as an all-intra key frame (milestone (b) of Docs/architecture.md) and filtered by the
+// in-loop filters `Codec/loop_filter.hpp` describes.
 
 namespace nyav2 {
 
 namespace {
-
-constexpr int probe_size = 8;
 
 // Constant quality: the quantizer follows from the picture's place in the structure.
 class RateControl final : public ParallelStage {
@@ -51,6 +51,7 @@ class ModeDecisionConfiguration final : public ParallelStage {
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         prepare_intra_picture(sequence_, picture);
+        choose_loop_filters(sequence_, picture);
         PictureFeatures const& features = picture.features;
         for (uint8_t const level : {
                  features.ext_partition_level,
@@ -93,69 +94,74 @@ class EncDec final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// One in-loop filter, one superblock row per unit. Every filter is off in the stream, so the
-// stage leaves the reconstruction as it is; the stub measures the first block of each
-// superblock with the kernel a real filter's search calls.
-class InLoopFilter : public ParallelStage {
+// Deblocking in two passes over the superblock rows: unit (row, 0) filters the row's vertical
+// edges and unit (row, 1) its horizontal edges, which reach into the row above.
+class Deblock final : public ParallelStage {
   public:
-    InLoopFilter(SequenceControl const& sequence, StageId id)
+    explicit Deblock(SequenceControl const& sequence)
+        : sequence_(sequence) {}
+
+    [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
+        return {.rows = sequence_.sb_rows, .cols = 2, .dependency = UnitDependency::TwoPass};
+    }
+
+    void run_unit(PictureControl& picture, int row, int col) const override {
+        EdgeDirection const edges = col == 0 ? EdgeDirection::Vertical : EdgeDirection::Horizontal;
+        deblock_superblock_row(sequence_, picture, edges, row);
+    }
+
+  private:
+    SequenceControl const& sequence_;
+};
+
+// A filter whose superblock rows are independent of each other once the previous filter has
+// finished the picture (see `Codec/loop_filter.hpp`).
+class RowFilter : public ParallelStage {
+  public:
+    using Filter = void (*)(SequenceControl const&, PictureControl&, int);
+
+    RowFilter(SequenceControl const& sequence, Filter filter)
         : sequence_(sequence)
-        , id_(id) {}
+        , filter_(filter) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
         return {.rows = sequence_.sb_rows, .cols = 1, .dependency = UnitDependency::None};
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        for (int col = 0; col < sequence_.sb_cols; ++col) {
-            PlaneRect const rect = sequence_.superblock_rect(0, row, col);
-            ConstPlaneView const source = std::as_const(picture.source)
-                                              .coded_plane(0)
-                                              .subview(rect.x, rect.y, probe_size, probe_size);
-            ConstPlaneView const reconstruction =
-                std::as_const(*picture.reconstruction)
-                    .coded_plane(0)
-                    .subview(rect.x, rect.y, probe_size, probe_size);
-            auto const index = static_cast<size_t>(sequence_.superblock_index(row, col));
-            SuperblockState& superblock = picture.coding->superblocks[index];
-            superblock.digest = digest_mix(superblock.digest, measure(source, reconstruction));
-        }
-    }
-
-  protected:
-    [[nodiscard]] SequenceControl const& sequence() const {
-        return sequence_;
+        filter_(sequence_, picture, row);
     }
 
   private:
-    [[nodiscard]] uint64_t measure(ConstPlaneView source, ConstPlaneView reconstruction) const {
-        KernelTable const& kernels = *sequence_.kernels;
-        switch (id_) {
-        case StageId::Cdef: {
-            CdefDirection const direction =
-                kernels.cdef_find_dir(reconstruction, sequence_.bit_depth);
-            return (static_cast<uint64_t>(direction.var) << 8U)
-                   | static_cast<uint64_t>(direction.dir);
-        }
-        case StageId::Ccso:
-            return kernels.sad(source, reconstruction);
-        case StageId::LoopRestoration:
-            return kernels.variance(source, reconstruction, sequence_.bit_depth).sse;
-        default:
-            return static_cast<uint64_t>(kernels.sse(source, reconstruction));
+    SequenceControl const& sequence_;
+    Filter filter_;
+};
+
+// Folds the coded samples of every plane into `digest`, four samples at a time.
+[[nodiscard]] uint64_t digest_samples(uint64_t digest, Picture const& picture) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        ConstPlaneView const view = picture.coded_plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample const> const row = view.row(y);
+            uint64_t word = 0;
+            for (size_t x = 0; x < row.size(); ++x) {
+                word = (word << 16U) | row[x];
+                if (x % 4 == 3 || x + 1 == row.size()) {
+                    digest = digest_mix(digest, word);
+                    word = 0;
+                }
+            }
         }
     }
-
-    SequenceControl const& sequence_;
-    StageId id_;
-};
+    return digest;
+}
 
 // The last in-loop filter. When it is done the reconstruction is final, so this stage hands
 // it to the decoded picture buffer.
-class Gdf final : public InLoopFilter {
+class Gdf final : public RowFilter {
   public:
     explicit Gdf(StageContext const& context)
-        : InLoopFilter(context.sequence, StageId::Gdf)
+        : RowFilter(context.sequence, gdf_superblock_row)
         , pipeline_(context.pipeline)
         , reconstructions_(context.reconstructions) {}
 
@@ -163,6 +169,9 @@ class Gdf final : public InLoopFilter {
         for (SuperblockState const& superblock : picture.coding->superblocks) {
             picture.digest = digest_mix(picture.digest, superblock.digest);
         }
+        // In an all-intra stream the filters change no bit of the stream, so the digest holds
+        // their output for the determinism test.
+        picture.digest = digest_samples(picture.digest, *picture.reconstruction);
         if (reconstructions_ != nullptr) {
             reconstructions_->push(copy_visible(picture));
         }
@@ -265,10 +274,13 @@ void install_coding_stages(StageContext const& context) {
         std::make_unique<ModeDecisionConfiguration>(sequence)
     );
     pipeline.set_stage(StageId::EncDec, std::make_unique<EncDec>(sequence));
-    for (StageId const id :
-         {StageId::Deblock, StageId::Cdef, StageId::Ccso, StageId::LoopRestoration}) {
-        pipeline.set_stage(id, std::make_unique<InLoopFilter>(sequence, id));
-    }
+    pipeline.set_stage(StageId::Deblock, std::make_unique<Deblock>(sequence));
+    pipeline.set_stage(StageId::Cdef, std::make_unique<RowFilter>(sequence, cdef_superblock_row));
+    pipeline.set_stage(StageId::Ccso, std::make_unique<RowFilter>(sequence, ccso_superblock_row));
+    pipeline.set_stage(
+        StageId::LoopRestoration,
+        std::make_unique<RowFilter>(sequence, restore_superblock_row)
+    );
     pipeline.set_stage(StageId::Gdf, std::make_unique<Gdf>(context));
     pipeline.set_stage(StageId::EntropyCoding, std::make_unique<EntropyCoding>(sequence));
     pipeline.set_stage(StageId::Packetization, std::make_unique<Packetization>(context.output));

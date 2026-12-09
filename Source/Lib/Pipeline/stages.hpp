@@ -21,11 +21,13 @@ struct EncoderPools {
         SequenceControl const& sequence
     );
 
-    // `sources` and `buffers` are the picture buffers of the input and reconstruction pools.
+    // `sources` and `buffers` are the picture buffers of the input and reconstruction pools,
+    // `cdef_frames` one picture without a border per coding state.
     EncoderPools(
         SequenceControl const& sequence,
         std::vector<Picture>& sources,
-        std::vector<Picture>& buffers
+        std::vector<Picture>& buffers,
+        std::vector<Picture>& cdef_frames
     );
 
     ObjectPool<Picture> reconstructions;
