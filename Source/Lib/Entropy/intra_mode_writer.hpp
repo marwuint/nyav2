@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Derived from avm: av2/encoder/bitstream.c, av2/common/reconintra.c, av2/common/reconintra.h,
 // av2/common/pred_common.h, av2/common/pred_common.c, av2/common/av2_common_int.h,
-// av2/common/cfl.h, av2/encoder/palette.c
+// av2/common/cfl.h, av2/common/intra_dip.h, av2/encoder/palette.c
 
 #pragma once
 
@@ -19,19 +19,17 @@
 #include <optional>
 
 // Mode info of a block in an intra frame: AV2 spec 5.20.5.3 (intra_frame_mode_info) and the
-// syntax it calls (5.20.5.5 to 5.20.5.8, 5.20.5.11, 5.20.7.32, 5.20.8.1, 5.20.10.1 to
-// 5.20.10.3), with
-// the CDF selection of 8.3.2.
+// syntax it calls (5.20.5.5 to 5.20.5.8, 5.20.5.11, 5.20.7.9, 5.20.7.32, 5.20.8.1, 5.20.10.1
+// to 5.20.10.3), with the CDF selection of 8.3.2.
 //
 // The writer takes the block's decisions and the neighbour values the contexts read in one
 // struct. The neighbour values are what the spec stores per 4x4 unit after a block is decoded
-// (`IntraJointModes`, `FscModes`, `UsesMrls`, `UVCfls`, `SegmentIds`, `cdef_idx`, `CcsoBlks`,
-// `PaletteSizes`, `PaletteColors`);
-// the caller looks them up at the positions 8.3.2 names.
+// (`IntraJointModes`, `FscModes`, `UsesMrls`, `UseDip`, `UVCfls`, `SegmentIds`, `cdef_idx`,
+// `CcsoBlks`, `PaletteSizes`, `PaletteColors`); the caller looks them up at the positions
+// 8.3.2 names.
 //
-// Not covered (the writer's preconditions exclude them): DIP, and intra block copy blocks. The
-// writer codes use_intrabc as 0 where it is present; a block with use_intrabc 1 continues
-// with read_intrabc_info, which is not ported.
+// Not covered: intra block copy blocks. The writer codes use_intrabc as 0 where it is present;
+// a block with use_intrabc 1 continues with read_intrabc_info, which is not ported.
 
 namespace nyav2 {
 
@@ -97,6 +95,8 @@ inline constexpr int min_gdf_block_size = 64;
 // AVM: PALETTE_MIN_SIZE and PALETTE_MAX_SIZE.
 inline constexpr int palette_min_size = 2;
 inline constexpr int palette_max_size = 8;
+// AVM: INTRA_DIP_MODE_CNT.
+inline constexpr int dip_mode_count = 6;
 
 // Sequence and frame header values the syntax reads.
 struct IntraFrameTools {
@@ -146,8 +146,9 @@ struct SegmentNeighbours {
 struct IntraNeighbour {
     bool fsc_mode = false; // FscModes
     int uses_mrl = 0; // UsesMrls: 0, 1 (mrl_index > 0) or 2 (and mrl_sec_index)
-    // An intra block copy block: RefFrames[0] is INTRA_FRAME and IsInters is 1. Its FscModes
-    // and UsesMrls are 0.
+    bool use_dip = false; // UseDip
+    // An intra block copy block: RefFrames[0] is INTRA_FRAME and IsInters is 1. Its FscModes,
+    // UsesMrls and UseDip are 0.
     bool intrabc = false;
 };
 
@@ -166,6 +167,10 @@ struct LumaModeSyntax {
     bool fsc_mode = false;
     int mrl_index = 0;
     bool mrl_sec_index = false; // AVM multi_line_mrl
+    // Data-driven intra prediction (5.20.7.9), for a DC_PRED block without a palette.
+    bool use_dip = false;
+    bool dip_transpose = false;
+    int dip_mode = 0; // below dip_mode_count
 };
 
 // The chroma prediction decision.
@@ -263,6 +268,9 @@ luma_mode_list(BlockSize size, int left_joint_mode, int above_joint_mode) NY_PRE
 [[nodiscard]] int mrl_index_context(std::array<IntraNeighbour, 2> const& neighbours);
 [[nodiscard]] int mrl_sec_index_context(std::array<IntraNeighbour, 2> const& neighbours);
 
+// 8.3.2 use_dip.
+[[nodiscard]] int dip_context(std::array<IntraNeighbour, 2> const& neighbours);
+
 // 8.3.2 use_intrabc.
 [[nodiscard]] int intrabc_context(std::array<IntraNeighbour, 2> const& neighbours);
 
@@ -312,6 +320,9 @@ struct PaletteCache {
 
 [[nodiscard]] PaletteCache palette_cache(IntraBlockSyntax const& block);
 
+// 5.20.7.9: whether the block codes use_dip.
+[[nodiscard]] bool dip_allowed(IntraBlockSyntax const& block);
+
 // 5.20.5.3: whether the block codes use_intrabc.
 [[nodiscard]] bool intrabc_flag_coded(IntraBlockSyntax const& block);
 
@@ -331,7 +342,8 @@ void write_intra_frame_mode_info(
     RangeEncoder& encoder,
     FrameContext& fc,
     IntraBlockSyntax const& block
-) NY_PRE(is_valid(block.size)) NY_PRE(!block.tools.enable_intra_dip)
+) NY_PRE(is_valid(block.size)) NY_PRE(!block.luma.use_dip || dip_allowed(block))
+    NY_PRE(block.luma.dip_mode >= 0 && block.luma.dip_mode < dip_mode_count)
         NY_PRE(block.palette.size == 0 || palette_allowed(block))
             NY_PRE(block.palette.size == 0
                     || (block.palette.size >= palette_min_size

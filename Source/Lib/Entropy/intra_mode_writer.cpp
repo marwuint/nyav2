@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Derived from avm: av2/encoder/bitstream.c, av2/common/reconintra.c, av2/common/reconintra.h,
 // av2/common/pred_common.h, av2/common/pred_common.c, av2/common/av2_common_int.h,
-// av2/common/cfl.h, av2/encoder/palette.c
+// av2/common/cfl.h, av2/common/intra_dip.h, av2/encoder/palette.c
 
 #include "Entropy/intra_mode_writer.hpp"
 
@@ -480,6 +480,21 @@ void write_palette(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax con
     }
 }
 
+// AV2 spec 5.20.7.9 (AVM write_intra_dip_mode_info). AVM writes dip_transpose only for sizes
+// with a transposed mode, which is every size; the spec always reads it.
+void write_dip(RangeEncoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
+    if (!dip_allowed(block)) {
+        return;
+    }
+    LumaModeSyntax const& luma = block.luma;
+    auto const ctx = static_cast<size_t>(dip_context(block.neighbours));
+    write_bool(encoder, luma.use_dip, fc.intra_dip_cdf[ctx]);
+    if (luma.use_dip) {
+        write_literal(encoder, luma.dip_transpose ? 1 : 0, 1);
+        encoder.encode_symbol(luma.dip_mode, fc.intra_dip_mode_n6_cdf, dip_mode_count);
+    }
+}
+
 } // namespace
 
 int luma_joint_mode(PredictionMode const mode, int const angle_delta) {
@@ -596,6 +611,14 @@ int mrl_sec_index_context(std::array<IntraNeighbour, 2> const& neighbours) {
     int ctx = 0;
     for (IntraNeighbour const& n : neighbours) {
         ctx += n.uses_mrl == 2 ? 1 : 0;
+    }
+    return ctx;
+}
+
+int dip_context(std::array<IntraNeighbour, 2> const& neighbours) {
+    int ctx = 0;
+    for (IntraNeighbour const& n : neighbours) {
+        ctx += n.use_dip ? 1 : 0;
     }
     return ctx;
 }
@@ -744,6 +767,15 @@ PaletteCache palette_cache(IntraBlockSyntax const& block) {
     return cache;
 }
 
+// AV2 spec 5.20.7.9, called for the luma and shared trees.
+bool dip_allowed(IntraBlockSyntax const& block) {
+    int const w = block_width(block.size);
+    int const h = block_height(block.size);
+    return block.tools.enable_intra_dip && block.tree != TreeType::Chroma
+           && block.luma.mode == PredictionMode::Dc && block.palette.size == 0 && w > 4 && h > 4
+           && w * h >= 128;
+}
+
 // AV2 spec 5.20.5.3.
 bool intrabc_flag_coded(IntraBlockSyntax const& block) {
     int const w = block_width(block.size);
@@ -816,6 +848,7 @@ void write_intra_frame_mode_info(
         write_intra_uv_mode(encoder, fc, block);
     }
     write_palette(encoder, fc, block);
+    write_dip(encoder, fc, block);
 }
 
 } // namespace nyav2

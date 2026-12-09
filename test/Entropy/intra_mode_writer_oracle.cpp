@@ -24,6 +24,7 @@ extern "C" {
 #include "av2/common/blockd.h"
 #include "av2/common/cfl.h"
 #include "av2/common/common_data.h"
+#include "av2/common/intra_dip.h"
 #include "av2/common/reconintra.h"
 #include "av2/decoder/decodemv.h"
 #include "av2/decoder/decoder.h"
@@ -74,6 +75,10 @@ static_assert(nyav2::max_segments == MAX_SEGMENTS);
 static_assert(nyav2::segment_id_alphabet_size == MAX_SEGMENTS_8);
 static_assert(nyav2::delta_q_small == DELTA_Q_SMALL);
 static_assert(nyav2::max_cdef_strengths == CDEF_STRENGTHS_NUM + 1);
+static_assert(nyav2::dip_mode_count == INTRA_DIP_MODE_CNT);
+static_assert(
+    INTRA_DIP_HAS_TRANSPOSE == 1
+); // AVM reads dip_transpose for every size, as the spec does
 
 constexpr int frame_mi = 128; // a 512x512 frame
 constexpr int sentinel_bits = 8;
@@ -331,6 +336,7 @@ IntraFrameTools random_tools(Rng& rng) {
     t.monochrome = coin(rng, 10);
     t.allow_screen_content_tools = coin(rng);
     t.allow_intrabc = coin(rng, 40);
+    t.enable_intra_dip = coin(rng, 60);
     t.enable_mrls = coin(rng, 70);
     t.enable_idtx_intra = coin(rng, 70);
     t.enable_cfl_intra = coin(rng, 70);
@@ -475,8 +481,11 @@ Case random_case(Rng& rng, IntraFrameTools const& t) {
         bool const fsc = !intrabc && coin(rng);
         int const mrl = intrabc ? 0 : below(rng, 4);
         bool const sec = mrl > 0 && coin(rng);
+        bool const dip = !intrabc && coin(rng, 40);
         m.use_intrabc[PLANE_TYPE_Y] = intrabc ? 1 : 0;
+        m.use_intra_dip = dip ? 1 : 0;
         b.neighbours[n].intrabc = intrabc;
+        b.neighbours[n].use_dip = dip;
         m.fsc_mode[PLANE_TYPE_Y] = fsc ? 1 : 0;
         m.mrl_index = static_cast<uint8_t>(mrl);
         m.multi_line_mrl = sec;
@@ -591,6 +600,12 @@ Case random_case(Rng& rng, IntraFrameTools const& t) {
         }
         int const size = nyav2::palette_min_size + below(rng, nyav2::palette_max_size - 1);
         b.palette = random_palette(rng, size, levels, pool);
+    }
+
+    if (nyav2::dip_allowed(b) && coin(rng)) {
+        b.luma.use_dip = true;
+        b.luma.dip_transpose = coin(rng);
+        b.luma.dip_mode = below(rng, nyav2::dip_mode_count);
     }
 
     // Chroma decisions.
@@ -848,6 +863,8 @@ struct Coverage {
     int fsc = 0;
     int mrl = 0;
     int mrl_sec = 0;
+    std::array<int, 3> dip_contexts{};
+    int dip_transposed = 0;
     int palette = 0;
     int palette_from_cache = 0;
     int palette_cache_repeat = 0;
@@ -891,6 +908,10 @@ struct Coverage {
             mrl += b.luma.mrl_index > 0 ? 1 : 0;
             mrl_sec += b.luma.mrl_sec_index ? 1 : 0;
             count_palette(b);
+            if (nyav2::dip_allowed(b)) {
+                ++dip_contexts[static_cast<size_t>(nyav2::dip_context(b.neighbours))];
+                dip_transposed += b.luma.use_dip && b.luma.dip_transpose ? 1 : 0;
+            }
         }
         if (nyav2::codes_chroma(b)) {
             ++chroma;
@@ -955,7 +976,11 @@ struct Coverage {
                 );
             }
         }
-        std::array<std::pair<char const*, int>, 28> const paths{{
+        std::array<std::pair<char const*, int>, 32> const paths{{
+            {"use_dip, context 0", dip_contexts[0]},
+            {"use_dip, context 1", dip_contexts[1]},
+            {"use_dip, context 2", dip_contexts[2]},
+            {"dip_transpose", dip_transposed},
             {"use_intrabc, context 0", intrabc_contexts[0]},
             {"use_intrabc, context 1", intrabc_contexts[1]},
             {"use_intrabc, context 2", intrabc_contexts[2]},
@@ -1045,6 +1070,15 @@ void check_decoded(Avm const& avm, Case const& k, int const index, int const max
         same("mrl_index", b.luma.mrl_index, m.mrl_index, index);
         same("mrl_sec_index", b.luma.mrl_sec_index ? 1 : 0, m.multi_line_mrl ? 1 : 0, index);
         same("palette_size", b.palette.size, m.palette_mode_info.palette_size[0], index);
+        same("use_dip", b.luma.use_dip ? 1 : 0, m.use_intra_dip, index);
+        if (b.luma.use_dip) {
+            same(
+                "dip_mode",
+                ((b.luma.dip_transpose ? 1 : 0) << 4) + b.luma.dip_mode,
+                m.intra_dip_mode,
+                index
+            );
+        }
         for (size_t i = 0; std::cmp_less(i, b.palette.size); ++i) {
             same(
                 "palette_color",
