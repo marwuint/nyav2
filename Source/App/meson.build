@@ -1,5 +1,17 @@
+nyav2app_sources = files()
+nyav2app = static_library(
+  'nyav2app',
+  nyav2app_sources,
+  dependencies: nyav2_dep,
+)
+nyav2app_dep = declare_dependency(
+  link_with: nyav2app,
+  include_directories: include_directories('.'),
+  dependencies: nyav2_dep,
+)
+
 executable(
   'nyav2enc',
   files('main.cpp'),
-  dependencies: nyav2_dep,
+  dependencies: nyav2app_dep,
 )

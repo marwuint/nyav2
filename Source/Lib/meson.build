@@ -1,11 +1,23 @@
 nyav2_inc = include_directories('.', '../API')
 
+nyav2_sources = []
+foreach module : [
+  'Globals',
+  'Common',
+  'Dsp',
+  'Bitstream',
+  'Entropy',
+  'Transform',
+  'Quant',
+  'Intra',
+  'Filter',
+]
+  subdir(module)
+endforeach
+
 nyav2 = static_library(
   'nyav2',
-  files(
-    'Bitstream/bit_writer.cpp',
-    'Globals/version.cpp',
-  ),
+  nyav2_sources,
   include_directories: nyav2_inc,
 )
 
