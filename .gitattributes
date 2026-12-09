@@ -1,0 +1,3 @@
+Source/Lib/*/meson.build merge=union
+test/*/meson.build merge=union
+Docs/avm-spec-divergences.md merge=union

@@ -17,6 +17,7 @@ if fs.exists(avm_lib)
       avm_dir / 'build',
       is_system: true,
     ),
+    compile_args: ['-DNY_AVM_DIR="' + avm_dir + '"'],
     link_args: [
       avm_lib,
       '-lm',
@@ -43,4 +44,16 @@ foreach module : [
   'App',
 ]
   subdir(module)
+  foreach name : module_tests
+    test(
+      name,
+      executable(
+        name,
+        files(module / name + '.cpp'),
+        dependencies: name.endswith('_oracle') ? avm_oracle_dep : test_dep,
+      ),
+      args: module == 'App' ? [meson.current_build_dir()] : [],
+      suite: module,
+    )
+  endforeach
 endforeach
