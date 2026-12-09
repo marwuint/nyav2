@@ -1,0 +1,180 @@
+#include "Codec/stream_headers.hpp"
+
+#include "Bitstream/obu.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <utility>
+
+namespace nyav2 {
+
+namespace {
+
+[[nodiscard]] Profile profile_of(ChromaFormat format) {
+    switch (format) {
+    case ChromaFormat::Yuv422:
+        return Profile::Main422Ip1;
+    case ChromaFormat::Yuv444:
+        return Profile::Main444Ip1;
+    case ChromaFormat::Yuv400:
+    case ChromaFormat::Yuv420:
+        break;
+    }
+    return Profile::Main420Ip0;
+}
+
+[[nodiscard]] SuperblockSize superblock_size_of(BlockSize size) {
+    switch (size) {
+    case BlockSize::Block64x64:
+        return SuperblockSize::Sb64;
+    case BlockSize::Block256x256:
+        return SuperblockSize::Sb256;
+    default:
+        break;
+    }
+    return SuperblockSize::Sb128;
+}
+
+// Bits of max_frame_width_minus_1 or max_frame_height_minus_1 (at least 1).
+[[nodiscard]] uint8_t size_bits(int size) {
+    return static_cast<uint8_t>(std::max(1, std::bit_width(static_cast<unsigned>(size - 1))));
+}
+
+// The tiles of `sequence` as explicit sizes in superblocks (AV2 spec 5.18.7.3). Tiles are
+// stored row by row, so the first row gives the column widths and the first column the row
+// heights.
+[[nodiscard]] ExplicitTileSpacing explicit_tiles(SequenceControl const& sequence) {
+    ExplicitTileSpacing spacing;
+    for (TileRect const& tile : sequence.tiles) {
+        if (tile.sb_row_begin == 0) {
+            spacing.col_widths_sb.push_back(
+                static_cast<uint32_t>(tile.sb_col_end - tile.sb_col_begin)
+            );
+        }
+        if (tile.sb_col_begin == 0) {
+            spacing.row_heights_sb.push_back(
+                static_cast<uint32_t>(tile.sb_row_end - tile.sb_row_begin)
+            );
+        }
+    }
+    return spacing;
+}
+
+} // namespace
+
+SequenceHeader make_sequence_header(SequenceControl const& sequence) {
+    SequenceHeader header;
+    header.profile = profile_of(sequence.format);
+    header.chroma_format = sequence.format;
+    header.bit_depth = sequence.bit_depth;
+    header.frame_width_bits = size_bits(sequence.width);
+    header.frame_height_bits = size_bits(sequence.height);
+    header.max_frame_width = static_cast<uint32_t>(sequence.width);
+    header.max_frame_height = static_cast<uint32_t>(sequence.height);
+    header.partition = {
+        .sb_size = superblock_size_of(sequence.sequence_superblock_size),
+        .enable_sdp = false,
+        .enable_extended_sdp = false,
+        .enable_ext_partitions = false,
+        .enable_uneven_4way_partitions = false,
+        .max_pb_aspect_ratio = MaxPbAspectRatio::Eight,
+    };
+    header.intra = {
+        .enable_dip = false,
+        .enable_intra_edge_filter = false,
+        .enable_mrls = false,
+        .enable_cfl_intra = false,
+        .cfl_ds_filter_index = 0,
+        .enable_mhccp = false,
+        .enable_ibp = false,
+    };
+    header.screen_content = {
+        .screen_content_tools = SeqForce::Off,
+        .integer_mv = SeqForce::PerFrame,
+    };
+    TransformQuantEntropyTools& tools = header.transform_quant_entropy;
+    tools.enable_fsc = false;
+    tools.enable_idtx_intra = false;
+    tools.enable_intra_ist = false;
+    tools.enable_inter_ist = false;
+    tools.enable_chroma_dctonly = false;
+    tools.enable_inter_ddt = false;
+    tools.reduced_tx_part_set = false;
+    tools.enable_cctx = false;
+    tools.tcq = TcqMode::Disabled;
+    tools.enable_parity_hiding = false;
+    tools.cdf_averaging = CdfAveraging::Off;
+    header.filter.enable_cdef = false;
+    header.filter.enable_gdf = false;
+    header.filter.restoration.reset();
+    header.filter.enable_ccso = false;
+    header.film_grain_params_present = false;
+    return header;
+}
+
+FrameHeader make_key_frame_header(
+    SequenceControl const& sequence,
+    SequenceHeader const& header,
+    int qindex,
+    int64_t display_order
+) {
+    uint32_t const order_hint_mask = (1U << header.inter.order_hint_bits) - 1;
+    FrameHeader frame;
+    frame.obu_type = ObuType::ClosedLoopKey;
+    frame.frame_type = FrameType::Key;
+    frame.immediate_output = true;
+    frame.order_hint = static_cast<uint32_t>(display_order) & order_hint_mask;
+    frame.refresh_frame_flags = (1U << header.inter.num_ref_frames) - 1;
+    frame.frame_width = header.max_frame_width;
+    frame.frame_height = header.max_frame_height;
+    frame.allow_screen_content_tools = false;
+    frame.force_integer_mv = false;
+    if (sequence.tiles.size() > 1) {
+        frame.tile_info.spacing = explicit_tiles(sequence);
+    }
+    frame.quantization = {.base_q_idx = static_cast<uint16_t>(qindex)};
+    frame.allow_tcq = false;
+    frame.allow_parity_hiding = false;
+    frame.deblocking = {};
+    frame.tx_mode = TxMode::Largest;
+    frame.reduced_tx_set = 0;
+    return frame;
+}
+
+void write_key_frame_temporal_unit(
+    std::vector<uint8_t>& out,
+    SequenceHeader const& header,
+    FrameHeader const& frame,
+    std::span<std::vector<uint8_t> const> tiles
+) {
+    write_obu(out, {.type = ObuType::TemporalDelimiter}, {});
+    write_sequence_header_obu(out, header, 0);
+    // AV2 spec 5.20.1: every tile but the last starts with tile_size_minus_1 in TileSizeBytes
+    // little-endian bytes.
+    std::vector<uint8_t> payload;
+    for (size_t i = 0; i < tiles.size(); ++i) {
+        std::vector<uint8_t> const& tile = tiles[i];
+        if (i + 1 < tiles.size()) {
+            uint64_t const size_minus_1 = tile.size() - 1;
+            unsigned const size_bytes = frame.tile_info.tile_size_bytes;
+            NY_ASSERT(std::cmp_less_equal(std::bit_width(size_minus_1), 8 * size_bytes));
+            for (unsigned byte = 0; byte < size_bytes; ++byte) {
+                payload.push_back(static_cast<uint8_t>(size_minus_1 >> (8 * byte)));
+            }
+        }
+        payload.insert(payload.end(), tile.begin(), tile.end());
+    }
+    write_frame_header_obu(out, header, frame, {}, payload);
+}
+
+void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture) {
+    SequenceHeader const header = make_sequence_header(sequence);
+    write_key_frame_temporal_unit(
+        picture.temporal_unit,
+        header,
+        make_key_frame_header(sequence, header, picture.qindex, picture.display_order),
+        picture.coding->tiles
+    );
+}
+
+} // namespace nyav2

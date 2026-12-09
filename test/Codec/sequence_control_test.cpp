@@ -30,29 +30,32 @@ void derives_the_block_grid() {
     // 1080 is a multiple of 8, so the coded size is the picture size.
     CHECK(sequence->mi_cols == 480);
     CHECK(sequence->mi_rows == 270);
-    CHECK(sequence->superblock_size_mi == 64);
-    CHECK(sequence->sb_cols == 8);
-    CHECK(sequence->sb_rows == 5);
-    CHECK(sequence->superblock_count() == 40);
+    // The header signals 256x256 superblocks; intra frames are coded in 128x128 ones.
+    CHECK(sequence->sequence_superblock_size == nyav2::BlockSize::Block256x256);
+    CHECK(sequence->superblock_size == nyav2::BlockSize::Block128x128);
+    CHECK(sequence->superblock_size_mi == 32);
+    CHECK(sequence->sb_cols == 15);
+    CHECK(sequence->sb_rows == 9);
+    CHECK(sequence->superblock_count() == 135);
     CHECK(sequence->kernels != nullptr);
 
     // The tiles cover every superblock once.
     CHECK(sequence->tiles.size() == 4);
     int covered = 0;
-    for (nyav2::TileInfo const& tile : sequence->tiles) {
+    for (nyav2::TileRect const& tile : sequence->tiles) {
         CHECK(tile.sb_row_begin < tile.sb_row_end);
         CHECK(tile.sb_col_begin < tile.sb_col_end);
         covered += (tile.sb_row_end - tile.sb_row_begin) * (tile.sb_col_end - tile.sb_col_begin);
     }
-    CHECK(covered == 40);
+    CHECK(covered == 135);
 
     // The last superblock row and column are cut at the coded size, in luma and in chroma.
-    PlaneRect const luma = sequence->superblock_rect(0, 4, 7);
+    PlaneRect const luma = sequence->superblock_rect(0, 8, 14);
     CHECK(luma.x == 1792);
     CHECK(luma.y == 1024);
     CHECK(luma.width == 128);
     CHECK(luma.height == 56);
-    PlaneRect const chroma = sequence->superblock_rect(1, 4, 7);
+    PlaneRect const chroma = sequence->superblock_rect(1, 8, 14);
     CHECK(chroma.x == 896);
     CHECK(chroma.y == 512);
     CHECK(chroma.width == 64);

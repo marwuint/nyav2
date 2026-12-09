@@ -12,6 +12,8 @@ namespace nyav2 {
 // What `nyav2enc` was asked to do.
 struct EncodeOptions {
     std::string input_path;
+    // Write the stream here as IVF. Empty: do not write it.
+    std::string output_path;
     // Size, format, bit depth and frame rate come from the input file, not from here.
     EncoderConfig config;
     // Stop after this many pictures. 0: encode the whole file.
@@ -27,7 +29,9 @@ struct EncodeSummary {
     int64_t pictures = 0;
     double seconds = 0.0;
     int thread_count = 0;
-    // Hash over every packet, in place of a bitstream. Equal for every thread count.
+    // Bytes of every packet, without the IVF framing.
+    int64_t bytes = 0;
+    // Hash over every packet. Equal for every thread count.
     uint64_t stream_digest = 0;
 };
 

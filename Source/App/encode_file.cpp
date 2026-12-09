@@ -1,6 +1,7 @@
 #include "encode_file.hpp"
 
 #include "Pipeline/encoder.hpp"
+#include "ivf_writer.hpp"
 #include "reconstruction_writer.hpp"
 #include "y4m_reader.hpp"
 
@@ -44,7 +45,7 @@ constexpr std::array int_options{
     IntOption{
         .name = "--keyint",
         .field = &EncoderConfig::intra_period,
-        .help = "pictures between key pictures, 0 for the first only, 1 for all intra",
+        .help = "pictures between key pictures, 0 for the first only, 1 for all intra (default)",
     },
     IntOption{
         .name = "--hierarchical-levels",
@@ -104,6 +105,7 @@ template<typename T>
 std::string usage() {
     std::string text = "usage: nyav2enc -i <input.y4m> [options]\n"
                        "  -i <path>                 input file, YUV4MPEG2\n"
+                       "  -o <path>                 output file, IVF\n"
                        "  --frames <n>              stop after n pictures\n"
                        "  --verbose                 print one line per packet\n"
                        "  --recon <path>            write the reconstruction as raw frames\n";
@@ -115,6 +117,9 @@ std::string usage() {
 
 std::expected<EncodeOptions, std::string> parse_options(std::span<char const* const> arguments) {
     EncodeOptions options;
+    // The encoder codes every picture as a key frame, in decode order, so the App defaults to
+    // all intra: with another key picture interval a decoder shows them in decode order.
+    options.config.intra_period = 1;
     for (size_t i = 0; i < arguments.size(); ++i) {
         std::string_view const name = arguments[i];
         if (name == "--verbose") {
@@ -127,6 +132,10 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
         std::string_view const value = arguments[++i];
         if (name == "-i") {
             options.input_path = value;
+            continue;
+        }
+        if (name == "-o") {
+            options.output_path = value;
             continue;
         }
         if (name == "--recon") {
@@ -172,6 +181,22 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     config.frame_rate_num = info.frame_rate_num;
     config.frame_rate_den = info.frame_rate_den;
 
+    std::optional<IvfWriter> output;
+    if (!options.output_path.empty()) {
+        auto opened = IvfWriter::create(
+            options.output_path,
+            {
+                .width = static_cast<uint16_t>(info.width),
+                .height = static_cast<uint16_t>(info.height),
+                .frame_rate_num = static_cast<uint32_t>(info.frame_rate_num),
+                .frame_rate_den = static_cast<uint32_t>(info.frame_rate_den),
+            }
+        );
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        output.emplace(std::move(*opened));
+    }
     std::optional<ReconstructionWriter> writer;
     if (!options.reconstruction_path.empty()) {
         auto opened = ReconstructionWriter::open(options.reconstruction_path, info.bit_depth);
@@ -228,7 +253,19 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
             );
         }
         ++summary.pictures;
+        summary.bytes += std::ssize(packet->data);
         summary.stream_digest = packet->digest;
+        if (output) {
+            auto const pts = static_cast<uint64_t>(packet->display_order);
+            if (auto const done = output->write_frame(pts, packet->data); !done) {
+                return std::unexpected(done.error());
+            }
+        }
+    }
+    if (output) {
+        if (auto const done = output->close(); !done) {
+            return std::unexpected(done.error());
+        }
     }
     if (writer) {
         // Every packet is out, so every reconstruction is in the queue.

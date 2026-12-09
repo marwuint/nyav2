@@ -15,7 +15,7 @@ nyav2app_dep = declare_dependency(
   dependencies: nyav2_dep,
 )
 
-executable(
+nyav2enc_exe = executable(
   'nyav2enc',
   files('main.cpp'),
   dependencies: nyav2app_dep,

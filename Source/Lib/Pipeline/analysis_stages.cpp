@@ -1,3 +1,4 @@
+#include "Codec/intra_coder.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 
@@ -16,8 +17,9 @@ namespace {
 constexpr int probe_size = 8;
 constexpr int probe_step = 16;
 
-// Receives pictures in input order. Later this stage owns everything that changes with the
-// input stream: the first picture's sequence header and configuration changes.
+// Receives pictures in input order and fills the coded area of each source picture beyond its
+// visible area. Later this stage owns everything that changes with the input stream: the
+// first picture's sequence header and configuration changes.
 class ResourceCoordination final : public OrderedStage {
   public:
     [[nodiscard]] StageOrder order() const override {
@@ -25,6 +27,7 @@ class ResourceCoordination final : public OrderedStage {
     }
 
     void process(PicturePtr picture, Emitter& out) override {
+        fill_coded_area(picture->source);
         picture->digest = digest_mix(0, static_cast<uint64_t>(picture->display_order));
         out.emit(std::move(picture));
     }

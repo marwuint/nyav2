@@ -34,8 +34,8 @@ constexpr int picture_border = 288;
 }
 
 // Tiles of equal size in superblocks, the larger ones first.
-[[nodiscard]] std::vector<TileInfo> uniform_tiles(int sb_rows, int sb_cols, int rows, int cols) {
-    std::vector<TileInfo> tiles;
+[[nodiscard]] std::vector<TileRect> uniform_tiles(int sb_rows, int sb_cols, int rows, int cols) {
+    std::vector<TileRect> tiles;
     tiles.reserve(static_cast<size_t>(rows) * static_cast<size_t>(cols));
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
@@ -129,9 +129,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
 
     int const sb_samples =
         config.superblock_size != 0 ? config.superblock_size : features.superblock_size;
-    if (!superblock_size_from(sb_samples, seq.superblock_size)) {
+    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)) {
         return std::unexpected(ConfigError::SuperblockSize);
     }
+    seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
+                              ? BlockSize::Block128x128
+                              : seq.sequence_superblock_size;
     seq.superblock_size_mi = block_width_mi(seq.superblock_size);
     // The coded size is the picture size rounded up to a multiple of 8 samples.
     seq.mi_rows = ((config.height + 7) / 8) * 2;

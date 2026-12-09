@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Bitstream/frame_type.hpp"
 #include "Globals/contracts.hpp"
 
 #include <cstdint>
@@ -8,11 +9,6 @@
 #include <vector>
 
 namespace nyav2 {
-
-enum class FrameType : uint8_t {
-    Key,
-    Inter,
-};
 
 inline constexpr int max_hierarchical_levels = 6;
 // Slots of the decoded picture buffer.

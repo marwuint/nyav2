@@ -4,8 +4,11 @@
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
+#include "Common/block_size.hpp"
 #include "Common/picture.hpp"
+#include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
+#include "Quant/quantize.hpp"
 #include "Runtime/object_pool.hpp"
 
 #include <atomic>
@@ -61,6 +64,12 @@ class ReferenceEntry {
 
 // Per-superblock results that later stages of the same picture read.
 struct SuperblockState {
+    // Mode decision, for entropy coding: the partition of every block of the superblock's
+    // tree in the order `walk_partition` visits them, and the quantized coefficients of every
+    // transform block in the order `for_each_tx_block` visits them, each block's coded size
+    // in raster order. Capacity is reserved once, so coding a picture does not allocate.
+    std::vector<PartitionType> partitions;
+    std::vector<Coeff> coefficients;
     // Parameters the in-loop filter searches choose for this superblock. Raw numbers until the
     // filter syntax is ported.
     uint8_t cdef_strength = 0;
@@ -82,8 +91,8 @@ struct CodingState {
 
     ModeInfoGrid mode_info;
     std::vector<SuperblockState> superblocks;
-    // Skeleton only: one hash per tile, standing in for the tile's bitstream.
-    std::vector<uint64_t> tile_digests;
+    // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
+    std::vector<std::vector<uint8_t>> tiles;
 };
 
 // One picture on its way through the pipeline (SVT-AV1's PictureParentControlSet). Exactly one
@@ -130,8 +139,13 @@ struct PictureControl {
 
     // Rate control.
     int qindex = 0;
+    // Mode decision configuration: the quantizer of `qindex`.
+    QuantizerTables quantizer;
 
-    // Skeleton only: a hash of what every stage computed, in place of a bitstream.
+    // Entropy coding: the picture's temporal unit, OBUs ready for the output.
+    std::vector<uint8_t> temporal_unit;
+
+    // A hash of what every stage computed and wrote, which the determinism test compares.
     uint64_t digest = 0;
 };
 

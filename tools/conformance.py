@@ -22,9 +22,8 @@ Decoder output formats, measured with the AVM build:
 - `avmdec --rawvideo -o FILE` writes the same layout as the reconstruction. The width of a
   sample follows the stream's bit depth: 8-bit streams give bytes, 10-bit streams give 16-bit
   samples. `--output-bit-depth` would rescale the samples, so the script does not pass it.
-- `dav2d` is assumed to behave like `dav1d -i STREAM -o FILE.yuv`: planar, 8-bit as bytes and
-  high bit depth as 16-bit little-endian. This script has never run it, because no `dav2d`
-  binary was available when it was written.
+- `dav2d -i STREAM -o FILE.yuv` writes the same layout as `dav1d`: planar, 8-bit as bytes and
+  high bit depth as 16-bit little-endian, measured on nyav2enc's 8- and 10-bit streams.
 
 Any decoder output is normalised to the layout above before it is compared. A 16-bit output of
 an 8-bit stream is narrowed (every sample must be below 256) and an 8-bit output of a deeper
