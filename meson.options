@@ -1,0 +1,13 @@
+option(
+  'contracts',
+  type: 'combo',
+  choices: ['enforce', 'quick_enforce', 'observe', 'ignore', 'off'],
+  value: 'enforce',
+  description: 'C++26 contract evaluation semantic (off = do not enable -fcontracts)',
+)
+option(
+  'avm_dir',
+  type: 'string',
+  value: '',
+  description: 'Built AVM checkout for oracle tests (default: ../av2-ref/avm)',
+)
