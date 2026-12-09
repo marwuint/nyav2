@@ -341,6 +341,11 @@ void check_region_type(Rng& rng) {
 // Random frames.
 
 struct Frame {
+    // An intra frame (KEY_FRAME or INTRA_ONLY_FRAME): its blocks go through
+    // write_intra_frame_mode_info, and `inter` keeps only force_integer_mv.
+    bool intra_frame = false;
+    bool intra_only = false;
+    bool enable_bawp = false; // morph_pred in an intra frame with screen content tools
     IntraFrameTools intra;
     InterFrameTools inter;
     std::array<int, 2> skip_mode_frames{}; // SkipModeFrame
@@ -468,6 +473,18 @@ Frame random_frame(Rng& rng) {
             t.ref_order_hints[i] = t.order_hint + offsets[i];
         }
     }
+    // A reference mirrored about the current frame: refinemv (5.20.7.17) needs such a pair.
+    if (t.num_total_refs >= 2 && coin(rng, 30)) {
+        auto const i = static_cast<size_t>(below(rng, t.num_total_refs - 1));
+        auto const j =
+            i + 1 + static_cast<size_t>(below(rng, t.num_total_refs - 1 - static_cast<int>(i)));
+        int const mirrored = (2 * t.order_hint) - t.ref_order_hints[i];
+        bool const taken =
+            std::ranges::find(t.ref_order_hints, mirrored) != t.ref_order_hints.end();
+        if (mirrored != t.order_hint && (!distinct || !taken)) {
+            t.ref_order_hints[j] = mirrored;
+        }
+    }
     // FurthestFuture and SkipSegFrame (7.8), as get_furthest_future_ref_index and
     // get_closest_pastcur_ref_or_ref0 pick them.
     t.furthest_future = nyav2::no_ref_frame;
@@ -552,6 +569,37 @@ Frame random_frame(Rng& rng) {
     if (t.reference_select) {
         explore_compound(t, 0, 0, {0, 0}, f.compound_pairs);
     }
+    if (coin(rng, 25)) {
+        // An intra frame always codes the segment map and has no references to predict from.
+        f.intra_frame = true;
+        f.intra_only = coin(rng, 30);
+        f.enable_bawp = coin(rng, 60);
+        f.intra.frame_is_intra = true;
+        f.intra.allow_intrabc = it.allow_screen_content_tools && coin(rng, 85);
+        t.switch_frame = false;
+        t.reference_select = false;
+        t.skip_mode_present = false;
+        t.tip_enabled = false;
+        t.per_block_precision = false;
+        t.frame_precision = t.force_integer_mv ? MvPrecision::OnePel : MvPrecision::QuarterPel;
+        t.segmentation_update_map = true;
+        t.segmentation_temporal_update = false;
+        f.compound_pairs.clear();
+        // SEG_LVL_SKIP is legal only on intra block copy blocks, so an intra frame needs a
+        // segment without it for its other blocks.
+        IntraFrameTools& seg = f.intra;
+        auto const active = static_cast<size_t>(seg.last_active_segid + 1);
+        if (!seg.allow_intrabc) {
+            seg.seg_skip.fill(false);
+        }
+        if (std::all_of(seg.seg_skip.begin(), seg.seg_skip.begin() + active, std::identity{})) {
+            seg.seg_skip[0] = false;
+        }
+        seg.segid_preskip = false;
+        for (size_t i = 0; i < active; ++i) {
+            seg.segid_preskip = seg.segid_preskip || seg.seg_skip[i] || seg.seg_globalmv[i];
+        }
+    }
     return f;
 }
 
@@ -566,6 +614,7 @@ struct Cell {
     int joint_mode = 0; // IntraJointMode; DC_PRED for an inter or intra block copy block
     nyav2::Palette palette;
     bool seg_id_predicted = false;
+    bool morph_pred = false; // MorphPreds of an intra block copy block in an intra frame
 };
 
 enum class Kind : uint8_t {
@@ -661,15 +710,11 @@ Cell random_cell(Rng& rng, Frame const& f, int const row, int const col) {
     } else if (pick_kind < 75) {
         kind = Kind::Single;
     }
-    // An intra block copy neighbour stores its block vector precision; AVM leaves intra block
-    // copy blocks out of the pb_mv_precision context (see Docs/avm-spec-divergences.md), so the
-    // random scenes keep them where the two agree: at or above FrameMvPrecision.
-    MvPrecision bv_precision = MvPrecision::QuarterPel;
-    if (t.frame_precision <= MvPrecision::OnePel && coin(rng)) {
-        bv_precision = MvPrecision::OnePel;
-    }
-    if (kind == Kind::Intrabc && (!it.allow_intrabc || bv_precision < t.frame_precision)) {
+    if (kind == Kind::Intrabc && !it.allow_intrabc) {
         kind = Kind::Intra;
+    }
+    if (f.intra_frame) {
+        kind = it.allow_intrabc && coin(rng, 40) ? Kind::Intrabc : Kind::Intra;
     }
     if (kind == Kind::Compound && f.compound_pairs.empty()) {
         kind = Kind::Single;
@@ -703,15 +748,22 @@ Cell random_cell(Rng& rng, Frame const& f, int const row, int const col) {
         break;
     }
     case Kind::Intrabc: {
+        // AVM keeps the block vector precision in pb_mv_precision and leaves intra block copy
+        // neighbours out of the precision contexts; MvPrecisions holds FrameMvPrecision
+        // (5.20.4.1), which no context counts either.
+        MvPrecision const bv_precision =
+            t.force_integer_mv || coin(rng) ? MvPrecision::OnePel : MvPrecision::QuarterPel;
         m.use_intrabc[PLANE_TYPE_Y] = 1;
         m.interp_fltr = BILINEAR;
         m.pb_mv_precision = static_cast<MvSubpelPrecision>(nyav2::to_int(bv_precision));
         m.skip_txfm[0] = coin(rng) ? 1 : 0;
+        cell.morph_pred = f.intra_frame && coin(rng);
+        m.morph_pred = cell.morph_pred ? 1 : 0;
         cell.intra.intrabc = true;
         n.is_inter = true;
         n.skip = m.skip_txfm[0] != 0;
         n.interp_filter = InterpFilter::Bilinear;
-        n.precision = bv_precision;
+        n.precision = t.frame_precision;
         break;
     }
     case Kind::Tip: {
@@ -926,6 +978,9 @@ struct Avm {
         InterFrameTools const& in = f.inter;
         AV2_COMMON& c = cm();
         c.current_frame.frame_type = in.switch_frame ? S_FRAME : INTER_FRAME;
+        if (f.intra_frame) {
+            c.current_frame.frame_type = f.intra_only ? INTRA_ONLY_FRAME : KEY_FRAME;
+        }
         c.current_frame.reference_mode =
             in.reference_select ? REFERENCE_MODE_SELECT : SINGLE_REFERENCE;
         c.current_frame.order_hint = static_cast<unsigned int>(in.order_hint);
@@ -1013,6 +1068,7 @@ struct Avm {
                                ? static_cast<::InterpFilter>(*in.interpolation_filter)
                                : SWITCHABLE;
         ft.enable_bawp = in.allow_bawp;
+        ft.enable_intra_bawp = f.enable_bawp ? 1 : 0;
         ft.enable_cwp = in.enable_cwp;
 
         c.tiles.cols = 1;
@@ -1330,7 +1386,8 @@ BlockSize random_size(
     Rng& rng,
     IntraFrameTools const& t,
     TreeType const tree,
-    bool const intra_region
+    bool const intra_region,
+    bool const intra_frame
 ) {
     while (true) {
         BlockSize const size = block(below(rng, BLOCK_SIZES_ALL));
@@ -1343,7 +1400,7 @@ BlockSize random_size(
             continue;
         }
         // No 4x4 block in a mixed region of an inter frame (is_partition_allowed).
-        if (!intra_region && size == BlockSize::Block4x4) {
+        if (!intra_frame && !intra_region && size == BlockSize::Block4x4) {
             continue;
         }
         if (tree == TreeType::Chroma
@@ -1763,12 +1820,22 @@ void random_inter_modes(Rng& rng, Frame const& f, Avm& avm, Case& k, Coverage& c
     }
 }
 
-// The intra block copy decisions of a block in an inter frame.
-void random_intrabc(Rng& rng, Frame const& f, IntraBlockSyntax& b) {
+// The intra block copy decisions of a block, and the morph_pred context from its NPos cells.
+void random_intrabc(Rng& rng, Frame const& f, Case& k, std::vector<size_t> const& npos) {
+    IntraBlockSyntax& b = k.block.block;
     nyav2::IntrabcSyntax& s = b.intrabc;
     s.tools.force_integer_mv = f.inter.force_integer_mv;
     s.tools.max_bvp_drl_bits = f.max_bvp_drl_bits;
-    s.tools.morph_pred_allowed = false;
+    s.tools.morph_pred_allowed =
+        f.intra_frame && f.intra.allow_screen_content_tools && f.enable_bawp;
+    s.morph_pred = s.tools.morph_pred_allowed && coin(rng);
+    std::array<bool, 2> morphs{};
+    for (size_t i = 0; i < npos.size(); ++i) {
+        Cell const& cell = *k.cells[npos[i]];
+        morphs[i] = cell.intra.intrabc && cell.morph_pred;
+    }
+    s.morph_context =
+        nyav2::morph_pred_context(std::span<bool const>(morphs.data(), npos.size()));
     s.intrabc_mode = coin(rng, 30);
     s.ref_mv_idx = below(rng, s.tools.max_bvp_drl_bits + 1);
     bool const precision_coded = !s.intrabc_mode && !s.tools.force_integer_mv;
@@ -1798,11 +1865,18 @@ std::optional<Case> try_case(Rng& rng, Frame const& f, Avm& avm, Coverage& cov) 
     b.tools = t;
     ib.tools = in;
 
-    // Region, tree, size and position.
-    b.intra_region = coin(rng, 15);
-    b.tree =
-        b.intra_region ? (coin(rng, 60) ? TreeType::Luma : TreeType::Chroma) : TreeType::Shared;
-    b.size = random_size(rng, t, b.tree, b.intra_region);
+    // Region, tree, size and position. An intra frame has no regions; its luma and chroma may
+    // have separate trees.
+    if (f.intra_frame) {
+        int const pick_tree = below(rng, 10);
+        b.tree =
+            pick_tree < 5 ? TreeType::Shared : (pick_tree < 8 ? TreeType::Luma : TreeType::Chroma);
+    } else {
+        b.intra_region = coin(rng, 15);
+        b.tree =
+            b.intra_region ? (coin(rng, 60) ? TreeType::Luma : TreeType::Chroma) : TreeType::Shared;
+    }
+    b.size = random_size(rng, t, b.tree, b.intra_region, f.intra_frame);
     int const sb_mi = nyav2::block_width_mi(t.sb_size);
     int const sbs = frame_mi / sb_mi;
     int const w_mi = nyav2::block_width_mi(b.size);
@@ -1907,29 +1981,38 @@ std::optional<Case> try_case(Rng& rng, Frame const& f, Avm& avm, Coverage& cov) 
     }
 
     // skip_mode, is_inter and use_intrabc.
-    ib.skip_mode = nyav2::skip_mode_coded(ib) && coin(rng, 30);
-    if (ib.skip_mode) {
-        ib.inter.ref_frames = skip_mode_refs(f, k);
-        // NOLINTNEXTLINE: skip mode references always differ from NONE.
-    }
-    if (nyav2::is_inter_coded(ib)) {
-        ib.is_inter = seg_skip || coin(rng, 70);
-    } else {
-        ib.is_inter = !b.intra_region;
-    }
-    if (nyav2::inter_intrabc_coded(ib)) {
-        b.use_intrabc = coin(rng, 40);
-    }
-    if (b.use_intrabc) {
-        random_intrabc(rng, f, b);
-        if (!nyav2::intrabc_block_codable(b)) {
+    if (f.intra_frame) {
+        if (nyav2::intrabc_flag_coded(b)) {
+            b.use_intrabc = seg_skip || coin(rng, 40);
+        }
+        // SEG_LVL_SKIP is for intra block copy blocks only.
+        if (seg_skip && !b.use_intrabc) {
             return std::nullopt;
         }
+    } else {
+        ib.skip_mode = nyav2::skip_mode_coded(ib) && coin(rng, 30);
+        if (ib.skip_mode) {
+            ib.inter.ref_frames = skip_mode_refs(f, k);
+        }
+        if (nyav2::is_inter_coded(ib)) {
+            ib.is_inter = seg_skip || coin(rng, 70);
+        } else {
+            ib.is_inter = !b.intra_region;
+        }
+        if (nyav2::inter_intrabc_coded(ib)) {
+            b.use_intrabc = coin(rng, 40);
+        }
+    }
+    if (b.use_intrabc) {
+        random_intrabc(rng, f, k, npos);
     }
 
     // skip_flag and the segment id after it.
     if (ib.is_inter || b.use_intrabc) {
         b.skip = nyav2::skip_flag_coded(b) ? coin(rng) : true;
+    }
+    if (b.use_intrabc && !nyav2::intrabc_block_codable(b)) {
+        return std::nullopt;
     }
     if (b.tree != TreeType::Chroma && !t.segid_preskip && in.segmentation_update_map) {
         choose_segment(rng, k, b.skip);
@@ -1990,11 +2073,48 @@ Case random_case(Rng& rng, Frame const& f, Avm& avm, Coverage& cov) {
 // ---------------------------------------------------------------------------------------
 // Coverage of one block.
 
+void count_intra_frame(Coverage& cov, IntraBlockSyntax const& b) {
+    cov.values["intra frame sizes, tree " + std::to_string(static_cast<int>(b.tree))].insert(
+        static_cast<int>(nyav2::to_index(b.size))
+    );
+    if (b.tree != TreeType::Chroma && b.tools.segmentation_enabled) {
+        cov.flag("SEG_LVL_SKIP in an intra frame", nyav2::segment_skip_active(b));
+    }
+    if (!nyav2::intrabc_flag_coded(b)) {
+        return;
+    }
+    cov.values["intra block copy sizes"].insert(static_cast<int>(nyav2::to_index(b.size)));
+    cov.flag("use_intrabc in an intra frame", b.use_intrabc);
+    cov.see("use_intrabc context", nyav2::intrabc_context(b.neighbours), 3);
+    if (!b.use_intrabc) {
+        return;
+    }
+    nyav2::IntrabcSyntax const& s = b.intrabc;
+    if (nyav2::skip_flag_coded(b)) {
+        cov.flag("intra frame skip_flag", b.skip);
+        cov.see("skip_flag context", nyav2::skip_context(b.neighbour_skips, false), 6);
+    }
+    cov.flag("intrabc_mode in an intra frame", s.intrabc_mode);
+    cov.see("intrabc RefMvIdx", s.ref_mv_idx, nyav2::max_ref_bv_stack_size);
+    cov.flag("intrabc force_integer_mv", s.tools.force_integer_mv);
+    if (!s.intrabc_mode && !s.tools.force_integer_mv) {
+        cov.flag("intrabc_precision", s.precision == MvPrecision::QuarterPel);
+    }
+    if (s.tools.morph_pred_allowed) {
+        cov.flag("morph_pred", s.morph_pred);
+        cov.see("morph_pred context", s.morph_context, 3);
+    }
+}
+
 void count(Coverage& cov, Case const& k) {
     InterBlockSyntax const& ib = k.block;
     IntraBlockSyntax const& b = ib.block;
     InterModeSyntax const& in = ib.inter;
     InterFrameTools const& t = ib.tools;
+    if (b.tools.frame_is_intra) {
+        count_intra_frame(cov, b);
+        return;
+    }
     std::string const region = b.intra_region ? "intra region" : "mixed region";
     cov.values[region + " sizes, tree " + std::to_string(static_cast<int>(b.tree))].insert(
         static_cast<int>(nyav2::to_index(b.size))
@@ -2126,6 +2246,7 @@ void count(Coverage& cov, Case const& k) {
     if (nyav2::refinemv_allowed(ib)) {
         if (nyav2::refinemv_switchable(ib)) {
             cov.flag("use_refinemv (coded)", in.use_refinemv);
+            cov.see("refinemv context", nyav2::refinemv_context(ib), 7);
         } else {
             cov.see("use_refinemv (inferred)", in.use_refinemv ? 1 : 0, 1);
         }
@@ -2316,6 +2437,26 @@ void check_decoded(Avm const& avm, Case const& k, int const index, int const max
         same("intrabc_mode", b.intrabc.intrabc_mode ? 1 : 0, m.intrabc_mode, index);
         same("intrabc_drl_idx", b.intrabc.ref_mv_idx, m.intrabc_drl_idx, index);
         same("intrabc precision", nyav2::to_int(b.intrabc.precision), m.pb_mv_precision, index);
+        same("morph_pred", b.intrabc.morph_pred ? 1 : 0, m.morph_pred, index);
+        if (!b.intrabc.intrabc_mode) {
+            // assign_dv: BlockMvs[ 0 ] is the lowered prediction plus the difference.
+            MV prediction = avm.xd().ref_mv_stack[INTRA_FRAME][m.intrabc_drl_idx].this_mv.as_mv;
+            if (m.pb_mv_precision < MV_PRECISION_HALF_PEL) {
+                lower_mv_precision(&prediction, m.pb_mv_precision);
+            }
+            same(
+                "bv difference row",
+                b.intrabc.diff.row,
+                m.mv[0].as_mv.row - prediction.row,
+                index
+            );
+            same(
+                "bv difference col",
+                b.intrabc.diff.col,
+                m.mv[0].as_mv.col - prediction.col,
+                index
+            );
+        }
     } else if (ib.is_inter) {
         check_inter_decoded(avm, ib, index);
     } else {
@@ -2345,6 +2486,24 @@ void describe(Case const& k, int const index) {
         b.use_intrabc,
         b.skip
     );
+    if (b.use_intrabc) {
+        nyav2::IntrabcSyntax const& s = b.intrabc;
+        std::println(
+            stderr,
+            "  intrabc: intra frame {} mode {} drl {} of {} precision {} diff ({}, {}) morph {} "
+            "allowed {} ctx {}",
+            b.tools.frame_is_intra,
+            s.intrabc_mode,
+            s.ref_mv_idx,
+            s.tools.max_bvp_drl_bits,
+            nyav2::to_int(s.precision),
+            s.diff.row,
+            s.diff.col,
+            s.morph_pred,
+            s.tools.morph_pred_allowed,
+            s.morph_context
+        );
+    }
     std::println(
         stderr,
         "  frame: refs {} same {} select {} opfl {} amvd {} sign {} force_int {} precision {} "
@@ -2491,6 +2650,10 @@ void check_frame(Rng& rng, Avm& avm, Coverage& coverage, int const frame) {
     FrameContext fc;
     nyav2::init_default(fc, below(rng, nyav2::max_base_qindex + 1), coin(rng));
     avm.set_frame(f, fc);
+    coverage.flag("intra frame", f.intra_frame);
+    if (f.intra_frame) {
+        coverage.flag("INTRA_ONLY_FRAME", f.intra_only);
+    }
 
     int const blocks = 48;
     std::vector<Case> cases;
@@ -2499,7 +2662,11 @@ void check_frame(Rng& rng, Avm& avm, Coverage& coverage, int const frame) {
     for (int i = 0; i < blocks; ++i) {
         Case k = random_case(rng, f, avm, coverage);
         k.base_qindex = 1 + below(rng, max_qindex);
-        nyav2::write_inter_frame_mode_info(encoder, fc, k.block);
+        if (f.intra_frame) {
+            nyav2::write_intra_frame_mode_info(encoder, fc, k.block.block);
+        } else {
+            nyav2::write_inter_frame_mode_info(encoder, fc, k.block);
+        }
         encoder.encode_bypass(static_cast<uint32_t>(k.sentinel), sentinel_bits);
         cases.push_back(std::move(k));
         after.push_back(fc);
@@ -2540,7 +2707,7 @@ int main() {
     Coverage coverage;
     // TwoPel is in none of the precision sets; is_inter context 2 needs a lone neighbour, and
     // NPosBuf holds both units of a side.
-    std::array<std::pair<char const*, int>, 67> const required{{
+    std::array<std::pair<char const*, int>, 82> const required{{
         {"8-bit or 10-bit", 2},
         {"MvPrecision", 6},
         {"NewMvContext", nyav2::new_mv_contexts},
@@ -2608,10 +2775,32 @@ int main() {
         {"TIP NEWMV", 2},
         {"TIP RefMvIdx", nyav2::max_ref_mv_stack_size},
         {"skip_mode next to a TIP block", 2},
+        {"intra frame", 2},
+        {"INTRA_ONLY_FRAME", 2},
+        {"intra frame sizes, tree 0", BLOCK_SIZES_ALL},
+        {"intra frame sizes, tree 1", BLOCK_SIZES_ALL},
+        {"intra frame sizes, tree 2", BLOCK_SIZES_ALL},
+        {"SEG_LVL_SKIP in an intra frame", 2},
+        {"use_intrabc in an intra frame", 2},
+        {"use_intrabc context", 3},
+        {"intra frame skip_flag", 2},
+        {"intrabc_mode in an intra frame", 2},
+        {"intrabc RefMvIdx", nyav2::max_ref_bv_stack_size},
+        {"intrabc force_integer_mv", 2},
+        {"intrabc_precision", 2},
+        {"morph_pred", 2},
+        {"morph_pred context", 3},
     }};
     for (auto const& [what, count] : required) {
         coverage.expect(what, count);
     }
+    int intrabc_sizes = 0;
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) {
+        int const w = block_size_wide[i];
+        int const h = block_size_high[i];
+        intrabc_sizes += w <= 64 && h <= 64 && (w != 64 || h != 64) ? 1 : 0;
+    }
+    coverage.expect("intra block copy sizes", intrabc_sizes);
     for (int frame = 0; frame < 400; ++frame) {
         check_frame(rng, avm, coverage, frame);
     }
