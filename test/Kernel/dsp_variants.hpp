@@ -1,0 +1,284 @@
+#pragma once
+
+#include "Dsp/block_match.hpp"
+#include "Dsp/distortion.hpp"
+#include "Dsp/hadamard.hpp"
+#include "Kernel/kernel_table.hpp"
+#include "Kernel/variant_check.hpp"
+#include "check.hpp"
+
+#include <array>
+#include <cstdint>
+#include <print>
+#include <random>
+#include <span>
+
+// Variant tests of the Dsp kernels: every block shape they accept, samples of every bit depth
+// up to 12 (these kernels take no depth, or document 12 bits), random and extreme inputs,
+// guarded buffers (variant_check.hpp).
+
+namespace nyav2::test {
+
+inline constexpr std::array<BitDepth, 3> sample_depths{
+    BitDepth::Eight,
+    BitDepth::Ten,
+    BitDepth::Twelve,
+};
+
+struct BlockCase {
+    int width = 0;
+    int height = 0;
+    BitDepth depth = BitDepth::Ten;
+    Fill fill = Fill::Random;
+    int pad = 0;
+};
+
+inline void report(char const* kernel, BlockCase const& c) {
+    std::println(
+        stderr,
+        "  {}: {}x{}, {} bits, fill {}, pad {}",
+        kernel,
+        c.width,
+        c.height,
+        bit_count(c.depth),
+        static_cast<int>(c.fill),
+        c.pad
+    );
+}
+
+// Every width from 1 to `side` with a random height, the reverse, and the largest block with
+// extreme samples, at every depth.
+template<typename F>
+void for_each_block(int side, std::mt19937& rng, F const& f) {
+    std::uniform_int_distribution<int> small(1, 9);
+    std::uniform_int_distribution<int> fill(0, static_cast<int>(every_fill.size()) - 1);
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (BitDepth const depth : sample_depths) {
+        for (int s = 1; s <= side; ++s) {
+            auto const how = every_fill[static_cast<size_t>(fill(rng))];
+            f(BlockCase{
+                .width = s,
+                .height = small(rng),
+                .depth = depth,
+                .fill = how,
+                .pad = pad(rng),
+            });
+            f(BlockCase{
+                .width = small(rng),
+                .height = s,
+                .depth = depth,
+                .fill = how,
+                .pad = pad(rng),
+            });
+        }
+        for (Fill const how : every_fill) {
+            f(BlockCase{.width = side, .height = side, .depth = depth, .fill = how, .pad = 1});
+        }
+    }
+}
+
+// A kernel of two blocks with a result, against the scalar one.
+template<typename Result, typename Scalar, typename Variant>
+void check_block_pair(char const* name, Scalar scalar, Variant variant, std::mt19937& rng) {
+    for_each_block(max_distortion_side, rng, [&](BlockCase const& c) {
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Guarded<Sample> const a(c.width, c.height, c.pad, flush, 0x5A5A);
+            Guarded<Sample> const b(c.width, c.height, c.pad + 1, flush, 0x5A5A);
+            fill(a, c.fill, 0, max_sample(c.depth), rng);
+            // Against all zeros as well, so the extremes of a difference are reached.
+            fill(b, c.fill == Fill::Max ? Fill::Zero : c.fill, 0, max_sample(c.depth), rng);
+            Result const want = scalar(a.cview(), b.cview(), c.depth);
+            for (Sample const guard : guard_values<Sample>) {
+                Guarded<Sample> const x(c.width, c.height, c.pad, flush, guard);
+                Guarded<Sample> const y(c.width, c.height, c.pad + 1, flush, guard);
+                x.copy_from(a);
+                y.copy_from(b);
+                bool const ok = variant(x.cview(), y.cview(), c.depth) == want;
+                CHECK(ok);
+                if (!ok) {
+                    report(name, c);
+                }
+            }
+        }
+    });
+}
+
+inline void check_sad(KernelTable const& table, std::mt19937& rng) {
+    check_block_pair<uint32_t>(
+        "sad",
+        [](ConstPlaneView a, ConstPlaneView b, BitDepth) {
+            return sad(a, b);
+        },
+        [&](ConstPlaneView a, ConstPlaneView b, BitDepth) {
+            return table.sad(a, b);
+        },
+        rng
+    );
+}
+
+inline void check_sse(KernelTable const& table, std::mt19937& rng) {
+    check_block_pair<int64_t>(
+        "sse",
+        [](ConstPlaneView a, ConstPlaneView b, BitDepth) {
+            return sse(a, b);
+        },
+        [&](ConstPlaneView a, ConstPlaneView b, BitDepth) {
+            return table.sse(a, b);
+        },
+        rng
+    );
+}
+
+struct VarianceValues {
+    uint32_t variance = 0;
+    uint32_t sse = 0;
+
+    friend bool operator==(VarianceValues, VarianceValues) = default;
+};
+
+inline void check_variance(KernelTable const& table, std::mt19937& rng) {
+    check_block_pair<VarianceValues>(
+        "variance",
+        [](ConstPlaneView a, ConstPlaneView b, BitDepth depth) {
+            VarianceResult const r = variance(a, b, depth);
+            return VarianceValues{.variance = r.variance, .sse = r.sse};
+        },
+        [&](ConstPlaneView a, ConstPlaneView b, BitDepth depth) {
+            VarianceResult const r = table.variance(a, b, depth);
+            return VarianceValues{.variance = r.variance, .sse = r.sse};
+        },
+        rng
+    );
+}
+
+// Every grid shape: widths 8 to 128 in cells of 8, heights in cells of 4 or 8 rows.
+inline void check_sad_grid(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> fill_index(0, static_cast<int>(every_fill.size()) - 1);
+    for (BitDepth const depth : sample_depths) {
+        for (int const rows : {4, 8}) {
+            for (int width = sad_grid_cell_width; width <= sad_grid_max_side;
+                 width += sad_grid_cell_width) {
+                for (int height = rows; height <= sad_grid_max_side / (8 / rows); height += rows) {
+                    BlockCase const c{
+                        .width = width,
+                        .height = height,
+                        .depth = depth,
+                        .fill = every_fill[static_cast<size_t>(fill_index(rng))],
+                        .pad = height % 3,
+                    };
+                    int const cells = (width / sad_grid_cell_width) * (height / rows);
+                    Flush const flush = (height / rows) % 2 == 0 ? Flush::End : Flush::Start;
+                    Guarded<Sample> const a(width, height, c.pad, flush, 0x5A5A);
+                    Guarded<Sample> const b(width, height, c.pad, flush, 0x5A5A);
+                    fill(a, c.fill, 0, max_sample(depth), rng);
+                    fill(b, c.fill == Fill::Max ? Fill::Zero : c.fill, 0, max_sample(depth), rng);
+                    Guarded<uint32_t> const want(cells, 1, 0, flush, 0);
+                    sad_grid(
+                        a.cview(),
+                        b.cview(),
+                        rows,
+                        std::span(want.view().data, static_cast<size_t>(cells))
+                    );
+                    for (uint32_t const guard : guard_values<uint32_t>) {
+                        Guarded<Sample> const
+                            x(width, height, c.pad, flush, static_cast<Sample>(guard));
+                        Guarded<Sample> const
+                            y(width, height, c.pad, flush, static_cast<Sample>(guard));
+                        x.copy_from(a);
+                        y.copy_from(b);
+                        Guarded<uint32_t> const got(cells, 1, 0, flush, guard);
+                        table.sad_grid(
+                            x.cview(),
+                            y.cview(),
+                            rows,
+                            std::span(got.view().data, static_cast<size_t>(cells))
+                        );
+                        bool const ok = got.same_samples(want) && got.intact();
+                        CHECK(ok);
+                        if (!ok) {
+                            report("sad_grid", c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+inline void check_downsample_2x2(KernelTable const& table, std::mt19937& rng) {
+    for_each_block(128, rng, [&](BlockCase const& c) {
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            // A source of odd width or height has a last column or row no output reads.
+            int const extra = c.pad % 2;
+            Guarded<Sample> const
+                src((2 * c.width) + extra, (2 * c.height) + extra, c.pad, flush, 0x5A5A);
+            fill(src, c.fill, 0, max_sample(c.depth), rng);
+            Guarded<Sample> const want(c.width, c.height, c.pad, flush, 0);
+            downsample_2x2(src.cview(), want.view());
+            for (Sample const guard : guard_values<Sample>) {
+                Guarded<Sample> const
+                    in((2 * c.width) + extra, (2 * c.height) + extra, c.pad, flush, guard);
+                in.copy_from(src);
+                Guarded<Sample> const got(c.width, c.height, c.pad, flush, guard);
+                table.downsample_2x2(in.cview(), got.view());
+                bool const ok = got.same_samples(want) && got.intact();
+                CHECK(ok);
+                if (!ok) {
+                    report("downsample_2x2", c);
+                }
+            }
+        }
+    });
+}
+
+// Residuals of every depth, and of the whole int16 range: the first pass wraps as the scalar
+// one does.
+inline void check_hadamard_8x8(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (int trial = 0; trial < 400; ++trial) {
+        int const limit =
+            trial % 4 == 3 ? 32767 : max_sample(sample_depths[static_cast<size_t>(trial % 3)]);
+        BlockCase const c{
+            .width = 8,
+            .height = 8,
+            .depth = BitDepth::Ten,
+            .fill = every_fill[static_cast<size_t>(trial) % every_fill.size()],
+            .pad = pad(rng),
+        };
+        Flush const flush = trial % 2 == 0 ? Flush::End : Flush::Start;
+        Guarded<Residual> const diff(8, 8, c.pad, flush, 0x5A5A);
+        fill(diff, c.fill, -limit, limit, rng);
+        Guarded<Coeff> const want(64, 1, 0, flush, 0);
+        hadamard_8x8(diff.cview(), std::span(want.view().data, 64));
+        for (Coeff const guard : guard_values<Coeff>) {
+            Guarded<Residual> const in(8, 8, c.pad, flush, static_cast<Residual>(guard));
+            in.copy_from(diff);
+            Guarded<Coeff> const got(64, 1, 0, flush, guard);
+            table.hadamard_8x8(in.cview(), std::span(got.view().data, 64));
+            bool const ok = got.same_samples(want) && got.intact();
+            CHECK(ok);
+            if (!ok) {
+                report("hadamard_8x8", c);
+            }
+        }
+    }
+}
+
+// Every length up to that of a 32x32 transform, with values a SATD sum holds.
+inline void check_satd(KernelTable const& table, std::mt19937& rng) {
+    for (int length = 0; length <= 1024 + 9; ++length) {
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Fill const how = every_fill[static_cast<size_t>(length) % every_fill.size()];
+            Guarded<Coeff> const coeff(length, 1, 0, flush, 0x5A5A5A5A);
+            fill(coeff, how, -0x100000, 0x100000, rng);
+            std::span<Coeff const> const values(coeff.view().data, static_cast<size_t>(length));
+            bool const ok = table.satd(values) == satd(values);
+            CHECK(ok);
+            if (!ok) {
+                std::println(stderr, "  satd: length {}", length);
+            }
+        }
+    }
+}
+
+} // namespace nyav2::test

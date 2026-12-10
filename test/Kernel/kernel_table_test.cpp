@@ -1,4 +1,5 @@
 #include "Dsp/hadamard.hpp"
+#include "Kernel/dsp_variants.hpp"
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "check.hpp"
@@ -299,13 +300,13 @@ constexpr Entry entry(std::string_view name, VariantCheck check = nullptr) {
 // Every entry of the table. A new entry must be added here (the size check below fails
 // otherwise), and a level may replace an entry only when the entry names its variant test.
 constexpr std::array entries{
-    entry<&KernelTable::sad>("sad"),
-    entry<&KernelTable::sse>("sse"),
-    entry<&KernelTable::variance>("variance"),
-    entry<&KernelTable::hadamard_8x8>("hadamard_8x8"),
-    entry<&KernelTable::satd>("satd"),
-    entry<&KernelTable::downsample_2x2>("downsample_2x2"),
-    entry<&KernelTable::sad_grid>("sad_grid"),
+    entry<&KernelTable::sad>("sad", nyav2::test::check_sad),
+    entry<&KernelTable::sse>("sse", nyav2::test::check_sse),
+    entry<&KernelTable::variance>("variance", nyav2::test::check_variance),
+    entry<&KernelTable::hadamard_8x8>("hadamard_8x8", nyav2::test::check_hadamard_8x8),
+    entry<&KernelTable::satd>("satd", nyav2::test::check_satd),
+    entry<&KernelTable::downsample_2x2>("downsample_2x2", nyav2::test::check_downsample_2x2),
+    entry<&KernelTable::sad_grid>("sad_grid", nyav2::test::check_sad_grid),
     entry<&KernelTable::predict_intra>("predict_intra"),
     entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
     entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),

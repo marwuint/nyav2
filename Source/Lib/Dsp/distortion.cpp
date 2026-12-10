@@ -64,7 +64,15 @@ VarianceResult variance(ConstPlaneView const a, ConstPlaneView const b, BitDepth
         }
         total_sum += row_sum;
     }
+    return variance_from_sums(total_sum, total_sse, int64_t{a.width} * a.height, depth);
+}
 
+VarianceResult variance_from_sums(
+    int64_t const total_sum,
+    uint64_t const total_sse,
+    int64_t const area,
+    BitDepth const depth
+) {
     // AVM scales by ROUND_POWER_OF_TWO(sum, bd - 8) and ROUND_POWER_OF_TWO(sse, 2 * (bd - 8)).
     // Written as division by a power of two; a negative sum floors like an arithmetic shift.
     int64_t const sum_divisor = sum_scale(depth);
@@ -77,7 +85,6 @@ VarianceResult variance(ConstPlaneView const a, ConstPlaneView const b, BitDepth
     }
     auto const scaled_sum = static_cast<int>(sum_quotient);
 
-    int64_t const area = int64_t{a.width} * a.height;
     int64_t const mean_term = (int64_t{scaled_sum} * scaled_sum) / area;
     if (depth == BitDepth::Eight) {
         // AVM does not clamp at 8 bits.

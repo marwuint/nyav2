@@ -46,6 +46,17 @@ void hadamard_32x32(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
 // Sum of absolute transformed differences (avm_satd_c). Any length.
 [[nodiscard]] int satd(std::span<Coeff const> coeff);
 
+// The AVX2 variants (hadamard_avx2.cpp): the same contracts and results.
+namespace avx2 {
+
+void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
+    hadamard_args_valid(8, diff, coeff.size())
+);
+
+[[nodiscard]] int satd(std::span<Coeff const> coeff);
+
+} // namespace avx2
+
 // Rounded mean of a block (avm_highbd_avg_{4x4,8x8}_c).
 [[nodiscard]] uint32_t avg_4x4(ConstPlaneView block) NY_PRE(block.width == 4 && block.height == 4);
 
