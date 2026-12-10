@@ -713,34 +713,34 @@ inline int deblock_threshold(std::mt19937& rng) {
     }
 }
 
-// The samples of a window across an edge: `before` of them, then `after`, `along` lines of them.
-// A line is a texture that makes the filter choice take every outcome: noise, a step at the
-// edge, a ramp, or no structure at all.
-inline int deblock_window_sample(
-    int kind,
-    int across,
-    int before,
-    int level,
-    int amplitude,
-    int max,
-    std::mt19937& rng
-) {
-    std::uniform_int_distribution<int> noise(-amplitude, amplitude);
+// The texture of the samples of a window across an edge, `before` of them, then the rest: a
+// line is one that makes the filter choice take every outcome: noise, a step at the edge, a
+// ramp, or no structure at all.
+struct DeblockTexture {
+    int kind = 0;
+    int before = 0;
+    int level = 0;
+    int amplitude = 0;
+    int max = 0;
+};
+
+inline int deblock_window_sample(DeblockTexture const& texture, int across, std::mt19937& rng) {
+    std::uniform_int_distribution<int> noise(-texture.amplitude, texture.amplitude);
     int value = 0;
-    switch (kind) {
+    switch (texture.kind) {
     case 0:
-        return std::uniform_int_distribution<int>(0, max)(rng);
+        return std::uniform_int_distribution<int>(0, texture.max)(rng);
     case 1:
-        value = level + noise(rng);
+        value = texture.level + noise(rng);
         break;
     case 2:
-        value = level + (across >= before ? amplitude * 4 : 0) + noise(rng);
+        value = texture.level + (across >= texture.before ? texture.amplitude * 4 : 0) + noise(rng);
         break;
     default:
-        value = level + ((across - before) * amplitude) + noise(rng) / 4;
+        value = texture.level + ((across - texture.before) * texture.amplitude) + (noise(rng) / 4);
         break;
     }
-    return std::clamp(value, 0, max);
+    return std::clamp(value, 0, texture.max);
 }
 
 inline void check_deblock_edge(KernelTable const& table, std::mt19937& rng) {
@@ -764,19 +764,21 @@ inline void check_deblock_edge(KernelTable const& table, std::mt19937& rng) {
                         Guarded<Sample> const src(width, height, stride_pad, Flush::End, 0);
                         int const kind = round % 4;
                         int const level = static_cast<int>(rng() % static_cast<unsigned>(max + 1));
-                        int const amplitude = 1
-                                              << (rng() % static_cast<unsigned>(bit_count(depth)));
+                        int const amplitude = static_cast<int>(
+                            1U << (rng() % static_cast<unsigned>(bit_count(depth)))
+                        );
+                        DeblockTexture const texture{
+                            .kind = kind,
+                            .before = before,
+                            .level = level,
+                            .amplitude = amplitude,
+                            .max = max,
+                        };
                         for (int y = 0; y < height; ++y) {
                             for (int x = 0; x < width; ++x) {
-                                src.at(x, y) = static_cast<Sample>(deblock_window_sample(
-                                    kind,
-                                    horizontal ? y : x,
-                                    before,
-                                    level,
-                                    amplitude,
-                                    max,
-                                    rng
-                                ));
+                                src.at(x, y) = static_cast<Sample>(
+                                    deblock_window_sample(texture, horizontal ? y : x, rng)
+                                );
                             }
                         }
                         DeblockEdgeParams const params{
@@ -841,9 +843,9 @@ inline void check_ccso_filter_block(KernelTable const& table, std::mt19937& rng)
             if (sub_x != 0 && width % 2 != 0) {
                 continue;
             }
-            int const luma_width = width << sub_x;
-            int const luma_height = height << sub_y;
-            CcsoBlockParams params{
+            int const luma_width = width * (1 + sub_x);
+            int const luma_height = height * (1 + sub_y);
+            CcsoBlockParams const params{
                 .quant_step = ccso_quant_sz[rng() % 4U][rng() % 4U],
                 .filter_support = static_cast<int>(rng() % ccso_filter_support_count),
                 .max_band_log2 = static_cast<int>(rng() % 7U),
@@ -941,7 +943,7 @@ inline void fill_gdf_window(
 ) {
     int const max = max_sample(depth);
     int const level = static_cast<int>(rng() % static_cast<unsigned>(max + 1));
-    int const amplitude = 1 << (rng() % static_cast<unsigned>(bit_count(depth)));
+    int const amplitude = static_cast<int>(1U << (rng() % static_cast<unsigned>(bit_count(depth))));
     auto const noise = [&](int bound) {
         return static_cast<int>(rng() % static_cast<unsigned>(bound + 1));
     };
@@ -1053,7 +1055,8 @@ inline void check_gdf_inference(KernelTable const& table, std::mt19937& rng) {
     std::uniform_int_distribution<int> pad(0, 9);
     for (BitDepth const depth : every_depth) {
         // The curvature sums keep 16 bits, and fewer at 8 bits.
-        unsigned const lap_bound = (1U << (16 - (10 - std::min(bit_count(depth), 10)))) - 1U;
+        unsigned const lap_bound =
+            (1U << static_cast<unsigned>(16 - (10 - std::min(bit_count(depth), 10)))) - 1U;
         for (int ref_dst_idx = 0; ref_dst_idx < gdf_ref_dst_count; ++ref_dst_idx) {
             for (int qp_idx = 0; qp_idx < gdf_qp_count; ++qp_idx) {
                 for (int round = 0; round < 8; ++round) {
@@ -1141,9 +1144,9 @@ inline void check_gdf_compensation(KernelTable const& table, std::mt19937& rng) 
                                        : rng() % static_cast<unsigned>(max + 1)
                     );
                     // The error of the network lies in [-128, 127]; the ends are the extremes.
+                    int const extreme = (rng() & 1U) != 0 ? 127 : -128;
                     err[i] = static_cast<Residual>(
-                        round % 4 == 0 ? ((rng() & 1U) != 0 ? 127 : -128)
-                                       : static_cast<int>(rng() % 256U) - 128
+                        round % 4 == 0 ? extreme : static_cast<int>(rng() % 256U) - 128
                     );
                 }
                 Guarded<Sample> const want(width, height, stride_pad, Flush::End, 0);

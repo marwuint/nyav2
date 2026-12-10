@@ -37,7 +37,7 @@ namespace nyav2::avx2 {
 
 namespace {
 
-constexpr int lanes = 16;
+constexpr int gdf_lanes = 16;
 constexpr int input_pairs = gdf_inputs / 2;
 // Samples are 10 bit inside the network; lower depths are scaled up.
 constexpr int input_precision = 10;
@@ -108,21 +108,24 @@ void gdf_set_lap_and_cls_unit(
 ) {
     int const width = window.width - (2 * gdf_border);
     int const height = window.height - (2 * gdf_border);
-    int const chunks = width / lanes;
+    int const chunks = width / gdf_lanes;
     ptrdiff_t const stride = window.stride;
     Sample const* const origin = window.data + (gdf_border * stride) + gdf_border;
     // The sums keep 16 bits at 10 and 12 bits, and fewer at 8 bits.
     __m128i const clip =
         _mm_set1_epi16(static_cast<int16_t>((1U << (16 - pixel_shift(depth))) - 1U));
-    std::array<std::array<ptrdiff_t, 2>, gdf_num_dirs> const neighbours{{
-        {-stride, stride}, // vertical
-        {-1, 1}, // horizontal
-        {-stride - 1, stride + 1}, // diagonal 0
-        {stride - 1, 1 - stride}, // diagonal 1
-    }};
+    std::array<std::array<ptrdiff_t, 2>, gdf_num_dirs> const neighbours{
+        {
+            {-stride, stride}, // vertical
+            {-1, 1}, // horizontal
+            {-stride - 1, stride + 1}, // diagonal 0
+            {stride - 1, 1 - stride}, // diagonal 1
+        },
+    };
     for (int row = 0; row < height / 2; ++row) {
         for (int chunk = 0; chunk < chunks; ++chunk) {
-            Sample const* const at = origin + (2 * row * stride) + (chunk * lanes);
+            Sample const* const at = origin + (static_cast<ptrdiff_t>(2 * row) * stride)
+                                     + (static_cast<ptrdiff_t>(chunk) * gdf_lanes);
             __m128i sums[gdf_num_dirs]{};
             for (size_t dir = 0; dir < gdf_num_dirs; ++dir) {
                 sums[dir] = _mm_and_si128(
@@ -130,7 +133,7 @@ void gdf_set_lap_and_cls_unit(
                     clip
                 );
                 PlaneView const& lap = out.lap.at(dir);
-                xx_storeu_128(lap.data + (row * lap.stride) + (chunk * lanes / 2), sums[dir]);
+                xx_storeu_128(lap.data + (row * lap.stride) + (chunk * gdf_lanes / 2), sums[dir]);
             }
             __m128i const classes = _mm_or_si128(
                 _mm_and_si128(
@@ -143,12 +146,12 @@ void gdf_set_lap_and_cls_unit(
                 )
             );
             xx_storel_64(
-                out.cls.data + (row * out.cls.stride) + (chunk * lanes / 2),
+                out.cls.data + (row * out.cls.stride) + (chunk * gdf_lanes / 2),
                 _mm_packus_epi16(classes, classes)
             );
         }
     }
-    int const done = chunks * lanes;
+    int const done = chunks * gdf_lanes;
     if (done < width) {
         // The columns that do not fill a vector.
         int const rest = width - done;
@@ -169,28 +172,31 @@ namespace {
 
 // --- Inference ------------------------------------------------------------------------------
 
-constexpr std::array<std::array<int, 2>, gdf_rec_inputs> coordinates_before{{
-    {-6, 0},
-    {-5, 0},
-    {-4, 0},
-    {-3, 0},
-    {-2, -1},
-    {-2, 0},
-    {-2, 1},
-    {-1, -2},
-    {-1, -1},
-    {-1, 0},
-    {-1, 1},
-    {-1, 2},
-    {0, -6},
-    {0, -5},
-    {0, -4},
-    {0, -3},
-    {0, -2},
-    {0, -1},
-}};
+constexpr std::array<std::array<int, 2>, gdf_rec_inputs> coordinates_before{
+    {
+        {-6, 0},
+        {-5, 0},
+        {-4, 0},
+        {-3, 0},
+        {-2, -1},
+        {-2, 0},
+        {-2, 1},
+        {-1, -2},
+        {-1, -1},
+        {-1, 0},
+        {-1, 1},
+        {-1, 2},
+        {0, -6},
+        {0, -5},
+        {0, -4},
+        {0, -3},
+        {0, -2},
+        {0, -1},
+    },
+};
 
 // What a network of one class table holds, as the registers the loop reads.
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
 struct Network {
     // The four alpha limits of an input twice, as 16-bit values, for a byte shuffle.
     __m256i alpha[gdf_inputs];
@@ -396,7 +402,7 @@ void gdf_inference_unit(
 ) {
     int const width = window.width - (2 * gdf_border);
     int const height = window.height - (2 * gdf_border);
-    int const chunks = width / lanes;
+    int const chunks = width / gdf_lanes;
     ptrdiff_t const stride = window.stride;
     Network const network = make_network(ref_dst_idx, qp_idx);
     ChunkInput input{};
@@ -408,7 +414,7 @@ void gdf_inference_unit(
     Sample const* const origin = window.data + (gdf_border * stride) + gdf_border;
     for (int y = 0; y < height; ++y) {
         for (int chunk = 0; chunk < chunks; ++chunk) {
-            int const column = chunk * lanes;
+            int const column = chunk * gdf_lanes;
             input.rec = origin + (y * stride) + column;
             for (size_t dir = 0; dir < gdf_num_dirs; ++dir) {
                 ConstPlaneView const& lap = features.lap.at(dir);
@@ -418,7 +424,7 @@ void gdf_inference_unit(
             yy_storeu_256(err.data + (y * err.stride) + column, chunk_errors(network, input));
         }
     }
-    int const done = chunks * lanes;
+    int const done = chunks * gdf_lanes;
     if (done < width) {
         // The columns that do not fill a vector.
         int const rest = width - done;
@@ -450,10 +456,10 @@ void gdf_compensation_unit(
     __m256i const half_lanes = _mm256_set1_epi16(static_cast<int16_t>(half));
     __m256i const max_lanes = _mm256_set1_epi16(static_cast<int16_t>(max_sample(depth)));
     __m128i const shift = _mm_cvtsi32_si128(err_shift);
-    int const chunks = rec.width / lanes;
+    int const chunks = rec.width / gdf_lanes;
     for (int y = 0; y < rec.height; ++y) {
         for (int chunk = 0; chunk < chunks; ++chunk) {
-            int const column = chunk * lanes;
+            int const column = chunk * gdf_lanes;
             __m256i const error = yy_loadu_256(err.data + (y * err.stride) + column);
             __m256i const negative = _mm256_cmpgt_epi16(_mm256_setzero_si256(), error);
             // Round2(scale * |error|, shift) with the sign of the error.
@@ -473,7 +479,7 @@ void gdf_compensation_unit(
             );
         }
     }
-    int const done = chunks * lanes;
+    int const done = chunks * gdf_lanes;
     if (done < rec.width) {
         // The columns that do not fill a vector.
         nyav2::gdf_compensation_unit(

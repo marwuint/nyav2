@@ -98,7 +98,8 @@ struct Side {
 // The side `width` samples are changed on, with `lanes` read; before the edge the changed
 // samples are the last ones of the load.
 [[nodiscard]] Side make_side(int lanes, int width, bool before_edge, bool lossless) {
-    Taps const& taps = before_edge ? (lanes == 8 ? taps_before_8 : taps_before_4) : taps_after;
+    Taps const& before_taps = lanes == 8 ? taps_before_8 : taps_before_4;
+    Taps const& taps = before_edge ? before_taps : taps_after;
     return {
         .lanes = lanes,
         .write = !lossless,

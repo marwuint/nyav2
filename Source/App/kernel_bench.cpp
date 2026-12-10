@@ -688,10 +688,10 @@ struct Bench {
         // with the border the classifier reaches).
         nyav2::CcsoOffsets offsets{};
         for (size_t i = 0; i < offsets.size(); ++i) {
-            offsets[i] = static_cast<int8_t>((i * 7) % 11 - 5);
+            offsets[i] = static_cast<int8_t>(((i * 7) % 11) - 5);
         }
         for (int const sub : {0, 1}) {
-            int const size = 64 >> sub;
+            int const size = 64 / (1 + sub);
             nyav2::CcsoBlockParams const params{
                 .quant_step = 16,
                 .filter_support = 2,
@@ -707,8 +707,12 @@ struct Bench {
                 std::format("ccso_filter_{0}x{0}_sub{1}", size, sub),
                 measure(repeats, iterations / 4, [&](int64_t i) {
                     Position const at = position(i);
-                    ConstPlaneView const
-                        luma(data.a.data() + offset(at) + (2 * plane_size) + 2, plane_size, 64, 64);
+                    ConstPlaneView const luma(
+                        data.a.data() + offset(at) + (2 * static_cast<ptrdiff_t>(plane_size)) + 2,
+                        plane_size,
+                        64,
+                        64
+                    );
                     kernels.ccso_filter_block(dst, luma, offsets, params);
                     return static_cast<uint64_t>(dst.data[0]) + dst.data[size - 1];
                 })

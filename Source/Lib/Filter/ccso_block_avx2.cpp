@@ -35,7 +35,7 @@ namespace nyav2::avx2 {
 
 namespace {
 
-constexpr int lanes = 16;
+constexpr int ccso_lanes = 16;
 
 // What every vector of a block shares.
 struct Setup {
@@ -58,7 +58,7 @@ template<bool Subsampled>
     if constexpr (Subsampled) {
         __m256i const even = _mm256_set1_epi32(0xFFFF);
         __m256i const low = _mm256_and_si256(yy_loadu_256(p), even);
-        __m256i const high = _mm256_and_si256(yy_loadu_256(p + lanes), even);
+        __m256i const high = _mm256_and_si256(yy_loadu_256(p + ccso_lanes), even);
         return _mm256_permute4x64_epi64(_mm256_packus_epi32(low, high), 0xD8);
     } else {
         return yy_loadu_256(p);
@@ -109,7 +109,8 @@ template<bool Subsampled>
 template<bool Subsampled>
 void filter_row(Sample* dst, Sample const* src, int count, Setup const& setup) {
     for (int i = 0; i < count; ++i) {
-        Sample const* const at = src + (static_cast<ptrdiff_t>(i * lanes) << (Subsampled ? 1 : 0));
+        Sample const* const at =
+            src + (static_cast<ptrdiff_t>(i * ccso_lanes) << (Subsampled ? 1 : 0));
         __m256i index = _mm256_setzero_si256();
         if (!setup.bo_only) {
             __m256i const centre = load_luma<Subsampled>(at);
@@ -131,9 +132,10 @@ void filter_row(Sample* dst, Sample const* src, int count, Setup const& setup) {
             }
             offset = look_up(index, setup);
         }
-        __m256i const sum = _mm256_add_epi16(offset, yy_loadu_256(dst + (i * lanes)));
+        Sample* const out = dst + (static_cast<ptrdiff_t>(i) * ccso_lanes);
+        __m256i const sum = _mm256_add_epi16(offset, yy_loadu_256(out));
         yy_storeu_256(
-            dst + (i * lanes),
+            out,
             _mm256_max_epi16(_mm256_min_epi16(sum, setup.max_value), _mm256_setzero_si256())
         );
     }
@@ -150,7 +152,7 @@ void ccso_filter_block(
     int const max_value = (1 << bit_count(params.depth)) - 1;
     std::array<int, 2> const pos =
         ccso_sample_pos(static_cast<int>(luma.stride), params.filter_support);
-    Setup setup{
+    Setup const setup{
         .threshold = _mm256_set1_epi16(static_cast<int16_t>(params.quant_step)),
         .negative = _mm256_set1_epi16(static_cast<int16_t>(-params.quant_step)),
         .max_value = _mm256_set1_epi16(static_cast<int16_t>(max_value)),
@@ -163,8 +165,8 @@ void ccso_filter_block(
         .single_band = params.max_band_log2 == 0,
         .bo_only = params.bo_only,
     };
-    int const count = dst.width / lanes;
-    int const done = count * lanes;
+    int const count = dst.width / ccso_lanes;
+    int const done = count * ccso_lanes;
     for (int y = 0; y < dst.height; ++y) {
         Sample* const row = dst.data + (y * dst.stride);
         Sample const* const source = luma.data + ((y << params.sub_y) * luma.stride);
