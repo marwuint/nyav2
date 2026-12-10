@@ -27,6 +27,7 @@ inline constexpr int max_preset = 13;
 struct IntraToolSet {
     bool cfl = false; // enable_cfl_intra: chroma from luma
     bool mhccp = false; // enable_mhccp: multi-hypothesis chroma from luma
+    bool mrls = false; // enable_mrls: multiple reference lines for directional luma modes
 
     friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
 };
@@ -94,6 +95,9 @@ struct PictureFeatures {
     // Multi-hypothesis chroma from luma, where the sequence turns it on: 0 off; 1 the direction
     // of the co-located luma sample; 2 all three directions.
     uint8_t intra_mhccp_level = 1;
+    // Reference lines for the best directional luma mode, where the sequence turns MRLS on: 0
+    // line 0 only; 1 also line 1; 2 lines 1 to 3.
+    uint8_t intra_mrl_level = 1;
     // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.

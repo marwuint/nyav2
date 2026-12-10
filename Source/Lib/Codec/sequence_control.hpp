@@ -155,6 +155,7 @@ enum class ToolSwitch : uint8_t {
 struct IntraToolConfig {
     ToolSwitch cfl = ToolSwitch::Preset;
     ToolSwitch mhccp = ToolSwitch::Preset;
+    ToolSwitch mrls = ToolSwitch::Preset;
 };
 
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.

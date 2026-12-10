@@ -233,29 +233,26 @@ size_t SuperblockSearch::grid(int mi_row, int mi_col) const {
 void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     size_t const cell = grid(mi_row, mi_col);
     context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(PredictionMode::Dc, 0));
-    context_.y_smooth[cell] = 0;
-    context_.uv_smooth[cell] = 0;
-    context_.uv_cfl[cell] = 0;
-    context_.skip[cell] = 0;
-    context_.skip_mode[cell] = 0;
+    context_.flags[cell] = 0;
     if (!tile_.contains(mi_row, mi_col)) {
         return;
     }
     BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
     NY_ASSERT(info != nullptr);
-    context_.skip[cell] = info->skip ? 1 : 0;
-    context_.skip_mode[cell] = info->skip_mode ? 1 : 0;
-    if (info->is_inter) {
+    unsigned flags =
+        flag_if(info->skip, CellFlag::Skip) | flag_if(info->skip_mode, CellFlag::SkipMode);
+    if (!info->is_inter) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).
-        return;
+        auto const mode = static_cast<PredictionMode>(info->mode);
+        auto const uv = static_cast<UvPredictionMode>(info->uv_mode);
+        context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(mode, info->angle_delta));
+        flags |= flag_if(is_smooth(mode), CellFlag::YSmooth)
+                 | flag_if(is_smooth(uv), CellFlag::UvSmooth)
+                 | flag_if(uv == UvPredictionMode::Cfl, CellFlag::UvCfl)
+                 | flag_if(info->mrl_index > 0, CellFlag::UsesMrl);
     }
-    auto const mode = static_cast<PredictionMode>(info->mode);
-    context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(mode, info->angle_delta));
-    context_.y_smooth[cell] = is_smooth(mode) ? 1 : 0;
-    auto const uv = static_cast<UvPredictionMode>(info->uv_mode);
-    context_.uv_smooth[cell] = is_smooth(uv) ? 1 : 0;
-    context_.uv_cfl[cell] = uv == UvPredictionMode::Cfl ? 1 : 0;
+    context_.flags[cell] = static_cast<uint8_t>(flags);
 }
 
 void SuperblockSearch::load_context() {
@@ -280,12 +277,8 @@ void SuperblockSearch::load_context() {
         }
     }
     std::ranges::fill(context_.joint, uint8_t{0});
-    std::ranges::fill(context_.y_smooth, uint8_t{0});
-    std::ranges::fill(context_.uv_smooth, uint8_t{0});
-    std::ranges::fill(context_.uv_cfl, uint8_t{0});
+    std::ranges::fill(context_.flags, uint8_t{0});
     std::ranges::fill(context_.coded, uint8_t{0});
-    std::ranges::fill(context_.skip, uint8_t{0});
-    std::ranges::fill(context_.skip_mode, uint8_t{0});
     for (int c = -1; c < sb_mi(); ++c) {
         load_grid_cell(root_.mi_row - 1, root_.mi_col + c);
     }
@@ -571,6 +564,8 @@ Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
         | static_cast<uint64_t>(syntax.above_joint_mode)
         | (static_cast<uint64_t>(is_cfl_context(syntax.chroma_above_cfl, syntax.chroma_left_cfl))
            << 41U)
+        | (static_cast<uint64_t>(syntax.luma.mrl_index) << 43U)
+        | (static_cast<uint64_t>(mrl_index_context(syntax.neighbours)) << 45U)
         | (cfl_key(syntax.chroma) << 54U);
     if (inter_ == nullptr) {
         if (Rate const* const known = buffers_.memo.find(key)) {
@@ -676,17 +671,30 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
     syntax.mi_col = block.mi_col;
     syntax.is_chroma_ref = with_chroma;
     syntax.chroma_size = block.size;
-    syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta};
+    syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
     syntax.chroma = chroma_mode_syntax(uv, cfl);
+    syntax.neighbours = intra_mode_neighbours(
+        block.mi_row,
+        block.mi_col,
+        block.size,
+        sequence_.superblock_size,
+        tile_,
+        [&](int row, int col) {
+            return IntraNeighbour{
+                .uses_mrl = context_.has(grid(row, col), CellFlag::UsesMrl) ? 1 : 0,
+            };
+        }
+    );
     int const h = block_height_mi(block.size);
     int const w = block_width_mi(block.size);
     syntax.left_joint_mode = context_.joint[grid(block.mi_row + h - 1, block.mi_col - 1)];
     syntax.above_joint_mode = context_.joint[grid(block.mi_row - 1, block.mi_col + w - 1)];
     // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
-    syntax.chroma_above_cfl = tile_.contains(block.mi_row - 1, block.mi_col)
-                              && context_.uv_cfl[grid(block.mi_row - 1, block.mi_col)] != 0;
+    syntax.chroma_above_cfl =
+        tile_.contains(block.mi_row - 1, block.mi_col)
+        && context_.has(grid(block.mi_row - 1, block.mi_col), CellFlag::UvCfl);
     syntax.chroma_left_cfl = tile_.contains(block.mi_row, block.mi_col - 1)
-                             && context_.uv_cfl[grid(block.mi_row, block.mi_col - 1)] != 0;
+                             && context_.has(grid(block.mi_row, block.mi_col - 1), CellFlag::UvCfl);
     return syntax;
 }
 
@@ -715,20 +723,22 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         block.size
     );
     auto const joint = static_cast<uint8_t>(joint_index(leaf.luma));
-    uint8_t const y_smooth = is_smooth(leaf.luma.mode) ? 1 : 0;
-    uint8_t const uv_smooth = is_smooth(leaf.uv) ? 1 : 0;
-    uint8_t const uv_cfl = !leaf.is_inter && leaf.uv == UvPredictionMode::Cfl ? 1 : 0;
+    bool const intra = !leaf.is_inter;
+    auto const flags = static_cast<uint8_t>(
+        flag_if(is_smooth(leaf.luma.mode), CellFlag::YSmooth)
+        | flag_if(is_smooth(leaf.uv), CellFlag::UvSmooth)
+        | flag_if(intra && leaf.uv == UvPredictionMode::Cfl, CellFlag::UvCfl)
+        | flag_if(intra && leaf.luma.mrl_index > 0, CellFlag::UsesMrl)
+        | flag_if(leaf.skip, CellFlag::Skip)
+        | flag_if(leaf.is_inter && leaf.inter.skip_mode, CellFlag::SkipMode)
+    );
     for (int r = 0; r < block_height_mi(block.size); ++r) {
         for (int c = 0; c < block_width_mi(block.size); ++c) {
             size_t const cell = grid(block.mi_row + r, block.mi_col + c);
             context_.joint[cell] = joint;
-            context_.y_smooth[cell] = y_smooth;
-            context_.uv_smooth[cell] = uv_smooth;
-            context_.uv_cfl[cell] = uv_cfl;
+            context_.flags[cell] = flags;
             context_.coded
                 [((row + static_cast<size_t>(r)) * max_sb_mi) + col + static_cast<size_t>(c)] = 1;
-            context_.skip[cell] = leaf.skip ? 1 : 0;
-            context_.skip_mode[cell] = leaf.is_inter && leaf.inter.skip_mode ? 1 : 0;
         }
     }
     if (inter_ != nullptr) {
@@ -758,6 +768,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
         );
         info.mode = static_cast<uint8_t>(leaf.luma.mode);
         info.angle_delta = leaf.luma.angle_delta;
+        info.mrl_index = leaf.is_inter ? 0 : leaf.luma.mrl_index;
         info.uv_mode = static_cast<uint8_t>(leaf.uv);
         info.cfl = leaf.uv == UvPredictionMode::Cfl ? leaf.cfl : CflChoice{};
         info.tx_partition = static_cast<uint8_t>(leaf.tx_partition);

@@ -36,6 +36,8 @@
 //   superblock   once per superblock: the lambda scale of its blocks
 //   partition    each block of the partition tree
 //   luma mode    each block mode decision codes (PARTITION_NONE)
+//   mrl          each block whose best luma mode is directional, where the sequence turns
+//                MRLS on: the reference lines to code it with besides line 0
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
 //   chroma mode  each coded block, after its luma decision
@@ -82,6 +84,9 @@ struct Candidates {
 struct LumaMode {
     PredictionMode mode = PredictionMode::Dc;
     int8_t angle_delta = 0;
+    // The reference line, mrl_index: directional modes only. The luma mode decision asks for
+    // line 0; the mrl decision tries the others. The search leaves mrl_sec_index 0.
+    uint8_t mrl_index = 0;
 
     friend constexpr bool operator==(LumaMode, LumaMode) = default;
 };
@@ -89,7 +94,9 @@ struct LumaMode {
 [[nodiscard]] constexpr bool is_valid(LumaMode luma) {
     return is_intra_mode(luma.mode) && luma.angle_delta >= -max_angle_delta
            && luma.angle_delta <= max_angle_delta
-           && (is_directional_mode(luma.mode) || luma.angle_delta == 0);
+           && (is_directional_mode(luma.mode) || luma.angle_delta == 0)
+           && luma.mrl_index < mrl_line_count
+           && (is_directional_mode(luma.mode) || luma.mrl_index == 0);
 }
 
 // Spec intraDir: the mode the transform type syntax of a luma transform of `size` reads, the
@@ -98,7 +105,8 @@ struct LumaMode {
     is_valid(size)
 );
 
-// IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use.
+// IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use. The reference
+// line is not part of it; luma_mode_of_joint gives line 0.
 [[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));
 [[nodiscard]] LumaMode luma_mode_of_joint(int joint) NY_PRE(
     joint >= 0 && joint < luma_joint_mode_count
@@ -150,6 +158,8 @@ using PartitionCandidates = Candidates<PartitionType, partition_candidate_capaci
 using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
 using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
 using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
+// Reference lines, mrl_index 1 to 3.
+using MrlCandidates = Candidates<uint8_t, mrl_line_count>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
 // References, by their position in the frame's list (LAST_FRAME is 0).
@@ -255,6 +265,14 @@ struct CflFeatures {
     // alphas, and multi-hypothesis predictions.
     bool cfl_allowed = false;
     bool mhccp_allowed = false;
+};
+
+// The search codes the block's best luma mode again with each line it is given, transform
+// search included, and keeps the cheapest.
+struct MrlFeatures {
+    BlockFeatures block;
+    // The best luma mode, directional, with line 0.
+    LumaMode luma;
 };
 
 struct TxPartitionFeatures {
@@ -367,6 +385,7 @@ class CandidatePolicy {
         ChromaModeFeatures const& features
     ) const = 0;
     [[nodiscard]] virtual CflCandidates cfl_choices(CflFeatures const& features) const = 0;
+    [[nodiscard]] virtual MrlCandidates mrl_lines(MrlFeatures const& features) const = 0;
     [[nodiscard]] virtual TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const = 0;
@@ -395,6 +414,7 @@ class FullPolicy final : public CandidatePolicy {
         ChromaModeFeatures const& features
     ) const override;
     [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
+    [[nodiscard]] MrlCandidates mrl_lines(MrlFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
@@ -422,6 +442,7 @@ class PresetPolicy final : public CandidatePolicy {
         ChromaModeFeatures const& features
     ) const override;
     [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
+    [[nodiscard]] MrlCandidates mrl_lines(MrlFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;

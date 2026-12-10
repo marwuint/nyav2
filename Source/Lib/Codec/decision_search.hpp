@@ -91,6 +91,22 @@ inline constexpr size_t max_block_samples = size_t{128} * 128;
 // Mode grids carry a border row above and a border column left of the superblock.
 inline constexpr int grid_stride = max_sb_mi + 1;
 inline constexpr size_t grid_cells = size_t{grid_stride} * grid_stride;
+
+// Bits of a mode grid cell's flags byte. Skips and SkipModes are set in inter pictures, whose
+// syntax reads them from later blocks (their references live in the mode info grid).
+enum class CellFlag : uint8_t {
+    YSmooth = 1U << 0U, // YMode is smooth
+    UvSmooth = 1U << 1U, // UVMode is smooth
+    UvCfl = 1U << 2U, // UVCfls
+    UsesMrl = 1U << 3U, // UsesMrls
+    Skip = 1U << 4U, // Skips
+    SkipMode = 1U << 5U, // SkipModes
+};
+
+[[nodiscard]] constexpr unsigned flag_if(bool on, CellFlag flag) {
+    return on ? unsigned{std::to_underlying(flag)} : 0U;
+}
+
 inline constexpr size_t max_tx_samples = size_t{64} * 64;
 // Coded coefficients of the largest transform: a 64 sample side codes 32.
 inline constexpr size_t max_coded_coeffs = size_t{32} * 32;
@@ -197,18 +213,16 @@ struct ModeDecisionScratch::Buffers {
         // Coefficient context bytes per plane, in 4x4 units of the plane.
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
-        // Per 4x4 unit, with the border: IntraJointMode, and whether YMode and UVMode are smooth.
+        // Per 4x4 unit, with the border: IntraJointMode, and the `CellFlag` bits. Every
+        // checkpoint copies the context, so the flags share one byte.
         std::array<uint8_t, decision::grid_cells> joint{};
-        std::array<uint8_t, decision::grid_cells> y_smooth{};
-        std::array<uint8_t, decision::grid_cells> uv_smooth{};
-        // Per 4x4 unit, with the border: UVCfls.
-        std::array<uint8_t, decision::grid_cells> uv_cfl{};
+        std::array<uint8_t, decision::grid_cells> flags{};
         // AVM is_mi_coded of the superblock, `decision::max_sb_mi` per row.
         std::array<uint8_t, size_t{decision::max_sb_mi} * decision::max_sb_mi> coded{};
-        // Per 4x4 unit, with the border, in inter pictures: Skips and SkipModes, which the
-        // inter syntax of later blocks reads (their references live in the mode info grid).
-        std::array<uint8_t, decision::grid_cells> skip{};
-        std::array<uint8_t, decision::grid_cells> skip_mode{};
+
+        [[nodiscard]] bool has(size_t cell, decision::CellFlag flag) const {
+            return (flags[cell] & std::to_underlying(flag)) != 0;
+        }
     };
 
     // The motion record of a block whose top-left cell lies in a checkpoint's rectangle.
@@ -684,13 +698,15 @@ class SuperblockSearch {
     ) const;
 
     // Predicts the transform block into the prediction buffer and the residual buffer.
-    // Returns the residual's sum of squares. `cfl_dc`: the DC base of chroma from luma.
+    // Returns the residual's sum of squares. `cfl_dc`: the DC base of chroma from luma;
+    // `mrl_index`: the reference line of a luma block.
     int64_t predict(
         PartitionBlock const& block,
         TxBlockPlace const& place,
         PredictionMode mode,
         int angle_delta,
-        bool cfl_dc = false
+        bool cfl_dc = false,
+        int mrl_index = 0
     );
 
     // Source minus `prediction` of the transform block into the residual buffer. Returns its
@@ -944,6 +960,17 @@ class SuperblockSearch {
         PartitionBlock const& block,
         BlockFeatures const& features,
         RdCost bound
+    );
+
+    // The mrl decision: codes the block's best luma mode, which is directional, again with the
+    // reference lines the policy gives, from the luma checkpoint, and updates `best` (and the
+    // saved best luma) where one costs less.
+    void search_mrl(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound,
+        LumaChoice& best,
+        bool& saved
     );
 
     // The chroma from luma candidates the search codes.

@@ -138,6 +138,26 @@ void fill_chroma_curve_of_luma(nyav2::Picture& picture, uint64_t seed) {
     fill_chroma_of_luma(picture, seed, true);
 }
 
+// Vertical stripes, with the last row of every eight noise: a block on the 8x8 grid sees
+// noise in its nearest reference line above and the stripes one line further out.
+void fill_stripes_behind_noise(nyav2::Picture& picture, uint64_t seed) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample> const row = view.row(y);
+            for (int x = 0; x < view.width; ++x) {
+                int value = 300 + (40 * (x % 16));
+                if (plane == 0 && y % 8 == 7) {
+                    uint64_t const noise =
+                        mix(seed ^ (static_cast<uint64_t>(y) << 20U) ^ static_cast<uint64_t>(x));
+                    value += static_cast<int>(noise % 241) - 120;
+                }
+                row[static_cast<size_t>(x)] = static_cast<Sample>(value);
+            }
+        }
+    }
+}
+
 class Collector final : public DecisionSink {
   public:
     void picture(PictureDecisions&& decisions) override {
@@ -270,6 +290,12 @@ class ProbePolicy final : public CandidatePolicy {
         nyav2::CflFeatures const& features
     ) const override {
         return full_.cfl_choices(features);
+    }
+
+    [[nodiscard]] nyav2::MrlCandidates mrl_lines(
+        nyav2::MrlFeatures const& features
+    ) const override {
+        return full_.mrl_lines(features);
     }
 
     [[nodiscard]] TxPartitionCandidates tx_partitions(
@@ -497,6 +523,16 @@ void a_wider_partition_set_never_costs_more() {
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
 }
 
+// Whether some mrl decision chose a line past the nearest.
+[[nodiscard]] bool far_line_chosen(Run const& run) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::Mrl && record.chosen >= 0
+                   && record.candidates[static_cast<size_t>(record.chosen)].value > 0;
+        });
+    });
+}
+
 // Three rates per superblock: what the search estimated with the entropy state the superblock
 // started from, what the final pass committed symbol by symbol with the adapting state, and what
 // the tile writer wrote (in-loop filters are off, so it writes nothing more). The final pass
@@ -506,11 +542,13 @@ void a_wider_partition_set_never_costs_more() {
 // a picture that needs it:
 //   written vs committed: within 1.5% per picture; within 4% + 8 bits per superblock;
 //   estimated vs committed: within 3% per picture; within 16% + 8 bits per superblock.
+// The MRLS point checks that some block codes a reference line past the nearest.
 void the_rates_agree_with_the_writer() {
     struct Point {
         int preset;
         bool cfl;
         bool mhccp;
+        bool mrls = false;
     };
 
     auto const tool = [](bool on) {
@@ -522,12 +560,15 @@ void the_rates_agree_with_the_writer() {
              Point{.preset = 13, .cfl = false, .mhccp = false},
              Point{.preset = 8, .cfl = true, .mhccp = false},
              Point{.preset = 8, .cfl = true, .mhccp = true},
+             Point{.preset = 8, .cfl = true, .mhccp = true, .mrls = true},
          }) {
         EncoderConfig config = all_intra(328, 200);
         config.preset = point.preset;
         config.thread_count = 3;
         config.intra_tools.cfl = tool(point.cfl);
         config.intra_tools.mhccp = tool(point.mhccp);
+        config.intra_tools.mrls = tool(point.mrls);
+        config.decisions.log = point.mrls;
         Paint paint = fill;
         if (point.mhccp) {
             paint = fill_chroma_curve_of_luma;
@@ -536,6 +577,9 @@ void the_rates_agree_with_the_writer() {
         }
         Run const run = encode(config, 2, 1, paint);
         CHECK(run.decisions.size() == 2);
+        if (point.mrls) {
+            CHECK(far_line_chosen(run));
+        }
         for (PictureDecisions const& picture : run.decisions) {
             int64_t estimated = 0;
             int64_t committed = 0;
@@ -650,6 +694,12 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         nyav2::CflFeatures const& features
     ) const override {
         return full_.cfl_choices(features);
+    }
+
+    [[nodiscard]] nyav2::MrlCandidates mrl_lines(
+        nyav2::MrlFeatures const& features
+    ) const override {
+        return full_.mrl_lines(features);
     }
 
     [[nodiscard]] TxPartitionCandidates tx_partitions(
@@ -882,6 +932,7 @@ class GarbagePolicy final : public CandidatePolicy {
             return LumaMode{
                 .mode = static_cast<PredictionMode>(h % 24),
                 .angle_delta = static_cast<int8_t>(static_cast<int>((h >> 8U) % 9) - 4),
+                .mrl_index = static_cast<uint8_t>((h >> 16U) % 5),
             };
         });
     }
@@ -906,6 +957,20 @@ class GarbagePolicy final : public CandidatePolicy {
                 .mh_dir = static_cast<uint8_t>((h >> 24U) % 5),
             };
         });
+    }
+
+    // Lines past the three.
+    [[nodiscard]] nyav2::MrlCandidates mrl_lines(
+        nyav2::MrlFeatures const& features
+    ) const override {
+        return answer<nyav2::MrlCandidates>(
+            features.block.rect,
+            22,
+            static_cast<uint64_t>(joint(features.luma)),
+            [](uint64_t h) {
+                return static_cast<uint8_t>(h % 6);
+            }
+        );
     }
 
     [[nodiscard]] TxPartitionCandidates tx_partitions(
@@ -1225,6 +1290,17 @@ void the_search_takes_every_kind_of_choice() {
     });
 }
 
+// D + lambda * R over every picture's chosen trees.
+[[nodiscard]] RdCost total_cost(Run const& run) {
+    RdCost total = 0;
+    for (PictureDecisions const& picture : run.decisions) {
+        for (nyav2::SuperblockRates const& superblock : picture.superblocks) {
+            total += superblock.cost;
+        }
+    }
+    return total;
+}
+
 [[nodiscard]] size_t stream_bytes(Run const& run) {
     size_t bytes = 0;
     for (Packet const& packet : run.packets) {
@@ -1263,6 +1339,23 @@ void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     CHECK(stream_bytes(on) * 20 < stream_bytes(off) * 19);
 }
 
+// With the nearest reference line noise and the stripes behind it, the search predicts from a
+// farther line, and the picture costs less than with MRLS off. Preset 5 has no zero-residual
+// partition exit, which on this content stops the splits once a whole block predicts from the
+// far line without residual.
+void the_search_picks_a_far_line_behind_a_noisy_one() {
+    EncoderConfig config = all_intra(128, 64);
+    config.preset = 5;
+    config.decisions.log = true;
+    config.intra_tools.mrls = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_stripes_behind_noise);
+    config.intra_tools.mrls = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_stripes_behind_noise);
+    CHECK(!far_line_chosen(off));
+    CHECK(far_line_chosen(on));
+    CHECK(total_cost(on) * 10 < total_cost(off) * 9);
+}
+
 } // namespace
 
 int main() {
@@ -1280,5 +1373,6 @@ int main() {
     the_search_takes_every_kind_of_choice();
     the_search_picks_cfl_where_chroma_follows_luma();
     the_search_picks_mhccp_where_chroma_is_a_curve_of_luma();
+    the_search_picks_a_far_line_behind_a_noisy_one();
     return check_result();
 }

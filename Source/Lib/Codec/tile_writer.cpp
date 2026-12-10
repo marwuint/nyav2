@@ -388,10 +388,11 @@ class TileWriter {
         LumaMode const luma{
             .mode = static_cast<PredictionMode>(info->mode),
             .angle_delta = info->angle_delta,
+            .mrl_index = info->mrl_index,
         };
         auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
-        // No block uses forward skip coding, MRL, DIP, intra block copy or a palette, so the
-        // neighbour values their contexts read are all zero.
+        // No block uses forward skip coding, DIP, intra block copy or a palette, so of the
+        // neighbour values their contexts read only UsesMrls is set.
         IntraBlockSyntax syntax;
         syntax.tools = tools_;
         syntax.size = block.size;
@@ -399,8 +400,22 @@ class TileWriter {
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block);
-        syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta};
+        syntax.luma =
+            {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
         syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
+        syntax.neighbours = intra_mode_neighbours(
+            r,
+            c,
+            block.size,
+            sequence_.superblock_size,
+            bounds_,
+            [&](int row, int col) {
+                BlockModeInfo const* const neighbour =
+                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
+                NY_ASSERT(neighbour != nullptr);
+                return IntraNeighbour{.uses_mrl = neighbour->mrl_index > 0 ? 1 : 0};
+            }
+        );
         // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
         syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);

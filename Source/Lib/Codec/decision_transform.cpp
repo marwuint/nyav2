@@ -12,8 +12,7 @@ IntraBlockContext SuperblockSearch::intra_context(
 ) const {
     bool const up = tile_.contains(block.mi_row - 1, block.mi_col);
     bool const left = tile_.contains(block.mi_row, block.mi_col - 1);
-    std::array<uint8_t, grid_cells> const& smooth =
-        place.plane == 0 ? context_.y_smooth : context_.uv_smooth;
+    CellFlag const smooth = place.plane == 0 ? CellFlag::YSmooth : CellFlag::UvSmooth;
     return {
         .superblock_size = sequence_.superblock_size,
         .block_size = block.size,
@@ -25,8 +24,8 @@ IntraBlockContext SuperblockSearch::intra_context(
         .tile_mi_col_end = tile_.col_end,
         .up_available = up,
         .left_available = left,
-        .above_smooth = up && smooth[grid(block.mi_row - 1, block.mi_col)] != 0,
-        .left_smooth = left && smooth[grid(block.mi_row, block.mi_col - 1)] != 0,
+        .above_smooth = up && context_.has(grid(block.mi_row - 1, block.mi_col), smooth),
+        .left_smooth = left && context_.has(grid(block.mi_row, block.mi_col - 1), smooth),
         .allow_corners = place.allow_corners,
         .coded = context_.coded,
         .coded_stride = max_sb_mi,
@@ -38,8 +37,10 @@ int64_t SuperblockSearch::predict(
     TxBlockPlace const& place,
     PredictionMode mode,
     int angle_delta,
-    bool cfl_dc
+    bool cfl_dc,
+    int mrl_index
 ) {
+    NY_ASSERT(mrl_index == 0 || place.plane == 0);
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     PlaneView const prediction(buffers_.prediction.data(), width, width, height);
@@ -78,6 +79,7 @@ int64_t SuperblockSearch::predict(
         {
             .mode = mode,
             .angle_delta = angle_delta,
+            .mrl_index = mrl_index,
             .plane = place.plane,
             .cfl_dc = cfl_dc,
             .enable_ibp = true,

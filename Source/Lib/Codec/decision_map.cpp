@@ -147,6 +147,10 @@ DecisionAnswer to_answer(ChromaModeCandidates const& candidates) {
     return answer_of<UvPredictionMode>(candidates);
 }
 
+DecisionAnswer to_answer(MrlCandidates const& candidates) {
+    return answer_of<uint8_t>(candidates);
+}
+
 DecisionAnswer to_answer(CflCandidates const& candidates) {
     DecisionAnswer out{
         .candidates = {},
@@ -361,6 +365,24 @@ CflCandidates MapPolicy::cfl_choices(CflFeatures const& features) const {
         }
     }
     return fallback_->cfl_choices(features);
+}
+
+MrlCandidates MapPolicy::mrl_lines(MrlFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        if (DecisionAnswer const* const exact =
+                map->find(block_key(DecisionKind::Mrl, features.block.rect))) {
+            MrlCandidates out;
+            copy_hints(*exact, out);
+            for (uint8_t const value : exact->candidates) {
+                if (value < mrl_line_count && out.items.size() < mrl_line_count) {
+                    out.items.push_back(value);
+                }
+            }
+            return out;
+        }
+    }
+    return fallback_->mrl_lines(features);
 }
 
 TxPartitionCandidates MapPolicy::tx_partitions(TxPartitionFeatures const& features) const {

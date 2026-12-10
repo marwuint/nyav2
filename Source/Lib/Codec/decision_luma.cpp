@@ -25,7 +25,8 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             if (!feasible) {
                 return;
             }
-            int64_t const residual_sse = predict(block, place, luma.mode, luma.angle_delta);
+            int64_t const residual_sse =
+                predict(block, place, luma.mode, luma.angle_delta, false, luma.mrl_index);
             auto const index = static_cast<size_t>(place.index);
             TxOutcome result;
             if (fixed != nullptr) {
@@ -232,7 +233,9 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     DecisionNote& note
 ) {
     LumaShortlist out;
-    for (LumaMode const luma : answer.items) {
+    for (LumaMode luma : answer.items) {
+        // The mrl decision chooses the line.
+        luma.mrl_index = 0;
         if (is_valid(luma) && std::ranges::find(out.modes, luma) == out.modes.end()) {
             out.modes.push_back(luma);
         }
@@ -357,10 +360,53 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
         pop_checkpoint();
         return best;
     }
+    luma_note.chosen(static_cast<uint8_t>(joint_index(best.luma)));
+    if (tools_.enable_mrls && is_directional_mode(best.luma.mode)) {
+        search_mrl(block, features, bound, best, saved);
+    }
     take_best();
     pop_checkpoint();
-    luma_note.chosen(static_cast<uint8_t>(joint_index(best.luma)));
     return best;
+}
+
+void SuperblockSearch::search_mrl(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    RdCost bound,
+    LumaChoice& best,
+    bool& saved
+) {
+    DecisionKey const mrl_key = key(DecisionKind::Mrl, block);
+    MrlCandidates const answer = policy_.mrl_lines({.block = features, .luma = best.luma});
+    record(mrl_key, to_answer(answer));
+    DecisionNote mrl_note = note(mrl_key);
+    // Line 0 is coded already.
+    std::inplace_vector<uint8_t, mrl_line_count> lines{0};
+    for (uint8_t const line : answer.items) {
+        if (line < mrl_line_count && !std::ranges::contains(lines, line)) {
+            lines.push_back(line);
+        }
+    }
+    if (log_ != nullptr) {
+        LoggedFeatures logged_features = logged(features);
+        logged_features.luma = best.luma;
+        mrl_note.features(logged_features);
+        mrl_note.candidates(lines, answer);
+        mrl_note.cost(0, best.cost);
+    }
+    LumaMode const base = best.luma;
+    for (uint8_t const line : std::span(lines).subspan(1)) {
+        LumaMode const luma{.mode = base.mode, .angle_delta = base.angle_delta, .mrl_index = line};
+        restore_checkpoint();
+        Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+        LumaChoice const choice =
+            search_luma_mode(block, features, luma, rate, std::min(bound, best.cost), saved);
+        mrl_note.cost(line, choice.cost);
+        if (choice.cost < best.cost) {
+            best = choice;
+        }
+    }
+    mrl_note.chosen(best.luma.mrl_index);
 }
 
 } // namespace nyav2::decision

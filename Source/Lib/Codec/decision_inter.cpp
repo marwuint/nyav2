@@ -196,8 +196,8 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
             return inter_neighbour(
                 at->ref_frame,
                 at->is_inter,
-                context_.skip_mode[cell] != 0,
-                context_.skip[cell] != 0,
+                context_.has(cell, CellFlag::SkipMode),
+                context_.has(cell, CellFlag::Skip),
                 inter_->tools.frame_precision
             );
         }

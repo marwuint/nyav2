@@ -52,17 +52,18 @@ enum class DecisionKind : uint8_t {
     MotionCentre,
     CompoundReference,
     Cfl,
+    Mrl,
 };
 
-inline constexpr size_t decision_kind_count = 10;
+inline constexpr size_t decision_kind_count = 11;
 
 [[nodiscard]] constexpr size_t to_index(DecisionKind kind) {
     return static_cast<size_t>(kind);
 }
 
 // One decision point of one picture. `sub` tells apart the decision points of one block:
-//   tx partition: the IntraJointMode of the luma mode it is asked for (`inter_joint_sub` for
-//   an inter block);
+//   tx partition: the IntraJointMode of the luma mode it is asked for, with its mrl_index << 6
+//   (`inter_joint_sub` for an inter block);
 //   tx type: that joint mode | tx partition << 8 | transform block index << 12;
 //   motion centre: the reference's position.
 struct DecisionKey {
@@ -83,6 +84,7 @@ inline constexpr unsigned inter_joint_sub = 63;
     return static_cast<uint16_t>(
         is_inter ? inter_joint_sub
                  : static_cast<unsigned>(luma_joint_mode(luma.mode, luma.angle_delta))
+                       | (unsigned{luma.mrl_index} << 6U)
     );
 }
 
@@ -245,6 +247,7 @@ class MapPolicy final : public CandidatePolicy {
         ChromaModeFeatures const& features
     ) const override;
     [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
+    [[nodiscard]] MrlCandidates mrl_lines(MrlFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
@@ -269,6 +272,7 @@ class MapPolicy final : public CandidatePolicy {
 [[nodiscard]] DecisionAnswer to_answer(LumaModeCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(ChromaModeCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(CflCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(MrlCandidates const& candidates);
 [[nodiscard]] CflCandidates cfl_choices_of(DecisionAnswer const& answer);
 [[nodiscard]] DecisionAnswer to_answer(TxPartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(TxTypeCandidates const& candidates);

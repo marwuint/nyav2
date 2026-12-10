@@ -68,6 +68,8 @@ struct BlockModeInfo {
     uint8_t mode = 0;
     // AngleDeltaY; AngleDeltaUV follows from it (AV2 spec 5.20.5.8).
     int8_t angle_delta = 0;
+    // mrl_index; mrl_sec_index is 0.
+    uint8_t mrl_index = 0;
     uint8_t uv_mode = 0;
     // With UV_CFL_PRED.
     CflChoice cfl{};

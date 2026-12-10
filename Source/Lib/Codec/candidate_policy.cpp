@@ -133,7 +133,14 @@ PredictionMode intra_dir(LumaMode luma, TxSize size) {
     if (!is_directional_mode(luma.mode)) {
         return luma.mode;
     }
-    return intra_direction(luma.mode, luma.angle_delta, 0, tx_width(size), tx_height(size)).mode;
+    return intra_direction(
+               luma.mode,
+               luma.angle_delta,
+               luma.mrl_index,
+               tx_width(size),
+               tx_height(size)
+    )
+        .mode;
 }
 
 int joint_index(LumaMode luma) {
@@ -302,6 +309,14 @@ ChromaModeCandidates FullPolicy::chroma_modes(ChromaModeFeatures const& features
     }
     if (features.cfl_allowed) {
         out.items.push_back(UvPredictionMode::Cfl);
+    }
+    return out;
+}
+
+MrlCandidates FullPolicy::mrl_lines(MrlFeatures const& /*features*/) const {
+    MrlCandidates out;
+    for (int line = 1; line < mrl_line_count; ++line) {
+        out.items.push_back(static_cast<uint8_t>(line));
     }
     return out;
 }
@@ -479,6 +494,17 @@ ChromaModeCandidates PresetPolicy::chroma_modes(ChromaModeFeatures const& featur
         out.items.push_back(UvPredictionMode::Cfl);
     }
     out.exact_count = speed.intra_chroma_exact_count;
+    return out;
+}
+
+MrlCandidates PresetPolicy::mrl_lines(MrlFeatures const& features) const {
+    // Line 1 from level 1, lines 2 and 3 from level 2.
+    int const level = features.block.picture->speed.intra_mrl_level;
+    int const lines = level >= 2 ? mrl_line_count : level + 1;
+    MrlCandidates out;
+    for (int line = 1; line < lines; ++line) {
+        out.items.push_back(static_cast<uint8_t>(line));
+    }
     return out;
 }
 

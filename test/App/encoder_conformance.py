@@ -177,6 +177,9 @@ TEXTURE = ("crowd_run_1080p50-48f-10b.y4m", (800, 500))
 CHOOSES_CFL = (("chroma_mode", range(13, 14)), ("cfl", range(0, 1)), ("cfl", range(4, 293)))
 # The multi-hypothesis directions in the cfl decisions.
 CHOOSES_MHCCP = (("chroma_mode", range(13, 14)), ("cfl", range(1, 2)), ("cfl", range(2, 4)))
+# A reference line past the nearest in the mrl decisions, and a line past the second.
+CHOOSES_MRL = (("mrl", range(1, 4)),)
+CHOOSES_FAR_MRL = (("mrl", range(2, 4)),)
 
 
 def intra_tool_cases(first: int) -> list[Case]:
@@ -217,6 +220,26 @@ def intra_tool_cases(first: int) -> list[Case]:
         # The reference stops at the tile's right and bottom edges.
         Case((176, 144), 8, QPS[0], [*mhccp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
              clip=clip, origin=origin, chroma_from_luma="curve"),
+    ]
+    # Multiple reference lines; preset 4 and the full search try the far ones, and 2x2 tiles cut
+    # the UsesMrls neighbours.
+    mrls = [*ALL_INTRA, "--mrls", "1"]
+    mrl_record = first + len(matrix) + 8
+    matrix += [
+        Case(size, depth, QPS[0], [*mrls, "--decision-log", "{log}"], clip=clip, origin=origin, chooses=CHOOSES_MRL)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, FILTER_QP, mrls, clip=clip, origin=origin),
+        Case((202, 118), 10, QPS[0], [*mrls, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
+             chooses=CHOOSES_FAR_MRL),
+        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--mrls", "1", *one], clip=clip,
+             origin=origin),
+        Case((176, 144), 10, QPS[0], [*mrls, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*mrls, "--decision-map-out", "{map_out}"], clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*mrls, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
+             origin=origin, map_from=mrl_record, same_stream_as=mrl_record),
     ]
     return matrix
 

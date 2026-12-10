@@ -452,6 +452,11 @@ constexpr std::array tool_options{
         .field = &IntraToolConfig::mhccp,
         .help = "multi-hypothesis chroma from luma, 4:2:0 only (enable_mhccp)",
     },
+    ToolOption{
+        .name = "--mrls",
+        .field = &IntraToolConfig::mrls,
+        .help = "reference lines for directional luma modes (enable_mrls)",
+    },
 };
 
 struct DecisionOption {
