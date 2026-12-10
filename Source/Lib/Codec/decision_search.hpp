@@ -525,8 +525,8 @@ class SuperblockSearch {
 
     // The final pass's account of one query: the search's rate, the rate the row's state
     // committed, and the exact model's rate when the rates are reported.
-    template<class ExactRate>
-    void account(Rate estimate, Rate committed, ExactRate const& exact) {
+    template<class ExactQuery>
+    void account(Rate estimate, Rate committed, ExactQuery const& exact) {
         estimated_ += estimate;
         committed_ += committed;
         if (report_exact_) {
