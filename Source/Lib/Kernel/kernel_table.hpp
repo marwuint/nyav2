@@ -3,6 +3,7 @@
 #include "Common/sample.hpp"
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
+#include "Dsp/residual.hpp"
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
@@ -48,6 +49,19 @@ struct KernelTable {
     VarianceResult (*variance)(ConstPlaneView a, ConstPlaneView b, BitDepth depth);
     void (*hadamard_8x8)(ConstResidualView diff, std::span<Coeff> coeff);
     int (*satd)(std::span<Coeff const> coeff);
+    // The residual of a block, with its SSE where the search wants it, and the sum of its
+    // absolute values.
+    void (*compute_residual)(
+        ConstPlaneView source,
+        ConstPlaneView prediction,
+        ResidualView residual
+    );
+    int64_t (*compute_residual_sse)(
+        ConstPlaneView source,
+        ConstPlaneView prediction,
+        ResidualView residual
+    );
+    uint32_t (*residual_abs_sum)(ConstResidualView residual);
     void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
     void (*sad_grid)(
         ConstPlaneView src,

@@ -40,6 +40,7 @@ using nyav2::ConstResidualView;
 using nyav2::KernelTable;
 using nyav2::PlaneView;
 using nyav2::Residual;
+using nyav2::ResidualView;
 using nyav2::Sample;
 
 constexpr BitDepth depth = BitDepth::Ten;
@@ -168,6 +169,7 @@ struct Data {
     std::vector<Sample> b;
     std::vector<Sample> out;
     std::vector<Residual> residual;
+    std::vector<Residual> residual_out;
     std::array<int, max_coeff_count> coeffs{};
     std::array<int32_t, 64> hadamard{};
     // Transform coefficients of a moderate quantizer: levels, steps and the coefficients the
@@ -192,6 +194,7 @@ Data make_data() {
     data.b.resize(count);
     data.out.resize(count);
     data.residual.resize(count);
+    data.residual_out.resize(count);
     std::ranges::generate(data.a, [&] {
         return static_cast<Sample>(sample(rng));
     });
@@ -315,6 +318,44 @@ struct Bench {
         report(std::format("variance_{0}x{0}", size), measure(repeats, iterations, [&](int64_t i) {
                    return kernels.variance(block_a(i, size), block_b(i, size), depth).variance;
                }));
+    }
+
+    // The residual of a block, with its SSE, and the sum of a residual's absolute values.
+    void residual(int width, int height, int64_t iterations) const {
+        report(
+            std::format("compute_residual_{}x{}", width, height),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                ResidualView const out(data.residual_out.data() + offset(at), plane_size, width, height);
+                kernels.compute_residual(
+                    {data.a.data() + offset(at), plane_size, width, height},
+                    {data.b.data() + offset(position(i + 5)), plane_size, width, height},
+                    out
+                );
+                return static_cast<uint64_t>(out.row(height - 1)[static_cast<size_t>(width - 1)]);
+            })
+        );
+        report(
+            std::format("compute_residual_sse_{}x{}", width, height),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                ResidualView const out(data.residual_out.data() + offset(at), plane_size, width, height);
+                return static_cast<uint64_t>(kernels.compute_residual_sse(
+                    {data.a.data() + offset(at), plane_size, width, height},
+                    {data.b.data() + offset(position(i + 5)), plane_size, width, height},
+                    out
+                ));
+            })
+        );
+        report(
+            std::format("residual_abs_sum_{}x{}", width, height),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                return static_cast<uint64_t>(kernels.residual_abs_sum(
+                    {data.residual.data() + offset(at), plane_size, width, height}
+                ));
+            })
+        );
     }
 
     // The same SAD body without a contract, under the two argument conventions.
@@ -1118,6 +1159,20 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
             std::max<int64_t>((base * scale * 64) / (static_cast<int64_t>(size) * size), 1000);
         bench.distortion(size, iterations);
         bench.conventions(size, iterations);
+    }
+    for (auto const [width, height] : {
+             std::pair{4, 4},
+             std::pair{8, 4},
+             std::pair{8, 8},
+             std::pair{16, 16},
+             std::pair{32, 32},
+             std::pair{64, 64},
+         }) {
+        bench.residual(
+            width,
+            height,
+            std::max<int64_t>((base * scale * 64) / (int64_t{width} * height), 1000)
+        );
     }
     bench.intra(8, base * scale);
     bench.intra(16, base * scale / 2);
