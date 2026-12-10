@@ -32,13 +32,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 
 namespace nyav2 {
 
-// One function pointer per dispatched kernel. There is one immutable table per `CpuLevel`.
-// The encoder picks a table once, at start, and passes it down by reference; nothing mutable
-// is global, so a test can run two levels side by side and compare them.
+// One function pointer per dispatched kernel. There is one immutable table per `CpuLevel`, and
+// one per `KernelTuning`. The encoder picks a table once, at start, and passes it down by
+// reference; nothing mutable is global, so a test can run two levels side by side and compare
+// them.
 //
 // Every variant of a kernel has the signature of its entry here and the same contract as the
 // scalar version. A level that has no variant of its own inherits the entry of the level below.
@@ -316,14 +319,88 @@ struct KernelTable {
     };
 }
 
-// The table of one level. Valid for the whole program.
+// A microarchitecture's change to one level's table. When `level` is chosen on a CPU it
+// matches, the encoder runs `table` instead of the level's own: the level's table with single
+// entries replaced by other variants the level runs (a 256-bit variant where the core's 512-bit
+// ones are slower, for instance). Each architecture's registration file holds its tunings;
+// see "Tuning" under "Kernel dispatch" in `Docs/architecture.md`.
+struct KernelTuning {
+    // The `cpu_tuning_variable` value that forces it.
+    std::string_view name;
+    CpuLevel level = CpuLevel::Scalar;
+    CpuVendor vendor = CpuVendor::Unknown;
+    uint32_t family = 0;
+    // The models it matches, both included.
+    uint32_t first_model = 0;
+    uint32_t last_model = 0;
+    KernelTable const* table = nullptr;
+
+    [[nodiscard]] constexpr bool matches(CpuDescription const& cpu) const {
+        return cpu.vendor == vendor && cpu.family == family && cpu.model >= first_model
+               && cpu.model <= last_model;
+    }
+};
+
+// The tunings of the build's architecture. Valid for the whole program.
+[[nodiscard]] std::span<KernelTuning const> kernel_tunings();
+
+// The table of one level: the one its architecture registers, or its base's when the build has
+// none for it (a level of another architecture has the scalar table). Valid for the whole
+// program.
 [[nodiscard]] KernelTable const& kernel_table(CpuLevel level);
 
-// The highest level this machine runs, capped at `limit` and at the level the environment
-// variable `cpu_level_variable` names, when it is set.
-[[nodiscard]] CpuLevel selected_cpu_level(CpuLevel limit = CpuLevel::Avx512);
+// What the caller asks of `choose_kernels`.
+struct KernelRequest {
+    // Only levels this one includes. None: any level the CPU runs.
+    std::optional<CpuLevel> cap = std::nullopt;
+    // None: the tuning that matches the CPU, if any. A name: that tuning when it is of the
+    // chosen level, whatever the CPU; a name no tuning has (`none`): no tuning.
+    std::optional<std::string_view> tuning = std::nullopt;
+};
 
-// The table of `selected_cpu_level(limit)`.
-[[nodiscard]] KernelTable const& select_kernel_table(CpuLevel limit = CpuLevel::Avx512);
+struct KernelChoice {
+    CpuLevel level = CpuLevel::Scalar;
+    // Null when the level's own table runs.
+    KernelTuning const* tuning = nullptr;
+    KernelTable const* table = nullptr;
+};
+
+// The deepest level that `cpu` runs and the request allows, and the first of `tunings` for that
+// level that the request names or, when it names none, that matches `cpu`. Reads nothing but
+// its arguments, so a test can force a level or a tuning with a made-up `cpu` or tuning.
+[[nodiscard]] KernelChoice choose_kernels(
+    CpuDescription const& cpu,
+    KernelRequest const& request,
+    std::span<KernelTuning const> tunings = kernel_tunings()
+);
+
+// The environment variable that forces a tuning by name, or turns tuning off (`none`).
+inline constexpr char const* cpu_tuning_variable = "NYAV2_CPU_TUNING";
+
+// The request that the values of `cpu_level_variable` and `cpu_tuning_variable` make (null
+// when unset; empty is unset too), under the encoder's own cap `limit`. The lower of two caps
+// wins; caps of two architectures allow only the scalar level.
+[[nodiscard]] constexpr KernelRequest kernel_request(
+    std::optional<CpuLevel> limit,
+    char const* level,
+    char const* tuning
+) {
+    std::optional<CpuLevel> cap = cpu_level_cap(level);
+    if (limit.has_value()) {
+        cap = cap.has_value() ? cpu_level_meet(*cap, *limit) : *limit;
+    }
+    std::optional<std::string_view> name;
+    if (tuning != nullptr && *tuning != '\0') {
+        name = tuning;
+    }
+    return {.cap = cap, .tuning = name};
+}
+
+// `choose_kernels` for this machine (`detect_cpu`) and the environment's request under `limit`.
+// The encoder calls it once, at start.
+[[nodiscard]] KernelChoice select_kernels(std::optional<CpuLevel> limit = std::nullopt);
+
+// The table of `select_kernels(limit)`.
+[[nodiscard]] KernelTable const& select_kernel_table(std::optional<CpuLevel> limit = std::nullopt);
 
 } // namespace nyav2

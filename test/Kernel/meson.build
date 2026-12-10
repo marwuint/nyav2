@@ -1,20 +1,30 @@
-module_tests = [
+module_tests = []
+meson_levels = []
+foreach arch, levels : simd_levels
+  foreach level, args : levels
+    meson_levels += arch + ':' + level
+  endforeach
+endforeach
+test(
   'kernel_table_test',
-]
+  executable(
+    'kernel_table_test',
+    files('kernel_table_test.cpp'),
+    dependencies: test_dep,
+    cpp_args: [
+      '-DNYAV2_MESON_LEVELS="' + ' '.join(meson_levels) + '"',
+      '-DNYAV2_MESON_SIMD_ARCH="' + simd_arch + '"',
+    ],
+  ),
+  suite: 'Kernel',
+)
 
-if host_machine.cpu_family() == 'x86_64'
+foreach level, library : nyav2_level_libraries
   test(
-    'simd_symbols_avx2',
+    'simd_symbols_' + level,
     find_program('python3'),
-    args: [files('simd_symbols.py'), 'avx2', nyav2_avx2],
+    args: [files('simd_symbols.py'), level, library],
     env: {'PYTHONDONTWRITEBYTECODE': '1'},
     suite: 'Kernel',
   )
-  test(
-    'simd_symbols_avx512',
-    find_program('python3'),
-    args: [files('simd_symbols.py'), 'avx512', nyav2_avx512],
-    env: {'PYTHONDONTWRITEBYTECODE': '1'},
-    suite: 'Kernel',
-  )
-endif
+endforeach
