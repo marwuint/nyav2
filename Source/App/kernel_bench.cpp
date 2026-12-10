@@ -716,6 +716,63 @@ struct Bench {
         }
     }
 
+    void gdf(int64_t iterations) const {
+        // A 64x16 unit (the window with its border of six) of a 10 bit picture at a mid
+        // quantizer, an inter network with its features from the window.
+        constexpr int unit_width = 64;
+        constexpr int unit_height = 16;
+        auto const features_of = [&](int64_t i,
+                                     std::vector<Sample>& laps,
+                                     std::vector<uint8_t>& cls) {
+            Position const at = position(i);
+            ConstPlaneView const window(
+                data.a.data() + offset(at),
+                plane_size,
+                nyav2::gdf_window_extent(unit_width),
+                nyav2::gdf_window_extent(unit_height)
+            );
+            nyav2::GdfFeatures features;
+            size_t const groups = size_t{unit_width / 2} * (unit_height / 2);
+            laps.resize(groups * nyav2::gdf_num_dirs);
+            cls.resize(groups);
+            for (size_t dir = 0; dir < nyav2::gdf_num_dirs; ++dir) {
+                features.lap.at(dir) = PlaneView(
+                    laps.data() + (dir * groups),
+                    unit_width / 2,
+                    unit_width / 2,
+                    unit_height / 2
+                );
+            }
+            features.cls =
+                nyav2::GdfClassView(cls.data(), unit_width / 2, unit_width / 2, unit_height / 2);
+            return std::pair{window, features};
+        };
+        std::vector<Sample> laps;
+        std::vector<uint8_t> classes;
+        report("gdf_lap_and_cls_64x16", measure(repeats, iterations / 4, [&](int64_t i) {
+                   auto const [window, features] = features_of(i, laps, classes);
+                   kernels.gdf_set_lap_and_cls_unit(window, depth, features);
+                   return static_cast<uint64_t>(laps[0]) + classes[0];
+               }));
+        auto const [window, features] = features_of(0, laps, classes);
+        kernels.gdf_set_lap_and_cls_unit(window, depth, features);
+        std::vector<Residual> errors(size_t{unit_width} * unit_height);
+        nyav2::ResidualView const err(errors.data(), unit_width, unit_width, unit_height);
+        report("gdf_inference_64x16", measure(repeats, iterations / 64, [&](int64_t i) {
+                   Position const at = position(i);
+                   ConstPlaneView const
+                       moved(data.a.data() + offset(at), plane_size, window.width, window.height);
+                   kernels.gdf_inference_unit(moved, depth, 2, 2, features, err);
+                   return static_cast<uint64_t>(static_cast<uint16_t>(errors[0]))
+                          + static_cast<uint16_t>(errors.back());
+               }));
+        PlaneView const rec(data.out.data(), plane_size, unit_width, unit_height);
+        report("gdf_compensation_64x16", measure(repeats, iterations, [&](int64_t) {
+                   kernels.gdf_compensation_unit(rec, err, depth, 2);
+                   return static_cast<uint64_t>(rec.data[0]) + rec.data[unit_width - 1];
+               }));
+    }
+
     void filters(int64_t iterations) const {
         // Strengths and damping of a 10 bit picture at a mid quantizer.
         for (int const size : {8, 4}) {
@@ -772,6 +829,7 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     bench.filters(base * scale / 4);
     bench.deblocking(base * scale / 4);
     bench.ccso(base * scale / 4);
+    bench.gdf(base * scale / 4);
     bench.restoration(base * scale / 16);
     bench.temporal_filter(base * scale / 8);
     for (int const side : {4, 8, 16, 32, 64}) {

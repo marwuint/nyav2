@@ -6,6 +6,7 @@
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
+#include "Filter/gdf_block.hpp"
 #include "Filter/restoration_kernels.hpp"
 #include "Filter/temporal_kernels.hpp"
 #include "Inter/blend.hpp"
@@ -84,6 +85,16 @@ struct KernelTable {
         CcsoOffsets const& offsets,
         CcsoBlockParams const& params
     );
+    void (*gdf_set_lap_and_cls_unit)(ConstPlaneView window, BitDepth depth, GdfFeatures const& out);
+    void (*gdf_inference_unit)(
+        ConstPlaneView window,
+        BitDepth depth,
+        int qp_idx,
+        int ref_dst_idx,
+        ConstGdfFeatures const& features,
+        ResidualView err
+    );
+    void (*gdf_compensation_unit)(PlaneView rec, ConstResidualView err, BitDepth depth, int scale);
     void (*convolve_nonsep)(
         PlaneView dst,
         ConstPlaneView src,
@@ -220,6 +231,15 @@ struct KernelTable {
 // The deblocking kernel of `table`, for `DeblockFrameParams`.
 [[nodiscard]] inline DeblockKernels deblock_kernels(KernelTable const& table) {
     return {.edge = table.deblock_edge};
+}
+
+// The GDF kernels of `table`, for `GdfFrameParams`.
+[[nodiscard]] inline GdfKernels gdf_kernels(KernelTable const& table) {
+    return {
+        .lap_and_cls = table.gdf_set_lap_and_cls_unit,
+        .inference = table.gdf_inference_unit,
+        .compensation = table.gdf_compensation_unit,
+    };
 }
 
 // The CCSO kernel of `table`, for `CcsoFrame`.

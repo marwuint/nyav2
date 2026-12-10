@@ -854,6 +854,7 @@ void gdf_superblock_row(SequenceControl const& sequence, PictureControl& picture
         .ref_dst_idx = gdf_ref_dst_idx(picture.is_intra(), distances),
         .scale = gdf.pic_scale_idx + 1,
         .across_tiles_disabled = sequence.filters.independent_tiles,
+        .kernels = gdf_kernels(*sequence.kernels),
     };
     int const width = coded_width(sequence);
     int const height = coded_height(sequence);

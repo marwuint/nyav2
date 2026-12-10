@@ -99,6 +99,8 @@ struct GdfFrameParams {
     int scale = 1;
     // disable_loopfilters_across_tiles
     bool across_tiles_disabled = false;
+    // The kernels that filter a unit, the scalar ones by default.
+    GdfKernels kernels = {};
 };
 
 [[nodiscard]] constexpr bool gdf_params_valid(GdfFrameParams const& params) {

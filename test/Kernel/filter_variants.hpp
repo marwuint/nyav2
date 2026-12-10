@@ -4,6 +4,7 @@
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
+#include "Filter/gdf_block.hpp"
 #include "Filter/restoration_kernels.hpp"
 #include "Filter/temporal_kernels.hpp"
 #include "Kernel/inter_variants.hpp"
@@ -924,6 +925,241 @@ inline void check_ccso_filter_block(KernelTable const& table, std::mt19937& rng)
                     CHECK(got.same_samples(want));
                     CHECK(got.intact());
                     CHECK(luma_copy.intact());
+                }
+            }
+        }
+    }
+}
+
+// A GDF unit's window: its samples and `gdf_border` around them, of one of four textures
+// (random, smooth, a ramp, extremes) so that the inputs reach their clips.
+inline void fill_gdf_window(
+    Guarded<Sample> const& window,
+    BitDepth depth,
+    int round,
+    std::mt19937& rng
+) {
+    int const max = max_sample(depth);
+    int const level = static_cast<int>(rng() % static_cast<unsigned>(max + 1));
+    int const amplitude = 1 << (rng() % static_cast<unsigned>(bit_count(depth)));
+    auto const noise = [&](int bound) {
+        return static_cast<int>(rng() % static_cast<unsigned>(bound + 1));
+    };
+    auto const view = window.view();
+    for (int y = 0; y < view.height; ++y) {
+        for (int x = 0; x < view.width; ++x) {
+            int value = 0;
+            switch (round % 4) {
+            case 0:
+                value = noise(max);
+                break;
+            case 1:
+                value = level + noise(2 * amplitude) - amplitude;
+                break;
+            case 2:
+                value = level + (((x + y) * amplitude) / 4) + noise(amplitude);
+                break;
+            default:
+                value = (rng() & 1U) != 0 ? max : 0;
+                break;
+            }
+            window.at(x, y) = static_cast<Sample>(std::clamp(value, 0, max));
+        }
+    }
+}
+
+// The per-group features of a unit in guarded buffers.
+struct GdfFeatureBuffers {
+    GdfFeatureBuffers(int width, int height, int pad, Flush flush, Sample guard)
+        : lap{
+              Guarded<Sample>(width / 2, height / 2, pad, flush, guard),
+              Guarded<Sample>(width / 2, height / 2, pad, flush, guard),
+              Guarded<Sample>(width / 2, height / 2, pad, flush, guard),
+              Guarded<Sample>(width / 2, height / 2, pad, flush, guard),
+          }
+        , cls(width / 2, height / 2, pad, flush, static_cast<uint8_t>(guard)) {}
+
+    [[nodiscard]] GdfFeatures features() const {
+        return {
+            .lap = {lap[0].view(), lap[1].view(), lap[2].view(), lap[3].view()},
+            .cls = cls.view(),
+        };
+    }
+
+    [[nodiscard]] bool intact() const {
+        return lap[0].intact() && lap[1].intact() && lap[2].intact() && lap[3].intact()
+               && cls.intact();
+    }
+
+    [[nodiscard]] bool same_as(GdfFeatureBuffers const& other) const {
+        return lap[0].same_samples(other.lap[0]) && lap[1].same_samples(other.lap[1])
+               && lap[2].same_samples(other.lap[2]) && lap[3].same_samples(other.lap[3])
+               && cls.same_samples(other.cls);
+    }
+
+    void copy_from(GdfFeatureBuffers const& other) const {
+        for (size_t i = 0; i < lap.size(); ++i) {
+            lap[i].copy_from(other.lap[i]);
+        }
+        cls.copy_from(other.cls);
+    }
+
+    std::array<Guarded<Sample>, gdf_num_dirs> lap;
+    Guarded<uint8_t> cls;
+};
+
+// The sizes of a unit the tests take: even, and from narrower than a vector to wider than two.
+inline constexpr std::array<int, 12> gdf_test_widths{2, 4, 8, 14, 16, 18, 24, 30, 32, 34, 48, 64};
+inline constexpr std::array<int, 6> gdf_test_heights{2, 4, 6, 8, 16, 18};
+
+inline void check_gdf_lap_and_cls(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (BitDepth const depth : every_depth) {
+        for (int round = 0; round < 400; ++round) {
+            int const width = gdf_test_widths[rng() % gdf_test_widths.size()];
+            int const height = gdf_test_heights[rng() % gdf_test_heights.size()];
+            int const stride_pad = pad(rng);
+            Guarded<Sample> const source(
+                gdf_window_extent(width),
+                gdf_window_extent(height),
+                stride_pad,
+                Flush::End,
+                0
+            );
+            fill_gdf_window(source, depth, round, rng);
+            GdfFeatureBuffers const want(width, height, stride_pad, Flush::End, 0);
+            gdf_set_lap_and_cls_unit(source.cview(), depth, want.features());
+            for (Flush const flush : {Flush::End, Flush::Start}) {
+                for (Sample const guard : guard_values<Sample>) {
+                    Guarded<Sample> const window(
+                        gdf_window_extent(width),
+                        gdf_window_extent(height),
+                        stride_pad,
+                        flush,
+                        guard
+                    );
+                    window.copy_from(source);
+                    GdfFeatureBuffers const got(width, height, stride_pad, flush, guard);
+                    table.gdf_set_lap_and_cls_unit(window.cview(), depth, got.features());
+                    CHECK(got.same_as(want));
+                    CHECK(got.intact());
+                }
+            }
+        }
+    }
+}
+
+inline void check_gdf_inference(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (BitDepth const depth : every_depth) {
+        // The curvature sums keep 16 bits, and fewer at 8 bits.
+        unsigned const lap_bound = (1U << (16 - (10 - std::min(bit_count(depth), 10)))) - 1U;
+        for (int ref_dst_idx = 0; ref_dst_idx < gdf_ref_dst_count; ++ref_dst_idx) {
+            for (int qp_idx = 0; qp_idx < gdf_qp_count; ++qp_idx) {
+                for (int round = 0; round < 8; ++round) {
+                    int const width = gdf_test_widths[rng() % gdf_test_widths.size()];
+                    int const height = gdf_test_heights[rng() % gdf_test_heights.size()];
+                    int const stride_pad = pad(rng);
+                    Guarded<Sample> const source(
+                        gdf_window_extent(width),
+                        gdf_window_extent(height),
+                        stride_pad,
+                        Flush::End,
+                        0
+                    );
+                    fill_gdf_window(source, depth, round, rng);
+                    GdfFeatureBuffers const features(width, height, stride_pad, Flush::End, 0);
+                    gdf_set_lap_and_cls_unit(source.cview(), depth, features.features());
+                    if (round % 2 == 1) {
+                        // Features of any value, to reach every quantizer cell.
+                        for (auto const& lap : features.lap) {
+                            for (size_t i = 0; i < lap.size(); ++i) {
+                                lap[i] = static_cast<Sample>(rng() % (lap_bound + 1U));
+                            }
+                        }
+                        for (size_t i = 0; i < features.cls.size(); ++i) {
+                            features.cls[i] = static_cast<uint8_t>(rng() % 4U);
+                        }
+                    }
+                    Guarded<Residual> const want(width, height, stride_pad, Flush::End, 0);
+                    gdf_inference_unit(
+                        source.cview(),
+                        depth,
+                        qp_idx,
+                        ref_dst_idx,
+                        ConstGdfFeatures(features.features()),
+                        want.view()
+                    );
+                    for (Flush const flush : {Flush::End, Flush::Start}) {
+                        for (Sample const guard : guard_values<Sample>) {
+                            Guarded<Sample> const window(
+                                gdf_window_extent(width),
+                                gdf_window_extent(height),
+                                stride_pad,
+                                flush,
+                                guard
+                            );
+                            window.copy_from(source);
+                            GdfFeatureBuffers const input(width, height, stride_pad, flush, guard);
+                            input.copy_from(features);
+                            Guarded<Residual> const
+                                got(width, height, stride_pad, flush, static_cast<Residual>(guard));
+                            table.gdf_inference_unit(
+                                window.cview(),
+                                depth,
+                                qp_idx,
+                                ref_dst_idx,
+                                ConstGdfFeatures(input.features()),
+                                got.view()
+                            );
+                            CHECK(got.same_samples(want));
+                            CHECK(got.intact());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+inline void check_gdf_compensation(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    constexpr std::array<int, 11> widths{1, 2, 3, 8, 15, 16, 17, 31, 32, 33, 64};
+    constexpr std::array<int, 4> heights{1, 2, 3, 8};
+    for (BitDepth const depth : every_depth) {
+        int const max = max_sample(depth);
+        for (int scale = 1; scale <= gdf_max_pixel_scale; ++scale) {
+            for (int round = 0; round < 60; ++round) {
+                int const width = widths[rng() % widths.size()];
+                int const height = heights[rng() % heights.size()];
+                int const stride_pad = pad(rng);
+                Guarded<Sample> const rec(width, height, stride_pad, Flush::End, 0);
+                Guarded<Residual> const err(width, height, stride_pad, Flush::End, 0);
+                for (size_t i = 0; i < rec.size(); ++i) {
+                    rec[i] = static_cast<Sample>(
+                        round % 3 == 0 ? (rng() & 1U) * static_cast<unsigned>(max)
+                                       : rng() % static_cast<unsigned>(max + 1)
+                    );
+                    // The error of the network lies in [-128, 127]; the ends are the extremes.
+                    err[i] = static_cast<Residual>(
+                        round % 4 == 0 ? ((rng() & 1U) != 0 ? 127 : -128)
+                                       : static_cast<int>(rng() % 256U) - 128
+                    );
+                }
+                Guarded<Sample> const want(width, height, stride_pad, Flush::End, 0);
+                want.copy_from(rec);
+                gdf_compensation_unit(want.view(), err.cview(), depth, scale);
+                for (Flush const flush : {Flush::End, Flush::Start}) {
+                    for (Sample const guard : guard_values<Sample>) {
+                        Guarded<Sample> const got(width, height, stride_pad, flush, guard);
+                        got.copy_from(rec);
+                        Guarded<Residual> const
+                            input(width, height, stride_pad, flush, static_cast<Residual>(guard));
+                        input.copy_from(err);
+                        table.gdf_compensation_unit(got.view(), input.cview(), depth, scale);
+                        CHECK(got.same_samples(want));
+                        CHECK(got.intact());
+                    }
                 }
             }
         }

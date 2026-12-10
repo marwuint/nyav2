@@ -62,6 +62,9 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.cdef_filter_block != nullptr);
     CHECK(table.deblock_edge != nullptr);
     CHECK(table.ccso_filter_block != nullptr);
+    CHECK(table.gdf_set_lap_and_cls_unit != nullptr);
+    CHECK(table.gdf_inference_unit != nullptr);
+    CHECK(table.gdf_compensation_unit != nullptr);
     CHECK(table.convolve_nonsep != nullptr);
     CHECK(table.convolve_nonsep_dual != nullptr);
     CHECK(table.pc_wiener_classify != nullptr);
@@ -336,6 +339,18 @@ constexpr std::array entries{
     entry<&KernelTable::ccso_filter_block>(
         "ccso_filter_block",
         nyav2::test::check_ccso_filter_block
+    ),
+    entry<&KernelTable::gdf_set_lap_and_cls_unit>(
+        "gdf_set_lap_and_cls_unit",
+        nyav2::test::check_gdf_lap_and_cls
+    ),
+    entry<&KernelTable::gdf_inference_unit>(
+        "gdf_inference_unit",
+        nyav2::test::check_gdf_inference
+    ),
+    entry<&KernelTable::gdf_compensation_unit>(
+        "gdf_compensation_unit",
+        nyav2::test::check_gdf_compensation
     ),
     entry<&KernelTable::convolve_nonsep>("convolve_nonsep", nyav2::test::check_convolve_nonsep),
     entry<&KernelTable::convolve_nonsep_dual>(

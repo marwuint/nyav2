@@ -223,12 +223,31 @@ void gdf_set_lap_and_cls_unit(
     GdfFeatures const& out
 ) NY_PRE(is_gdf_window(window));
 
+// Preconditions of `gdf_inference_unit`.
+[[nodiscard]] constexpr bool gdf_inference_args_valid(
+    ConstPlaneView window,
+    int qp_idx,
+    int ref_dst_idx,
+    ConstGdfFeatures const& features,
+    ResidualView err
+) {
+    return is_gdf_window(window) && qp_idx >= 0 && qp_idx < gdf_qp_count && ref_dst_idx >= 0
+           && ref_dst_idx < gdf_ref_dst_count && matches_gdf_window(features, window)
+           && err.width == window.width - (2 * gdf_border)
+           && err.height == window.height - (2 * gdf_border);
+}
+
 // Expected coding error of every sample of the unit (`gdf_inference_unit_c`). `ref_dst_idx` is
 // 0 for an intra frame and 1 to 5 by the distance to the reference frames. `err` is the unit
 // itself, w x h, and receives values in [-128, 127].
-void gdf_inference_unit(ConstPlaneView window, BitDepth depth, int qp_idx, int ref_dst_idx, ConstGdfFeatures const& features, ResidualView err) NY_PRE(is_gdf_window(window)) NY_PRE(qp_idx >= 0 && qp_idx < gdf_qp_count) NY_PRE(
-    ref_dst_idx >= 0 && ref_dst_idx < gdf_ref_dst_count
-) NY_PRE(matches_gdf_window(features, window)) NY_PRE(err.width == window.width - (2 * gdf_border) && err.height == window.height - (2 * gdf_border));
+void gdf_inference_unit(
+    ConstPlaneView window,
+    BitDepth depth,
+    int qp_idx,
+    int ref_dst_idx,
+    ConstGdfFeatures const& features,
+    ResidualView err
+) NY_PRE(gdf_inference_args_valid(window, qp_idx, ref_dst_idx, features, err));
 
 // Adds `err * scale` to the samples, rounded for the bit depth (`gdf_compensation_unit_c`).
 // `scale` is `gdf_pic_scale_idx + 1`, 1 to 4. `rec` and `err` are the same size, and `err`
@@ -236,5 +255,39 @@ void gdf_inference_unit(ConstPlaneView window, BitDepth depth, int qp_idx, int r
 void gdf_compensation_unit(PlaneView rec, ConstResidualView err, BitDepth depth, int scale) NY_PRE(
     rec.width == err.width && rec.height == err.height
 ) NY_PRE(scale >= 1 && scale <= gdf_max_pixel_scale);
+
+// The AVX2 variants (gdf_block_avx2.cpp): the same contracts and output.
+namespace avx2 {
+
+void gdf_set_lap_and_cls_unit(
+    ConstPlaneView window,
+    BitDepth depth,
+    GdfFeatures const& out
+) NY_PRE(is_gdf_window(window));
+
+void gdf_inference_unit(
+    ConstPlaneView window,
+    BitDepth depth,
+    int qp_idx,
+    int ref_dst_idx,
+    ConstGdfFeatures const& features,
+    ResidualView err
+) NY_PRE(gdf_inference_args_valid(window, qp_idx, ref_dst_idx, features, err));
+
+void gdf_compensation_unit(PlaneView rec, ConstResidualView err, BitDepth depth, int scale) NY_PRE(
+    rec.width == err.width && rec.height == err.height
+) NY_PRE(scale >= 1 && scale <= gdf_max_pixel_scale);
+
+} // namespace avx2
+
+// The kernels `gdf_filter_rows` runs: the scalar ones by default, the encoder's dispatch
+// table's when it passes them (`gdf_kernels` in Kernel/kernel_table.hpp; Filter cannot include
+// Kernel).
+struct GdfKernels {
+    void (*lap_and_cls)(ConstPlaneView, BitDepth, GdfFeatures const&) = gdf_set_lap_and_cls_unit;
+    void (*inference)(ConstPlaneView, BitDepth, int, int, ConstGdfFeatures const&, ResidualView) =
+        gdf_inference_unit;
+    void (*compensation)(PlaneView, ConstResidualView, BitDepth, int) = gdf_compensation_unit;
+};
 
 } // namespace nyav2
