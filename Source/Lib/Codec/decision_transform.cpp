@@ -41,6 +41,27 @@ int64_t SuperblockSearch::predict(
 ) {
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
+    PlaneView const prediction(buffers_.prediction.data(), width, width, height);
+    if (inter_block_) {
+        // The transform block's part of the block's inter prediction.
+        auto const p = static_cast<size_t>(place.plane);
+        int const stride = block_width(block.size) >> ss_x(place.plane);
+        int const x = place.x - ((block.mi_col >> ss_x(place.plane)) * 4);
+        int const y = place.y - ((block.mi_row >> ss_y(place.plane)) * 4);
+        ConstPlaneView const whole(
+            buffers_.inter_prediction[p].data(),
+            stride,
+            stride,
+            block_height(block.size) >> ss_y(place.plane)
+        );
+        for (int row = 0; row < height; ++row) {
+            std::ranges::copy(
+                whole.row(y + row).subspan(static_cast<size_t>(x), static_cast<size_t>(width)),
+                prediction.row(row).begin()
+            );
+        }
+        return residual_sse(place, prediction);
+    }
     IntraNeighbours const neighbours = intra_neighbours(
         intra_context(block, place),
         place.size,
@@ -48,7 +69,6 @@ int64_t SuperblockSearch::predict(
         place.col_off,
         place.plane
     );
-    PlaneView const prediction(buffers_.prediction.data(), width, width, height);
     predict_intra_block(
         prediction,
         std::as_const(*picture_.reconstruction).coded_plane(place.plane),
@@ -64,6 +84,12 @@ int64_t SuperblockSearch::predict(
         },
         neighbours
     );
+    return residual_sse(place, prediction);
+}
+
+int64_t SuperblockSearch::residual_sse(TxBlockPlace const& place, ConstPlaneView prediction) {
+    int const width = tx_width(place.size);
+    int const height = tx_height(place.size);
     ConstPlaneView const source = std::as_const(picture_.source)
                                       .coded_plane(place.plane)
                                       .subview(place.x, place.y, width, height);
@@ -155,7 +181,11 @@ CoeffBlock SuperblockSearch::coeff_block(
         .plane_bsize = subsampled_size(block.size, ss_x(plane), ss_y(plane)),
         .neighbours = {.above = neighbours.above, .left = neighbours.left},
         .eob_u_nonzero = plane == 2 && search.eob_u_nonzero,
-        .flags = coeff_flags_,
+        .flags = {
+            .is_inter = inter_block_,
+            .allow_tcq = coeff_flags_.allow_tcq,
+            .allow_parity_hiding = coeff_flags_.allow_parity_hiding,
+        },
     };
 }
 

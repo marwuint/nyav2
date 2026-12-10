@@ -216,14 +216,7 @@ void run_case(Case const& c, int threads) {
         );
 
         // The header a decoder reads with the slots as the picture found them.
-        FrameHeader const frame = nyav2::make_frame_header(
-            seq,
-            header,
-            p,
-            picture->qindex,
-            picture->frame.order_hint,
-            {}
-        );
+        FrameHeader const frame = nyav2::make_frame_header(seq, header, *picture, {});
         auto const valid = validate(header, picture->frame.context, frame);
         CHECK(valid.has_value());
         if (!valid) {

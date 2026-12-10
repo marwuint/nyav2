@@ -14,6 +14,9 @@ constexpr std::array<std::string_view, decision_kind_count> kind_names{
     "chroma_mode",
     "tx_partition",
     "tx_type",
+    "inter_reference",
+    "motion_centre",
+    "compound_reference",
 };
 
 void field(std::string& out, int64_t value) {

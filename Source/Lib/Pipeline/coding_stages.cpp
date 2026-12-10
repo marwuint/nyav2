@@ -1,6 +1,7 @@
 #include "Codec/decision_log.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
+#include "Codec/motion_estimation.hpp"
 #include "Codec/reference_manager.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/tile_writer.hpp"
@@ -185,6 +186,12 @@ class Gdf final : public RowFilter {
             reconstructions_->push(copy_visible(picture));
         }
         extend_borders(*picture.reconstruction);
+        if (picture.plan.is_reference) {
+            picture.reference->motion_pyramid().build(
+                std::as_const(*picture.reconstruction).coded_plane(0),
+                motion_kernels(*sequence().kernels)
+            );
+        }
         save_motion_field(sequence(), picture);
         picture.reference->publish_reconstruction(
             std::move(picture.reconstruction),

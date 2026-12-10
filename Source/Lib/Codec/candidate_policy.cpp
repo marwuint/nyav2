@@ -323,6 +323,44 @@ TxTypeCandidates FullPolicy::tx_types(TxTypeFeatures const& features) const {
     return out;
 }
 
+InterReferenceCandidates FullPolicy::inter_references(InterFeatures const& features) const {
+    InterReferenceCandidates out;
+    for (InterReference const& reference : features.references) {
+        out.items.push_back(reference.ref);
+    }
+    return out;
+}
+
+MotionCentres FullPolicy::motion_centres(MotionFeatures const& features) const {
+    MotionCentres out;
+    auto const add = [&](Mv const mv) {
+        if (std::ranges::find(out, mv) == out.end() && out.size() < max_motion_centres) {
+            out.push_back(mv);
+        }
+    };
+    if (features.reference.searched) {
+        add(features.reference.centre);
+    }
+    for (Mv const mv : features.area) {
+        add(mv);
+    }
+    add(Mv{});
+    return out;
+}
+
+CompoundCandidates FullPolicy::compound_references(CompoundFeatures const& features) const {
+    CompoundCandidates out;
+    for (size_t i = 0; i < features.references.size(); ++i) {
+        for (size_t j = i + 1; j < features.references.size(); ++j) {
+            out.items.push_back({
+                .first = features.references[i].ref,
+                .second = features.references[j].ref,
+            });
+        }
+    }
+    return out;
+}
+
 // PresetPolicy
 
 SuperblockPrior PresetPolicy::superblock(SuperblockFeatures const& /*features*/) const {
@@ -456,7 +494,9 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
     };
     add(TxType::DctDct);
     if (speed.tx_type_level >= 1) {
-        add(mode_tx_type(features.intra_dir));
+        // An inter residual has no direction to follow; flat or static content leaves one that
+        // the identity transform codes best.
+        add(features.is_inter ? TxType::Idtx : mode_tx_type(features.intra_dir));
     }
     if (speed.tx_type_level >= 2) {
         add(TxType::AdstAdst);
@@ -482,6 +522,87 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
         // DCT_DCT is in every set, so this happens only for a context the syntax rejects.
         out.items.push_back(TxType::DctDct);
     }
+    return out;
+}
+
+InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& features) const {
+    PictureFeatures const& speed = features.block.picture->speed;
+    // Nearest first; motion estimation's match ranks the references it searched ahead of the
+    // others.
+    std::inplace_vector<InterReference, refs_per_frame> ranked = features.references;
+    std::ranges::stable_sort(ranked, [](InterReference const& a, InterReference const& b) {
+        if (a.searched != b.searched) {
+            return a.searched;
+        }
+        if (a.searched && a.sad != b.sad) {
+            return a.sad < b.sad;
+        }
+        return std::abs(a.distance) < std::abs(b.distance);
+    });
+    InterReferenceCandidates out;
+    for (InterReference const& reference : ranked) {
+        if (out.items.size() < speed.inter_reference_count) {
+            out.items.push_back(reference.ref);
+        }
+    }
+    out.exact_count = speed.inter_exact_count;
+    out.refine_count = speed.inter_predictor_count;
+    return out;
+}
+
+MotionCentres PresetPolicy::motion_centres(MotionFeatures const& features) const {
+    // Motion estimation's vector for the block, the best of its area, and no motion.
+    MotionCentres out;
+    auto const add = [&](Mv const mv) {
+        if (std::ranges::find(out, mv) == out.end()) {
+            out.push_back(mv);
+        }
+    };
+    if (features.reference.searched) {
+        add(features.reference.centre);
+    }
+    if (!features.area.empty()) {
+        add(features.area.front());
+    }
+    add(Mv{});
+    return out;
+}
+
+CompoundCandidates PresetPolicy::compound_references(CompoundFeatures const& features) const {
+    PictureFeatures const& speed = features.block.picture->speed;
+
+    // Pairs of the best ranked references first (by the sum of their ranks), a past and a
+    // future reference ahead of two on one side.
+    struct Ranked {
+        CompoundPair pair;
+        size_t rank = 0;
+        bool same_side = false;
+    };
+
+    std::inplace_vector<Ranked, max_compound_pairs> ranked;
+    std::span<InterReference const> const refs = features.references;
+    for (size_t i = 0; i < refs.size(); ++i) {
+        for (size_t j = i + 1; j < refs.size(); ++j) {
+            ranked.push_back({
+                .pair = {.first = refs[i].ref, .second = refs[j].ref},
+                .rank = i + j,
+                .same_side = (refs[i].distance > 0) == (refs[j].distance > 0),
+            });
+        }
+    }
+    std::ranges::stable_sort(ranked, [](Ranked const& a, Ranked const& b) {
+        if (a.same_side != b.same_side) {
+            return !a.same_side;
+        }
+        return a.rank < b.rank;
+    });
+    CompoundCandidates out;
+    for (Ranked const& r : ranked) {
+        if (out.items.size() < speed.inter_compound_count) {
+            out.items.push_back(r.pair);
+        }
+    }
+    out.refine_count = speed.inter_predictor_count;
     return out;
 }
 

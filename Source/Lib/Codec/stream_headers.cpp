@@ -121,15 +121,36 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(filters)),
     };
     header.film_grain_params_present = false;
-    // The references are the planner's slots (`ref_frame_idx`). TIP, global motion and BRU
-    // stay off until inter mode decision can use them; the other inter tools keep the
-    // sequence defaults, which an intra block never reads.
+    // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
+    // translational prediction from one reference or the plain average of two, with one
+    // interpolation filter and one vector precision per frame; every tool it does not search
+    // is off, so no block codes its syntax: TIP, global motion, BRU, the warp and inter-intra
+    // motion modes, masked compounds and their implicit masks, compound weights, optical flow,
+    // vector refinement, the adaptive and sign-derived differences, per-block precision and
+    // the bank of recent vectors.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
+    inter.enabled_motion_modes = {
+        .interintra = false,
+        .local_warp = false,
+        .delta_warp = false,
+        .extend_warp = false,
+    };
+    inter.enable_six_param_warp_delta = false;
+    inter.enable_masked_compound = false;
+    inter.enable_refmvbank = false;
     inter.tip = TipMode::Disabled;
     inter.enable_tip_hole_fill = false;
     inter.enable_tip_refinemv = false;
+    inter.enable_bawp = false;
+    inter.enable_cwp = false;
+    inter.enable_imp_msk_bld = false;
+    inter.opfl_refine = OpflRefine::None;
+    inter.enable_refinemv = false;
+    inter.enable_adaptive_mvd = false;
+    inter.enable_mvd_sign_derive = false;
+    inter.enable_flex_mvres = false;
     inter.enable_global_motion = false;
     inter.enable_bru = false;
     return header;
@@ -175,14 +196,14 @@ FrameHeader make_key_frame_header(
 FrameHeader make_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
-    PicturePlan const& plan,
-    int qindex,
-    uint32_t order_hint,
+    PictureControl const& picture,
     LoopFilterParams const& filters
 ) {
+    PicturePlan const& plan = picture.plan;
+    InterFrameChoice const& choice = picture.frame.inter;
     FrameHeader frame =
-        make_key_frame_header(sequence, header, qindex, plan.display_order, filters);
-    frame.order_hint = order_hint;
+        make_key_frame_header(sequence, header, picture.qindex, plan.display_order, filters);
+    frame.order_hint = picture.frame.order_hint;
     uint32_t const refresh =
         plan.refresh_slot >= 0 ? 1U << static_cast<unsigned>(plan.refresh_slot) : 0;
     switch (plan.kind) {
@@ -205,9 +226,13 @@ FrameHeader make_frame_header(
     InterFrameParams& inter = frame.inter.emplace();
     inter.primary_ref_frame = primary_ref_choose;
     inter.ref_frame_idx.emplace(plan.reference_slots.begin(), plan.reference_slots.end());
-    inter.use_ref_frame_mvs = false;
+    inter.use_ref_frame_mvs = choice.use_ref_frame_mvs;
     inter.opfl_refine = header.inter.opfl_refine;
-    inter.mv_precision = MvPrecision::EighthPel;
+    inter.mv_precision = choice.mv_precision;
+    inter.interpolation_filter = InterpolationFilter::EightTap;
+    inter.motion_modes = header.inter.enabled_motion_modes;
+    inter.reference_select = choice.reference_select;
+    inter.skip_mode_present = choice.skip_mode_present;
     return frame;
 }
 
@@ -246,14 +271,7 @@ void write_temporal_unit(SequenceControl const& sequence, PictureControl& pictur
         picture.temporal_unit,
         header,
         picture.frame.context,
-        make_frame_header(
-            sequence,
-            header,
-            picture.plan,
-            picture.qindex,
-            picture.frame.order_hint,
-            picture.coding->filters.params
-        ),
+        make_frame_header(sequence, header, picture, picture.coding->filters.params),
         picture.coding->tiles
     );
 }

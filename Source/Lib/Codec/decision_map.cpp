@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <climits>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -89,6 +91,22 @@ SuperblockCell const* DecisionMap::superblock(int sb_row, int sb_col) const {
          + static_cast<size_t>(sb_col)];
 }
 
+std::optional<Mv> DecisionMap::motion_at(int mi_row, int mi_col, int ref) const {
+    size_t const cell_count = static_cast<size_t>(cell_rows()) * static_cast<size_t>(cell_cols());
+    if (motion.size() != cell_count * refs_per_frame || motion.empty() || mi_row < 0 || mi_col < 0
+        || mi_row >= mi_rows || mi_col >= mi_cols || ref < 0 || ref >= refs_per_frame) {
+        return std::nullopt;
+    }
+    size_t const cell =
+        (static_cast<size_t>(mi_row / decision_cell_mi) * static_cast<size_t>(cell_cols()))
+        + static_cast<size_t>(mi_col / decision_cell_mi);
+    Mv const mv = motion[(cell * refs_per_frame) + static_cast<size_t>(ref)];
+    if (mv.row <= mv_low || mv.row >= mv_upp || mv.col <= mv_low || mv.col >= mv_upp) {
+        return std::nullopt;
+    }
+    return mv;
+}
+
 StoredDecisionMaps::StoredDecisionMaps(std::vector<PictureMap> pictures)
     : pictures_(std::move(pictures)) {
     std::ranges::stable_sort(pictures_, {}, &PictureMap::display_order);
@@ -135,6 +153,68 @@ DecisionAnswer to_answer(TxPartitionCandidates const& candidates) {
 
 DecisionAnswer to_answer(TxTypeCandidates const& candidates) {
     return answer_of<TxType>(candidates);
+}
+
+DecisionAnswer to_answer(InterReferenceCandidates const& candidates) {
+    return answer_of<uint8_t>(candidates);
+}
+
+DecisionAnswer to_answer(MotionCentres const& centres) {
+    DecisionAnswer out;
+    for (Mv const mv : centres) {
+        for (int32_t const v : {mv.row, mv.col}) {
+            // Whole samples, rounded to the nearest and half away from zero, as the search
+            // uses a centre.
+            int32_t const rounded = v >= 0 ? (v / 8) + static_cast<int32_t>(v % 8 >= 4)
+                                           : -((-(v / 8)) + static_cast<int32_t>(-(v % 8) >= 4));
+            auto const whole = static_cast<uint16_t>(
+                static_cast<int16_t>(std::clamp<int32_t>(rounded, INT16_MIN, INT16_MAX))
+            );
+            out.candidates.push_back(static_cast<uint8_t>(whole));
+            out.candidates.push_back(static_cast<uint8_t>(whole >> 8U));
+        }
+    }
+    return out;
+}
+
+DecisionAnswer to_answer(CompoundCandidates const& candidates) {
+    DecisionAnswer out{
+        .candidates = {},
+        .exact_count = candidates.exact_count,
+        .refine_count = candidates.refine_count,
+        .early_exit = candidates.early_exit,
+    };
+    for (CompoundPair const pair : candidates.items) {
+        out.candidates.push_back(static_cast<uint8_t>((pair.first * refs_per_frame) + pair.second));
+    }
+    return out;
+}
+
+CompoundCandidates compound_references_of(DecisionAnswer const& answer) {
+    CompoundCandidates out;
+    copy_hints(answer, out);
+    for (uint8_t const value : answer.candidates) {
+        if (value < refs_per_frame * refs_per_frame && out.items.size() < max_compound_pairs) {
+            out.items.push_back({
+                .first = static_cast<uint8_t>(value / refs_per_frame),
+                .second = static_cast<uint8_t>(value % refs_per_frame),
+            });
+        }
+    }
+    return out;
+}
+
+MotionCentres motion_centres_of(DecisionAnswer const& answer) {
+    MotionCentres out;
+    std::span<uint8_t const> const bytes = answer.candidates;
+    for (size_t i = 0; i + 4 <= bytes.size() && out.size() < max_motion_centres; i += 4) {
+        auto const component = [&](size_t at) {
+            auto const raw = static_cast<uint16_t>(bytes[at] + (bytes[at + 1] * 256U));
+            return static_cast<int32_t>(static_cast<int16_t>(raw)) * 8;
+        };
+        out.push_back({.row = component(i), .col = component(i + 2)});
+    }
+    return out;
 }
 
 Reproducibility MapPolicy::reproducibility() const {
@@ -249,7 +329,7 @@ TxPartitionCandidates MapPolicy::tx_partitions(TxPartitionFeatures const& featur
         DecisionKey const key = block_key(
             DecisionKind::TxPartition,
             features.block.rect,
-            tx_partition_sub(features.luma)
+            tx_partition_sub(features.luma, features.is_inter)
         );
         if (DecisionAnswer const* const exact = map->find(key)) {
             TxPartitionCandidates out;
@@ -276,7 +356,7 @@ TxTypeCandidates MapPolicy::tx_types(TxTypeFeatures const& features) const {
     DecisionKey const key = block_key(
         DecisionKind::TxType,
         rect,
-        tx_type_sub(features.luma, features.partition, features.index)
+        tx_type_sub(features.luma, features.partition, features.index, features.is_inter)
     );
     auto const add = [](TxTypeCandidates& out, uint8_t value) {
         if (value < tx_type_count
@@ -305,6 +385,59 @@ TxTypeCandidates MapPolicy::tx_types(TxTypeFeatures const& features) const {
         }
     }
     return fallback_->tx_types(features);
+}
+
+InterReferenceCandidates MapPolicy::inter_references(InterFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        if (DecisionAnswer const* const exact =
+                map->find(block_key(DecisionKind::InterReference, features.block.rect))) {
+            InterReferenceCandidates out;
+            copy_hints(*exact, out);
+            for (uint8_t const value : exact->candidates) {
+                if (value < refs_per_frame && out.items.size() < refs_per_frame) {
+                    out.items.push_back(value);
+                }
+            }
+            return out;
+        }
+    }
+    return fallback_->inter_references(features);
+}
+
+CompoundCandidates MapPolicy::compound_references(CompoundFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        if (DecisionAnswer const* const exact =
+                map->find(block_key(DecisionKind::CompoundReference, features.block.rect))) {
+            return compound_references_of(*exact);
+        }
+    }
+    return fallback_->compound_references(features);
+}
+
+MotionCentres MapPolicy::motion_centres(MotionFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map == nullptr) {
+        return fallback_->motion_centres(features);
+    }
+    BlockRect const& rect = features.block.rect;
+    if (DecisionAnswer const* const exact =
+            map->find(block_key(DecisionKind::MotionCentre, rect, features.reference.ref))) {
+        return motion_centres_of(*exact);
+    }
+    // The motion field's vector for the block's first cell ahead of the fallback's.
+    MotionCentres out = fallback_->motion_centres(features);
+    if (std::optional<Mv> const mv =
+            map->motion_at(rect.mi_row, rect.mi_col, features.reference.ref)) {
+        if (std::ranges::find(out, *mv) == out.end()) {
+            if (out.size() == max_motion_centres) {
+                out.pop_back();
+            }
+            out.insert(out.begin(), *mv);
+        }
+    }
+    return out;
 }
 
 // The file.
@@ -464,7 +597,7 @@ std::expected<std::vector<PictureMap>, std::string> parse_decision_maps(
             cell.qindex_offset = static_cast<int8_t>(static_cast<uint8_t>(in.get(1)));
         }
         uint64_t const motion = in.get(4);
-        if (motion != 0 && motion != cells) {
+        if (motion != 0 && motion != cells * refs_per_frame) {
             return std::unexpected("decision map: the motion field does not match the cell grid");
         }
         map.motion.resize(motion);

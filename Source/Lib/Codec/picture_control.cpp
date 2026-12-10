@@ -1,6 +1,7 @@
 #include "Codec/picture_control.hpp"
 
 #include "Codec/block_walk.hpp"
+#include "Codec/motion_estimation.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -23,8 +24,24 @@ namespace {
 
 } // namespace
 
+namespace {
+
+[[nodiscard]] MotionPyramid luma_pyramid(SequenceControl const& sequence) {
+    int const width = sequence.mi_cols * 4;
+    int const height = sequence.mi_rows * 4;
+    return MotionPyramid::create(
+        width,
+        height,
+        motion_pyramid_levels(width, height),
+        sequence.border
+    );
+}
+
+} // namespace
+
 ReferenceEntry::ReferenceEntry(SequenceControl const& sequence)
-    : cdfs_(std::make_unique<FrameContext>()) {
+    : pyramid_(luma_pyramid(sequence))
+    , cdfs_(std::make_unique<FrameContext>()) {
     motion_field_.width8 = sequence.mi_cols / 2;
     motion_field_.height8 = sequence.mi_rows / 2;
     motion_field_.mvs.resize(
@@ -67,6 +84,7 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         superblock.partitions.reserve(2 * units);
         superblock.coefficients.reserve(samples);
         superblock.tx_types.reserve(units);
+        superblock.inter_modes.reserve(units / 4);
     }
 }
 
@@ -76,6 +94,7 @@ void CodingState::recycle() {
         superblock.partitions.clear();
         superblock.coefficients.clear();
         superblock.tx_types.clear();
+        superblock.inter_modes.clear();
         superblock.cost = 0;
         superblock.estimated_rate = {};
         superblock.committed_rate = {};
@@ -93,12 +112,11 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     : slot(slot_in)
     , source(std::move(source_in))
     , sb_activity(static_cast<size_t>(sequence.superblock_count()))
-    , sb_motion(static_cast<size_t>(sequence.superblock_count())) {}
+    , source_pyramid(luma_pyramid(sequence)) {}
 
 void PictureControl::recycle() {
     display_order = -1;
     std::ranges::fill(sb_activity, 0);
-    std::ranges::fill(sb_motion, 0);
     force_key = false;
     decode_order = -1;
     plan = {};
@@ -114,6 +132,7 @@ void PictureControl::recycle() {
     quantizer = {};
     rdmult = 0;
     decision_map = nullptr;
+    inter.reset();
     for (std::vector<DecisionRecord>& records : decision_log) {
         records.clear();
     }
@@ -121,6 +140,7 @@ void PictureControl::recycle() {
         entries.clear();
     }
     superblock_rates.clear();
+    decided_blocks.clear();
     temporal_unit.clear();
     digest = 0;
 }

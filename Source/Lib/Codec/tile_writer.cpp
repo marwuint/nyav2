@@ -2,6 +2,7 @@
 
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
+#include "Codec/inter_frame.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -40,7 +41,6 @@ class TileWriter {
         , fc_(std::make_unique<FrameContext>())
         , filters_(picture.coding->filters.params)
         , tools_(intra_tools(sequence, filters_, picture.is_intra()))
-        , inter_tools_(inter_tools(sequence, picture))
         , tile_index_(static_cast<size_t>(tile_index))
         , above_sizes_(frame_units(sequence))
         , left_sizes_(static_cast<size_t>(sequence.superblock_size_mi))
@@ -108,6 +108,8 @@ class TileWriter {
         if (filters.cdef) {
             tools.cdef_frame_enable = true;
             tools.cdef_strengths = filters.cdef->strength_count;
+            // cdef_on_skip_txfm_frame_enable (stream_headers.cpp).
+            tools.cdef_on_skip = true;
         }
         if (filters.ccso) {
             tools.enable_ccso = true;
@@ -119,47 +121,10 @@ class TileWriter {
         return tools;
     }
 
-    // The frame values the block syntax of an inter frame reads (5.18.2, 7.8). Nullopt for an
-    // intra frame.
-    [[nodiscard]] static std::optional<InterFrameTools> inter_tools(
-        SequenceControl const& sequence,
-        PictureControl const& picture
-    ) {
-        if (picture.is_intra()) {
-            return std::nullopt;
-        }
-        FrameHeader const header = make_frame_header(
-            sequence,
-            make_sequence_header(sequence),
-            picture.plan,
-            picture.qindex,
-            picture.frame.order_hint,
-            picture.coding->filters.params
-        );
-        // An inter frame's header has inter parameters. Not a contract: the optional access
-        // checker does not see through one.
-        if (!header.inter) {
-            std::unreachable();
-        }
-        InterFrameParams const& inter = *header.inter;
-        DerivedReferences const& derived = picture.frame.derived;
-        InterFrameTools tools;
-        tools.num_total_refs = derived.num_total_refs;
-        tools.order_hint = static_cast<int>(header.order_hint);
-        tools.furthest_future =
-            derived.furthest_future >= 0 ? int{derived.furthest_future} : no_ref_frame;
-        tools.reference_select = inter.reference_select;
-        tools.skip_mode_present = inter.skip_mode_present;
-        tools.allow_warpmv_mode = inter.allow_warpmv_mode;
-        tools.opfl_refine = inter.opfl_refine;
-        tools.allow_bawp = inter.allow_bawp;
-        tools.force_integer_mv = header.force_integer_mv;
-        tools.frame_precision = inter.mv_precision;
-        tools.max_drl_bits = inter.max_drl_bits;
-        for (size_t i = 0; i < derived.num_total_refs; ++i) {
-            tools.ref_order_hints[i] = derived.order_hints[i];
-        }
-        return tools;
+    [[nodiscard]] CoeffCodingFlags coefficient_flags(bool is_inter) const {
+        CoeffCodingFlags flags = intra_coefficient_flags(sequence_.decisions.coefficient_tool);
+        flags.is_inter = is_inter;
+        return flags;
     }
 
     // read_lr (AV2 spec 5.20.10.4) at the root of the superblock at (mi_row, mi_col).
@@ -308,6 +273,7 @@ class TileWriter {
         size_t next_partition = 0;
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
+        inter_modes_ = superblock.inter_modes;
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
             PartitionNeighbours const neighbours = partition_neighbours(
@@ -337,7 +303,7 @@ class TileWriter {
             leaf
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
-        NY_ASSERT(tx_types_.empty());
+        NY_ASSERT(tx_types_.empty() && inter_modes_.empty());
         superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
     }
 
@@ -352,44 +318,61 @@ class TileWriter {
         return luma_joint_mode(static_cast<PredictionMode>(info->mode), info->angle_delta);
     }
 
-    // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1). Every block is intra,
-    // so each entry holds an intra block's values and only the counts differ.
+    // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1).
     [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
-        PartitionBlock const& block
+        PartitionBlock const& block,
+        MvPrecision const precision
     ) const {
-        int const r = block.mi_row;
-        int const c = block.mi_col;
-        int const bh4 = block_height_mi(block.size);
-        int const bw4 = block_width_mi(block.size);
-        auto const sb_log2 = static_cast<unsigned>(
-            std::countr_zero(static_cast<unsigned>(sequence_.superblock_size_mi))
+        return nyav2::inter_neighbours(
+            block.mi_row,
+            block.mi_col,
+            block.size,
+            sequence_.superblock_size,
+            bounds_,
+            [&](int row, int col) {
+                BlockModeInfo const* const info =
+                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
+                NY_ASSERT(info != nullptr);
+                return inter_neighbour(
+                    {
+                        static_cast<RefFrame>(info->ref_frame[0]),
+                        static_cast<RefFrame>(info->ref_frame[1]),
+                    },
+                    info->is_inter,
+                    info->skip_mode,
+                    info->skip,
+                    precision
+                );
+            }
         );
-        InterNeighbours npos;
-        InterNeighbours npos_buf;
-        auto const positions = std::to_array<std::array<int, 2>>({
-            {r + bh4 - 1, c - 1},
-            {r - 1, c + bw4 - 1},
-            {r, c - 1},
-            {r - 1, c},
-        });
-        for (auto const [row, col] : positions) {
-            if (!bounds_.contains(row, col)) {
-                continue;
-            }
-            // Inside the tile, so neither is negative.
-            bool const above_sb_boundary =
-                (static_cast<unsigned>(r) >> sb_log2) != (static_cast<unsigned>(row) >> sb_log2);
-            if (npos.count < 2 && !above_sb_boundary) {
-                ++npos.count;
-            }
-            if (npos_buf.count < 2) {
-                ++npos_buf.count;
-            }
-        }
-        return {npos, npos_buf};
     }
 
-    // AV2 spec 5.20.4.1, decode_block, for an intra block.
+    // reset_block_context (AV2 spec 5.20.4.1): a skipped block clears the coefficient
+    // contexts over its columns and rows.
+    void reset_block_context(PartitionBlock const& block) {
+        for (int plane = 0; plane < plane_count(sequence_.format); ++plane) {
+            auto const p = static_cast<size_t>(plane);
+            auto const sx = static_cast<unsigned>(plane == 0 ? 0 : partition_picture_.ss_x);
+            auto const sy = static_cast<unsigned>(plane == 0 ? 0 : partition_picture_.ss_y);
+            auto const c = static_cast<unsigned>(block.mi_col);
+            auto const r = static_cast<unsigned>(block.mi_row);
+            auto const w4 = static_cast<unsigned>(block_width_mi(block.size));
+            auto const h4 = static_cast<unsigned>(block_height_mi(block.size));
+            std::vector<uint8_t>& above = above_contexts_[p];
+            std::vector<uint8_t>& left = left_contexts_[p];
+            size_t const above_end = std::min<size_t>((c + w4) >> sx, above.size());
+            for (size_t i = c >> sx; i < above_end; ++i) {
+                above[i] = 0;
+            }
+            auto const top = static_cast<unsigned>(sb_top_mi_) >> sy;
+            size_t const left_end = std::min<size_t>(((r + h4) >> sy) - top, left.size());
+            for (size_t i = (r >> sy) - top; i < left_end; ++i) {
+                left[i] = 0;
+            }
+        }
+    }
+
+    // AV2 spec 5.20.4.1, decode_block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
         int const r = block.mi_row;
@@ -414,13 +397,24 @@ class TileWriter {
         syntax.chroma.mode = static_cast<UvPredictionMode>(info->uv_mode);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
-        if (inter_tools_) {
-            auto const [npos, npos_buf] = inter_neighbours(block);
+        syntax.skip = info->skip;
+        if (picture_.inter) {
             InterBlockSyntax inter;
+            inter.tools = picture_.inter->tools;
+            auto const [npos, npos_buf] = inter_neighbours(block, inter.tools.frame_precision);
             inter.block = syntax;
-            inter.tools = *inter_tools_;
             inter.npos = npos;
             inter.npos_buf = npos_buf;
+            inter.is_inter = info->is_inter;
+            inter.skip_mode = info->skip_mode;
+            if (info->is_inter) {
+                NY_ASSERT(!inter_modes_.empty());
+                inter.inter = inter_modes_.front();
+                inter_modes_ = inter_modes_.subspan(1);
+                // Later blocks read the mode info as neighbour context, so it must describe
+                // the block as written.
+                NY_ASSERT(std::ranges::equal(inter.inter.ref_frames, info->ref_frame));
+            }
             write_inter_frame_mode_info(encoder_, *fc_, inter);
         } else {
             write_intra_frame_mode_info(encoder_, *fc_, syntax);
@@ -428,16 +422,26 @@ class TileWriter {
         write_block_tx_size(
             encoder_,
             *fc_,
-            {.block_size = block.size, .tx_mode_select = true, .partition = tx_partition}
+            {
+                .block_size = block.size,
+                .is_inter = info->is_inter,
+                .skip = info->skip,
+                .tx_mode_select = true,
+                .partition = tx_partition,
+            }
         );
         update_partition_context(
             std::span{above_sizes_}.subspan(static_cast<size_t>(c)),
             std::span{left_sizes_}.subspan(static_cast<size_t>(r - sb_top_mi_)),
             block.size
         );
+        if (info->skip) {
+            reset_block_context(block);
+            return;
+        }
         int eob_u = 0;
         for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, place, eob_u);
+            eob_u = write_tx_block(block, luma, info->is_inter, place, eob_u);
         });
     }
 
@@ -446,6 +450,7 @@ class TileWriter {
     int write_tx_block(
         PartitionBlock const& block,
         LumaMode luma,
+        bool is_inter,
         TxBlockPlace const& place,
         int eob_u
     ) {
@@ -476,12 +481,16 @@ class TileWriter {
             .plane_bsize = subsampled_size(block.size, ss_x, ss_y),
             .neighbours = {.above = above, .left = left},
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
-            .flags = intra_coefficient_flags(sequence_.decisions.coefficient_tool),
+            .flags = coefficient_flags(is_inter),
         };
         uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, [&](int eob) {
             if (place.plane == 0) {
                 TxTypeSyntax const type{
-                    .context = {.tx_size = place.size, .intra_mode = intra_dir(luma, place.size)},
+                    .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
+                                        : TxTypeContext{
+                                              .tx_size = place.size,
+                                              .intra_mode = intra_dir(luma, place.size),
+                                          },
                     .tx_type = tx_type,
                 };
                 write_transform_type(encoder_, *fc_, type, eob);
@@ -501,7 +510,6 @@ class TileWriter {
     std::unique_ptr<FrameContext> fc_;
     LoopFilterParams const& filters_;
     IntraFrameTools tools_;
-    std::optional<InterFrameTools> inter_tools_;
     size_t tile_index_;
     RangeEncoder encoder_;
     // AboveMiSizes[0] by 4x4 column of the frame and LeftMiSizes[0] by 4x4 row of the
@@ -522,6 +530,7 @@ class TileWriter {
     // The coefficients and luma transform types of the current superblock not written yet.
     std::span<Coeff const> coefficients_;
     std::span<TxType const> tx_types_;
+    std::span<InterModeSyntax const> inter_modes_;
 };
 
 } // namespace

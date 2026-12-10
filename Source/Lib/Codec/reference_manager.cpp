@@ -1,15 +1,39 @@
 #include "Codec/reference_manager.hpp"
 
 #include "Codec/loop_filter.hpp"
+#include "Codec/mode_info.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
+#include "Common/inter_mode.hpp"
+#include "Common/order_hint.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Inter/motion_field.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cstdlib>
 #include <utility>
 
 namespace nyav2 {
+
+namespace {
+
+[[nodiscard]] MvPrecision inter_mv_precision(PictureFeatures const& features) {
+    switch (features.inter_mv_precision) {
+    case 0:
+        return MvPrecision::OnePel;
+    case 1:
+        return MvPrecision::HalfPel;
+    case 2:
+        return MvPrecision::QuarterPel;
+    default:
+        break;
+    }
+    return MvPrecision::EighthPel;
+}
+
+} // namespace
 
 ReferenceManager::ReferenceManager(SequenceControl const& sequence)
     : sequence_(sequence)
@@ -53,17 +77,23 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
     // get_disp_order_hint recovers it from its low bits and the slots' order hints.
     frame.order_hint =
         key_order_hint_ + static_cast<uint32_t>(plan.display_order - key_display_order_);
-    FrameHeader const header = make_frame_header(
-        sequence_,
-        header_,
-        plan,
-        picture.qindex,
-        frame.order_hint,
-        LoopFilterParams{}
-    );
+    frame.inter = {
+        .mv_precision = inter_mv_precision(picture.features),
+        .reference_select = false,
+        .skip_mode_present = false,
+        // The header derives the TIP pair with it, so it is set before the header is made.
+        .use_ref_frame_mvs =
+            picture.features.inter_ref_frame_mvs != 0 && header_.inter.enable_ref_frame_mvs,
+    };
+    FrameHeader const header = make_frame_header(sequence_, header_, picture, LoopFilterParams{});
     if (header.inter) {
         frame.derived = derive_references(header_, frame.context, header);
         DerivedReferences const& derived = frame.derived;
+        // Neither choice changes what the decoder derives. A compound needs two references;
+        // skip mode predicts from the first twice when there is one.
+        frame.inter.reference_select =
+            picture.features.inter_compound_count > 0 && derived.num_total_refs >= 2;
+        frame.inter.skip_mode_present = picture.features.inter_skip_mode != 0;
         if (derived.primary_ref_frame != primary_ref_none
             && !derived.disable_cross_frame_cdf_init) {
             frame.cdf_sources.push_back(derived.primary_ref_frame);
@@ -141,6 +171,61 @@ void save_frame_cdfs(SequenceControl const& sequence, PictureControl& picture) {
     reset_symbol_counters(saved);
 }
 
+namespace {
+
+// REFMVS_LIMIT: the largest vector component 7.22 saves.
+constexpr int32_t refmvs_limit = 2047;
+
+// AV2 spec 7.22 for one 8x8 position and the block it saves: the block's vectors (the encoder
+// codes no wedge, warp, global motion, optical flow, refinement or TIP, so they are its own)
+// within REFMVS_LIMIT, a single list copied to the other, a pair ordered as the process
+// orders it, compressed.
+SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame) {
+    std::array<int, 2> refs{no_ref_frame, no_ref_frame};
+    std::array<Mv, 2> mvs{};
+    for (size_t list = 0; list < 2 && block.is_inter; ++list) {
+        int const ref{block.ref_frame[list]};
+        Mv const mv = block.mv[list];
+        if (is_inter_ref_frame(ref) && std::abs(mv.row) <= refmvs_limit
+            && std::abs(mv.col) <= refmvs_limit) {
+            refs[list] = ref;
+            mvs[list] = mv;
+        }
+    }
+    if (refs[0] != no_ref_frame && refs[1] == no_ref_frame) {
+        refs[1] = refs[0];
+        mvs[1] = mvs[0];
+    } else if (refs[1] != no_ref_frame && refs[0] == no_ref_frame) {
+        refs[0] = refs[1];
+        mvs[0] = mvs[1];
+    } else if (refs[0] != no_ref_frame) {
+        auto const hint = [&](int ref) {
+            return frame.derived.order_hints[static_cast<size_t>(ref)];
+        };
+        auto const current = static_cast<int32_t>(frame.order_hint);
+        int const d0 = relative_dist(hint(refs[0]), current);
+        int const d1 = relative_dist(hint(refs[1]), current);
+        bool const swap = (d0 < 0 && d1 < 0) || (d0 > 0 && d1 > 0)
+                              ? relative_dist(hint(refs[0]), hint(refs[1])) < 0
+                              : d0 > 0 && d1 < 0;
+        if (swap) {
+            std::swap(refs[0], refs[1]);
+            std::swap(mvs[0], mvs[1]);
+        }
+    }
+    SavedMv saved;
+    for (size_t list = 0; list < 2; ++list) {
+        saved.ref_frame[list] = static_cast<RefFrame>(refs[list]);
+        saved.mv[list] = {
+            .row = compress_mv_component(mvs[list].row),
+            .col = compress_mv_component(mvs[list].col),
+        };
+    }
+    return saved;
+}
+
+} // namespace
+
 void save_motion_field(SequenceControl const& sequence, PictureControl const& picture) {
     SavedMotionField& field = picture.reference->motion_field();
     FrameSetup const& frame = picture.frame;
@@ -152,6 +237,25 @@ void save_motion_field(SequenceControl const& sequence, PictureControl const& pi
     std::ranges::copy(frame.derived.order_hints, field.saved_order_hints.begin());
     // Intra blocks save no reference and no vector.
     std::ranges::fill(field.mvs, SavedMv{});
+    if (!picture.is_intra()) {
+        save_block_motion(picture.coding->mode_info, frame, field);
+    }
+}
+
+void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedMotionField& field) {
+    // 7.22 runs for every block in decode order, and each block saves the 8x8 positions its
+    // 8x8 steps start in. Of the blocks that save a position, the one that holds its bottom
+    // right 4x4 comes last, so it is the one the field keeps.
+    for (int y8 = 0; y8 < field.height8; ++y8) {
+        for (int x8 = 0; x8 < field.width8; ++x8) {
+            BlockModeInfo const* const block =
+                grid.find(PlaneGroup::Luma, (2 * y8) + 1, (2 * x8) + 1);
+            NY_ASSERT(block != nullptr);
+            field.mvs
+                [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
+                 + static_cast<size_t>(x8)] = saved_mv(*block, frame);
+        }
+    }
 }
 
 } // namespace nyav2

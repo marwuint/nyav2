@@ -3,6 +3,8 @@
 #include "Codec/block_geometry.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
+#include "Common/mv.hpp"
+#include "Common/order_hint.hpp"
 #include "Common/picture.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/reproducibility.hpp"
@@ -36,6 +38,8 @@
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
 //   chroma mode  each coded block, after its luma decision
+//   inter ref    each coded block of an inter picture, after its intra decision: the
+//                references to predict from and how many candidates the search evaluates
 //
 // A policy is called from several superblocks at once, so its methods are `const` and keep no
 // state between calls.
@@ -106,6 +110,8 @@ using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
 using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
+// References, by their position in the frame's list (LAST_FRAME is 0).
+using InterReferenceCandidates = Candidates<uint8_t, refs_per_frame>;
 
 // The prior of a superblock.
 struct SuperblockPrior {
@@ -194,6 +200,8 @@ struct ChromaModeFeatures {
 
 struct TxPartitionFeatures {
     BlockFeatures block;
+    // An inter block has no luma mode (`luma` is DC_PRED).
+    bool is_inter = false;
     LumaMode luma;
     // Bit `to_index(p)` is set for each partition the syntax can code for the block.
     uint16_t legal = 0;
@@ -201,6 +209,8 @@ struct TxPartitionFeatures {
 
 struct TxTypeFeatures {
     BlockFeatures block;
+    // An inter block has no luma mode (`luma` is DC_PRED) and the inter transform sets.
+    bool is_inter = false;
     LumaMode luma;
     TxPartition partition = TxPartition::None;
     // The transform block's place in coding order and its position in the block, in 4x4 units.
@@ -216,6 +226,67 @@ struct TxTypeFeatures {
     // Source minus prediction of the transform block, and its sum of squares.
     ConstResidualView residual;
     int64_t residual_sse = 0;
+};
+
+// One reference of the picture as an inter block sees it.
+struct InterReference {
+    uint8_t ref = 0; // its position, LAST_FRAME 0
+    int distance = 0; // FrameDistance: positive for a past reference
+    // Motion estimation's vector for the block in this reference and its SAD; `searched` is
+    // false where motion estimation did not search the reference.
+    bool searched = false;
+    Mv centre{};
+    uint32_t sad = 0;
+};
+
+// The `refine_count` of an inter answer: the vector predictors (DRL entries) of each reference
+// that NEARMV takes and NEWMV refines around; `exact_count` counts the inter candidates (of
+// every reference and mode) that the residual's transform search codes after the prediction
+// cost ranked them; OnZeroResidual stops it at the first that codes no coefficient.
+struct InterFeatures {
+    BlockFeatures block;
+    // Every reference of the picture, in the frame's order.
+    std::inplace_vector<InterReference, refs_per_frame> references;
+};
+
+// A pair of references a compound block averages (RefFrame[ 0 ] and RefFrame[ 1 ]), by their
+// position in the frame's list.
+struct CompoundPair {
+    uint8_t first = 0;
+    uint8_t second = 1;
+
+    friend constexpr bool operator==(CompoundPair, CompoundPair) = default;
+};
+
+// Every pair of two of the seven references.
+inline constexpr size_t max_compound_pairs = 21;
+using CompoundCandidates = Candidates<CompoundPair, max_compound_pairs>;
+
+// The `refine_count` of a compound answer: the vector predictors (DRL entries) of each list
+// that NEAR_NEARMV and NEAR_NEWMV combine and NEW_NEWMV and NEW_NEARMV start from, at most
+// `max_compound_predictors`. The search drops a pair the syntax cannot code and keeps the
+// references in the frame's order.
+inline constexpr int max_compound_predictors = 2;
+
+struct CompoundFeatures {
+    BlockFeatures block;
+    // The references the search tried alone, in the policy's order.
+    std::inplace_vector<InterReference, refs_per_frame> references;
+};
+
+// Where NEWMV searches in one reference besides around its vector predictors: start vectors
+// in 1/8 samples, best first. The search rounds them to whole samples and clamps them to
+// where the reference can be read.
+inline constexpr size_t max_motion_centres = 6;
+using MotionCentres = std::inplace_vector<Mv, max_motion_centres>;
+
+struct MotionFeatures {
+    BlockFeatures block;
+    // The reference, with motion estimation's vector for the block.
+    InterReference reference;
+    // Motion estimation's best vectors for the 64x64 area the block lies in, least SAD first;
+    // empty where it did not search the reference.
+    std::inplace_vector<Mv, 4> area;
 };
 
 class CandidatePolicy {
@@ -240,6 +311,13 @@ class CandidatePolicy {
         TxPartitionFeatures const& features
     ) const = 0;
     [[nodiscard]] virtual TxTypeCandidates tx_types(TxTypeFeatures const& features) const = 0;
+    [[nodiscard]] virtual InterReferenceCandidates inter_references(
+        InterFeatures const& features
+    ) const = 0;
+    [[nodiscard]] virtual MotionCentres motion_centres(MotionFeatures const& features) const = 0;
+    [[nodiscard]] virtual CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const = 0;
 };
 
 // Everything legal, in a fixed order, all of it exact, no early exit: the reference search
@@ -260,6 +338,13 @@ class FullPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] InterReferenceCandidates inter_references(
+        InterFeatures const& features
+    ) const override;
+    [[nodiscard]] MotionCentres motion_centres(MotionFeatures const& features) const override;
+    [[nodiscard]] CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const override;
 };
 
 // The preset's heuristics: every rule reads one field of `DecisionPicture::speed`.
@@ -279,6 +364,13 @@ class PresetPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] InterReferenceCandidates inter_references(
+        InterFeatures const& features
+    ) const override;
+    [[nodiscard]] MotionCentres motion_centres(MotionFeatures const& features) const override;
+    [[nodiscard]] CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const override;
 };
 
 // Every luma mode in the order FullPolicy lists them: the non-directional modes, then each

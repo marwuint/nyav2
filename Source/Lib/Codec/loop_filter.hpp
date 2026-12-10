@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitstream/frame_header.hpp"
+#include "Codec/block_geometry.hpp"
 #include "Codec/block_walk.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Common/block_size.hpp"
@@ -122,17 +123,16 @@ struct LoopFilterState {
 // `picture.qindex`. A fixed rule, no search: see the definition for the per-unit choices.
 void choose_loop_filters(SequenceControl const& sequence, PictureControl& picture);
 
-// Mode decision's record of a coded intra block of the shared tree, which carries its own
-// chroma (ChromaMiRow, ChromaMiCol and ChromaMiSize are the block's), at quantizer index
-// `qindex`.
+// Mode decision's record of a coded block of the shared tree, which carries its own chroma
+// (ChromaMiRow, ChromaMiCol and ChromaMiSize are the block's), at quantizer index `qindex`,
+// with its skip_flag (0 for an intra block). The block is predicted in one piece.
 void record_filter_block(
     SequenceControl const& sequence,
     LoopFilterFacts& facts,
-    int mi_row,
-    int mi_col,
-    BlockSize size,
-    int qindex
-) NY_PRE(is_valid(size));
+    BlockRect const& rect,
+    int qindex,
+    bool skip
+) NY_PRE(is_valid(rect.size));
 
 // Mode decision's record of a transform block with `eob` coded coefficients.
 void record_filter_tx(

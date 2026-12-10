@@ -31,9 +31,14 @@ struct BlockModeInfo {
     // The luma transform partition (TxPartition).
     uint8_t tx_partition = 0;
     uint8_t segment_id = 0;
+    // skip_flag, skip_mode and is_inter: an intra block has all three 0.
     bool skip = false;
+    bool skip_mode = false;
+    bool is_inter = false;
     std::array<int8_t, 2> ref_frame{-1, -1};
     std::array<Mv, 2> mv{};
+    // YMode of an inter block (`mode` stays DC_PRED, as the intra mode contexts read it).
+    PredictionMode inter_mode = PredictionMode::Dc;
 };
 
 static_assert(sizeof(BlockModeInfo) <= 64);
@@ -78,6 +83,10 @@ class ModeInfoGrid {
     // placed since the last reset.
     [[nodiscard]] BlockModeInfo const* find(PlaneGroup group, int mi_row, int mi_col) const;
 
+    // The records of the blocks placed since the last reset, in raster order of their
+    // top-left positions.
+    [[nodiscard]] std::vector<BlockModeInfo> blocks(PlaneGroup group) const;
+
     // What motion vector prediction reads of the luma blocks placed since the last reset
     // (MiSizes, IsInters, RefFrames, Mvs and the rest of `MvRefBlock`). `place` records a luma
     // block as an intra block: RefFrames INTRA_FRAME and NONE, no vector. Its mode stays
@@ -88,13 +97,34 @@ class ModeInfoGrid {
     // block is not intra.
     [[nodiscard]] MvRefBlock& motion(BlockModeInfo const& info);
 
-  private:
-    static constexpr uint32_t unset = UINT32_MAX;
+    // Mode decision's view of a block it tries: makes `block` (its position and size give the
+    // rectangle, the part outside the picture ignored) the block that covers its units, with
+    // its vectors as their SubMvs, without placing a record. Motion vector prediction of later
+    // blocks then reads it as a decoded block.
+    void record_motion(MvRefBlock const& block);
 
+    // Makes the units of `rect` (the part inside the picture) undecoded again, as motion
+    // vector prediction must see a block's own area while the block's syntax is coded.
+    void forget_motion(BlockRect rect) NY_PRE(is_valid(rect.size));
+
+    // The cell of a position, and the motion state of a cell: the unit, and the motion record
+    // of the block whose top-left lies there. Mode decision saves and restores them around
+    // its trials.
     [[nodiscard]] size_t cell(int mi_row, int mi_col) const {
         return (static_cast<size_t>(mi_row) * static_cast<size_t>(mi_cols_))
                + static_cast<size_t>(mi_col);
     }
+
+    [[nodiscard]] MvRefUnit& motion_unit(size_t cell) {
+        return motion_units_[cell];
+    }
+
+    [[nodiscard]] MvRefBlock& motion_block(size_t cell) {
+        return motion_[cell];
+    }
+
+  private:
+    static constexpr uint32_t unset = UINT32_MAX;
 
     int mi_rows_;
     int mi_cols_;

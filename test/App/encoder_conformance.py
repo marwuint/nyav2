@@ -26,18 +26,23 @@ map is also replayed at another qp (a stale map) and at another picture size (ig
 garbled: every answer replaced by random bytes and a random coarse layer added. Decoders judge
 every one of these streams.
 
-Inter frames get cases of their own, with every block intra: random access at 2 to 5 layers
-with closed and open GOPs and several key intervals, low delay, one and seven references, the
-three kinds of saved CDFs in 2x2 tiles, and every in-loop filter, at both bit depths and odd
-frame counts. Both decoders must output the reconstruction in display order.
+Inter frames get cases of their own: random access at 2 to 5 layers with closed and open GOPs
+and several key intervals, low delay, one and seven references, the three kinds of saved CDFs
+in 2x2 tiles, and every in-loop filter, at both bit depths and odd frame counts. Panned cuts,
+whose window moves over the clip, make the vectors at the picture edges point outside the
+reference picture; the fastest and the slowest preset and the full policy search inter blocks
+too. A cut of another clip, a street scene, codes compounds and skip mode where the final pass
+codes cached decisions next to other neighbours than the search saw. Both decoders must
+output the reconstruction in display order.
 
 All the other cases code every picture as a key frame (--keyint 1).
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
-reconstructions, and any decision maps and logs must be byte-identical.
+reconstructions, and any decision maps and logs must be byte-identical. Cases run side by side,
+one per four cores.
 
 Exits 0 when everything matches, 1 on a mismatch, 2 on a harness error, and 77 (a skip to
-meson) when avmdec, dav2d or the clip is missing.
+meson) when avmdec, dav2d or a clip is missing.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ import random
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,10 +66,10 @@ import conformance  # noqa: E402
 
 CLIP = "blue_sky_1080p25-48f-10b.y4m"
 FRAMES = 3
-# The most frames an inter case codes: a 16-picture mini-GOP and a short one after it.
-MAX_FRAMES = 21
 ALL_INTRA = ["--keyint", "1"]
 THREADS = (1, 2, 32)
+# Cases encoded at the same time.
+WORKERS = max(1, (os.cpu_count() or 4) // 4)
 # qp 63 keeps most blocks coded; at qp 255 about 95% of the transform blocks are all-zero.
 QPS = (63, 255)
 SIZES = ((176, 144), (202, 118))
@@ -120,6 +126,14 @@ class Case:
     same_stream_as: int | None = None
     # The decision log must mark some superblocks as sampled for a full search, and not all.
     sampled: bool = False
+    # Luma samples (even) the cut's window moves right and down per frame.
+    pan: tuple[int, int] | None = None
+    # With a pan: every frame is the first frame's window moved, its edge repeated beyond it.
+    edges: bool = False
+    # The clip the case cuts, and the top left corner (luma samples, even) of its window in the
+    # first frame: the top left of the picture, or with a pan the middle.
+    clip: str = CLIP
+    origin: tuple[int, int] | None = None
 
 
 def cases() -> list[Case]:
@@ -138,17 +152,19 @@ def cases() -> list[Case]:
         Case(size, depth, FILTER_QP, [*ALL_INTRA, *tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",))
     )
     matrix += decision_cases(len(matrix))
-    matrix += inter_cases()
+    matrix += inter_cases(len(matrix))
     return matrix
 
 
-def inter_cases() -> list[Case]:
-    """Streams with inter frames. Each option list names the structure; the frame counts are odd
-    and leave a short mini-GOP or a short low delay period at the end."""
+def inter_cases(first: int) -> list[Case]:
+    """Streams with inter frames; `first` is the index of the first. Each option list names the
+    structure; the frame counts are odd and leave a short mini-GOP or a short low delay period
+    at the end."""
     ra = ["--pred-structure", "ra"]
     ld = ["--pred-structure", "ld"]
     tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
     small, odd = (176, 144), (202, 118)
+    record = first + 25
     return [
         Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "2", "--keyint", "0"], frames=9),
         Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--keyint", "0"], frames=11),
@@ -176,7 +192,77 @@ def inter_cases() -> list[Case]:
         # Every in-loop filter, GDF with the inter frames' networks.
         Case(odd, 10, FILTER_QP, [*ra, "--hierarchical-levels", "3", *ALL_FILTERS], frames=9),
         Case(small, 8, FILTER_QP, [*ld, "--hierarchical-levels", "2", *tiles, *ALL_FILTERS], frames=7),
+        # Vectors into the reference's border: forward ones at the right and bottom edges, and
+        # in random access backward ones at the left and top edges.
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3"], frames=9, pan=(12, 6)),
+        Case(small, 8, FILTER_QP, [*ld, "--hierarchical-levels", "2"], frames=7, pan=(-10, 14)),
+        Case(odd, 8, QPS[0], [*ra, "--hierarchical-levels", "2", "--sb-size", "64"], frames=5, pan=(36, -30)),
+        # The first frame moved with its edge repeated: the blocks along the edge the content
+        # leaves predict exactly from the reference's border, right and bottom, then left and top.
+        Case(small, 10, QPS[0], [*ld, "--hierarchical-levels", "1"], frames=5, pan=(6, 4), edges=True),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "2"], frames=5, pan=(-6, -4), edges=True),
+        # A decision map of inter pictures, with their references and motion centres: replayed
+        # it gives the recorded stream, garbled (motion field included) it still decodes.
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--decision-map-out", "{map_out}"], frames=9,
+             pan=(12, 6)),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--decision-map-in", "{map_in}", "--map-fallback",
+                               "full"], frames=9, pan=(12, 6), map_from=record, same_stream_as=record),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--decision-map-in", "{map_in}"], frames=9,
+             pan=(12, 6), map_from=record, garble=True),
+        # The inter speed features at their extremes: preset 2 tries seven references, four
+        # predictors each and a vector at 1/8 sample (preset 1 adds only a wider window and
+        # takes ten times as long in its intra search), preset 13 one reference and one
+        # predictor. The full policy searches every reference and predictor exactly.
+        Case((72, 40), 10, QPS[0], [*ra, "--hierarchical-levels", "2", "--preset", "2", "--sb-size", "64"],
+             frames=3, pan=(4, 2)),
+        Case(odd, 8, FILTER_QP, [*ra, "--hierarchical-levels", "3", "--preset", "13"], frames=9, pan=(6, 4)),
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", "--policy", "full", "--sb-size", "64"],
+             frames=2, pan=(2, 2)),
+        # Street content with compounds and skip mode: in the last picture two skip mode blocks
+        # coded from the partition cache see other neighbours than when they were searched, so
+        # their reference pair changes (the mode info must store the pair the stream codes).
+        Case((384, 256), 10, 145, [*ra, "--hierarchical-levels", "3", "--preset", "8"], frames=9,
+             clip="old_town_cross_1080p50-48f-10b.y4m", origin=(1280, 824)),
     ]
+
+
+def panned(source_fmt: conformance.FrameFormat, frames: list[bytes], size: tuple[int, int],
+           step: tuple[int, int], edges: bool,
+           origin: tuple[int, int] | None = None) -> tuple[conformance.FrameFormat, list[bytes]]:
+    """The window of `size` over each 10-bit frame, moved by `step` luma samples per frame from
+    `origin`, or else from the middle of the clip. The content moves the other way through the
+    picture. With `edges`, every frame is the first frame's window moved, the samples beyond
+    its edge copies of the edge, as a reference's border holds them."""
+    fmt = conformance.FrameFormat(*size, 10)
+    centre = origin or ((source_fmt.width - size[0]) // 4 * 2, (source_fmt.height - size[1]) // 4 * 2)
+    for index in (0, len(frames) - 1):
+        x, y = centre[0] + step[0] * index, centre[1] + step[1] * index
+        if not (0 <= x <= source_fmt.width - size[0] and 0 <= y <= source_fmt.height - size[1]):
+            raise conformance.HarnessError(f"the {size[0]}x{size[1]} window at {x},{y} leaves the clip")
+    out = []
+    for index, frame in enumerate(frames):
+        data = bytearray()
+        origin = 0
+        for plane, ((plane_width, plane_height), (width, height)) in enumerate(zip(source_fmt.planes, fmt.planes)):
+            shift = 0 if plane == 0 else 1
+            if edges:
+                first = frames[0]
+                x0, y0 = centre[0] >> shift, centre[1] >> shift
+                dx, dy = (step[0] * index) >> shift, (step[1] * index) >> shift
+                for row in range(height):
+                    line = origin + 2 * ((y0 + min(max(row + dy, 0), height - 1)) * plane_width + x0)
+                    for col in range(width):
+                        at = line + 2 * min(max(col + dx, 0), width - 1)
+                        data += first[at : at + 2]
+            else:
+                x = (centre[0] + step[0] * index) >> shift
+                y = (centre[1] + step[1] * index) >> shift
+                for row in range(y, y + height):
+                    start = origin + 2 * (row * plane_width + x)
+                    data += frame[start : start + 2 * width]
+            origin += 2 * plane_width * plane_height
+        out.append(bytes(data))
+    return fmt, out
 
 
 def decision_cases(first: int) -> list[Case]:
@@ -221,7 +307,8 @@ def decision_cases(first: int) -> list[Case]:
 def garble_map(source: Path, target: Path, seed: int) -> None:
     """Writes the maps of `source` with every exact answer replaced by random bytes, keys kept so
     the map policy meets a garbage answer at each decision point the recording saw, and with a
-    random coarse layer. The layout is append_picture_map's in Codec/decision_map.cpp."""
+    random coarse layer and motion field (seven vectors per cell). The layout is
+    append_picture_map's in Codec/decision_map.cpp."""
     rng = random.Random(seed)
     data = source.read_bytes()
     if data[:8] != b"SVTDMAP1":
@@ -252,7 +339,9 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
         out += head
         out += cells.to_bytes(4, "little") + noise(7 * cells)
         out += superblocks.to_bytes(4, "little") + noise(2 * superblocks)
-        out += (0).to_bytes(4, "little")
+        out += (7 * cells).to_bytes(4, "little")
+        for _ in range(7 * cells):
+            out += b"".join((rng.randrange(-4096, 4096) & 0xFFFFFFFF).to_bytes(4, "little") for _ in range(2))
         entries = u32()
         out += entries.to_bytes(4, "little")
         for _ in range(entries):
@@ -280,6 +369,91 @@ def encode(encoder: Path, clip: Path, stream: Path, recon: Path, qp: int, thread
     conformance.run(command, f"nyav2enc {' '.join(str(part) for part in command[1:])}")
 
 
+@dataclass
+class Outcome:
+    status: int
+    lines: list[str]
+    stream: bytes = b""
+    recon: bytes = b""
+
+
+def judge(stream: Path, recon: Path, fmt: conformance.FrameFormat, decoders: dict[str, Path], scratch: Path) -> list[str]:
+    """What tools/conformance.py's check_stream prints, as lines: empty when every decoder
+    outputs the reconstruction."""
+    expected = recon.read_bytes()
+    if not expected or len(expected) % fmt.frame_bytes:
+        raise conformance.HarnessError(f"{recon}: {len(expected)} bytes is not a whole number of frames")
+    frames = len(expected) // fmt.frame_bytes
+    problems = []
+    for name, path in decoders.items():
+        output = conformance.decode(name, path, stream, scratch / f"{name}.yuv")
+        problem = conformance.compare_decoder(name, expected, conformance.normalise(output, fmt, frames, name), fmt)
+        if problem is not None:
+            problems.append(problem)
+    return problems
+
+
+def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outcome:
+    """Encodes one case at every thread count and judges it. `earlier` holds the outcomes of the
+    cases before it, which a case that names one waits for."""
+    scratch = setup["scratch"] / f"case{index}"
+    scratch.mkdir()
+    size, depth, qp = case.size, case.depth, case.qp
+    label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {case.frames} frames {' '.join(case.extra)}".rstrip()
+    if case.pan is not None:
+        label += f" panned {case.pan[0]},{case.pan[1]}{' with its edges' if case.edges else ''}"
+    if case.clip != CLIP or case.origin is not None:
+        label += f" cut from {case.clip}{f' at {case.origin[0]},{case.origin[1]}' if case.origin else ''}"
+    cut = scratch / "clip.y4m"
+    cut_fmt, cut_frames = setup["clips"][case.clip]
+    cut_frames = cut_frames[: case.frames]
+    if case.pan is not None or case.origin is not None:
+        cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, case.pan or (0, 0), case.edges, case.origin)
+    fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
+    map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
+    if case.map_from is not None:
+        earlier[case.map_from].result()
+    if case.garble:
+        garbled = scratch / "garbled.bin"
+        garble_map(map_in, garbled, index)
+        map_in = garbled
+    streams = []
+    outputs = []
+    for threads in THREADS:
+        stream = scratch / f"stream-{threads}.ivf"
+        recon = scratch / f"recon-{threads}.yuv"
+        files = {
+            "{map_out}": scratch / f"map-{threads}.bin",
+            "{map_in}": map_in,
+            "{log}": scratch / f"log-{threads}.tsv",
+        }
+        extra = [str(files.get(option, option)) for option in case.extra]
+        encode(setup["encoder"], cut, stream, recon, qp, threads, extra)
+        streams.append((stream.read_bytes(), recon.read_bytes()))
+        outputs.append([files[name].read_bytes() for name in ("{map_out}", "{log}") if name in case.extra])
+    if any(other[0] != streams[0][0] for other in streams[1:]):
+        return Outcome(conformance.FAIL, [f"{label}: the stream differs between {THREADS} threads"])
+    if any(other[1] != streams[0][1] for other in streams[1:]):
+        return Outcome(conformance.FAIL, [f"{label}: the reconstruction differs between {THREADS} threads"])
+    out = Outcome(conformance.PASS, [], streams[0][0], streams[0][1])
+    if any(other != outputs[0] for other in outputs[1:]):
+        out.lines.append(f"{label}: the decision map or log differs between {THREADS} threads")
+    out.lines.insert(0, f"{label}: {len(out.stream)} bytes, equal at {THREADS} threads")
+    if case.unfiltered is not None and earlier[case.unfiltered].result().recon == out.recon:
+        out.lines.append(f"{label}: the filters left the reconstruction unchanged")
+    if case.same_stream_as is not None and earlier[case.same_stream_as].result().stream != out.stream:
+        out.lines.append(f"{label}: the replayed map does not give the recorded stream")
+    if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log-{THREADS[0]}.tsv"):
+        out.lines.append(f"{label}: the log does not mark some superblocks sampled and some not")
+    judges = {judge: setup["decoders"][judge] for judge in case.judges}
+    problems = judge(scratch / f"stream-{THREADS[0]}.ivf", scratch / f"recon-{THREADS[0]}.yuv", fmt, judges, scratch)
+    if problems:
+        out.lines += [*problems, f"{label}: a decoder does not match the reconstruction"]
+    if len(out.lines) > 1:
+        out.status = conformance.FAIL
+    return out
+
+
 def check(args: argparse.Namespace) -> int:
     encoder = Path(args.encoder)
     if not encoder.is_file():
@@ -287,70 +461,32 @@ def check(args: argparse.Namespace) -> int:
     avmdec = conformance.find_tool("avmdec", None, Path(args.avm_dir))
     dav2d_path = args.dav2d or Path(args.avm_dir).parent / "dav2d/build/tools/dav2d"
     dav2d = conformance.find_tool("dav2d", str(dav2d_path), Path(args.avm_dir))
-    clip = conformance.sources_dir(args.sources) / CLIP
-    if not clip.is_file():
-        raise conformance.Skip(f"clip {clip} is missing; set NYAV2_TEST_SOURCES or pass --sources")
-    source_fmt, frames = conformance.read_y4m_frames(clip, MAX_FRAMES)
-    decoders = {"avmdec": avmdec, "dav2d": dav2d}
+    every_case = cases()
+    clips = {}
+    for name in sorted({case.clip for case in every_case}):
+        clip = conformance.sources_dir(args.sources) / name
+        if not clip.is_file():
+            raise conformance.Skip(f"clip {clip} is missing; set NYAV2_TEST_SOURCES or pass --sources")
+        clips[name] = conformance.read_y4m_frames(clip, max(case.frames for case in every_case if case.clip == name))
 
     status = conformance.PASS
     with tempfile.TemporaryDirectory(prefix="encoder-conformance-") as name:
-        scratch = Path(name)
-        recons: dict[int, bytes] = {}
-        coded: dict[int, bytes] = {}
-        for index, case in enumerate(cases()):
-            size, depth, qp = case.size, case.depth, case.qp
-            label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {case.frames} frames {' '.join(case.extra)}".rstrip()
-            cut = scratch / f"clip{index}.y4m"
-            fmt = conformance.write_cut_clip(cut, source_fmt, frames[: case.frames], size, depth)
-            map_in = scratch / f"map{case.map_from}-{THREADS[0]}.bin"
-            if case.garble:
-                garbled = scratch / f"garbled{index}.bin"
-                garble_map(map_in, garbled, index)
-                map_in = garbled
-            streams = []
-            outputs = []
-            for threads in THREADS:
-                stream = scratch / f"stream{index}-{threads}.ivf"
-                recon = scratch / f"recon{index}-{threads}.yuv"
-                files = {
-                    "{map_out}": scratch / f"map{index}-{threads}.bin",
-                    "{map_in}": map_in,
-                    "{log}": scratch / f"log{index}-{threads}.tsv",
-                }
-                extra = [str(files.get(option, option)) for option in case.extra]
-                encode(encoder, cut, stream, recon, qp, threads, extra)
-                streams.append((stream.read_bytes(), recon.read_bytes()))
-                outputs.append([files[name].read_bytes() for name in ("{map_out}", "{log}") if name in case.extra])
-            if any(other[0] != streams[0][0] for other in streams[1:]):
-                print(f"{label}: the stream differs between {THREADS} threads")
-                status = conformance.FAIL
-                continue
-            if any(other[1] != streams[0][1] for other in streams[1:]):
-                print(f"{label}: the reconstruction differs between {THREADS} threads")
-                status = conformance.FAIL
-                continue
-            if any(other != outputs[0] for other in outputs[1:]):
-                print(f"{label}: the decision map or log differs between {THREADS} threads")
-                status = conformance.FAIL
-            recons[index] = streams[0][1]
-            coded[index] = streams[0][0]
-            print(f"{label}: {len(streams[0][0])} bytes, equal at {THREADS} threads")
-            if case.unfiltered is not None and recons.get(case.unfiltered) == recons[index]:
-                print(f"{label}: the filters left the reconstruction unchanged")
-                status = conformance.FAIL
-            if case.same_stream_as is not None and coded.get(case.same_stream_as) != coded[index]:
-                print(f"{label}: the replayed map does not give the recorded stream")
-                status = conformance.FAIL
-            if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log{index}-{THREADS[0]}.tsv"):
-                print(f"{label}: the log does not mark some superblocks sampled and some not")
-                status = conformance.FAIL
-            stream = scratch / f"stream{index}-{THREADS[0]}.ivf"
-            recon = scratch / f"recon{index}-{THREADS[0]}.yuv"
-            judges = {judge: decoders[judge] for judge in case.judges}
-            if conformance.check_stream(stream, recon, fmt, judges, scratch) != conformance.PASS:
-                print(f"{label}: a decoder does not match the reconstruction")
-                status = conformance.FAIL
+        setup = {
+            "scratch": Path(name),
+            "encoder": encoder,
+            "clips": clips,
+            "decoders": {"avmdec": avmdec, "dav2d": dav2d},
+        }
+        # Cases run side by side; one that names an earlier case waits for it, and the pool
+        # starts cases in order, so the earlier one is already running.
+        futures: list[Future] = []
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            for index, case in enumerate(every_case):
+                futures.append(pool.submit(run_case, index, case, setup, futures))
+            for future in futures:
+                outcome = future.result()
+                print("\n".join(outcome.lines), flush=True)
+                status = max(status, outcome.status)
     return status
 
 

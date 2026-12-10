@@ -235,6 +235,24 @@ class ProbePolicy final : public CandidatePolicy {
         return full_.tx_types(features);
     }
 
+    [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
+        nyav2::InterFeatures const& features
+    ) const override {
+        return full_.inter_references(features);
+    }
+
+    [[nodiscard]] nyav2::MotionCentres motion_centres(
+        nyav2::MotionFeatures const& features
+    ) const override {
+        return full_.motion_centres(features);
+    }
+
+    [[nodiscard]] nyav2::CompoundCandidates compound_references(
+        nyav2::CompoundFeatures const& features
+    ) const override {
+        return full_.compound_references(features);
+    }
+
   private:
     FullPolicy full_;
     std::vector<PartitionType> root_;
@@ -567,6 +585,24 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         return full_.tx_types(features);
     }
 
+    [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
+        nyav2::InterFeatures const& features
+    ) const override {
+        return full_.inter_references(features);
+    }
+
+    [[nodiscard]] nyav2::MotionCentres motion_centres(
+        nyav2::MotionFeatures const& features
+    ) const override {
+        return full_.motion_centres(features);
+    }
+
+    [[nodiscard]] nyav2::CompoundCandidates compound_references(
+        nyav2::CompoundFeatures const& features
+    ) const override {
+        return full_.compound_references(features);
+    }
+
   private:
     FullPolicy full_;
     std::vector<LumaMode> luma_;
@@ -804,6 +840,44 @@ class GarbagePolicy final : public CandidatePolicy {
                 return static_cast<nyav2::TxType>(h % 20);
             }
         );
+    }
+
+    // References past the frame's, repeated or missing: the search keeps those it has.
+    [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
+        nyav2::InterFeatures const& features
+    ) const override {
+        return answer<nyav2::InterReferenceCandidates>(features.block.rect, 6, 0, [](uint64_t h) {
+            return static_cast<uint8_t>(h % 10);
+        });
+    }
+
+    // Vectors anywhere in the coded range, far outside the picture too: the search clamps them.
+    [[nodiscard]] nyav2::MotionCentres motion_centres(
+        nyav2::MotionFeatures const& features
+    ) const override {
+        nyav2::MotionCentres out;
+        uint64_t const count = hash(features.block.rect, 7, features.reference.ref) % 7;
+        for (uint64_t i = 0; i < count; ++i) {
+            uint64_t const h = hash(features.block.rect, 8 + i, features.reference.ref);
+            out.push_back({
+                .row = static_cast<int32_t>(h % 131071) - 65535,
+                .col = static_cast<int32_t>((h >> 20U) % 131071) - 65535,
+            });
+        }
+        return out;
+    }
+
+    // Pairs of references past the frame's, of one reference twice, out of order or repeated:
+    // the search keeps those the syntax codes.
+    [[nodiscard]] nyav2::CompoundCandidates compound_references(
+        nyav2::CompoundFeatures const& features
+    ) const override {
+        return answer<nyav2::CompoundCandidates>(features.block.rect, 20, 0, [](uint64_t h) {
+            return nyav2::CompoundPair{
+                .first = static_cast<uint8_t>(h % 9),
+                .second = static_cast<uint8_t>((h >> 8U) % 9),
+            };
+        });
     }
 
   private:

@@ -93,7 +93,12 @@ SuperblockSearch::SuperblockSearch(
         .monochrome = sequence.format == ChromaFormat::Yuv400,
         .ss_x = subsampling_x(sequence.format),
         .ss_y = subsampling_y(sequence.format),
+        .frame_is_intra = picture.is_intra(),
     };
+    if (picture.inter) {
+        inter_ = &*picture.inter;
+        motion_grid_ = coding_.mode_info.mv_ref_grid();
+    }
     auto const index = static_cast<size_t>(sb_index_);
     if (!picture.decision_log.empty()) {
         log_ = &picture.decision_log[index];
@@ -119,6 +124,9 @@ void SuperblockSearch::run() {
         .rect = {.mi_row = root_.mi_row, .mi_col = root_.mi_col, .size = root_.size},
         .luma = statistics(root_),
     };
+    if (inter_ != nullptr) {
+        estimate_motion();
+    }
     SuperblockPrior const prior = policy_.superblock(sb_features);
     record(
         {
@@ -149,6 +157,7 @@ void SuperblockSearch::run() {
     superblock_.partitions.clear();
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
+    superblock_.inter_modes.clear();
     RdCost const applied = apply(root_);
     NY_ASSERT(applied == cost);
     superblock_.cost = applied;
@@ -219,11 +228,20 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(PredictionMode::Dc, 0));
     context_.y_smooth[cell] = 0;
     context_.uv_smooth[cell] = 0;
+    context_.skip[cell] = 0;
+    context_.skip_mode[cell] = 0;
     if (!tile_.contains(mi_row, mi_col)) {
         return;
     }
     BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
     NY_ASSERT(info != nullptr);
+    context_.skip[cell] = info->skip ? 1 : 0;
+    context_.skip_mode[cell] = info->skip_mode ? 1 : 0;
+    if (info->is_inter) {
+        // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
+        // as its intra mode).
+        return;
+    }
     auto const mode = static_cast<PredictionMode>(info->mode);
     context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(mode, info->angle_delta));
     context_.y_smooth[cell] = is_smooth(mode) ? 1 : 0;
@@ -255,6 +273,8 @@ void SuperblockSearch::load_context() {
     std::ranges::fill(context_.y_smooth, uint8_t{0});
     std::ranges::fill(context_.uv_smooth, uint8_t{0});
     std::ranges::fill(context_.coded, uint8_t{0});
+    std::ranges::fill(context_.skip, uint8_t{0});
+    std::ranges::fill(context_.skip_mode, uint8_t{0});
     for (int c = -1; c < sb_mi(); ++c) {
         load_grid_cell(root_.mi_row - 1, root_.mi_col + c);
     }
@@ -373,10 +393,29 @@ void SuperblockSearch::push_state(
 ) {
     Checkpoint const checkpoint{
         .samples = stack.samples.size(),
+        .units = stack.units.size(),
+        .motion = stack.motion.size(),
         .planes_begin = planes_begin,
         .planes_end = planes_end,
         .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
     };
+    if (inter_ != nullptr) {
+        // The motion of the rectangle: its units, and the records of the blocks whose top-left
+        // lies in it (a block coded inside the rectangle lies inside it).
+        ModeInfoGrid& grid = coding_.mode_info;
+        int const row_end = std::min(block.mi_row + block_height_mi(block.size), sequence_.mi_rows);
+        int const col_end = std::min(block.mi_col + block_width_mi(block.size), sequence_.mi_cols);
+        for (int r = block.mi_row; r < row_end; ++r) {
+            for (int c = block.mi_col; c < col_end; ++c) {
+                size_t const cell = grid.cell(r, c);
+                MvRefUnit const& unit = grid.motion_unit(cell);
+                stack.units.push_back(unit);
+                if (std::cmp_equal(unit.block, cell)) {
+                    stack.motion.push_back({.cell = cell, .block = grid.motion_block(cell)});
+                }
+            }
+        }
+    }
     for (int plane = planes_begin; plane < planes_end; ++plane) {
         PlaneRect const area = plane_area(checkpoint.rect, plane);
         ConstPlaneView const recon = std::as_const(*picture_.reconstruction).coded_plane(plane);
@@ -408,10 +447,28 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
         }
     }
     context_ = stack.contexts.back();
+    if (inter_ != nullptr) {
+        ModeInfoGrid& grid = coding_.mode_info;
+        BlockRect const& rect = checkpoint.rect;
+        int const row_end = std::min(rect.mi_row + block_height_mi(rect.size), sequence_.mi_rows);
+        int const col_end = std::min(rect.mi_col + block_width_mi(rect.size), sequence_.mi_cols);
+        size_t unit = checkpoint.units;
+        for (int r = rect.mi_row; r < row_end; ++r) {
+            for (int c = rect.mi_col; c < col_end; ++c) {
+                grid.motion_unit(grid.cell(r, c)) = stack.units[unit++];
+            }
+        }
+        for (size_t i = checkpoint.motion; i < stack.motion.size(); ++i) {
+            grid.motion_block(stack.motion[i].cell) = stack.motion[i].block;
+        }
+    }
 }
 
 void SuperblockSearch::pop_state(StateStack& stack) {
-    stack.samples.resize(stack.checkpoints.back().samples);
+    Checkpoint const& checkpoint = stack.checkpoints.back();
+    stack.samples.resize(checkpoint.samples);
+    stack.units.resize(checkpoint.units);
+    stack.motion.resize(checkpoint.motion);
     stack.checkpoints.pop_back();
     stack.contexts.pop_back();
 }
@@ -501,26 +558,46 @@ Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
         | (static_cast<uint64_t>(to_index(syntax.chroma.mode)) << 16U)
         | (static_cast<uint64_t>(syntax.left_joint_mode) << 8U)
         | static_cast<uint64_t>(syntax.above_joint_mode);
-    if (Rate const* const known = buffers_.memo.find(key)) {
+    if (inter_ == nullptr) {
+        if (Rate const* const known = buffers_.memo.find(key)) {
+            return *known;
+        }
+        Rate const rate = rates_.intra_mode_info(syntax);
+        buffers_.memo.insert(key, rate);
+        return rate;
+    }
+    // In an inter frame the syntax also reads the neighbours' skip modes and whether they
+    // are inter blocks.
+    InterBlockSyntax const inter = inter_frame_syntax(syntax);
+    uint64_t const inter_key = key | (static_cast<uint64_t>(is_inter_context(inter)) << 48U)
+                               | (static_cast<uint64_t>(skip_mode_context(inter)) << 52U);
+    if (Rate const* const known = buffers_.memo.find(inter_key)) {
         return *known;
     }
-    Rate const rate = rates_.intra_mode_info(syntax);
-    buffers_.memo.insert(key, rate);
+    Rate const rate = rates_.inter_frame_mode_info(inter);
+    buffers_.memo.insert(inter_key, rate);
     return rate;
 }
 
 Rate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
     Rate const estimate = mode_info_estimate(syntax);
     if (final_) {
-        account(estimate, buffers_.counter.intra_mode_info(running(), syntax), [&] {
-            return buffers_.exact.intra_mode_info(syntax);
-        });
+        if (inter_ != nullptr) {
+            InterBlockSyntax const inter = inter_frame_syntax(syntax);
+            account(estimate, buffers_.counter.inter_frame_mode_info(running(), inter), [&] {
+                return buffers_.exact.inter_frame_mode_info(inter);
+            });
+        } else {
+            account(estimate, buffers_.counter.intra_mode_info(running(), syntax), [&] {
+                return buffers_.exact.intra_mode_info(syntax);
+            });
+        }
     }
     return estimate;
 }
 
 Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
-    uint64_t const key = (uint64_t{2} << 40U)
+    uint64_t const key = (uint64_t{2} << 40U) | (static_cast<uint64_t>(syntax.is_inter) << 16U)
                          | (static_cast<uint64_t>(to_index(syntax.block_size)) << 8U)
                          | static_cast<uint64_t>(to_index(syntax.partition));
     Rate const* const known = buffers_.memo.find(key);
@@ -593,11 +670,19 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
     return syntax;
 }
 
-BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition) {
-    return {.block_size = size, .tx_mode_select = true, .partition = partition};
+BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition) const {
+    return {
+        .block_size = size,
+        .is_inter = inter_block_,
+        .tx_mode_select = true,
+        .partition = partition,
+    };
 }
 
-TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) {
+TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) const {
+    if (inter_block_) {
+        return {.tx_size = size, .is_inter = true};
+    }
     return {.tx_size = size, .intra_mode = intra_dir(luma, size)};
 }
 
@@ -620,12 +705,30 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
             context_.uv_smooth[cell] = uv_smooth;
             context_.coded
                 [((row + static_cast<size_t>(r)) * max_sb_mi) + col + static_cast<size_t>(c)] = 1;
+            context_.skip[cell] = leaf.skip ? 1 : 0;
+            context_.skip_mode[cell] = leaf.is_inter && leaf.inter.skip_mode ? 1 : 0;
         }
+    }
+    if (inter_ != nullptr) {
+        coding_.mode_info.record_motion(motion_record(block, leaf));
     }
 }
 
-RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision const& leaf) {
+RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision const& decided) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
+    if (!decided.is_inter) {
+        place_block(block, decided);
+        return code_intra_block(block, decided);
+    }
+    // The mode info, the motion record, the prediction and the syntax all take the settled
+    // choice: neighbours read the first two, so a stale copy desynchronises the decoder.
+    LeafDecision leaf = decided;
+    ReferencePrediction const prediction = settle_inter(block, leaf.inter);
+    place_block(block, leaf);
+    return code_inter_block(block, leaf, prediction);
+}
+
+void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision const& leaf) {
     if (final_) {
         BlockModeInfo& info = coding_.mode_info.place(
             PlaneGroup::Luma,
@@ -635,15 +738,34 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
         info.angle_delta = leaf.luma.angle_delta;
         info.uv_mode = static_cast<uint8_t>(leaf.uv);
         info.tx_partition = static_cast<uint8_t>(leaf.tx_partition);
+        // An inter block keeps DC_PRED in `mode`, which the intra mode contexts read; its
+        // motion record holds the inter mode.
+        info.skip = leaf.skip;
+        info.skip_mode = leaf.is_inter && leaf.inter.skip_mode;
+        info.is_inter = leaf.is_inter;
+        info.ref_frame = {static_cast<int8_t>(intra_frame), static_cast<int8_t>(no_ref_frame)};
+        if (leaf.is_inter) {
+            info.ref_frame = leaf.inter.refs;
+            info.mv = leaf.inter.mv;
+            info.inter_mode = leaf.inter.mode;
+        }
         record_filter_block(
             sequence_,
             coding_.filters.facts,
-            block.mi_row,
-            block.mi_col,
-            block.size,
-            picture_.qindex
+            {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
+            picture_.qindex,
+            leaf.skip
         );
+        if (inter_ != nullptr) {
+            // The block's motion is recorded once it is coded (finish_block).
+            coding_.mode_info.forget_motion(
+                {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}
+            );
+        }
     }
+}
+
+RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecision const& leaf) {
     // The same split of the mode info rate as the search's, so the costs agree to the unit:
     // the luma part with the transform size, then what chroma adds.
     bool const chroma = planes_ > 1;

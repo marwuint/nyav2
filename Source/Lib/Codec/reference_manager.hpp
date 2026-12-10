@@ -2,11 +2,14 @@
 
 #include "Bitstream/frame_header.hpp"
 #include "Bitstream/sequence_header.hpp"
+#include "Codec/mode_info.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
+#include "Inter/motion_field.hpp"
 #include "Runtime/object_pool.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 // The decoded picture buffer as a decoder of the stream holds it, kept by the encoder in decode
@@ -53,8 +56,13 @@ void load_frame_cdfs(SequenceControl const& sequence, PictureControl& picture);
 // its tiles in `picture.coding->tile_cdfs`, into its entry.
 void save_frame_cdfs(SequenceControl const& sequence, PictureControl& picture);
 
-// The motion field (7.22) `picture` saves for later frames into its entry. Every block is intra,
-// so it holds no motion.
+// The motion field (7.22) `picture` saves for later frames into its entry.
 void save_motion_field(SequenceControl const& sequence, PictureControl const& picture);
+
+// The 8x8 positions of `field` (its width8 by height8 already sized) as the luma blocks of an
+// inter frame save them (7.22), the frame's order hint and its references' ordering a pair.
+void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedMotionField& field) NY_PRE(
+    field.mvs.size() == static_cast<size_t>(field.width8) * static_cast<size_t>(field.height8)
+) NY_PRE(2 * field.width8 <= grid.mi_cols() && 2 * field.height8 <= grid.mi_rows());
 
 } // namespace nyav2

@@ -38,6 +38,14 @@ constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   
 constexpr Ladder<uint8_t> tx_type_trellis_ladder{    255, 255, 255,   4,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> quantizer_ladder{            2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
+constexpr Ladder<uint8_t> motion_radius_ladder{       24,  24,  16,  16,  16,  12,  12,  12,   8,   8,   8,   6,   6,   4};
+constexpr Ladder<uint8_t> inter_refs_ladder{           7,   7,   7,   5,   4,   4,   3,   3,   3,   2,   2,   2,   1,   1};
+constexpr Ladder<uint8_t> inter_predictors_ladder{     4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_exact_ladder{        255, 255,  12,   8,   6,   5,   4,   4,   3,   3,   2,   2,   1,   1};
+constexpr Ladder<uint8_t> inter_compound_ladder{     10,  10,   8,   6,   4,   3,   3,   2,   2,   1,   1,   1,   1,   0};
+constexpr Ladder<uint8_t> inter_skip_mode_ladder{      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
 constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
 constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> restoration_ladder{          3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
@@ -82,6 +90,14 @@ PictureFeatures derive_picture_features(Preset preset, PictureTraits traits) {
         .tx_type_trellis_count = tx_type_trellis_ladder[p],
         .quantizer_level = quantizer_ladder[p],
         .motion_search_level = motion_search_ladder[p],
+        .motion_search_radius = motion_radius_ladder[p],
+        .inter_reference_count = inter_refs_ladder[p],
+        .inter_predictor_count = inter_predictors_ladder[p],
+        .inter_exact_count = inter_exact_ladder[p],
+        .inter_compound_count = inter_compound_ladder[p],
+        .inter_skip_mode = inter_skip_mode_ladder[p],
+        .inter_ref_frame_mvs = inter_ref_frame_mvs_ladder[p],
+        .inter_mv_precision = inter_precision_ladder[p],
         .cdef_level = cdef_ladder[p],
         .ccso_level = ccso_ladder[p],
         .restoration_level = restoration_ladder[p],
@@ -92,6 +108,10 @@ PictureFeatures derive_picture_features(Preset preset, PictureTraits traits) {
     }
     if (traits.is_intra) {
         features.motion_search_level = 0;
+        features.inter_reference_count = 0;
+        features.inter_compound_count = 0;
+        features.inter_skip_mode = 0;
+        features.inter_ref_frame_mvs = 0;
     }
     if (!traits.is_reference) {
         uint8_t const drop = fast_picture_drop_ladder[p];
