@@ -86,7 +86,24 @@ struct PictureFeatures {
     // How the search chooses levels: 0 plain rounding, 1 the trellis with its fast options,
     // 2 with its full options (Codec/rdoq.hpp).
     uint8_t quantizer_level = 2;
+    // Motion estimation ahead of mode decision (Codec/motion_estimation.hpp): 0 none (intra
+    // pictures); from 1 the hierarchical search and the window search of every aligned block,
+    // with the window radius `motion_search_radius` around each of the hierarchical search's
+    // best `motion_search_level` centres.
     uint8_t motion_search_level = 1;
+    // Half the side of the full-sample window around each motion estimation centre.
+    uint8_t motion_search_radius = 8;
+    // The references motion estimation searches and the inter search tries, nearest first
+    // (the policy ranks them).
+    uint8_t inter_reference_count = 2;
+    // Vector predictors (DRL entries) the inter search tries per reference: NEARMV takes each,
+    // NEWMV refines around each.
+    uint8_t inter_predictor_count = 2;
+    // Inter candidates that reach the exact stage (transform search on the residual) after
+    // the prediction-cost stage; 255 for all.
+    uint8_t inter_exact_count = 3;
+    // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
+    uint8_t inter_mv_precision = 2;
     uint8_t cdef_level = 1;
     uint8_t ccso_level = 1;
     uint8_t restoration_level = 1;

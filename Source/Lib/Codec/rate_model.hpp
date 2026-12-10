@@ -58,6 +58,8 @@ class RateModel {
     [[nodiscard]] virtual Rate partition(PartitionSyntax const& syntax) = 0;
     // The mode info of a block of an intra frame.
     [[nodiscard]] virtual Rate intra_mode_info(IntraBlockSyntax const& syntax) = 0;
+    // The mode info of a block of an inter frame.
+    [[nodiscard]] virtual Rate inter_frame_mode_info(InterBlockSyntax const& syntax) = 0;
     // The transform size and partition symbols of a block.
     [[nodiscard]] virtual Rate tx_size(BlockTxSyntax const& syntax) = 0;
     // The coefficients syntax of one transform block: all_zero, end of block, the transform
@@ -76,6 +78,7 @@ class SymbolCounter {
   public:
     [[nodiscard]] Rate partition(FrameContext& fc, PartitionSyntax const& syntax);
     [[nodiscard]] Rate intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax);
+    [[nodiscard]] Rate inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax);
     [[nodiscard]] Rate tx_size(FrameContext& fc, BlockTxSyntax const& syntax);
 
     [[nodiscard]] TxBlockRate coefficients(
@@ -103,6 +106,8 @@ class ExactRateModel final : public RateModel {
     void set_context(FrameContext& fc) override;
     [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
     [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
+    // Restores the whole state: the inter syntax adapts too many members to list.
+    [[nodiscard]] Rate inter_frame_mode_info(InterBlockSyntax const& syntax) override;
     [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
     [[nodiscard]] TxBlockRate coefficients(
         CoeffBlock const& block,
@@ -132,6 +137,7 @@ class EstimatedRateModel final : public RateModel {
     void set_context(FrameContext& fc) override;
     [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
     [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
+    [[nodiscard]] Rate inter_frame_mode_info(InterBlockSyntax const& syntax) override;
     [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
     [[nodiscard]] TxBlockRate coefficients(
         CoeffBlock const& block,

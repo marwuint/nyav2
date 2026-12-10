@@ -2,6 +2,7 @@
 
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/mode_info.hpp"
 #include "Codec/rd_cost.hpp"
 
 #include <cstdint>
@@ -101,6 +102,9 @@ struct PictureDecisions {
     std::optional<DecisionMap> map;
     // Per superblock, in raster order.
     std::vector<SuperblockRates> superblocks;
+    // The coded blocks of the luma tree, in raster order of their top-left positions: their
+    // modes, and in an inter picture their references, vectors and skip flags.
+    std::vector<BlockModeInfo> blocks;
 };
 
 // Receives each picture's decisions in decode order, from one thread at a time.

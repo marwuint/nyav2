@@ -44,8 +44,10 @@ add_test_setup(
 )
 
 slow_tests = {
+  'encode_file_test': 90,
   'encoder_determinism_test': 120,
   'frame_header_oracle': 120,
+  'inter_decision_test': 90,
   'mode_decision_test': 90,
 }
 

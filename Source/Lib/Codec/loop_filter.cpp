@@ -583,11 +583,13 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
 void record_filter_block(
     SequenceControl const& sequence,
     LoopFilterFacts& facts,
-    int mi_row,
-    int mi_col,
-    BlockSize size,
-    int qindex
+    BlockRect const& rect,
+    int qindex,
+    bool skip
 ) {
+    int const mi_row = rect.mi_row;
+    int const mi_col = rect.mi_col;
+    BlockSize const size = rect.size;
     // decode_block stores the shared tree's block in MiSizes[0] and, at ChromaMiRow and
     // ChromaMiCol over ChromaMiSize, in MiSizes[1]; for these blocks both are the block.
     DeblockBlock const block{
@@ -605,15 +607,14 @@ void record_filter_block(
     for (int r = mi_row; r < row_end; ++r) {
         for (int c = mi_col; c < col_end; ++c) {
             size_t const index = area(r, sequence.mi_cols) + static_cast<size_t>(c);
-            // An intra block codes no skip_flag (0), and decode_tile sets RegionType to
-            // MIXED_REGION for every superblock.
+            // decode_tile sets RegionType to MIXED_REGION for every superblock.
             facts.deblock_units[index] = {
                 .trees = {block, block},
-                .skip = false,
+                .skip = skip,
                 .intra_region = false,
             };
             facts.cdef_units[index] = {
-                .skip_txfm = false,
+                .skip_txfm = skip,
                 .lossless_luma = false,
                 .lossless_chroma = false,
             };

@@ -4,7 +4,9 @@
 #include "Entropy/cdf.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/inter_mode_writer.hpp"
 #include "Entropy/intra_mode_writer.hpp"
+#include "Entropy/mv_writer.hpp"
 #include "Entropy/palette_tokens.hpp"
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/scan.hpp"
@@ -277,6 +279,17 @@ class CostCounter {
     IntraBlockSyntax const& block,
     Adaptation adaptation = Adaptation::Frozen
 );
+// The mode info of a block of an inter frame (write_inter_frame_mode_info), inter or intra.
+[[nodiscard]] Rate inter_frame_mode_info_rate(
+    FrameContext& fc,
+    InterBlockSyntax const& block,
+    Adaptation adaptation = Adaptation::Frozen
+);
+// The magnitudes of one motion vector difference (write_mv_magnitudes in context `nmvc`), as
+// motion search weighs a vector.
+[[nodiscard]] Rate mv_difference_rate(NmvContext& nmvc, Mv diff, MvPrecision precision) NY_PRE(
+    is_valid(precision)
+) NY_PRE(mv_difference_codable(diff, precision, false));
 [[nodiscard]] Rate palette_tokens_rate(
     FrameContext& fc,
     PaletteTokensSyntax const& block,

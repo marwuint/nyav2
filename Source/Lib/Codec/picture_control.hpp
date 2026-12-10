@@ -13,8 +13,10 @@
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/inter_mode_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/motion_field.hpp"
+#include "Inter/motion_search.hpp"
 #include "Quant/quantize.hpp"
 #include "Runtime/object_pool.hpp"
 
@@ -23,6 +25,7 @@
 #include <cstdint>
 #include <inplace_vector>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace nyav2 {
@@ -67,6 +70,19 @@ class ReferenceEntry {
         return motion_field_;
     }
 
+    // The luma pyramid of the reconstruction that motion estimation searches
+    // (Codec/motion_estimation.hpp). The owner builds it before it publishes the
+    // reconstruction, if the picture is a reference.
+    [[nodiscard]] MotionPyramid& motion_pyramid() NY_PRE(!reconstruction_ready()) {
+        return pyramid_;
+    }
+
+    [[nodiscard]] MotionPyramid const& reconstruction_pyramid() const NY_PRE(
+        reconstruction_ready()
+    ) {
+        return pyramid_;
+    }
+
     // Skeleton only: a hash of everything the owning picture's stages computed.
     [[nodiscard]] uint64_t digest() const NY_PRE(reconstruction_ready()) {
         return digest_;
@@ -105,16 +121,40 @@ class ReferenceEntry {
     PoolPtr<Picture> reconstruction_;
     uint64_t digest_ = 0;
     SavedMotionField motion_field_;
+    MotionPyramid pyramid_;
     std::unique_ptr<FrameContext> cdfs_;
 };
 
+// The frame values of an inter frame that the block syntax and motion vector prediction read
+// (Codec/inter_frame.hpp derives them from the headers).
+struct InterFrame {
+    InterFrameTools tools;
+    MvPredFrame prediction;
+    // The projected motion field motion vector prediction reads (empty without
+    // use_ref_frame_mvs) and the reference MV banks (empty without enable_refmvbank).
+    MotionField field;
+    MvBanks banks;
+};
+
+// The frame-level choices of an inter frame's header that inter mode decision reads.
+struct InterFrameChoice {
+    // FrameMvPrecision: every vector of the frame is a multiple of its step.
+    MvPrecision mv_precision = MvPrecision::EighthPel;
+    // Whether blocks may predict from two references, and code skip mode.
+    bool reference_select = false;
+    bool skip_mode_present = false;
+    // Whether the frame projects the references' saved motion (use_ref_frame_mvs).
+    bool use_ref_frame_mvs = false;
+};
+
 // What the picture manager sets up for a picture's frame header, in decode order: the decoder
-// state the header is read with, the OrderHint, and for an inter frame the references the
-// decoder derives (7.7, 7.8). The header itself follows from these, the plan, the quantizer
-// and the in-loop filters (`make_frame_header`).
+// state the header is read with, the OrderHint, the inter frame choices, and for an inter
+// frame the references the decoder derives (7.7, 7.8). The header itself follows from these,
+// the plan, the quantizer and the in-loop filters (`make_frame_header`).
 struct FrameSetup {
     FrameHeaderContext context;
     uint32_t order_hint = 0;
+    InterFrameChoice inter;
     DerivedReferences derived;
     // The references whose saved CDFs the frame's entropy state starts from (set_primary_ref_
     // frame_and_ctx), as indexes of `PictureControl::references`: none (the default CDFs), the
@@ -133,6 +173,10 @@ struct SuperblockState {
     // The primary transform type of every luma transform block, in coding order; DCT_DCT for
     // a block without coefficients.
     std::vector<TxType> tx_types;
+    // The inter mode syntax of every inter block, in coding order: what motion vector
+    // prediction gave the search (the differences, NewMvContext), which the tile writer does
+    // not derive again.
+    std::vector<InterModeSyntax> inter_modes;
     // What mode decision measured: the cost of the chosen tree, its rate as the search
     // estimated it (with the entropy state the superblock started from), and its rate with the
     // entropy state adapting symbol by symbol, as the tile writer codes it, filter syntax
@@ -211,8 +255,8 @@ struct PictureControl {
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
-    // Motion estimation: open-loop cost of each superblock.
-    std::vector<uint32_t> sb_motion;
+    // Motion estimation: the luma pyramid of the source, built for an inter picture.
+    MotionPyramid source_pyramid;
 
     // Picture decision: the plan, and the frame type and temporal layer it gives.
     int64_t decode_order = -1;
@@ -237,6 +281,8 @@ struct PictureControl {
     QuantizerTables quantizer;
     int64_t rdmult = 0;
     DecisionMap const* decision_map = nullptr;
+    // The frame values of an inter picture; nullopt for an intra one.
+    std::optional<InterFrame> inter;
     // Mode decision, per superblock, when the configuration collects them: the decision log
     // and the policy's answers. Packetization hands them to the sink.
     std::vector<std::vector<DecisionRecord>> decision_log;
@@ -244,6 +290,8 @@ struct PictureControl {
     // What mode decision and the tile writer measured of each superblock, kept from the coding
     // state when a sink takes the decisions.
     std::vector<SuperblockRates> superblock_rates;
+    // The same for the coded blocks (PictureDecisions::blocks).
+    std::vector<BlockModeInfo> decided_blocks;
 
     // Entropy coding: the picture's temporal unit, OBUs ready for the output.
     std::vector<uint8_t> temporal_unit;

@@ -204,6 +204,22 @@ Rate intra_mode_info_rate(
     return counter.rate();
 }
 
+Rate inter_frame_mode_info_rate(
+    FrameContext& fc,
+    InterBlockSyntax const& block,
+    Adaptation const adaptation
+) {
+    CostCounter counter(adaptation);
+    write_inter_frame_mode_info(counter, fc, block);
+    return counter.rate();
+}
+
+Rate mv_difference_rate(NmvContext& nmvc, Mv const diff, MvPrecision const precision) {
+    CostCounter counter(Adaptation::Frozen);
+    write_mv_magnitudes(counter, nmvc, diff, precision, false);
+    return counter.rate();
+}
+
 Rate palette_tokens_rate(
     FrameContext& fc,
     PaletteTokensSyntax const& block,

@@ -45,7 +45,7 @@ void fill(nyav2::Picture& picture, int index, bool spoil) {
         }
     }
     if (spoil) {
-        picture.plane(0).row(0)[0] ^= 1U;
+        picture.plane(0).row(0)[0] ^= 0x200U;
     }
 }
 

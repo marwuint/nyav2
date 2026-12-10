@@ -6,12 +6,14 @@
 #include "Globals/contracts.hpp"
 
 #include <array>
+#include <climits>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <inplace_vector>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -25,7 +27,7 @@
 //   - a coarse grid, plain arrays on a fixed grid of 8x8 luma cells and of superblocks, that a
 //     model can fill without knowing the search: a preferred block size, the top luma modes
 //     and transform types of each cell, a lambda scale and a quantizer offset per superblock,
-//     and an empty slot for a motion field;
+//     and a motion field, a vector per cell and reference that NEWMV searches around;
 //   - exact answers keyed by decision point, which `record` writes: replaying them gives the
 //     search the answers the recorded policy gave, so it codes the same stream.
 //
@@ -46,17 +48,21 @@ enum class DecisionKind : uint8_t {
     ChromaMode,
     TxPartition,
     TxType,
+    InterReference,
+    MotionCentre,
 };
 
-inline constexpr size_t decision_kind_count = 6;
+inline constexpr size_t decision_kind_count = 8;
 
 [[nodiscard]] constexpr size_t to_index(DecisionKind kind) {
     return static_cast<size_t>(kind);
 }
 
 // One decision point of one picture. `sub` tells apart the decision points of one block:
-//   tx partition: the IntraJointMode of the luma mode it is asked for;
-//   tx type: that joint mode | tx partition << 8 | transform block index << 12.
+//   tx partition: the IntraJointMode of the luma mode it is asked for (`inter_joint_sub` for
+//   an inter block);
+//   tx type: that joint mode | tx partition << 8 | transform block index << 12;
+//   motion centre: the reference's position.
 struct DecisionKey {
     DecisionKind kind = DecisionKind::Superblock;
     BlockSize size = BlockSize::Invalid;
@@ -67,20 +73,33 @@ struct DecisionKey {
     friend constexpr auto operator<=>(DecisionKey const&, DecisionKey const&) = default;
 };
 
-[[nodiscard]] inline uint16_t tx_partition_sub(LumaMode luma) {
-    return static_cast<uint16_t>(luma_joint_mode(luma.mode, luma.angle_delta));
+// The joint mode part of the key of an inter block's transform decisions: no IntraJointMode
+// has it. The candidates of one inter block share it.
+inline constexpr unsigned inter_joint_sub = 63;
+
+[[nodiscard]] inline uint16_t tx_partition_sub(LumaMode luma, bool is_inter = false) {
+    return static_cast<uint16_t>(
+        is_inter ? inter_joint_sub
+                 : static_cast<unsigned>(luma_joint_mode(luma.mode, luma.angle_delta))
+    );
 }
 
-[[nodiscard]] inline uint16_t tx_type_sub(LumaMode luma, TxPartition partition, int index) {
+[[nodiscard]] inline uint16_t tx_type_sub(
+    LumaMode luma,
+    TxPartition partition,
+    int index,
+    bool is_inter = false
+) {
     return static_cast<uint16_t>(
-        static_cast<unsigned>(luma_joint_mode(luma.mode, luma.angle_delta))
-        | (static_cast<unsigned>(partition) << 8U) | (static_cast<unsigned>(index) << 12U)
+        tx_partition_sub(luma, is_inter) | (static_cast<unsigned>(partition) << 8U)
+        | (static_cast<unsigned>(index) << 12U)
     );
 }
 
 // A policy's answer in a form every decision point shares: the candidates as the numbers
 // the syntax codes (PartitionType, IntraJointMode, UVMode, TxPartition or TxType; the lambda
-// scale for a superblock).
+// scale for a superblock; for motion centres four bytes per vector, its row and column in
+// whole samples as little-endian 16-bit integers).
 struct DecisionAnswer {
     std::inplace_vector<uint8_t, luma_joint_mode_count> candidates;
     uint8_t exact_count = all_candidates;
@@ -99,6 +118,8 @@ struct DecisionEntry {
 
 // No entry in a grid cell.
 inline constexpr uint8_t no_entry = 255;
+// No vector in a cell of the motion field.
+inline constexpr Mv no_motion{.row = INT32_MIN, .col = INT32_MIN};
 
 // The coarse layer for one 8x8 luma cell.
 struct DecisionCell {
@@ -136,7 +157,8 @@ struct DecisionMap {
     // empty for no coarse layer.
     std::vector<DecisionCell> cells;
     std::vector<SuperblockCell> superblocks;
-    // A motion vector per 8x8 cell for inter pictures; empty (the encoder codes none yet).
+    // Empty, or a vector (1/8 samples) per cell and reference position: `refs_per_frame`
+    // per cell, cells row by row. `no_motion` where there is none.
     std::vector<Mv> motion;
     // Sorted by key, one entry per key.
     std::vector<DecisionEntry> entries;
@@ -162,6 +184,9 @@ struct DecisionMap {
     // The cell holding (mi_row, mi_col), null without a coarse layer or outside it.
     [[nodiscard]] DecisionCell const* cell(int mi_row, int mi_col) const;
     [[nodiscard]] SuperblockCell const* superblock(int sb_row, int sb_col) const;
+    // The motion field's vector at (mi_row, mi_col) in reference `ref`; none without a motion
+    // field, outside it, where it holds `no_motion` or a vector outside the coded range.
+    [[nodiscard]] std::optional<Mv> motion_at(int mi_row, int mi_col, int ref) const;
 
     friend bool operator==(DecisionMap const&, DecisionMap const&) = default;
 };
@@ -220,6 +245,10 @@ class MapPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] InterReferenceCandidates inter_references(
+        InterFeatures const& features
+    ) const override;
+    [[nodiscard]] MotionCentres motion_centres(MotionFeatures const& features) const override;
 
   private:
     std::shared_ptr<CandidatePolicy const> fallback_;
@@ -234,6 +263,9 @@ class MapPolicy final : public CandidatePolicy {
 [[nodiscard]] DecisionAnswer to_answer(ChromaModeCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(TxPartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(TxTypeCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(InterReferenceCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(MotionCentres const& centres);
+[[nodiscard]] MotionCentres motion_centres_of(DecisionAnswer const& answer);
 
 void append_picture_map(std::vector<uint8_t>& out, PictureMap const& picture);
 [[nodiscard]] std::vector<uint8_t> decision_map_file_header();

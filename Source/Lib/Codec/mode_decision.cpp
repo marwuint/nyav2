@@ -1,6 +1,7 @@
 #include "Codec/mode_decision.hpp"
 
 #include "Codec/decision_search.hpp"
+#include "Codec/inter_frame.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -35,6 +36,10 @@ ModeDecisionScratch::~ModeDecisionScratch() = default;
 void prepare_mode_decision(SequenceControl const& sequence, PictureControl& picture) {
     prepare_intra_picture(sequence, picture);
     picture.rdmult = rd_multiplier(picture.qindex, sequence.bit_depth);
+    picture.inter.reset();
+    if (!picture.is_intra()) {
+        picture.inter = make_inter_frame(sequence, picture);
+    }
     DecisionConfig const& config = sequence.decisions;
     picture.decision_map = config.maps != nullptr && config.policy == PolicyKind::Map
                                ? config.maps->map(picture.display_order)
@@ -79,6 +84,7 @@ void keep_superblock_rates(SequenceControl const& sequence, PictureControl& pict
             .written = superblock.written_rate,
         });
     }
+    picture.decided_blocks = picture.coding->mode_info.blocks(PlaneGroup::Luma);
 }
 
 PictureDecisions collect_decisions(SequenceControl const& sequence, PictureControl& picture) {
@@ -88,8 +94,10 @@ PictureDecisions collect_decisions(SequenceControl const& sequence, PictureContr
         .log = {},
         .map = std::nullopt,
         .superblocks = std::move(picture.superblock_rates),
+        .blocks = std::move(picture.decided_blocks),
     };
     picture.superblock_rates.clear();
+    picture.decided_blocks.clear();
     for (std::vector<DecisionRecord>& records : picture.decision_log) {
         std::ranges::move(records, std::back_inserter(out.log));
         records.clear();

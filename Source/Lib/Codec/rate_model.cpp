@@ -31,6 +31,12 @@ Rate SymbolCounter::intra_mode_info(FrameContext& fc, IntraBlockSyntax const& sy
     return since_reset();
 }
 
+Rate SymbolCounter::inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax) {
+    reset();
+    write_inter_frame_mode_info(encoder_, fc, syntax);
+    return since_reset();
+}
+
 Rate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
     reset();
     write_block_tx_size(encoder_, fc, syntax);
@@ -148,6 +154,13 @@ Rate ExactRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
     return rate;
 }
 
+Rate ExactRateModel::inter_frame_mode_info(InterBlockSyntax const& syntax) {
+    NY_ASSERT(source_ != nullptr);
+    Rate const rate = counter_.inter_frame_mode_info(*scratch_, syntax);
+    *scratch_ = *source_;
+    return rate;
+}
+
 Rate ExactRateModel::tx_size(BlockTxSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
     Rate const rate = counter_.tx_size(*scratch_, syntax);
@@ -194,6 +207,11 @@ Rate EstimatedRateModel::partition(PartitionSyntax const& syntax) {
 Rate EstimatedRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
     NY_ASSERT(fc_ != nullptr);
     return intra_mode_info_rate(*fc_, syntax);
+}
+
+Rate EstimatedRateModel::inter_frame_mode_info(InterBlockSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return inter_frame_mode_info_rate(*fc_, syntax);
 }
 
 Rate EstimatedRateModel::tx_size(BlockTxSyntax const& syntax) {

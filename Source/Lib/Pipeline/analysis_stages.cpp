@@ -1,4 +1,5 @@
 #include "Codec/intra_coder.hpp"
+#include "Codec/motion_estimation.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 
@@ -134,33 +135,23 @@ class PictureDecision final : public OrderedStage {
     std::vector<PicturePlan> plans_;
 };
 
-// Open-loop motion search on source pictures, one superblock row per unit. The stub compares
-// each superblock's first block with the block beside it.
+// Builds the luma pyramid of an inter picture's source, which motion estimation searches from
+// ahead of each superblock's mode decision (Codec/motion_estimation.hpp).
 class MotionEstimation final : public ParallelStage {
   public:
     explicit MotionEstimation(SequenceControl const& sequence)
         : sequence_(sequence) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
-        return {.rows = sequence_.sb_rows, .cols = 1, .dependency = UnitDependency::None};
+        return {.rows = 1, .cols = 1, .dependency = UnitDependency::None};
     }
 
-    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        ConstPlaneView const luma = std::as_const(picture.source).coded_plane(0);
-        for (int col = 0; col < sequence_.sb_cols; ++col) {
-            PlaneRect const rect = sequence_.superblock_rect(0, row, col);
-            int const shift = rect.width >= 2 * probe_size ? probe_size : 0;
-            picture.sb_motion[static_cast<size_t>(sequence_.superblock_index(row, col))] =
-                sequence_.kernels->sad(
-                    luma.subview(rect.x, rect.y, probe_size, probe_size),
-                    luma.subview(rect.x + shift, rect.y, probe_size, probe_size)
-                );
-        }
-    }
-
-    void finish(PictureControl& picture) const override {
-        for (uint32_t const cost : picture.sb_motion) {
-            picture.digest = digest_mix(picture.digest, cost);
+    void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
+        if (picture.features.motion_search_level > 0) {
+            picture.source_pyramid.build(
+                std::as_const(picture.source).coded_plane(0),
+                motion_kernels(*sequence_.kernels)
+            );
         }
     }
 

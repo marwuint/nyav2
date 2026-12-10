@@ -43,6 +43,7 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                 TxTypeContext const type_context = tx_type_context(place.size, luma);
                 TxTypeFeatures const type_features{
                     .block = features,
+                    .is_inter = inter_block_,
                     .luma = luma,
                     .partition = partition,
                     .index = place.index,
@@ -60,7 +61,9 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                     .residual_sse = residual_sse,
                 };
                 DecisionKey const type_key =
-                    key(DecisionKind::TxType, block, tx_type_sub(luma, partition, place.index));
+                    key(DecisionKind::TxType,
+                        block,
+                        tx_type_sub(luma, partition, place.index, inter_block_));
                 bool const decides = std::popcount(type_features.legal) > 1;
                 TxTypeCandidates answer;
                 if (decides) {
@@ -129,7 +132,7 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
     return out;
 }
 
-uint16_t SuperblockSearch::legal_tx_partitions(BlockSize size) {
+uint16_t SuperblockSearch::legal_tx_partitions(BlockSize size) const {
     uint16_t bits = 0;
     for (size_t p = 0; p < tx_partition_count; ++p) {
         if (is_codable(tx_syntax(size, static_cast<TxPartition>(p)))) {
@@ -149,10 +152,13 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
 ) {
     uint16_t const legal = legal_tx_partitions(block.size);
     TxPartitionCandidates answer;
-    DecisionKey const partition_key = key(DecisionKind::TxPartition, block, tx_partition_sub(luma));
+    DecisionKey const partition_key =
+        key(DecisionKind::TxPartition, block, tx_partition_sub(luma, inter_block_));
     bool const decides = std::popcount(legal) > 1;
     if (decides) {
-        answer = policy_.tx_partitions({.block = features, .luma = luma, .legal = legal});
+        answer = policy_.tx_partitions(
+            {.block = features, .is_inter = inter_block_, .luma = luma, .legal = legal}
+        );
         record(partition_key, to_answer(answer));
     }
     std::inplace_vector<TxPartition, tx_partition_count> partitions;

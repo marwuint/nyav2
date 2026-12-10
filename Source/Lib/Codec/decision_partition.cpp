@@ -9,6 +9,31 @@ namespace nyav2::decision {
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
     BlockFeatures const features = block_features(block);
+    if (inter_ == nullptr) {
+        return search_intra(block, features, bound, out);
+    }
+    push_checkpoint(block, 0, planes_);
+    bool saved = false;
+    RdCost best = search_intra(block, features, bound, out);
+    if (best < infeasible_cost) {
+        keep_best(saved, block, 0, planes_);
+    }
+    search_inter(block, features, bound, best, out, saved);
+    if (saved) {
+        take_best();
+    } else {
+        restore_checkpoint();
+    }
+    pop_checkpoint();
+    return saved ? best : infeasible_cost;
+}
+
+RdCost SuperblockSearch::search_intra(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    RdCost bound,
+    LeafOutcome& out
+) {
     LumaChoice const luma = search_luma(block, features, bound);
     if (luma.cost >= infeasible_cost) {
         return infeasible_cost;

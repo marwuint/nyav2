@@ -11,6 +11,24 @@
 
 namespace nyav2 {
 
+namespace {
+
+[[nodiscard]] MvPrecision inter_mv_precision(PictureFeatures const& features) {
+    switch (features.inter_mv_precision) {
+    case 0:
+        return MvPrecision::OnePel;
+    case 1:
+        return MvPrecision::HalfPel;
+    case 2:
+        return MvPrecision::QuarterPel;
+    default:
+        break;
+    }
+    return MvPrecision::EighthPel;
+}
+
+} // namespace
+
 ReferenceManager::ReferenceManager(SequenceControl const& sequence)
     : sequence_(sequence)
     , header_(make_sequence_header(sequence)) {}
@@ -53,14 +71,13 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
     // get_disp_order_hint recovers it from its low bits and the slots' order hints.
     frame.order_hint =
         key_order_hint_ + static_cast<uint32_t>(plan.display_order - key_display_order_);
-    FrameHeader const header = make_frame_header(
-        sequence_,
-        header_,
-        plan,
-        picture.qindex,
-        frame.order_hint,
-        LoopFilterParams{}
-    );
+    frame.inter = {
+        .mv_precision = inter_mv_precision(picture.features),
+        .reference_select = false,
+        .skip_mode_present = false,
+        .use_ref_frame_mvs = false,
+    };
+    FrameHeader const header = make_frame_header(sequence_, header_, picture, LoopFilterParams{});
     if (header.inter) {
         frame.derived = derive_references(header_, frame.context, header);
         DerivedReferences const& derived = frame.derived;

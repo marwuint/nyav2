@@ -9,8 +9,8 @@
 #include <span>
 #include <vector>
 
-// The headers and OBUs of a stream: key frames, and inter frames coded with intra blocks, with
-// every coding tool off that the encoder does not use yet.
+// The headers and OBUs of a stream: key frames and inter frames, with every coding tool off
+// that the encoder does not use yet.
 
 namespace nyav2 {
 
@@ -35,19 +35,18 @@ namespace nyav2 {
     LoopFilterParams const& filters
 ) NY_PRE(qindex > 0) NY_PRE(display_order >= 0);
 
-// The header of the frame `plan` describes, at quantizer index `qindex` with OrderHint
-// `order_hint`: `make_key_frame_header` for a closed key, an open loop key that refreshes the
-// plan's slot and is output implicitly, or an inter frame (a leading one in a leading tile group)
-// with the plan's references in ref_frame_idx, the primary reference derived
-// (PRIMARY_REF_CHOOSE), no motion vectors from the references and the inter tools off.
+// The header of `picture` with `filters`, from its plan at its quantizer index and OrderHint:
+// `make_key_frame_header` for a closed key, an open loop key that refreshes the plan's slot and
+// is output implicitly, or an inter frame (a leading one in a leading tile group) with the
+// plan's references in ref_frame_idx, the primary reference derived (PRIMARY_REF_CHOOSE), the
+// regular 8-tap filter for every block, and the vector precision, compound references, skip
+// mode and motion vectors from the references `picture.frame.inter` names.
 [[nodiscard]] FrameHeader make_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
-    PicturePlan const& plan,
-    int qindex,
-    uint32_t order_hint,
+    PictureControl const& picture,
     LoopFilterParams const& filters
-) NY_PRE(qindex > 0);
+) NY_PRE(picture.qindex > 0);
 
 // Appends one temporal unit: a temporal delimiter, the sequence header for a key frame, then
 // the frame's OBU, read with `context`, with the coded tiles of `tiles` in tile order, each but

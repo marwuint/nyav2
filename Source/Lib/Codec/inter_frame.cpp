@@ -1,0 +1,173 @@
+#include "Codec/inter_frame.hpp"
+
+#include "Codec/stream_headers.hpp"
+#include "Common/order_hint.hpp"
+#include "Entropy/mv_writer.hpp"
+
+#include <algorithm>
+#include <optional>
+
+namespace nyav2 {
+
+namespace {
+
+[[nodiscard]] RefFrame ref_or_none(int8_t const index) {
+    return index < 0 ? RefFrame::None : inter_ref(index);
+}
+
+} // namespace
+
+InterFrame make_inter_frame(SequenceControl const& sequence, PictureControl const& picture) {
+    SequenceHeader const header = make_sequence_header(sequence);
+    FrameHeader const frame =
+        make_frame_header(sequence, header, picture, picture.coding->filters.params);
+    // An inter frame's header has inter parameters. Not a contract: the optional access
+    // checker does not see through one.
+    if (!frame.inter) {
+        std::unreachable();
+    }
+    InterFrameParams const& params = *frame.inter;
+    InterTools const& seq = header.inter;
+    DerivedReferences const& derived = picture.frame.derived;
+    int const refs = derived.num_total_refs;
+
+    InterFrame out;
+    InterFrameTools& tools = out.tools;
+    tools.num_total_refs = refs;
+    tools.num_same_ref_compound = std::min<int>(seq.num_same_ref_compound, refs);
+    tools.order_hint = static_cast<int>(frame.order_hint);
+    for (size_t i = 0; std::cmp_less(i, refs); ++i) {
+        tools.ref_order_hints[i] = derived.order_hints[i];
+    }
+    tools.furthest_future =
+        derived.furthest_future >= 0 ? int{derived.furthest_future} : no_ref_frame;
+    tools.reference_select = params.reference_select;
+    tools.skip_mode_present = params.skip_mode_present;
+    tools.allow_warpmv_mode = params.allow_warpmv_mode;
+    tools.enable_six_param_warp_delta = seq.enable_six_param_warp_delta;
+    tools.enabled_motion_modes = {};
+    tools.opfl_refine = params.opfl_refine;
+    tools.enable_refinemv = seq.enable_refinemv;
+    tools.enable_cwp = seq.enable_cwp;
+    tools.enable_masked_compound = seq.enable_masked_compound;
+    tools.allow_bawp = params.allow_bawp;
+    tools.enable_adaptive_mvd = seq.enable_adaptive_mvd;
+    tools.enable_mvd_sign_derive = seq.enable_mvd_sign_derive;
+    tools.force_integer_mv = frame.force_integer_mv;
+    tools.frame_precision = params.mv_precision;
+    tools.per_block_precision = seq.enable_flex_mvres;
+    tools.max_drl_bits = params.max_drl_bits;
+    NY_ASSERT(params.interpolation_filter == InterpolationFilter::EightTap);
+    tools.interpolation_filter = InterpFilter::EightTap;
+
+    MvPredFrame& prediction = out.prediction;
+    prediction.mi_rows = sequence.mi_rows;
+    prediction.mi_cols = sequence.mi_cols;
+    prediction.sb_size = sequence.superblock_size;
+    prediction.order_hint = static_cast<int>(frame.order_hint);
+    for (size_t i = 0; std::cmp_less(i, refs); ++i) {
+        int const hint = derived.order_hints[i];
+        prediction.order_hints[i] = hint;
+        int const distance = relative_dist(prediction.order_hint, hint);
+        prediction.frame_distance[i] = hint == restricted_order_hint ? -distance : distance;
+    }
+    prediction.num_past_refs = derived.num_past_refs;
+    prediction.num_future_refs = derived.num_future_refs;
+    prediction.orig_closest_past = ref_or_none(derived.closest_past);
+    prediction.orig_closest_future = ref_or_none(derived.closest_future);
+    prediction.closest_past =
+        params.use_ref_frame_mvs ? ref_or_none(derived.tip_past) : prediction.orig_closest_past;
+    prediction.closest_future =
+        params.use_ref_frame_mvs ? ref_or_none(derived.tip_future) : prediction.orig_closest_future;
+    prediction.frame_mv_precision = params.mv_precision;
+    prediction.frame_is_intra = false;
+    prediction.use_ref_frame_mvs = params.use_ref_frame_mvs;
+    prediction.enable_mv_traj = seq.enable_mv_traj;
+    prediction.enable_refmvbank = seq.enable_refmvbank;
+    prediction.drl_reorder = seq.drl_reorder;
+    prediction.max_drl_bits_minus_1 = params.max_drl_bits - 1;
+    prediction.max_bvp_drl_bits_minus_1 = seq.max_bvp_drl_bits - 1;
+    out.field = make_motion_field(sequence.mi_rows, sequence.mi_cols);
+    clear_mv_banks(out.banks);
+    return out;
+}
+
+InterNeighbour inter_neighbour(
+    std::array<RefFrame, 2> const ref_frame,
+    bool const is_inter,
+    bool const skip_mode,
+    bool const skip,
+    MvPrecision const frame_precision
+) {
+    auto const number = [](RefFrame const ref) {
+        return ref == RefFrame::None ? no_ref_frame : static_cast<int>(ref);
+    };
+    return {
+        .ref_frames = {number(ref_frame[0]), number(ref_frame[1])},
+        .is_inter = is_inter,
+        .skip_mode = skip_mode,
+        .skip = skip,
+        .use_amvd = false,
+        .comp_group_idx = 0,
+        .interp_filter = skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap,
+        .motion_mode = MotionMode::Simple,
+        .use_most_probable_precision = false,
+        .precision = frame_precision,
+    };
+}
+
+int new_mv_context(MvPredBlock const& block, MvPredFrame const& frame, MvRefGrid const& grid) {
+    bool const compound = block.ref_frame[1] != RefFrame::None;
+    int new_mv_count = 0;
+    // 7.11.3, scan_point_ctx.
+    auto const scan = [&](int const delta_row, int const delta_col) {
+        int const row = block.mi_row + delta_row;
+        int const col = block.mi_col + delta_col;
+        MiTile const& tile = block.tile;
+        if (row < tile.row_start || row >= tile.row_end || col < tile.col_start
+            || col >= tile.col_end) {
+            return false;
+        }
+        MvRefBlock const* const neighbour = grid.block_at(row, col);
+        if (neighbour == nullptr || !neighbour->is_inter) {
+            return false;
+        }
+        PredictionMode const mode = neighbour->mode;
+        if (!compound) {
+            for (size_t list = 0; list < 2; ++list) {
+                if (neighbour->ref_frame[list] == block.ref_frame[0]) {
+                    bool const has_new = mode == PredictionMode::NewNewMv
+                                         || mode == PredictionMode::NewMv
+                                         || (list == 0 ? mode == PredictionMode::NewNearMv
+                                                             || mode == PredictionMode::JointNewMv
+                                                       : mode == PredictionMode::NearNewMv);
+                    if (has_new) {
+                        new_mv_count = std::min(3, new_mv_count + 1);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        bool found = neighbour->ref_frame[0] == RefFrame::Tip
+                     && frame.closest_past == block.ref_frame[0]
+                     && frame.closest_future == block.ref_frame[1];
+        found = found
+                || (neighbour->ref_frame[0] == block.ref_frame[0]
+                    && neighbour->ref_frame[1] == block.ref_frame[1]);
+        if (found && has_newmv(mode)) {
+            new_mv_count = std::min(3, new_mv_count + 1);
+        }
+        return found;
+    };
+    int const bw4 = block_width_mi(block.size);
+    int const bh4 = block_height_mi(block.size);
+    bool const left_a = scan(bh4 - 1, -1);
+    bool const above_a = scan(-1, bw4 - 1);
+    bool const left_b = scan(0, -1);
+    bool const above_b = scan(-1, 0);
+    int const nearest = ((above_a || above_b) ? 1 : 0) + ((left_a || left_b) ? 1 : 0);
+    return nearest + (new_mv_count > 0 ? 2 : 0);
+}
+
+} // namespace nyav2
