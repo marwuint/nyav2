@@ -142,6 +142,15 @@ void convolve_vertical_compound(
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
+// blend_avx2.cpp.
+void compound_average(
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
+    int weight,
+    PlaneView dst,
+    BitDepth depth
+) NY_PRE(compound_average_args_valid(pred0, pred1, weight, dst));
+
 } // namespace avx2
 
 // Positions.

@@ -78,4 +78,26 @@ void blend_inter_intra(
     PlaneSubsampling subsampling
 ) NY_PRE(blend_inter_intra_args_valid(dst, intra, mask, subsampling));
 
+// The AVX2 variants (blend_avx2.cpp): the same contracts and output at every bit depth. Samples
+// lie in [0, max_sample(depth)], at most 12 bits.
+namespace avx2 {
+
+void blend_compound(
+    PlaneView dst,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
+    ConstMaskView mask,
+    PlaneSubsampling mask_subsampling,
+    BitDepth depth
+) NY_PRE(blend_compound_args_valid(dst, pred0, pred1, mask, mask_subsampling));
+
+void blend_inter_intra(
+    PlaneView dst,
+    ConstPlaneView intra,
+    ConstMaskView mask,
+    PlaneSubsampling subsampling
+) NY_PRE(blend_inter_intra_args_valid(dst, intra, mask, subsampling));
+
+} // namespace avx2
+
 } // namespace nyav2

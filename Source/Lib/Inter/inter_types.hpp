@@ -64,15 +64,15 @@ struct InterRounding {
     return {.round0 = round0, .round1 = round1, .post_round = (2 * filter_bits) - round0 - round1};
 }
 
-// A rounding `inter_rounding` gives for some bit depth.
-[[nodiscard]] constexpr bool inter_rounding_valid(InterRounding rounding) {
-    return std::ranges::any_of(
-        std::array{BitDepth::Eight, BitDepth::Ten, BitDepth::Twelve},
-        [&](BitDepth depth) {
-            return rounding == inter_rounding(depth, false)
-                   || rounding == inter_rounding(depth, true);
-        }
-    );
+// A rounding `inter_rounding` gives for some bit depth. Spelt out and always inlined so that it
+// folds to six comparisons in a variant file, which must not emit it.
+[[nodiscard, gnu::always_inline]] constexpr bool inter_rounding_valid(InterRounding rounding) {
+    return rounding == inter_rounding(BitDepth::Eight, false)
+           || rounding == inter_rounding(BitDepth::Eight, true)
+           || rounding == inter_rounding(BitDepth::Ten, false)
+           || rounding == inter_rounding(BitDepth::Ten, true)
+           || rounding == inter_rounding(BitDepth::Twelve, false)
+           || rounding == inter_rounding(BitDepth::Twelve, true);
 }
 
 // The spec's Preds[ refList ]: one prediction of a block after both filter passes, before

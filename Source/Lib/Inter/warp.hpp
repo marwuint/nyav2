@@ -139,47 +139,9 @@ struct Divisor {
 } // namespace detail::warp
 
 // AV2 spec 7.13.3.21, setup_shear. AVM: av2_get_shear_params, without its scaled reference
-// case, which the caller decides (`uses_extended_warp`).
-[[nodiscard]] constexpr ShearParams setup_shear(WarpModel const& model) NY_PRE(
-    warp_model_in_range(model)
-) {
-    using namespace detail::warp;
-    auto const& p = model.params;
-    int64_t const max_value = 32767 - (1 << (warp_param_reduce_bits - 1));
-    int64_t const alpha0 = clip3(-32768, max_value, int64_t{p[2]} - warpedmodel_one);
-    int64_t const beta0 = clip3(-32768, max_value, p[3]);
-    Divisor const divisor = resolve_divisor(p[2]);
-    int64_t const v = int64_t{p[4]} * warpedmodel_one;
-    int64_t const gamma0 =
-        clip3(-32768, max_value, round2_signed(v * divisor.factor, divisor.shift));
-    int64_t const w = int64_t{p[3]} * p[4];
-    int64_t const delta0 = clip3(
-        -32768,
-        max_value,
-        int64_t{p[5]} - round2_signed(w * divisor.factor, divisor.shift) - warpedmodel_one
-    );
-    auto const reduce = [](int64_t value) {
-        return static_cast<int32_t>(
-            round2_signed(value, warp_param_reduce_bits) * (1 << warp_param_reduce_bits)
-        );
-    };
-    ShearParams shear{
-        .valid = true,
-        .alpha = reduce(alpha0),
-        .beta = reduce(beta0),
-        .gamma = reduce(gamma0),
-        .delta = reduce(delta0),
-    };
-    auto const magnitude = [](int32_t value) {
-        return int64_t{value < 0 ? -value : value};
-    };
-    int64_t const limit = int64_t{3} << warpedmodel_prec_bits;
-    if ((4 * magnitude(shear.alpha)) + (7 * magnitude(shear.beta)) >= limit
-        || (4 * magnitude(shear.gamma)) + (4 * magnitude(shear.delta)) >= limit) {
-        shear.valid = false;
-    }
-    return shear;
-}
+// case, which the caller decides (`uses_extended_warp`). Defined in warp.cpp so that the
+// variant files (warp_avx2.cpp), which include this header, do not emit a copy of it.
+[[nodiscard]] ShearParams setup_shear(WarpModel const& model) NY_PRE(warp_model_in_range(model));
 
 // AV2 spec 7.13.3.23, reduce_warp_model. AVM: av2_reduce_warp_model.
 [[nodiscard]] WarpModel reduce_warp_model(WarpModel const& model);
@@ -361,6 +323,22 @@ void warp_extended(
     InterRounding rounding
 ) NY_PRE(extended_warp_args_valid(ref, model, target, scale, boxes, rounding));
 
+// The two warp filters `warp_predict` runs: the scalar kernels by default, the encoder's
+// dispatch table's when it passes them (`warp_kernels` in Kernel/kernel_table.hpp; Inter cannot
+// include Kernel).
+struct WarpKernels {
+    void (*affine)(ConstPlaneView, WarpModel const&, WarpTarget const&, InterRounding) =
+        warp_affine;
+    void (*extended)(
+        ConstPlaneView,
+        WarpModel const&,
+        WarpTarget const&,
+        RefScale,
+        std::span<WarpBox const>,
+        InterRounding
+    ) = warp_extended;
+};
+
 // The boxes may be left empty when the block takes the block warp process.
 [[nodiscard]] constexpr bool warp_predict_args_valid(
     ConstPlaneView ref,
@@ -385,8 +363,30 @@ void warp_predict(
     WarpTarget const& target,
     RefScale scale,
     std::span<WarpBox const> boxes,
-    InterRounding rounding
+    InterRounding rounding,
+    WarpKernels const& kernels = {}
 ) NY_PRE(warp_predict_args_valid(ref, model, target, scale, boxes, rounding));
+
+// The AVX2 variants (warp_avx2.cpp): the same contracts and output at every bit depth.
+namespace avx2 {
+
+void warp_affine(
+    ConstPlaneView ref,
+    WarpModel const& model,
+    WarpTarget const& target,
+    InterRounding rounding
+) NY_PRE(affine_warp_args_valid(ref, model, target, rounding));
+
+void warp_extended(
+    ConstPlaneView ref,
+    WarpModel const& model,
+    WarpTarget const& target,
+    RefScale scale,
+    std::span<WarpBox const> boxes,
+    InterRounding rounding
+) NY_PRE(extended_warp_args_valid(ref, model, target, scale, boxes, rounding));
+
+} // namespace avx2
 
 // AV2 spec Warped_Filters (9.5, `warped_filters.h`): 8 taps per phase in 1/64 sample over
 // [-3, 4), plus one row that repeats the last.

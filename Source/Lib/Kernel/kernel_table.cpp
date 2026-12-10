@@ -53,6 +53,11 @@ constexpr KernelTable avx2_table = [] {
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;
+    table.compound_average = avx2::compound_average;
+    table.blend_compound = avx2::blend_compound;
+    table.blend_inter_intra = avx2::blend_inter_intra;
+    table.warp_affine = avx2::warp_affine;
+    table.warp_extended = avx2::warp_extended;
 #endif
     return table;
 }();
