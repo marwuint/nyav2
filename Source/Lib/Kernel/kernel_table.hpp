@@ -3,6 +3,7 @@
 #include "Common/sample.hpp"
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
+#include "Dsp/residual.hpp"
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
@@ -14,6 +15,7 @@
 #include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
 #include "Inter/masks.hpp"
+#include "Inter/refinement.hpp"
 #include "Inter/warp.hpp"
 #include "Intra/cfl.hpp"
 #include "Intra/intra_block.hpp"
@@ -52,6 +54,21 @@ struct KernelTable {
     VarianceResult (*variance)(ConstPlaneView a, ConstPlaneView b, BitDepth depth);
     void (*hadamard_8x8)(ConstResidualView diff, std::span<Coeff> coeff);
     int (*satd)(std::span<Coeff const> coeff);
+    // The SATD of a block of 8x8 tiles: `hadamard_8x8` and `satd` of each, summed.
+    int64_t (*hadamard_satd)(ConstResidualView diff);
+    // The residual of a block, with its SSE where the search wants it, and the sum of its
+    // absolute values.
+    void (*compute_residual)(
+        ConstPlaneView source,
+        ConstPlaneView prediction,
+        ResidualView residual
+    );
+    int64_t (*compute_residual_sse)(
+        ConstPlaneView source,
+        ConstPlaneView prediction,
+        ResidualView residual
+    );
+    uint32_t (*residual_abs_sum)(ConstResidualView residual);
     void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
     void (*sad_grid)(
         ConstPlaneView src,
@@ -237,6 +254,12 @@ struct KernelTable {
         InterRounding rounding
     );
 
+    // Refinement of a compound block (optical flow, refine-MV) and BAWP.
+    OpflDifferenceFn opfl_difference;
+    OpflGradientsFn opfl_gradients;
+    RefinemvSadFn refinemv_sad;
+    ApplyBawpFn apply_bawp;
+
     // The unified predictor of one kind.
     [[nodiscard]] IntraPredictFn intra_predictor(IntraPredictor predictor) const {
         return predict_intra[static_cast<size_t>(predictor)];
@@ -270,6 +293,15 @@ struct KernelTable {
         .vertical = table.convolve_vertical,
         .vertical_compound = table.convolve_vertical_compound,
         .workspace = workspace,
+    };
+}
+
+// The refinement kernels of `table`, for `RefinedCompoundBlock`.
+[[nodiscard]] inline RefinementKernels refinement_kernels(KernelTable const& table) {
+    return {
+        .opfl_difference = table.opfl_difference,
+        .opfl_gradients = table.opfl_gradients,
+        .refinemv_sad = table.refinemv_sad,
     };
 }
 

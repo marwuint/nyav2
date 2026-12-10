@@ -79,24 +79,20 @@ namespace {
     if (width < 8 || height < 8) {
         return kernels.sad(source, prediction);
     }
-    std::array<Residual, 64> residual{};
-    std::array<Coeff, 64> transformed{};
+    // A strip of 8 rows at a time, the whole tiles of each.
+    int const tiles_width = width & ~7;
+    constexpr size_t strip_size = 8U * static_cast<size_t>(max_distortion_side);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<Residual, strip_size> strip;
     int64_t sum = 0;
     for (int y = 0; y + 8 <= height; y += 8) {
-        for (int x = 0; x + 8 <= width; x += 8) {
-            for (int r = 0; r < 8; ++r) {
-                std::span<Sample const> const from =
-                    source.row(y + r).subspan(static_cast<size_t>(x), 8);
-                std::span<Sample const> const predicted =
-                    prediction.row(y + r).subspan(static_cast<size_t>(x), 8);
-                for (size_t c = 0; c < 8; ++c) {
-                    residual[(static_cast<size_t>(r) * 8) + c] =
-                        static_cast<Residual>(from[c] - predicted[c]);
-                }
-            }
-            kernels.hadamard_8x8(ConstResidualView(residual.data(), 8, 8, 8), transformed);
-            sum += kernels.satd(transformed);
-        }
+        ResidualView const residual(strip.data(), tiles_width, tiles_width, 8);
+        kernels.compute_residual(
+            source.subview(0, y, tiles_width, 8),
+            prediction.subview(0, y, tiles_width, 8),
+            residual
+        );
+        sum += kernels.hadamard_satd(residual);
     }
     return sum;
 }
@@ -415,7 +411,7 @@ void SuperblockSearch::predict_inter_block(
             }
         }
         if (lists == 2) {
-            compound_average(
+            sequence_.kernels->compound_average(
                 ConstInterPredView(buffers_.compound_prediction[0].data(), width, width, height),
                 ConstInterPredView(buffers_.compound_prediction[1].data(), width, width, height),
                 cwp_equal,

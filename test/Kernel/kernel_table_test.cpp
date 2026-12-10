@@ -5,6 +5,7 @@
 #include "Kernel/intra_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/quant_variants.hpp"
+#include "Kernel/refinement_variants.hpp"
 #include "Kernel/transform_variants.hpp"
 #include "check.hpp"
 
@@ -60,6 +61,10 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.variance != nullptr);
     CHECK(table.hadamard_8x8 != nullptr);
     CHECK(table.satd != nullptr);
+    CHECK(table.hadamard_satd != nullptr);
+    CHECK(table.compute_residual != nullptr);
+    CHECK(table.compute_residual_sse != nullptr);
+    CHECK(table.residual_abs_sum != nullptr);
     for (nyav2::IntraPredictFn const predictor : table.predict_intra) {
         CHECK(predictor != nullptr);
     }
@@ -96,6 +101,10 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.blend_inter_intra != nullptr);
     CHECK(table.warp_affine != nullptr);
     CHECK(table.warp_extended != nullptr);
+    CHECK(table.opfl_difference != nullptr);
+    CHECK(table.opfl_gradients != nullptr);
+    CHECK(table.refinemv_sad != nullptr);
+    CHECK(table.apply_bawp != nullptr);
     CHECK(table.downsample_2x2 != nullptr);
     CHECK(table.sad_grid != nullptr);
     CHECK(table.dequantize_block != nullptr);
@@ -338,6 +347,19 @@ constexpr std::array entries{
     entry<&KernelTable::variance>("variance", nyav2::test::check_variance),
     entry<&KernelTable::hadamard_8x8>("hadamard_8x8", nyav2::test::check_hadamard_8x8),
     entry<&KernelTable::satd>("satd", nyav2::test::check_satd),
+    entry<&KernelTable::hadamard_satd>("hadamard_satd", nyav2::test::check_hadamard_satd),
+    entry<&KernelTable::compute_residual>(
+        "compute_residual",
+        nyav2::test::check_compute_residual
+    ),
+    entry<&KernelTable::compute_residual_sse>(
+        "compute_residual_sse",
+        nyav2::test::check_compute_residual_sse
+    ),
+    entry<&KernelTable::residual_abs_sum>(
+        "residual_abs_sum",
+        nyav2::test::check_residual_abs_sum
+    ),
     entry<&KernelTable::downsample_2x2>("downsample_2x2", nyav2::test::check_downsample_2x2),
     entry<&KernelTable::sad_grid>("sad_grid", nyav2::test::check_sad_grid),
     entry<&KernelTable::dequantize_block>(
@@ -453,6 +475,10 @@ constexpr std::array entries{
     ),
     entry<&KernelTable::warp_affine>("warp_affine", nyav2::test::check_warp_affine),
     entry<&KernelTable::warp_extended>("warp_extended", nyav2::test::check_warp_extended),
+    entry<&KernelTable::opfl_difference>("opfl_difference", nyav2::test::check_opfl_difference),
+    entry<&KernelTable::opfl_gradients>("opfl_gradients", nyav2::test::check_opfl_gradients),
+    entry<&KernelTable::refinemv_sad>("refinemv_sad", nyav2::test::check_refinemv_sad),
+    entry<&KernelTable::apply_bawp>("apply_bawp", nyav2::test::check_apply_bawp),
 };
 
 static_assert(

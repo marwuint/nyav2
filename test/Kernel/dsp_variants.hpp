@@ -3,10 +3,12 @@
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
 #include "Dsp/hadamard.hpp"
+#include "Dsp/residual.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <print>
@@ -179,6 +181,78 @@ inline void check_variance(KernelTable const& table, std::mt19937& rng) {
     );
 }
 
+// The residual of every block shape, with and without its SSE: the residual block and the SSE
+// against the scalar kernels, and nothing written outside the view.
+inline void check_compute_residual_kind(
+    char const* name,
+    bool with_sse,
+    KernelTable const& table,
+    std::mt19937& rng
+) {
+    auto const check_block = [&](BlockCase const& c) {
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Guarded<Sample> const a(c.width, c.height, c.pad, flush, 0x5A5A);
+            Guarded<Sample> const b(c.width, c.height, c.pad + 1, flush, 0x5A5A);
+            fill(a, c.fill, 0, max_sample(c.depth), rng);
+            fill(b, c.fill == Fill::Max ? Fill::Zero : c.fill, 0, max_sample(c.depth), rng);
+            Guarded<Residual> const want(c.width, c.height, c.pad + 2, flush, 0);
+            int64_t const want_sse = with_sse
+                                         ? compute_residual_sse(a.cview(), b.cview(), want.view())
+                                         : (compute_residual(a.cview(), b.cview(), want.view()), 0);
+            for (Residual const guard : guard_values<Residual>) {
+                Guarded<Sample> const
+                    x(c.width, c.height, c.pad, flush, static_cast<Sample>(guard));
+                Guarded<Sample> const
+                    y(c.width, c.height, c.pad + 1, flush, static_cast<Sample>(guard));
+                x.copy_from(a);
+                y.copy_from(b);
+                Guarded<Residual> const got(c.width, c.height, c.pad + 2, flush, guard);
+                int64_t got_sse = 0;
+                if (with_sse) {
+                    got_sse = table.compute_residual_sse(x.cview(), y.cview(), got.view());
+                } else {
+                    table.compute_residual(x.cview(), y.cview(), got.view());
+                }
+                bool const ok = got.same_samples(want) && got.intact() && got_sse == want_sse;
+                CHECK(ok);
+                if (!ok) {
+                    report(name, c);
+                }
+            }
+        }
+    };
+    for_each_block(max_distortion_side, rng, check_block);
+    for_each_block_of_4s(rng, check_block);
+}
+
+inline void check_compute_residual(KernelTable const& table, std::mt19937& rng) {
+    check_compute_residual_kind("compute_residual", false, table, rng);
+}
+
+inline void check_compute_residual_sse(KernelTable const& table, std::mt19937& rng) {
+    check_compute_residual_kind("compute_residual_sse", true, table, rng);
+}
+
+// Residuals of the whole int16 range, so that -32768 is counted as 32768.
+inline void check_residual_abs_sum(KernelTable const& table, std::mt19937& rng) {
+    auto const check_block = [&](BlockCase const& c) {
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            for (int const low : {-max_sample(c.depth), -32767, -32768}) {
+                Guarded<Residual> const r(c.width, c.height, c.pad, flush, 0x5A5A);
+                fill(r, c.fill, low, std::min(-low, 32767), rng);
+                uint32_t const want = residual_abs_sum(r.cview());
+                bool const ok = table.residual_abs_sum(r.cview()) == want;
+                CHECK(ok);
+                if (!ok) {
+                    report("residual_abs_sum", c);
+                }
+            }
+        }
+    };
+    for_each_block(max_distortion_side, rng, check_block);
+    for_each_block_of_4s(rng, check_block);
+}
+
 // Every grid shape: widths 8 to 128 in cells of 8, heights in cells of 4 or 8 rows.
 inline void check_sad_grid(KernelTable const& table, std::mt19937& rng) {
     std::uniform_int_distribution<int> fill_index(0, static_cast<int>(every_fill.size()) - 1);
@@ -304,6 +378,43 @@ inline void check_satd(KernelTable const& table, std::mt19937& rng) {
             CHECK(ok);
             if (!ok) {
                 std::println(stderr, "  satd: length {}", length);
+            }
+        }
+    }
+}
+
+// Blocks of whole 8x8 tiles: every shape the search takes and the largest, residuals of every
+// depth and of the whole int16 range (the first pass wraps as the scalar one does).
+inline void check_hadamard_satd(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    int trial = 0;
+    for (int width = 0; width <= max_hadamard_satd_side; width += 8) {
+        for (int const height : {0, 8, 16, 24, 64, 256}) {
+            for (int const limit : {int{max_sample(BitDepth::Ten)}, 32767}) {
+                Fill const how = every_fill[static_cast<size_t>(trial) % every_fill.size()];
+                Flush const flush = trial % 2 == 0 ? Flush::End : Flush::Start;
+                ++trial;
+                int const stride_pad = pad(rng);
+                Guarded<Residual> const diff(width, height, stride_pad, flush, 0x5A5A);
+                fill(diff, how, -limit, limit, rng);
+                int64_t const want = hadamard_satd(diff.cview());
+                for (Residual const guard : guard_values<Residual>) {
+                    Guarded<Residual> const in(width, height, stride_pad, flush, guard);
+                    in.copy_from(diff);
+                    bool const ok = table.hadamard_satd(in.cview()) == want;
+                    CHECK(ok);
+                    if (!ok) {
+                        std::println(
+                            stderr,
+                            "  hadamard_satd: {}x{}, limit {}, fill {}, pad {}",
+                            width,
+                            height,
+                            limit,
+                            static_cast<int>(how),
+                            stride_pad
+                        );
+                    }
+                }
             }
         }
     }

@@ -141,6 +141,18 @@ int satd(std::span<Coeff const> const coeff) {
     return total;
 }
 
+int64_t hadamard_satd(ConstResidualView const diff) {
+    std::array<Coeff, 64> coeff{};
+    int64_t total = 0;
+    for (int y = 0; y < diff.height; y += 8) {
+        for (int x = 0; x < diff.width; x += 8) {
+            hadamard_8x8(diff.subview(x, y, 8, 8), coeff);
+            total += satd(coeff);
+        }
+    }
+    return total;
+}
+
 uint32_t avg_4x4(ConstPlaneView const block) {
     return static_cast<uint32_t>(asr(block_sum(block) + 8, 4));
 }

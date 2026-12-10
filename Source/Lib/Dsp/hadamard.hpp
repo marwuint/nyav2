@@ -46,8 +46,22 @@ void hadamard_32x32(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
 // Sum of absolute transformed differences (avm_satd_c). Any length.
 [[nodiscard]] int satd(std::span<Coeff const> coeff);
 
+// A block of whole 8x8 tiles, at most `max_hadamard_satd_side` on a side.
+inline constexpr int max_hadamard_satd_side = 256;
+
+[[nodiscard]] constexpr bool hadamard_satd_args_valid(ConstResidualView diff) {
+    return diff.width >= 0 && diff.height >= 0 && diff.width % 8 == 0 && diff.height % 8 == 0
+           && diff.width <= max_hadamard_satd_side && diff.height <= max_hadamard_satd_side;
+}
+
+// The sum, over the 8x8 tiles of `diff`, of `satd` of the tile's `hadamard_8x8`: what the
+// searches' SATD of a residual block is, without the coefficients leaving the registers.
+[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
+
 // The AVX2 variants (hadamard_avx2.cpp): the same contracts and results.
 namespace avx2 {
+
+[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
 
 void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
     hadamard_args_valid(8, diff, coeff.size())
@@ -56,6 +70,13 @@ void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
 [[nodiscard]] int satd(std::span<Coeff const> coeff);
 
 } // namespace avx2
+
+// The AVX-512 variants (hadamard_avx512.cpp): the same contracts and results.
+namespace avx512 {
+
+[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
+
+} // namespace avx512
 
 // Rounded mean of a block (avm_highbd_avg_{4x4,8x8}_c).
 [[nodiscard]] uint32_t avg_4x4(ConstPlaneView block) NY_PRE(block.width == 4 && block.height == 4);

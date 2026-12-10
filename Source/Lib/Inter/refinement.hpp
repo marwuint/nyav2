@@ -132,7 +132,7 @@ inline constexpr int max_opfl_side = max_inter_block_size;
 // 7.13.3.10 on the two single predictions after Clip1 (the bilinear predictions of
 // 7.13.3.13, as `predict_inter` gives them; samples in [0, max_sample(depth)]):
 // tmp = Round2Signed(d0 * p0 - d1 * p1, BitDepth - 8), pdiff = Round2Signed(p0 - p1,
-// BitDepth - 8).
+// BitDepth - 8). Every variant takes the samples of a depth up to 12 bits.
 void opfl_difference(
     ConstPlaneView pred0,
     ConstPlaneView pred1,
@@ -154,7 +154,8 @@ void opfl_difference(
 }
 
 // 7.13.3.11: the gradients of `tmp`, whose top-left sample is the block's. The stencil stays
-// inside each `opfl_grad_unit` square counted from that sample.
+// inside each `opfl_grad_unit` square counted from that sample. The variants take the values
+// `opfl_difference` makes: |tmp| <= 768.
 void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) NY_PRE(
     opfl_gradients_args_valid(tmp, x_grad, y_grad)
 );
@@ -192,7 +193,7 @@ void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) NY_PRE(
 }
 
 // 7.13.3.6, get_sad( w, h, 1 ) >> (BitDepth - 8) on two predictions after Clip1: the sum of
-// absolute differences over the even rows.
+// absolute differences over the even rows. Every variant takes samples up to 12 bits.
 [[nodiscard]] int refinemv_sad(ConstPlaneView pred0, ConstPlaneView pred1, BitDepth depth) NY_PRE(
     refinemv_sad_args_valid(pred0, pred1)
 );
@@ -231,6 +232,19 @@ inter_reference_area(InterPosition start, int width, int height, int plane_width
     auto const y = span(start.y, height, plane_height - 1);
     return {.first_x = x[0], .first_y = y[0], .last_x = x[1], .last_y = y[1]};
 }
+
+// The kernels a refined compound block runs, as `ConvolveKernels` is for the sub-pixel filters:
+// the table's entries (`refinement_kernels(table)`), and the scalar ones by default.
+using OpflDifferenceFn =
+    void (*)(ConstPlaneView, ConstPlaneView, OpflDistances, OpflView, OpflView, BitDepth);
+using OpflGradientsFn = void (*)(ConstOpflView, OpflView, OpflView);
+using RefinemvSadFn = int (*)(ConstPlaneView, ConstPlaneView, BitDepth);
+
+struct RefinementKernels {
+    OpflDifferenceFn opfl_difference = nyav2::opfl_difference;
+    OpflGradientsFn opfl_gradients = nyav2::opfl_gradients;
+    RefinemvSadFn refinemv_sad = nyav2::refinemv_sad;
+};
 
 // ---------------------------------------------------------------------------------------
 // Refinement of a compound block.
@@ -272,6 +286,7 @@ struct RefinedCompoundBlock {
     bool refinemv = false; // useRefinemv (use_refinemv outside TIP)
     bool keep_centre = true; // the search may keep the signalled vectors: !is_switchable_refinemv()
     BitDepth depth = BitDepth::Eight;
+    RefinementKernels kernels{};
 };
 
 [[nodiscard]] constexpr bool refined_compound_block_valid(RefinedCompoundBlock const& block) {
@@ -432,10 +447,60 @@ struct BawpPosition {
     int alpha
 ) NY_PRE(bawp_args_valid(current, reference, block, mode, alpha));
 
+// The largest beta `apply_bawp` takes. `bawp_params` gives |alpha| < 2 << bawp_shift and a beta
+// that is the templates' mean reconstruction times 1 << bawp_shift minus alpha times their
+// mean reference (below 2^22 in magnitude for 12-bit samples), so a 12-bit sample times alpha
+// plus beta fits 32 bits, which the variants compute in.
+inline constexpr int max_bawp_beta = 1 << 24;
+
+[[nodiscard]] constexpr bool bawp_apply_args_valid(PlaneView prediction, BawpParams params) {
+    return is_inter_block_side(prediction.width) && is_inter_block_side(prediction.height)
+           && params.alpha > -(2 << bawp_shift) && params.alpha < (2 << bawp_shift)
+           && params.beta >= -max_bawp_beta && params.beta <= max_bawp_beta;
+}
+
 // 7.13.3.25, last step: Clip1((prediction * alpha + beta) >> bawp_shift) for every sample.
 void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
-    is_inter_block_side(prediction.width) && is_inter_block_side(prediction.height)
+    bawp_apply_args_valid(prediction, params)
 );
+
+using ApplyBawpFn = void (*)(PlaneView, BawpParams, BitDepth);
+
+// The AVX2 variants (refinement_avx2.cpp): the same contracts and results, for the inputs
+// the notes name.
+namespace avx2 {
+
+void opfl_difference(
+    ConstPlaneView pred0,
+    ConstPlaneView pred1,
+    OpflDistances dist,
+    OpflView tmp,
+    OpflView pdiff,
+    BitDepth depth
+) NY_PRE(opfl_difference_args_valid(pred0, pred1, dist, tmp, pdiff));
+
+void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) NY_PRE(
+    opfl_gradients_args_valid(tmp, x_grad, y_grad)
+);
+
+[[nodiscard]] int refinemv_sad(ConstPlaneView pred0, ConstPlaneView pred1, BitDepth depth) NY_PRE(
+    refinemv_sad_args_valid(pred0, pred1)
+);
+
+void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
+    bawp_apply_args_valid(prediction, params)
+);
+
+} // namespace avx2
+
+// The AVX-512 variant (refinement_avx512.cpp).
+namespace avx512 {
+
+void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
+    bawp_apply_args_valid(prediction, params)
+);
+
+} // namespace avx512
 
 } // namespace nyav2
 

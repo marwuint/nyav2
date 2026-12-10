@@ -412,7 +412,7 @@ class Refiner {
         }
         auto const sad = [&](int dx, int dy) {
             constexpr int centre = refinemv_search_range;
-            return refinemv_sad(
+            return block_.kernels.refinemv_sad(
                 sources[0].subview(centre + dx, centre + dy, ext_w, ext_h),
                 sources[1].subview(centre - dx, centre - dy, ext_w, ext_h),
                 block_.depth
@@ -533,8 +533,8 @@ class Refiner {
                 OpflView const d(pdiff.data(), uw, uw, uh);
                 OpflView const gx(x_grad.data(), uw, uw, uh);
                 OpflView const gy(y_grad.data(), uw, uw, uh);
-                opfl_difference(preds[0], preds[1], *dist, t, d, block_.depth);
-                opfl_gradients(t, gx, gy);
+                block_.kernels.opfl_difference(preds[0], preds[1], *dist, t, d, block_.depth);
+                block_.kernels.opfl_gradients(t, gx, gy);
                 for (int bi = 0; bi < uh; bi += n) {
                     for (int bj = 0; bj < uw; bj += n) {
                         std::optional<MvPair> const delta = opfl_solve(

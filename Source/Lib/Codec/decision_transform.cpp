@@ -121,41 +121,19 @@ int64_t SuperblockSearch::residual_sse(TxBlockPlace const& place, ConstPlaneView
     ConstPlaneView const source = std::as_const(picture_.source)
                                       .coded_plane(place.plane)
                                       .subview(place.x, place.y, width, height);
-    int64_t sse = 0;
-    for (int y = 0; y < height; ++y) {
-        std::span<Sample const> const from = source.row(y);
-        std::span<Sample const> const predicted = std::as_const(prediction).row(y);
-        for (int x = 0; x < width; ++x) {
-            auto const i = static_cast<size_t>(x);
-            int const diff = from[i] - predicted[i];
-            buffers_.residual[(static_cast<size_t>(y) * static_cast<size_t>(width)) + i] =
-                static_cast<Residual>(diff);
-            sse += int64_t{diff} * diff;
-        }
-    }
-    return sse;
+    return sequence_.kernels->compute_residual_sse(
+        source,
+        prediction,
+        ResidualView(buffers_.residual.data(), width, width, height)
+    );
 }
 
 int64_t SuperblockSearch::satd(int width, int height) {
     ConstResidualView const residual(buffers_.residual.data(), width, width, height);
     if (width < 8 || height < 8) {
-        int64_t sum = 0;
-        for (int y = 0; y < height; ++y) {
-            for (Residual const value : residual.row(y)) {
-                sum += std::abs(int{value});
-            }
-        }
-        return sum;
+        return sequence_.kernels->residual_abs_sum(residual);
     }
-    std::array<Coeff, 64> transformed{};
-    int64_t sum = 0;
-    for (int y = 0; y < height; y += 8) {
-        for (int x = 0; x < width; x += 8) {
-            sequence_.kernels->hadamard_8x8(residual.subview(x, y, 8, 8), transformed);
-            sum += sequence_.kernels->satd(transformed);
-        }
-    }
-    return sum;
+    return sequence_.kernels->hadamard_satd(residual);
 }
 
 SuperblockSearch::CoefficientContexts SuperblockSearch::coefficient_contexts(

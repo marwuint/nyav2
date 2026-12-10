@@ -30,24 +30,18 @@ constexpr size_t block_samples = static_cast<size_t>(tpl_block_side) * tpl_block
     ConstPlaneView const prediction,
     KernelTable const& kernels
 ) {
-    std::array<Residual, 64> residual{};
-    std::array<Coeff, 64> transformed{};
+    constexpr size_t strip_size = 8U * static_cast<size_t>(tpl_block_side);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<Residual, strip_size> strip;
     uint32_t sum = 0;
     for (int y = 0; y < source.height; y += 8) {
-        for (int x = 0; x < source.width; x += 8) {
-            for (int r = 0; r < 8; ++r) {
-                std::span<Sample const> const from =
-                    source.row(y + r).subspan(static_cast<size_t>(x), 8);
-                std::span<Sample const> const predicted =
-                    prediction.row(y + r).subspan(static_cast<size_t>(x), 8);
-                for (size_t c = 0; c < 8; ++c) {
-                    residual[(static_cast<size_t>(r) * 8) + c] =
-                        static_cast<Residual>(from[c] - predicted[c]);
-                }
-            }
-            kernels.hadamard_8x8(ConstResidualView(residual.data(), 8, 8, 8), transformed);
-            sum += static_cast<uint32_t>(kernels.satd(transformed));
-        }
+        ResidualView const residual(strip.data(), source.width, source.width, 8);
+        kernels.compute_residual(
+            source.subview(0, y, source.width, 8),
+            prediction.subview(0, y, source.width, 8),
+            residual
+        );
+        sum += static_cast<uint32_t>(kernels.hadamard_satd(residual));
     }
     return sum;
 }

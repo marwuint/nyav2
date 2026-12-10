@@ -311,6 +311,32 @@ void svt_aom_highbd_hadamard_8x8_avx2(
     yy_storeu_256(coeff, src32[7]);
 }
 
+// The sum of the absolute values of the eight vectors of a tile's coefficients, as 32-bit
+// lanes (the order of the vectors does not matter).
+inline __m256i hadamard_abs_sum_8x8_avx2(__m256i const (&in)[8]) {
+    __m256i const a0 = _mm256_add_epi32(_mm256_abs_epi32(in[0]), _mm256_abs_epi32(in[1]));
+    __m256i const a1 = _mm256_add_epi32(_mm256_abs_epi32(in[2]), _mm256_abs_epi32(in[3]));
+    __m256i const a2 = _mm256_add_epi32(_mm256_abs_epi32(in[4]), _mm256_abs_epi32(in[5]));
+    __m256i const a3 = _mm256_add_epi32(_mm256_abs_epi32(in[6]), _mm256_abs_epi32(in[7]));
+    return _mm256_add_epi32(_mm256_add_epi32(a0, a1), _mm256_add_epi32(a2, a3));
+}
+
+// svt_aom_highbd_hadamard_8x8_avx2 without the transpose and the stores of its result, and
+// the sum of its absolute values: the SATD of one tile, as 32-bit lanes.
+inline __m256i hadamard_satd_8x8_avx2(int16_t const* src_diff, ptrdiff_t const src_stride) {
+    __m128i src16[8];
+    __m256i src32[8];
+    for (ptrdiff_t r = 0; r < 8; ++r) {
+        src16[r] = xx_loadu_128(src_diff + (r * src_stride));
+    }
+    hadamard_col8_sse2(src16, 0);
+    for (size_t r = 0; r < 8; ++r) {
+        src32[r] = _mm256_cvtepi16_epi32(src16[r]);
+    }
+    highbd_hadamard_col8_avx2(src32, 1);
+    return hadamard_abs_sum_8x8_avx2(src32);
+}
+
 // NOLINTEND(modernize-avoid-c-arrays)
 
 int svt_aom_satd_avx2(int32_t const* coeff, int length) {
@@ -349,6 +375,30 @@ void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) {
 
 int satd(std::span<Coeff const> coeff) {
     return svt_aom_satd_avx2(coeff.data(), static_cast<int>(coeff.size()));
+}
+
+int64_t hadamard_satd(ConstResidualView const diff) {
+    __m256i total = _mm256_setzero_si256();
+    for (int y = 0; y < diff.height; y += 8) {
+        // A lane of a tile's sum holds at most 2^21, so a row of 32 tiles fits 32 bits.
+        __m256i row = _mm256_setzero_si256();
+        for (int x = 0; x < diff.width; x += 8) {
+            row = _mm256_add_epi32(
+                row,
+                hadamard_satd_8x8_avx2(diff.data + (y * diff.stride) + x, diff.stride)
+            );
+        }
+        total = _mm256_add_epi64(
+            total,
+            _mm256_add_epi64(
+                _mm256_cvtepu32_epi64(_mm256_castsi256_si128(row)),
+                _mm256_cvtepu32_epi64(_mm256_extracti128_si256(row, 1))
+            )
+        );
+    }
+    __m128i const sum2 =
+        _mm_add_epi64(_mm256_castsi256_si128(total), _mm256_extracti128_si256(total, 1));
+    return _mm_cvtsi128_si64(_mm_add_epi64(sum2, _mm_srli_si128(sum2, 8)));
 }
 
 } // namespace nyav2::avx2
