@@ -1,5 +1,6 @@
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
+#include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 
@@ -35,7 +36,8 @@ class ResourceCoordination final : public OrderedStage {
     }
 };
 
-// Statistics of the source picture, one superblock row per unit.
+// Statistics of the source picture, one superblock row per unit; then the source's borders and
+// its luma pyramid, which motion estimation and the lookahead read.
 class PictureAnalysis final : public ParallelStage {
   public:
     explicit PictureAnalysis(SequenceControl const& sequence)
@@ -69,6 +71,11 @@ class PictureAnalysis final : public ParallelStage {
         for (uint32_t const activity : picture.sb_activity) {
             picture.digest = digest_mix(picture.digest, activity);
         }
+        extend_borders(picture.source);
+        picture.source_pyramid.build(
+            std::as_const(picture.source).coded_plane(0),
+            motion_kernels(*sequence_.kernels)
+        );
     }
 
   private:
@@ -81,7 +88,8 @@ class PictureDecision final : public OrderedStage {
   public:
     explicit PictureDecision(SequenceControl const& sequence)
         : sequence_(sequence)
-        , planner_(sequence.structure) {}
+        , planner_(sequence.structure)
+        , lookahead_(tpl_enabled(sequence) ? sequence.lookahead : 0) {}
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Display;
@@ -123,40 +131,104 @@ class PictureDecision final : public OrderedStage {
                 .is_reference = plan.is_reference,
                 .temporal_layer = plan.temporal_layer,
             });
+            attach_sources(*picture);
             out.emit(std::move(picture));
         }
         plans_.clear();
     }
+
+    // The nearest references whose sources the window rule of Codec/tpl.hpp lets the
+    // picture's analysis read: those at most `lookahead_` pictures before it in decode order.
+    void attach_sources(PictureControl& picture) {
+        int64_t const decode_order = picture.plan.decode_order;
+        while (!released_.empty() && released_.front().decode_order < decode_order - lookahead_) {
+            released_.pop_front();
+        }
+        for (int64_t const display_order : picture.plan.references) {
+            if (picture.lookahead_sources.size() == max_tpl_references) {
+                break;
+            }
+            auto const found =
+                std::ranges::find(released_, display_order, &Released::display_order);
+            if (found != released_.end()) {
+                picture.lookahead_sources.push_back(
+                    {.display_order = display_order, .picture = found->picture}
+                );
+                picture.tpl.references.push_back(display_order);
+            }
+        }
+        if (lookahead_ > 0) {
+            released_.push_back({
+                .display_order = picture.display_order,
+                .decode_order = decode_order,
+                .picture = &picture,
+            });
+        }
+    }
+
+    struct Released {
+        int64_t display_order = 0;
+        int64_t decode_order = 0;
+        PictureControl const* picture = nullptr;
+    };
 
     SequenceControl const& sequence_;
     StructurePlanner planner_;
     // Pictures the structure has not planned yet, in display order.
     std::vector<PicturePtr> held_;
     std::vector<PicturePlan> plans_;
+    // The pictures released within the last `lookahead_` in decode order, oldest first.
+    int64_t lookahead_;
+    std::deque<Released> released_;
 };
 
-// Builds the luma pyramid of an inter picture's source, which motion estimation searches from
-// ahead of each superblock's mode decision (Codec/motion_estimation.hpp).
+// The lookahead's analysis of each source picture against its references' sources
+// (Codec/tpl.hpp), one strip of 64 luma rows per unit.
 class MotionEstimation final : public ParallelStage {
   public:
     explicit MotionEstimation(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        , enabled_(tpl_enabled(sequence))
+        // One per worker, and one for a caller that helps.
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
+            return SuperblockMotion();
+        }) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
-        return {.rows = 1, .cols = 1, .dependency = UnitDependency::None};
+        return {
+            .rows = enabled_ ? tpl_strip_count(sequence_) : 1,
+            .cols = 1,
+            .dependency = UnitDependency::None,
+        };
     }
 
-    void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
-        if (picture.features.motion_search_level > 0) {
-            picture.source_pyramid.build(
-                std::as_const(picture.source).coded_plane(0),
-                motion_kernels(*sequence_.kernels)
-            );
+    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        if (enabled_) {
+            PoolPtr<SuperblockMotion> scratch = scratch_.try_acquire();
+            NY_ASSERT(static_cast<bool>(scratch));
+            analyse_tpl_strip(sequence_, picture, row, *scratch);
+        }
+    }
+
+    void finish(PictureControl& picture) const override {
+        picture.tpl.analysed = enabled_;
+        if (enabled_) {
+            for (TplBlock const& block : picture.tpl.blocks) {
+                picture.digest = digest_mix(picture.digest, block.intra_cost);
+                picture.digest = digest_mix(picture.digest, block.inter_cost);
+                picture.digest =
+                    digest_mix(picture.digest, static_cast<uint64_t>(block.reference) + 1);
+                picture.digest = digest_mix(picture.digest, static_cast<uint32_t>(block.mv.row));
+                picture.digest = digest_mix(picture.digest, static_cast<uint32_t>(block.mv.col));
+            }
         }
     }
 
   private:
     SequenceControl const& sequence_;
+    bool enabled_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<SuperblockMotion> scratch_;
 };
 
 // Holds each picture until the lookahead behind it has arrived, in decode order. ExactRate control

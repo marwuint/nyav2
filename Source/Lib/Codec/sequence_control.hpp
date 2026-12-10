@@ -149,6 +149,8 @@ struct LookaheadConfig {
     // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
     // delta q. Without it the offsets are ignored.
     bool delta_q = true;
+    // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead.
+    bool tpl = false;
 };
 
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.

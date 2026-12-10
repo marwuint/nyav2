@@ -17,4 +17,5 @@ module_tests = [
   'sequence_control_test',
   'speed_features_test',
   'stream_headers_test',
+  'tpl_test',
 ]

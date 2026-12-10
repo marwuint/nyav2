@@ -112,12 +112,16 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     : slot(slot_in)
     , source(std::move(source_in))
     , sb_activity(static_cast<size_t>(sequence.superblock_count()))
-    , source_pyramid(luma_pyramid(sequence)) {}
+    , source_pyramid(luma_pyramid(sequence))
+    , tpl(tpl_layout(sequence)) {}
 
 void PictureControl::recycle() {
     display_order = -1;
     std::ranges::fill(sb_activity, 0);
     force_key = false;
+    lookahead_sources.clear();
+    tpl.references.clear();
+    tpl.analysed = false;
     decode_order = -1;
     plan = {};
     type = FrameType::Key;

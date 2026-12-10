@@ -441,6 +441,15 @@ constexpr std::array structure_options{
             },
         .help = "code each superblock's quantizer offset with delta q (default 1)",
     },
+    StructureOption{
+        .name = "--tpl",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.tpl);
+            },
+        .help = "run the temporal dependency model over the lookahead (default 0)",
+    },
 };
 
 struct DecisionOption {

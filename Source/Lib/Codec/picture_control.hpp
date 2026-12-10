@@ -9,6 +9,7 @@
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
+#include "Codec/tpl.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
@@ -259,8 +260,13 @@ struct PictureControl {
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
-    // Motion estimation: the luma pyramid of the source, built for an inter picture.
+    // Picture analysis: the luma pyramid of the source, whose borders it extends. Other
+    // pictures' analysis reads both (Codec/tpl.hpp).
     MotionPyramid source_pyramid;
+    // Picture decision: the sources of references that the analysis reads, and motion
+    // estimation: what it measured (Codec/tpl.hpp).
+    std::inplace_vector<SourceReference, max_tpl_references> lookahead_sources;
+    TplStats tpl;
 
     // The lookahead's priors for each superblock: a quantizer index offset, which delta q
     // codes, and a lambda scale. Empty for none.

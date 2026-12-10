@@ -192,6 +192,24 @@ EncoderConfig low_delay() {
     return config;
 }
 
+// The analysis of the temporal dependency model, over a window of 12 pictures in random access
+// and of 4 in low delay.
+EncoderConfig lookahead_tools() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 3;
+    config.lookahead = 12;
+    config.lookahead_tools.tpl = true;
+    return config;
+}
+
+EncoderConfig lookahead_tools_low_delay() {
+    EncoderConfig config = lookahead_tools();
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    config.lookahead = 4;
+    config.lookahead_tools.delta_q = false;
+    return config;
+}
+
 // The digests are not constants: they follow the samples, the references and the preset.
 void output_depends_on_input() {
     EncoderConfig const config = hierarchical();
@@ -299,6 +317,12 @@ int main() {
         "every in-loop filter inside tiles",
         every_filter_inside_tiles(),
         12
+    );
+    identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30);
+    identical_for_every_thread_count(
+        "the lookahead's tools in low delay",
+        lookahead_tools_low_delay(),
+        14
     );
     output_depends_on_input();
     decode_order_differs_from_display_order();
