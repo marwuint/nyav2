@@ -159,6 +159,18 @@ void forward_transform_2d(
 
 } // namespace avx2
 
+// The AVX-512 variant (forward_avx512.cpp): the same contract and output. Blocks with a side
+// of 4, and 8 by 8, run the AVX2 variant.
+namespace avx512 {
+
+void forward_transform_2d(
+    ConstResidualView residual,
+    std::span<Coeff> coeffs,
+    ForwardTransformParams const& params
+) NY_PRE(forward_transform_args_hold(residual, coeffs.size(), params));
+
+} // namespace avx512
+
 // Upstream: av2_highbd_fwht4x4_c. Reversible 4x4 Walsh-Hadamard transform, 16 outputs
 // scaled by 8, row-major.
 void forward_wht4x4(ConstResidualView residual, std::span<Coeff> coeffs) NY_PRE(

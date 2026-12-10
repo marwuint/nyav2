@@ -36,6 +36,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -579,9 +580,15 @@ struct Bench {
         }
     }
 
-    // The forward and inverse transforms of one square size and type, named
-    // `<direction>_transform[_<type>]_<size>x<size>`.
-    void transform(nyav2::TxSize tx_size, nyav2::TxType type, int size, int64_t iterations) {
+    // The forward and inverse transforms of one size and type, named
+    // `<direction>_transform[_<type>]_<width>x<height>`.
+    void transform(
+        nyav2::TxSize tx_size,
+        nyav2::TxType type,
+        int width,
+        int height,
+        int64_t iterations
+    ) {
         std::string const kind = type == nyav2::TxType::DctDct ? "" : transform_type_name(type);
         nyav2::ForwardTransformParams const params{
             .tx_size = tx_size,
@@ -591,11 +598,11 @@ struct Bench {
             .use_ddt = false,
         };
         report(
-            std::format("forward_transform{1}_{0}x{0}", size, kind),
+            std::format("forward_transform{2}_{0}x{1}", width, height, kind),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
                 ConstResidualView const
-                    residual(data.residual.data() + offset(at), plane_size, size, size);
+                    residual(data.residual.data() + offset(at), plane_size, width, height);
                 kernels.forward_transform_2d(residual, data.coeffs, params);
                 return static_cast<uint64_t>(static_cast<uint32_t>(data.coeffs[1]));
             })
@@ -611,13 +618,13 @@ struct Bench {
         auto const coded = static_cast<size_t>(nyav2::coded_tx_width(tx_size))
                            * static_cast<size_t>(nyav2::coded_tx_height(tx_size));
         report(
-            std::format("inverse_transform{1}_add_{0}x{0}", size, kind),
+            std::format("inverse_transform{2}_add_{0}x{1}", width, height, kind),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
                 // A block of a moderate quantizer: the first coefficients of the data.
                 std::span<int32_t const> const coeffs =
                     std::span{data.transformed}.subspan(static_cast<size_t>(i % 8) * 1024, coded);
-                PlaneView const dest(data.out.data() + offset(at), plane_size, size, size);
+                PlaneView const dest(data.out.data() + offset(at), plane_size, width, height);
                 kernels.inverse_transform_2d_add(coeffs, dest, inverse_params);
                 return static_cast<uint64_t>(dest.data[1]);
             })
@@ -1303,12 +1310,31 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
             tx_size,
             nyav2::TxType::DctDct,
             size,
+            size,
             std::max<int64_t>((base * scale * 8) / (static_cast<int64_t>(size) * size), 500)
         );
     }
-    bench.transform(nyav2::TxSize::Tx8x8, nyav2::TxType::AdstAdst, 8, base * scale / 8);
-    bench.transform(nyav2::TxSize::Tx16x16, nyav2::TxType::AdstAdst, 16, base * scale / 32);
-    bench.transform(nyav2::TxSize::Tx16x16, nyav2::TxType::Idtx, 16, base * scale / 32);
+    // The rectangles, which pair a 512-bit pass with a 256-bit one or with a 4-point one.
+    for (auto const [tx_size, width, height] : {
+             std::tuple{nyav2::TxSize::Tx16x8, 16, 8},
+             std::tuple{nyav2::TxSize::Tx8x16, 8, 16},
+             std::tuple{nyav2::TxSize::Tx32x8, 32, 8},
+             std::tuple{nyav2::TxSize::Tx16x32, 16, 32},
+             std::tuple{nyav2::TxSize::Tx32x16, 32, 16},
+             std::tuple{nyav2::TxSize::Tx64x32, 64, 32},
+             std::tuple{nyav2::TxSize::Tx16x4, 16, 4},
+         }) {
+        bench.transform(
+            tx_size,
+            nyav2::TxType::DctDct,
+            width,
+            height,
+            std::max<int64_t>((base * scale * 8) / (static_cast<int64_t>(width) * height), 500)
+        );
+    }
+    bench.transform(nyav2::TxSize::Tx8x8, nyav2::TxType::AdstAdst, 8, 8, base * scale / 8);
+    bench.transform(nyav2::TxSize::Tx16x16, nyav2::TxType::AdstAdst, 16, 16, base * scale / 32);
+    bench.transform(nyav2::TxSize::Tx16x16, nyav2::TxType::Idtx, 16, 16, base * scale / 32);
     for (int const size_class :
          {nyav2::stx_size_4x4, nyav2::stx_size_8x8_dct, nyav2::stx_size_large_dct}) {
         bench.secondary(size_class, base * scale / 8);

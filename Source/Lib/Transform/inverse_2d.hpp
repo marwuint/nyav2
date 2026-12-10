@@ -154,6 +154,18 @@ void inverse_transform_2d_add(
 
 } // namespace avx2
 
+// The AVX-512 variant (inverse_avx512.cpp): the same contract and output. Blocks with a coded
+// side of 4, and 8 by 8, run the AVX2 variant.
+namespace avx512 {
+
+void inverse_transform_2d_add(
+    std::span<Coeff const> coeffs,
+    PlaneView dest,
+    Inverse2dParams const& params
+) NY_PRE(inverse_transform_args_hold(coeffs.size(), dest, params));
+
+} // namespace avx512
+
 // Upstream: av2_highbd_iwht4x4_add, _vert_add and _horz_add (each with its `_16` and `_1`
 // variant, chosen by `eob`). Reads 16 coefficients, or only the first when `eob` is 1.
 void inverse_wht4x4_add(

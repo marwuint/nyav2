@@ -162,4 +162,17 @@ void inverse_secondary_transform(std::span<Coeff const> src, std::span<Coeff> ds
 
 } // namespace avx2
 
+// The AVX-512 variants (secondary_avx512.cpp): the same contracts and output.
+namespace avx512 {
+
+void forward_secondary_transform(std::span<Coeff const> src, std::span<Coeff> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
+    stx_params_valid(set, stx_idx, size_class)
+) NY_PRE(src.size() >= static_cast<size_t>(stx_input_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_output_count(size_class)));
+
+void inverse_secondary_transform(std::span<Coeff const> src, std::span<Coeff> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
+    stx_params_valid(set, stx_idx, size_class)
+) NY_PRE(src.size() >= static_cast<size_t>(stx_output_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_input_count(size_class)));
+
+} // namespace avx512
+
 } // namespace nyav2
