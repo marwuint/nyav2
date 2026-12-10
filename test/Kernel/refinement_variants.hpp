@@ -25,20 +25,22 @@ inline constexpr std::array<BitDepth, 3> refinement_depths{
 
 // Every pair of reduced optical flow distances (7.13.3.9): signs free, magnitudes 1 and 1, 1
 // and 2, or 2 and 1.
-inline constexpr std::array<OpflDistances, 12> every_opfl_distances{{
-    {1, 1},
-    {1, -1},
-    {-1, 1},
-    {-1, -1},
-    {1, 2},
-    {1, -2},
-    {-1, 2},
-    {-1, -2},
-    {2, 1},
-    {2, -1},
-    {-2, 1},
-    {-2, -1},
-}};
+inline constexpr std::array<OpflDistances, 12> every_opfl_distances{
+    {
+        {.d0 = 1, .d1 = 1},
+        {.d0 = 1, .d1 = -1},
+        {.d0 = -1, .d1 = 1},
+        {.d0 = -1, .d1 = -1},
+        {.d0 = 1, .d1 = 2},
+        {.d0 = 1, .d1 = -2},
+        {.d0 = -1, .d1 = 2},
+        {.d0 = -1, .d1 = -2},
+        {.d0 = 2, .d1 = 1},
+        {.d0 = 2, .d1 = -1},
+        {.d0 = -2, .d1 = 1},
+        {.d0 = -2, .d1 = -1},
+    },
+};
 
 // The shapes the kernels of this family take: every side to `side` against a few random ones,
 // and the largest, with a random fill each.
@@ -83,15 +85,21 @@ inline void check_opfl_difference(KernelTable const& table, std::mt19937& rng) {
                     depth
                 );
                 for (OpflValue const guard : guard_values<OpflValue>) {
-                    Guarded<Sample> const
-                        x(width, height, pad, flush, static_cast<Sample>(guard));
+                    Guarded<Sample> const x(width, height, pad, flush, static_cast<Sample>(guard));
                     Guarded<Sample> const
                         y(width, height, pad + 1, flush, static_cast<Sample>(guard));
                     x.copy_from(a);
                     y.copy_from(b);
                     Guarded<OpflValue> const tmp(width, height, pad + 2, flush, guard);
                     Guarded<OpflValue> const diff(width, height, pad + 3, flush, guard);
-                    table.opfl_difference(x.cview(), y.cview(), dist, tmp.view(), diff.view(), depth);
+                    table.opfl_difference(
+                        x.cview(),
+                        y.cview(),
+                        dist,
+                        tmp.view(),
+                        diff.view(),
+                        depth
+                    );
                     bool const ok = tmp.same_samples(want_tmp) && tmp.intact()
                                     && diff.same_samples(want_diff) && diff.intact();
                     CHECK(ok);
@@ -193,15 +201,17 @@ inline void check_refinemv_sad(KernelTable const& table, std::mt19937& rng) {
 
 // Every side to 40 and the largest blocks, with the model's extremes and typical values.
 inline void check_apply_bawp(KernelTable const& table, std::mt19937& rng) {
-    constexpr std::array<BawpParams, 7> models{{
-        {.alpha = 256, .beta = -128},
-        {.alpha = 511, .beta = max_bawp_beta},
-        {.alpha = -511, .beta = -max_bawp_beta},
-        {.alpha = 511, .beta = -max_bawp_beta},
-        {.alpha = -511, .beta = max_bawp_beta},
-        {.alpha = 0, .beta = 3000},
-        {.alpha = 300, .beta = -70000},
-    }};
+    constexpr std::array<BawpParams, 7> models{
+        {
+            {.alpha = 256, .beta = -128},
+            {.alpha = 511, .beta = max_bawp_beta},
+            {.alpha = -511, .beta = -max_bawp_beta},
+            {.alpha = 511, .beta = -max_bawp_beta},
+            {.alpha = -511, .beta = max_bawp_beta},
+            {.alpha = 0, .beta = 3000},
+            {.alpha = 300, .beta = -70000},
+        },
+    };
     for_each_refinement_shape(
         40,
         128,

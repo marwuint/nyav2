@@ -6,13 +6,15 @@
 // Derived from svt-av1: Source/Lib/ASM_AVX2/sse_avx2.c (highbd_sse_w16_avx2, summary_32_avx2)
 // clang-format on
 //
-// AVX-512 variants of `compute_residual`, `compute_residual_sse` and `residual_abs_sum`
+// AVX-512 variants of `compute_residual_sse` and `residual_abs_sum`
 // (residual.cpp is their specification), for blocks at least 32 samples wide; narrower blocks
 // run the AVX2 variants (residual_avx2.cpp). SVT-AV1 has no AVX-512 residual routine, so each
 // is the AVX2 routine on 32 samples a register, with the last, partial chunk of a row under a
 // mask (the loads of the chunk and the store of the residual), and the SSE folded into 64-bit
 // lanes every `max(1, 128 / chunks per row)` rows as in `sse` (distortion_avx512.cpp).
-// `residual_abs_sum` is from scratch, as the AVX2 one is.
+// `residual_abs_sum` is from scratch, as the AVX2 one is. `compute_residual` has no AVX-512
+// variant: it is store-bound, and the one written was 1.25x the AVX2 one at 32x32 but 0.78x at
+// 64x64 (`nyav2-kernel-bench`), so that entry stays on AVX2.
 
 #include "Common/sample.hpp"
 #include "Dsp/residual.hpp"
@@ -66,10 +68,8 @@ void residual_row(
     }
     if (x < width) {
         auto const count = static_cast<size_t>(width - x);
-        __m512i const d = _mm512_sub_epi16(
-            zz_loadu_mask_16(src + x, count),
-            zz_loadu_mask_16(pred + x, count)
-        );
+        __m512i const d =
+            _mm512_sub_epi16(zz_loadu_mask_16(src + x, count), zz_loadu_mask_16(pred + x, count));
         zz_storeu_mask_16(residual + x, d, count);
         f(d);
     }
@@ -85,22 +85,6 @@ bool residual_takes_avx512(View const view) {
 // a jump for a narrow block: the compiler sets up the wide path's frame (a 64-byte aligned
 // stack, the callee-saved registers) before the width test otherwise, which cost 6% of a
 // narrow `compute_residual_sse` (`nyav2-kernel-bench`).
-[[gnu::noinline]] void residual_wide(
-    ConstPlaneView const source,
-    ConstPlaneView const prediction,
-    ResidualView const residual
-) {
-    for (int y = 0; y < source.height; ++y) {
-        residual_row(
-            source.data + (y * source.stride),
-            prediction.data + (y * prediction.stride),
-            residual.data + (y * residual.stride),
-            source.width,
-            [](__m512i) {}
-        );
-    }
-}
-
 [[gnu::noinline]] int64_t residual_sse_wide(
     ConstPlaneView const source,
     ConstPlaneView const prediction,
@@ -154,18 +138,6 @@ bool residual_takes_avx512(View const view) {
 }
 
 } // namespace
-
-void compute_residual(
-    ConstPlaneView const source,
-    ConstPlaneView const prediction,
-    ResidualView const residual
-) {
-    if (!residual_takes_avx512(source)) {
-        avx2::compute_residual(source, prediction, residual);
-        return;
-    }
-    residual_wide(source, prediction, residual);
-}
 
 int64_t compute_residual_sse(
     ConstPlaneView const source,

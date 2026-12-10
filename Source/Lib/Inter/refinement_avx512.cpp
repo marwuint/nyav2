@@ -30,13 +30,13 @@ namespace {
 
 constexpr int refine_chunk = 16;
 
-} // namespace
-
-void apply_bawp(PlaneView const prediction, BawpParams const params, BitDepth const depth) {
-    if (prediction.width < refine_chunk || prediction.width % 4 != 0) {
-        avx2::apply_bawp(prediction, params, depth);
-        return;
-    }
+// In a function of its own so that `apply_bawp` below is a compare and a tail jump: a narrow
+// block then pays for none of the wide path's prologue.
+[[gnu::noinline]] void refine_bawp_wide(
+    PlaneView const prediction,
+    BawpParams const params,
+    BitDepth const depth
+) {
     __m512i const alpha = _mm512_set1_epi32(params.alpha);
     __m512i const beta = _mm512_set1_epi32(params.beta);
     __m512i const zero = _mm512_setzero_si512();
@@ -56,14 +56,21 @@ void apply_bawp(PlaneView const prediction, BawpParams const params, BitDepth co
             yy_storeu_256(row + x, model(yy_loadu_256(row + x)));
         }
         if (x < prediction.width) {
-            auto const mask = static_cast<__mmask16>(lanes_mask_16(static_cast<size_t>(prediction.width - x)));
-            _mm256_mask_storeu_epi16(
-                row + x,
-                mask,
-                model(_mm256_maskz_loadu_epi16(mask, row + x))
-            );
+            auto const mask =
+                static_cast<__mmask16>(lanes_mask_16(static_cast<size_t>(prediction.width - x)));
+            _mm256_mask_storeu_epi16(row + x, mask, model(_mm256_maskz_loadu_epi16(mask, row + x)));
         }
     }
+}
+
+} // namespace
+
+void apply_bawp(PlaneView const prediction, BawpParams const params, BitDepth const depth) {
+    if (prediction.width < refine_chunk || prediction.width % 4 != 0) {
+        avx2::apply_bawp(prediction, params, depth);
+        return;
+    }
+    refine_bawp_wide(prediction, params, depth);
 }
 
 } // namespace nyav2::avx512

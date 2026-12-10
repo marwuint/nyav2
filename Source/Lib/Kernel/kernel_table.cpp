@@ -147,7 +147,6 @@ constexpr KernelTable avx512_table = [] {
     table.sad = avx512::sad;
     table.sse = avx512::sse;
     table.hadamard_satd = avx512::hadamard_satd;
-    table.compute_residual = avx512::compute_residual;
     table.compute_residual_sse = avx512::compute_residual_sse;
     table.residual_abs_sum = avx512::residual_abs_sum;
     table.downsample_2x2 = avx512::downsample_2x2;

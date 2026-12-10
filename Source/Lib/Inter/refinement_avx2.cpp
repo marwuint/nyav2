@@ -48,7 +48,7 @@
 #include <cstdint>
 
 // The intrinsics are the point of an AVX2 file: x86 SIMD by design.
-// NOLINTBEGIN(portability-simd-intrinsics)
+// NOLINTBEGIN(bugprone-signed-bitwise, portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
 namespace {
@@ -117,7 +117,8 @@ constexpr std::array<RefineTaps, 4> refine_unit_taps{
 // round2_signed(x, 7) of 32-bit lanes.
 [[nodiscard]] __m256i refine_round7_signed_32(__m256i const x) {
     __m256i const magnitude = _mm256_abs_epi32(x);
-    __m256i const shifted = _mm256_srli_epi32(_mm256_add_epi32(magnitude, _mm256_set1_epi32(64)), 7);
+    __m256i const shifted =
+        _mm256_srli_epi32(_mm256_add_epi32(magnitude, _mm256_set1_epi32(64)), 7);
     return _mm256_sign_epi32(shifted, x);
 }
 
@@ -135,14 +136,10 @@ constexpr std::array<RefineTaps, 4> refine_unit_taps{
     __m256i const first,
     __m256i const second
 ) {
-    __m256i const lo = _mm256_madd_epi16(
-        _mm256_unpacklo_epi16(a, b),
-        _mm256_unpacklo_epi16(first, second)
-    );
-    __m256i const hi = _mm256_madd_epi16(
-        _mm256_unpackhi_epi16(a, b),
-        _mm256_unpackhi_epi16(first, second)
-    );
+    __m256i const lo =
+        _mm256_madd_epi16(_mm256_unpacklo_epi16(a, b), _mm256_unpacklo_epi16(first, second));
+    __m256i const hi =
+        _mm256_madd_epi16(_mm256_unpackhi_epi16(a, b), _mm256_unpackhi_epi16(first, second));
     return _mm256_packs_epi32(refine_round7_signed_32(lo), refine_round7_signed_32(hi));
 }
 
@@ -194,23 +191,18 @@ void refine_gradient_column(ConstOpflView const tmp, OpflView const y_grad, int 
 // The gradient along row `i` of the unit of `length` samples at column `start`. `padded`
 // holds the unit with two copies of its first sample before it and of its last after it,
 // which is the clamp of the spec's stencil; the unit's end samples double.
-void refine_gradient_row(
-    OpflValue const* const unit,
-    OpflValue* const out,
-    int const length
-) {
+void refine_gradient_row(OpflValue const* const unit, OpflValue* const out, int const length) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<OpflValue, refine_unit + 4> padded;
     int copied = 0;
     if (length == 16) {
         yy_storeu_256(padded.data() + 2, yy_loadu_256(unit));
-        copied = 16;
     } else {
         for (; copied + 8 <= length; copied += 8) {
             xx_storeu_128(padded.data() + 2 + copied, xx_loadu_128(unit + copied));
         }
         if (copied < length) {
             xx_storel_64(padded.data() + 2 + copied, xx_loadl_64(unit + copied));
-            copied = length;
         }
     }
     padded[0] = unit[0];
@@ -226,7 +218,12 @@ void refine_gradient_row(
         __m256i const b = _mm256_sub_epi16(yy_loadu_256(centre + 2), yy_loadu_256(centre - 2));
         yy_storeu_256(
             out,
-            refine_gradient_16(a, b, yy_loadu_256(taps.first.data()), yy_loadu_256(taps.second.data()))
+            refine_gradient_16(
+                a,
+                b,
+                yy_loadu_256(taps.first.data()),
+                yy_loadu_256(taps.second.data())
+            )
         );
         return;
     }
@@ -338,7 +335,9 @@ int refinemv_sad(ConstPlaneView const pred0, ConstPlaneView const pred1, BitDept
             __m128i const diff = _mm_sub_epi16(xx_loadu_128(p0 + x), xx_loadu_128(p1 + x));
             sum = _mm256_add_epi32(
                 sum,
-                _mm256_zextsi128_si256(_mm_madd_epi16(_mm_abs_epi16(diff), _mm256_castsi256_si128(ones)))
+                _mm256_zextsi128_si256(
+                    _mm_madd_epi16(_mm_abs_epi16(diff), _mm256_castsi256_si128(ones))
+                )
             );
             x += 8;
         }
@@ -346,11 +345,14 @@ int refinemv_sad(ConstPlaneView const pred0, ConstPlaneView const pred1, BitDept
             __m128i const diff = _mm_sub_epi16(xx_loadl_64(p0 + x), xx_loadl_64(p1 + x));
             sum = _mm256_add_epi32(
                 sum,
-                _mm256_zextsi128_si256(_mm_madd_epi16(_mm_abs_epi16(diff), _mm256_castsi256_si128(ones)))
+                _mm256_zextsi128_si256(
+                    _mm_madd_epi16(_mm_abs_epi16(diff), _mm256_castsi256_si128(ones))
+                )
             );
         }
     }
-    __m128i const sum4 = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+    __m128i const sum4 =
+        _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
     __m128i const sum2 = _mm_add_epi32(sum4, _mm_srli_si128(sum4, 8));
     __m128i const sum1 = _mm_add_epi32(sum2, _mm_srli_si128(sum2, 4));
     return _mm_cvtsi128_si32(sum1) >> (bit_count(depth) - 8);
@@ -366,10 +368,7 @@ void apply_bawp(PlaneView const prediction, BawpParams const params, BitDepth co
     __m256i const clip = _mm256_set1_epi16(static_cast<int16_t>(max_sample(depth)));
     // (alpha * s + beta) >> bawp_shift of 8 samples held as 32-bit lanes.
     auto const model = [&](__m256i const s) {
-        return _mm256_srai_epi32(
-            _mm256_add_epi32(beta, _mm256_mullo_epi32(s, alpha)),
-            bawp_shift
-        );
+        return _mm256_srai_epi32(_mm256_add_epi32(beta, _mm256_mullo_epi32(s, alpha)), bawp_shift);
     };
     for (int r = 0; r < prediction.height; ++r) {
         Sample* const row = prediction.data + (r * prediction.stride);
@@ -397,4 +396,4 @@ void apply_bawp(PlaneView const prediction, BawpParams const params, BitDepth co
 
 } // namespace nyav2::avx2
 
-// NOLINTEND(portability-simd-intrinsics)
+// NOLINTEND(bugprone-signed-bitwise, portability-simd-intrinsics)

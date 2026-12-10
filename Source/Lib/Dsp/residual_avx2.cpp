@@ -115,11 +115,7 @@ void residual_rows(ResidualRows const& rows, int const count, __m256i* sum32) {
                 load_u16_4x2_sse2(rows.src + (y * rows.src_stride), rows.src_stride),
                 load_u16_4x2_sse2(rows.pred + (y * rows.pred_stride), rows.pred_stride)
             );
-            store_s16_4x2_sse2(
-                d,
-                rows.residual + (y * rows.residual_stride),
-                rows.residual_stride
-            );
+            store_s16_4x2_sse2(d, rows.residual + (y * rows.residual_stride), rows.residual_stride);
             residual_add_squares<kSse>(sum32, _mm256_zextsi128_si256(d));
         }
     } else if (rows.width == 8) {
@@ -165,6 +161,7 @@ int64_t residual_kernel(
     ConstPlaneView const prediction,
     ResidualView const residual
 ) {
+    // NOLINTNEXTLINE(misc-const-correctness): written when `kSse`
     ResidualRows rows{
         .src = source.data,
         .src_stride = source.stride,

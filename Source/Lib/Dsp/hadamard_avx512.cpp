@@ -122,14 +122,14 @@ inline void hadamard512_col8_32bit(__m512i (&in)[8]) {
     __m512i a6 = in[6];
     __m512i a7 = in[7];
 
-    __m512i b0 = _mm512_add_epi32(a0, a1);
-    __m512i b1 = _mm512_sub_epi32(a0, a1);
-    __m512i b2 = _mm512_add_epi32(a2, a3);
-    __m512i b3 = _mm512_sub_epi32(a2, a3);
-    __m512i b4 = _mm512_add_epi32(a4, a5);
-    __m512i b5 = _mm512_sub_epi32(a4, a5);
-    __m512i b6 = _mm512_add_epi32(a6, a7);
-    __m512i b7 = _mm512_sub_epi32(a6, a7);
+    __m512i const b0 = _mm512_add_epi32(a0, a1);
+    __m512i const b1 = _mm512_sub_epi32(a0, a1);
+    __m512i const b2 = _mm512_add_epi32(a2, a3);
+    __m512i const b3 = _mm512_sub_epi32(a2, a3);
+    __m512i const b4 = _mm512_add_epi32(a4, a5);
+    __m512i const b5 = _mm512_sub_epi32(a4, a5);
+    __m512i const b6 = _mm512_add_epi32(a6, a7);
+    __m512i const b7 = _mm512_sub_epi32(a6, a7);
 
     a0 = _mm512_add_epi32(b0, b2);
     a1 = _mm512_add_epi32(b1, b3);

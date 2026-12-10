@@ -196,11 +196,12 @@ inline void check_compute_residual_kind(
             fill(a, c.fill, 0, max_sample(c.depth), rng);
             fill(b, c.fill == Fill::Max ? Fill::Zero : c.fill, 0, max_sample(c.depth), rng);
             Guarded<Residual> const want(c.width, c.height, c.pad + 2, flush, 0);
-            int64_t const want_sse =
-                with_sse ? compute_residual_sse(a.cview(), b.cview(), want.view())
-                         : (compute_residual(a.cview(), b.cview(), want.view()), 0);
+            int64_t const want_sse = with_sse
+                                         ? compute_residual_sse(a.cview(), b.cview(), want.view())
+                                         : (compute_residual(a.cview(), b.cview(), want.view()), 0);
             for (Residual const guard : guard_values<Residual>) {
-                Guarded<Sample> const x(c.width, c.height, c.pad, flush, static_cast<Sample>(guard));
+                Guarded<Sample> const
+                    x(c.width, c.height, c.pad, flush, static_cast<Sample>(guard));
                 Guarded<Sample> const
                     y(c.width, c.height, c.pad + 1, flush, static_cast<Sample>(guard));
                 x.copy_from(a);

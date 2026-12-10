@@ -467,10 +467,7 @@ constexpr std::array entries{
     ),
     entry<&KernelTable::warp_affine>("warp_affine", nyav2::test::check_warp_affine),
     entry<&KernelTable::warp_extended>("warp_extended", nyav2::test::check_warp_extended),
-    entry<&KernelTable::opfl_difference>(
-        "opfl_difference",
-        nyav2::test::check_opfl_difference
-    ),
+    entry<&KernelTable::opfl_difference>("opfl_difference", nyav2::test::check_opfl_difference),
     entry<&KernelTable::opfl_gradients>("opfl_gradients", nyav2::test::check_opfl_gradients),
     entry<&KernelTable::refinemv_sad>("refinemv_sad", nyav2::test::check_refinemv_sad),
     entry<&KernelTable::apply_bawp>("apply_bawp", nyav2::test::check_apply_bawp),

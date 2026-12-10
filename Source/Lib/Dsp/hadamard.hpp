@@ -56,14 +56,12 @@ inline constexpr int max_hadamard_satd_side = 256;
 
 // The sum, over the 8x8 tiles of `diff`, of `satd` of the tile's `hadamard_8x8`: what the
 // searches' SATD of a residual block is, without the coefficients leaving the registers.
-[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff)
-    NY_PRE(hadamard_satd_args_valid(diff));
+[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
 
 // The AVX2 variants (hadamard_avx2.cpp): the same contracts and results.
 namespace avx2 {
 
-[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff)
-    NY_PRE(hadamard_satd_args_valid(diff));
+[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
 
 void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
     hadamard_args_valid(8, diff, coeff.size())
@@ -76,8 +74,7 @@ void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
 // The AVX-512 variants (hadamard_avx512.cpp): the same contracts and results.
 namespace avx512 {
 
-[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff)
-    NY_PRE(hadamard_satd_args_valid(diff));
+[[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
 
 } // namespace avx512
 

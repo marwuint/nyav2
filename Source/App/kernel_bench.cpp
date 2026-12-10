@@ -332,7 +332,8 @@ struct Bench {
             std::format("compute_residual_{}x{}", width, height),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
-                ResidualView const out(data.residual_out.data() + offset(at), plane_size, width, height);
+                ResidualView const
+                    out(data.residual_out.data() + offset(at), plane_size, width, height);
                 kernels.compute_residual(
                     {data.a.data() + offset(at), plane_size, width, height},
                     {data.b.data() + offset(position(i + 5)), plane_size, width, height},
@@ -345,7 +346,8 @@ struct Bench {
             std::format("compute_residual_sse_{}x{}", width, height),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
-                ResidualView const out(data.residual_out.data() + offset(at), plane_size, width, height);
+                ResidualView const
+                    out(data.residual_out.data() + offset(at), plane_size, width, height);
                 return static_cast<uint64_t>(kernels.compute_residual_sse(
                     {data.a.data() + offset(at), plane_size, width, height},
                     {data.b.data() + offset(position(i + 5)), plane_size, width, height},
@@ -379,12 +381,8 @@ struct Bench {
             std::format("hadamard_8x8_satd_tiles_{0}x{0}", size),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
-                ConstResidualView const block(
-                    data.residual.data() + offset(at),
-                    plane_size,
-                    size,
-                    size
-                );
+                ConstResidualView const
+                    block(data.residual.data() + offset(at), plane_size, size, size);
                 uint64_t sum = 0;
                 for (int y = 0; y < size; y += 8) {
                     for (int x = 0; x < size; x += 8) {
@@ -400,10 +398,11 @@ struct Bench {
     // The refinement kernels of ticket 81, on the blocks the refinement runs them on.
     void refinement(int64_t iterations) const {
         constexpr int side = 16;
-        std::array<Residual, side * side> tmp{};
-        std::array<Residual, side * side> pdiff{};
-        std::array<Residual, side * side> gx{};
-        std::array<Residual, side * side> gy{};
+        constexpr size_t area = static_cast<size_t>(side) * static_cast<size_t>(side);
+        std::array<Residual, area> tmp{};
+        std::array<Residual, area> pdiff{};
+        std::array<Residual, area> gx{};
+        std::array<Residual, area> gy{};
         for (int const size : {16, 8, 4}) {
             report(
                 std::format("opfl_difference_{0}x{0}", size),
@@ -421,7 +420,7 @@ struct Bench {
                 })
             );
         }
-        std::ranges::generate(tmp, [n = 0]() mutable {
+        std::ranges::generate(tmp, [n = 0] mutable {
             return static_cast<Residual>(((n++ * 37) % 1537) - 768);
         });
         for (int const size : {16, 8, 4}) {
@@ -454,15 +453,13 @@ struct Bench {
             report(
                 std::format("apply_bawp_{0}x{0}", size),
                 measure(repeats, iterations / (std::max(size, 16) / 16), [&](int64_t i) {
-                    PlaneView const block(
-                        data.out.data() + offset(position(i)),
-                        plane_size,
-                        size,
-                        size
-                    );
+                    PlaneView const
+                        block(data.out.data() + offset(position(i)), plane_size, size, size);
                     // The identity model, so that the block is the same on every call.
                     kernels.apply_bawp(block, {.alpha = 256, .beta = 0}, depth);
-                    return static_cast<uint64_t>(block.row(size - 1)[static_cast<size_t>(size) - 1]);
+                    return static_cast<uint64_t>(
+                        block.row(size - 1)[static_cast<size_t>(size) - 1]
+                    );
                 })
             );
         }
@@ -1372,7 +1369,10 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
         );
     }
     for (int const size : {8, 16, 32, 64}) {
-        bench.hadamard_block(size, std::max<int64_t>((base * scale * 16) / (int64_t{size} * size), 500));
+        bench.hadamard_block(
+            size,
+            std::max<int64_t>((base * scale * 16) / (int64_t{size} * size), 500)
+        );
     }
     bench.refinement(base * scale / 4);
     bench.intra(8, base * scale);

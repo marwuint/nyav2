@@ -81,7 +81,9 @@ namespace {
     }
     // A strip of 8 rows at a time, the whole tiles of each.
     int const tiles_width = width & ~7;
-    [[gnu::uninitialized]] std::array<Residual, 8 * max_distortion_side> strip;
+    constexpr size_t strip_size = 8U * static_cast<size_t>(max_distortion_side);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<Residual, strip_size> strip;
     int64_t sum = 0;
     for (int y = 0; y + 8 <= height; y += 8) {
         ResidualView const residual(strip.data(), tiles_width, tiles_width, 8);

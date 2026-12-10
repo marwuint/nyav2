@@ -30,7 +30,9 @@ constexpr size_t block_samples = static_cast<size_t>(tpl_block_side) * tpl_block
     ConstPlaneView const prediction,
     KernelTable const& kernels
 ) {
-    [[gnu::uninitialized]] std::array<Residual, 8 * tpl_block_side> strip;
+    constexpr size_t strip_size = 8U * static_cast<size_t>(tpl_block_side);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<Residual, strip_size> strip;
     uint32_t sum = 0;
     for (int y = 0; y < source.height; y += 8) {
         ResidualView const residual(strip.data(), source.width, source.width, 8);

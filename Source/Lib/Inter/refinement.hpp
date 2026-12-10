@@ -460,8 +460,9 @@ inline constexpr int max_bawp_beta = 1 << 24;
 }
 
 // 7.13.3.25, last step: Clip1((prediction * alpha + beta) >> bawp_shift) for every sample.
-void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth)
-    NY_PRE(bawp_apply_args_valid(prediction, params));
+void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
+    bawp_apply_args_valid(prediction, params)
+);
 
 using ApplyBawpFn = void (*)(PlaneView, BawpParams, BitDepth);
 
@@ -486,16 +487,18 @@ void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) NY_PRE(
     refinemv_sad_args_valid(pred0, pred1)
 );
 
-void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth)
-    NY_PRE(bawp_apply_args_valid(prediction, params));
+void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
+    bawp_apply_args_valid(prediction, params)
+);
 
 } // namespace avx2
 
 // The AVX-512 variant (refinement_avx512.cpp).
 namespace avx512 {
 
-void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth)
-    NY_PRE(bawp_apply_args_valid(prediction, params));
+void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
+    bawp_apply_args_valid(prediction, params)
+);
 
 } // namespace avx512
 
