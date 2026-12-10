@@ -133,7 +133,14 @@ PredictionMode intra_dir(LumaMode luma, TxSize size) {
     if (!is_directional_mode(luma.mode)) {
         return luma.mode;
     }
-    return intra_direction(luma.mode, luma.angle_delta, 0, tx_width(size), tx_height(size)).mode;
+    return intra_direction(
+               luma.mode,
+               luma.angle_delta,
+               luma.mrl_index,
+               tx_width(size),
+               tx_height(size)
+    )
+        .mode;
 }
 
 int joint_index(LumaMode luma) {
@@ -295,10 +302,34 @@ LumaModeCandidates FullPolicy::luma_modes(LumaModeFeatures const& /*features*/) 
     return all_luma_modes();
 }
 
-ChromaModeCandidates FullPolicy::chroma_modes(ChromaModeFeatures const& /*features*/) const {
+ChromaModeCandidates FullPolicy::chroma_modes(ChromaModeFeatures const& features) const {
     ChromaModeCandidates out;
     for (UvPredictionMode const mode : chroma_order) {
         out.items.push_back(mode);
+    }
+    if (features.cfl_allowed) {
+        out.items.push_back(UvPredictionMode::Cfl);
+    }
+    return out;
+}
+
+MrlCandidates FullPolicy::mrl_lines(MrlFeatures const& /*features*/) const {
+    MrlCandidates out;
+    for (int line = 1; line < mrl_line_count; ++line) {
+        out.items.push_back(static_cast<uint8_t>(line));
+    }
+    return out;
+}
+
+CflCandidates FullPolicy::cfl_choices(CflFeatures const& features) const {
+    CflCandidates out;
+    for (size_t i = 0; i < cfl_choice_count; ++i) {
+        CflChoice const choice = cfl_choice_of_index(i);
+        bool const allowed =
+            choice.type == CflType::MultiHypothesis ? features.mhccp_allowed : features.cfl_allowed;
+        if (allowed && is_valid(choice)) {
+            out.items.push_back(choice);
+        }
     }
     return out;
 }
@@ -319,6 +350,14 @@ TxTypeCandidates FullPolicy::tx_types(TxTypeFeatures const& features) const {
         if (has_bit(features.legal, t)) {
             out.items.push_back(static_cast<TxType>(t));
         }
+    }
+    return out;
+}
+
+IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& /*features*/) const {
+    IstCandidates out;
+    for (size_t index = 0; index < ist_choice_count; ++index) {
+        out.items.push_back(ist_choice_of_index(index));
     }
     return out;
 }
@@ -459,7 +498,53 @@ ChromaModeCandidates PresetPolicy::chroma_modes(ChromaModeFeatures const& featur
             out.items.push_back(mode);
         }
     }
+    if (features.cfl_allowed && (speed.intra_cfl_level > 0 || speed.intra_mhccp_level > 0)) {
+        out.items.push_back(UvPredictionMode::Cfl);
+    }
     out.exact_count = speed.intra_chroma_exact_count;
+    return out;
+}
+
+MrlCandidates PresetPolicy::mrl_lines(MrlFeatures const& features) const {
+    // Line 1 from level 1, lines 2 and 3 from level 2.
+    int const level = features.block.picture->speed.intra_mrl_level;
+    int const lines = level >= 2 ? mrl_line_count : level + 1;
+    MrlCandidates out;
+    for (int line = 1; line < lines; ++line) {
+        out.items.push_back(static_cast<uint8_t>(line));
+    }
+    return out;
+}
+
+CflCandidates PresetPolicy::cfl_choices(CflFeatures const& features) const {
+    PictureFeatures const& speed = features.block.picture->speed;
+    // Explicit alphas within `reach` of the fitted ones, every alpha from level 3 on.
+    int const reach = speed.intra_cfl_level >= 3 ? 2 * cfl_alphabet_size : speed.intra_cfl_level;
+    CflCandidates out;
+    for (size_t i = 0; i < cfl_choice_count; ++i) {
+        CflChoice const choice = cfl_choice_of_index(i);
+        bool keep = false;
+        switch (choice.type) {
+        case CflType::DerivedAlpha:
+            keep = features.cfl_allowed;
+            break;
+        case CflType::MultiHypothesis: {
+            int const directions =
+                speed.intra_mhccp_level >= 2 ? mhccp_direction_count : speed.intra_mhccp_level;
+            keep = features.mhccp_allowed && int{choice.mh_dir} < directions;
+            break;
+        }
+        case CflType::Explicit:
+            keep = features.cfl_allowed && is_valid(choice)
+                   && std::abs(choice.alpha_u - features.fitted[0]) <= reach
+                   && std::abs(choice.alpha_v - features.fitted[1]) <= reach;
+            break;
+        }
+        if (keep) {
+            out.items.push_back(choice);
+        }
+    }
+    out.exact_count = speed.intra_cfl_exact_count;
     return out;
 }
 
@@ -479,6 +564,18 @@ TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& fea
         if (keep) {
             out.items.push_back(partition);
         }
+    }
+    return out;
+}
+
+IstCandidates PresetPolicy::ist_choices(TxTypeFeatures const& features) const {
+    // The kernels of the most probable set from level 1, of the three most probable from
+    // level 2, of every set at level 3.
+    constexpr std::array<size_t, 4> sets{0, 1, 3, size_t{ist_set_count}};
+    size_t const level = std::min<size_t>(features.block.picture->speed.intra_ist_level, 3);
+    IstCandidates out;
+    for (size_t index = 0; index < sets[level] * ist_kernel_count; ++index) {
+        out.items.push_back(ist_choice_of_index(index));
     }
     return out;
 }

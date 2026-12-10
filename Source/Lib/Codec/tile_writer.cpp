@@ -3,6 +3,7 @@
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
+#include "Codec/intra_coder.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -93,14 +94,7 @@ class TileWriter {
         LoopFilterParams const& filters,
         bool frame_is_intra
     ) {
-        IntraFrameTools tools{
-            .sb_size = sequence.superblock_size,
-            .bit_depth = sequence.bit_depth,
-            .monochrome = sequence.format == ChromaFormat::Yuv400,
-            .ss_x = subsampling_x(sequence.format),
-            .ss_y = subsampling_y(sequence.format),
-            .frame_is_intra = frame_is_intra,
-        };
+        IntraFrameTools tools = intra_frame_tools(sequence, frame_is_intra);
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;
             tools.gdf_block_size = filters.gdf_block_size;
@@ -318,6 +312,18 @@ class TileWriter {
         return luma_joint_mode(static_cast<PredictionMode>(info->mode), info->angle_delta);
     }
 
+    // UVCfls at (mi_row, mi_col): false outside the tile.
+    [[nodiscard]] bool chroma_cfl(int mi_row, int mi_col) const {
+        if (!bounds_.contains(mi_row, mi_col)) {
+            return false;
+        }
+        BlockModeInfo const* const info =
+            picture_.coding->mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
+        NY_ASSERT(info != nullptr);
+        return !info->is_inter
+               && static_cast<UvPredictionMode>(info->uv_mode) == UvPredictionMode::Cfl;
+    }
+
     // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1).
     [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
         PartitionBlock const& block,
@@ -382,10 +388,11 @@ class TileWriter {
         LumaMode const luma{
             .mode = static_cast<PredictionMode>(info->mode),
             .angle_delta = info->angle_delta,
+            .mrl_index = info->mrl_index,
         };
         auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
-        // No block uses forward skip coding, MRL, DIP, intra block copy, CfL or a palette, so
-        // the neighbour values the contexts read are all zero.
+        // No block uses forward skip coding, DIP, intra block copy or a palette, so of the
+        // neighbour values their contexts read only UsesMrls is set.
         IntraBlockSyntax syntax;
         syntax.tools = tools_;
         syntax.size = block.size;
@@ -393,8 +400,25 @@ class TileWriter {
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block);
-        syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta};
-        syntax.chroma.mode = static_cast<UvPredictionMode>(info->uv_mode);
+        syntax.luma =
+            {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
+        syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
+        syntax.neighbours = intra_mode_neighbours(
+            r,
+            c,
+            block.size,
+            sequence_.superblock_size,
+            bounds_,
+            [&](int row, int col) {
+                BlockModeInfo const* const neighbour =
+                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
+                NY_ASSERT(neighbour != nullptr);
+                return IntraNeighbour{.uses_mrl = neighbour->mrl_index > 0 ? 1 : 0};
+            }
+        );
+        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
+        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
+        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
         syntax.skip = info->skip;
@@ -468,11 +492,12 @@ class TileWriter {
         std::span<uint8_t> const above = std::span{above_contexts_[plane]}.subspan(x4, w4);
         std::span<uint8_t> const left = std::span{left_contexts_[plane]}.subspan(y4, h4);
         // Chroma is DCT_DCT: the sequence sets enable_chroma_dctonly.
-        TxType tx_type = TxType::DctDct;
+        TxChoice transform;
         if (place.plane == 0) {
-            tx_type = tx_types_.front();
+            transform = tx_types_.front();
             tx_types_ = tx_types_.subspan(1);
         }
+        TxType const tx_type = transform.type;
         CoeffBlock const coeff_block{
             .coeffs = coeffs,
             .tx_size = place.size,
@@ -489,9 +514,12 @@ class TileWriter {
                     .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
                                         : TxTypeContext{
                                               .tx_size = place.size,
+                                              .enable_intra_ist = sequence_.intra_tools.ist,
                                               .intra_mode = intra_dir(luma, place.size),
                                           },
                     .tx_type = tx_type,
+                    .sec_tx_type = transform.sec_tx_type,
+                    .most_probable_stx_set = transform.stx_set,
                 };
                 write_transform_type(encoder_, *fc_, type, eob);
             }
@@ -529,7 +557,7 @@ class TileWriter {
     WienerNsBank bank_;
     // The coefficients and luma transform types of the current superblock not written yet.
     std::span<Coeff const> coefficients_;
-    std::span<TxType const> tx_types_;
+    std::span<TxChoice const> tx_types_;
     std::span<InterModeSyntax const> inter_modes_;
 };
 

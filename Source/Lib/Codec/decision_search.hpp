@@ -25,8 +25,10 @@
 #include "Inter/inter_types.hpp"
 #include "Inter/motion_search.hpp"
 #include "Inter/mv_prediction.hpp"
+#include "Intra/cfl.hpp"
 #include "Intra/intra_block.hpp"
 #include "Quant/quantize.hpp"
+#include "Transform/secondary_block.hpp"
 
 #include <algorithm>
 #include <array>
@@ -91,9 +93,28 @@ inline constexpr size_t max_block_samples = size_t{128} * 128;
 // Mode grids carry a border row above and a border column left of the superblock.
 inline constexpr int grid_stride = max_sb_mi + 1;
 inline constexpr size_t grid_cells = size_t{grid_stride} * grid_stride;
+
+// Bits of a mode grid cell's flags byte. Skips and SkipModes are set in inter pictures, whose
+// syntax reads them from later blocks (their references live in the mode info grid).
+enum class CellFlag : uint8_t {
+    YSmooth = 1U << 0U, // YMode is smooth
+    UvSmooth = 1U << 1U, // UVMode is smooth
+    UvCfl = 1U << 2U, // UVCfls
+    UsesMrl = 1U << 3U, // UsesMrls
+    Skip = 1U << 4U, // Skips
+    SkipMode = 1U << 5U, // SkipModes
+};
+
+[[nodiscard]] constexpr unsigned flag_if(bool on, CellFlag flag) {
+    return on ? unsigned{std::to_underlying(flag)} : 0U;
+}
+
 inline constexpr size_t max_tx_samples = size_t{64} * 64;
 // Coded coefficients of the largest transform: a 64 sample side codes 32.
 inline constexpr size_t max_coded_coeffs = size_t{32} * 32;
+// The transforms one luma transform block can try: every primary type, then each secondary
+// transform on DCT_DCT and on ADST_ADST.
+inline constexpr size_t tx_choice_capacity = tx_type_count + (2 * ist_choice_count);
 // The dead zone of plain rounding, in 1/256 of a quantizer step (`RoundingOffsets`): a level is
 // rounded up from 256 - offset 256ths of the way to it.
 inline constexpr uint8_t plain_rounding_offset = 96;
@@ -126,8 +147,8 @@ inline FullPolicy const full_policy{};
 struct ModeDecisionScratch::Buffers {
     // How the luma transform blocks of a block were coded, in coding order.
     struct LumaTx {
-        // The type each block was quantized with.
-        std::array<TxType, max_tx_partition_blocks> types{};
+        // The transform each block was quantized with.
+        std::array<TxChoice, max_tx_partition_blocks> types{};
         // The blocks whose levels came from the trellis rather than from plain rounding, one
         // bit per block: coding the block again runs only that quantizer.
         uint8_t trellis = 0;
@@ -171,6 +192,8 @@ struct ModeDecisionScratch::Buffers {
     struct LeafDecision {
         LumaMode luma{};
         UvPredictionMode uv = UvPredictionMode::Dc;
+        // With UV_CFL_PRED.
+        CflChoice cfl{};
         TxPartition tx_partition = TxPartition::None;
         LumaTx luma_tx{};
         // The chroma transform blocks, U's then V's, whose levels came from the trellis.
@@ -195,16 +218,16 @@ struct ModeDecisionScratch::Buffers {
         // Coefficient context bytes per plane, in 4x4 units of the plane.
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
-        // Per 4x4 unit, with the border: IntraJointMode, and whether YMode and UVMode are smooth.
+        // Per 4x4 unit, with the border: IntraJointMode, and the `CellFlag` bits. Every
+        // checkpoint copies the context, so the flags share one byte.
         std::array<uint8_t, decision::grid_cells> joint{};
-        std::array<uint8_t, decision::grid_cells> y_smooth{};
-        std::array<uint8_t, decision::grid_cells> uv_smooth{};
+        std::array<uint8_t, decision::grid_cells> flags{};
         // AVM is_mi_coded of the superblock, `decision::max_sb_mi` per row.
         std::array<uint8_t, size_t{decision::max_sb_mi} * decision::max_sb_mi> coded{};
-        // Per 4x4 unit, with the border, in inter pictures: Skips and SkipModes, which the
-        // inter syntax of later blocks reads (their references live in the mode info grid).
-        std::array<uint8_t, decision::grid_cells> skip{};
-        std::array<uint8_t, decision::grid_cells> skip_mode{};
+
+        [[nodiscard]] bool has(size_t cell, decision::CellFlag flag) const {
+            return (flags[cell] & std::to_underlying(flag)) != 0;
+        }
     };
 
     // The motion record of a block whose top-left cell lies in a checkpoint's rectangle.
@@ -359,6 +382,34 @@ struct ModeDecisionScratch::Buffers {
     std::vector<CacheNode> nodes;
     // Per 4x4 luma unit of the superblock.
     std::vector<SampleSums> sums;
+
+    // The chroma from luma state of the block whose chroma is being coded, which every alpha
+    // shares: what spec 7.13.5 derives from the luma and the neighbours, and each plane's DC
+    // base (the whole chroma block is one transform block).
+    struct CflBlock {
+        BlockRect rect;
+        // Spec cflAllowed and is_mhccp_allowed: what the rest holds is filled only where they
+        // allow it.
+        bool cfl_allowed = false;
+        bool mhccp_allowed = false;
+        // The U and V transform blocks, and where spec 7.13.5 reads around them.
+        std::array<TxBlockPlace, 2> places{};
+        CflPlace place;
+        CflNeighbours neighbours;
+        // L - lumaAvg, `place.width` per row.
+        std::array<int16_t, decision::max_tx_samples> ac{};
+        // U and V.
+        std::array<std::array<Sample, decision::max_tx_samples>, 2> dc{};
+        std::array<int, 2> derived_alpha{};
+        // `CflFeatures::fitted`.
+        std::array<int8_t, 2> fitted{};
+        // MHCCP: CflRef[0], then of U and V CflRef[plane] and each direction's parameters.
+        MhccpReference mhccp;
+        std::array<MhccpSamples, 2> mhccp_chroma{};
+        std::array<std::array<MhccpParameters, mhccp_directions>, 2> mhccp_parameters{};
+    };
+
+    CflBlock cfl;
     // One transform block's work.
     std::array<Sample, decision::max_tx_samples> prediction{};
     std::array<Sample, decision::max_tx_samples> reconstruction{};
@@ -366,6 +417,9 @@ struct ModeDecisionScratch::Buffers {
     std::array<Residual, decision::max_tx_samples> residual{};
     // The residual transformed with each type, a slot of `max_coded_coeffs` per type.
     std::vector<Coeff> type_coeffs;
+    // One secondary transform's coefficients. Zero but for the positions the transform being
+    // quantized wrote, which are cleared again after, so a block never rewrites it whole.
+    std::array<Coeff, decision::max_coded_coeffs> secondary_coeffs{};
     std::unique_ptr<RdoqWorkspace> rdoq;
     // The sub-pixel prediction's buffers; filled before every read, so left uninitialized.
     std::unique_ptr<InterWorkspace> inter;
@@ -392,6 +446,7 @@ using InterChoice = ModeDecisionScratch::Buffers::InterChoice;
 using SavedMotion = ModeDecisionScratch::Buffers::SavedMotion;
 using CacheNode = ModeDecisionScratch::Buffers::CacheNode;
 using BlockContext = ModeDecisionScratch::Buffers::BlockContext;
+using CflBlock = ModeDecisionScratch::Buffers::CflBlock;
 using Checkpoint = ModeDecisionScratch::Buffers::Checkpoint;
 using StateStack = ModeDecisionScratch::Buffers::StateStack;
 
@@ -434,8 +489,8 @@ class DecisionNote {
     }
 
     // The candidates as `values`, with the hints of the policy's `answer`.
-    template<typename Answer>
-    void candidates(std::span<uint8_t const> values, Answer const& answer) {
+    template<typename Values, typename Answer>
+    void candidates(Values const& values, Answer const& answer) {
         if (log_ == nullptr) {
             return;
         }
@@ -443,31 +498,31 @@ class DecisionNote {
         r.exact_count = answer.exact_count;
         r.refine_count = answer.refine_count;
         r.early_exit = answer.early_exit;
-        for (uint8_t const value : values) {
+        for (auto const value : values) {
             r.candidates.push_back({.value = value});
         }
     }
 
     // Cost of candidate `value`, appending it if the policy did not propose it.
-    void prediction_cost(uint8_t value, RdCost cost) {
+    void prediction_cost(uint16_t value, RdCost cost) {
         if (log_ != nullptr) {
             find(value).prediction_cost = cost;
         }
     }
 
-    void plain_cost(uint8_t value, RdCost cost) {
+    void plain_cost(uint16_t value, RdCost cost) {
         if (log_ != nullptr) {
             find(value).plain_cost = cost;
         }
     }
 
-    void cost(uint8_t value, RdCost cost) {
+    void cost(uint16_t value, RdCost cost) {
         if (log_ != nullptr) {
             find(value).cost = cost;
         }
     }
 
-    void chosen(uint8_t value) {
+    void chosen(uint16_t value) {
         if (log_ == nullptr) {
             return;
         }
@@ -481,7 +536,7 @@ class DecisionNote {
         return (*log_)[index_];
     }
 
-    [[nodiscard]] LoggedCandidate& find(uint8_t value) {
+    [[nodiscard]] LoggedCandidate& find(uint16_t value) {
         std::vector<LoggedCandidate>& all = record().candidates;
         auto const it = std::ranges::find(all, value, &LoggedCandidate::value);
         if (it != all.end()) {
@@ -637,7 +692,8 @@ class SuperblockSearch {
         PartitionBlock const& block,
         LumaMode luma,
         UvPredictionMode uv,
-        bool with_chroma
+        bool with_chroma,
+        CflChoice cfl = {}
     ) const;
 
     // The transform size syntax of the block being coded (an inter one when `inter_block_`).
@@ -653,12 +709,15 @@ class SuperblockSearch {
     ) const;
 
     // Predicts the transform block into the prediction buffer and the residual buffer.
-    // Returns the residual's sum of squares.
+    // Returns the residual's sum of squares. `cfl_dc`: the DC base of chroma from luma;
+    // `mrl_index`: the reference line of a luma block.
     int64_t predict(
         PartitionBlock const& block,
         TxBlockPlace const& place,
         PredictionMode mode,
-        int angle_delta
+        int angle_delta,
+        bool cfl_dc = false,
+        int mrl_index = 0
     );
 
     // Source minus `prediction` of the transform block into the residual buffer. Returns its
@@ -673,7 +732,7 @@ class SuperblockSearch {
         RdCost cost = infeasible_cost;
         // The transform that was quantized. With no coefficient left the syntax codes DCT_DCT,
         // but coding the block again must use this one: DCT_DCT may keep coefficients.
-        TxType type = TxType::DctDct;
+        TxChoice choice;
         int eob = 0;
         // Whether the levels came from the trellis.
         bool trellis = false;
@@ -691,8 +750,9 @@ class SuperblockSearch {
 
     // What `finish_tx_block` tries for one transform block.
     struct TxTypeSearch {
-        // Luma: the types to try, in order. Chroma codes DCT_DCT.
-        std::span<TxType const> types;
+        // Luma: the transforms to try, in order, each secondary one after its primary type.
+        // Chroma codes DCT_DCT.
+        std::span<TxChoice const> types;
         // Stop after a type that codes nothing.
         EarlyExit early_exit = EarlyExit::None;
         TxQuantizer quantizer = TxQuantizer::Search;
@@ -702,7 +762,10 @@ class SuperblockSearch {
         bool eob_u_nonzero = false;
         // A cost from which the block is not worth coding.
         RdCost bound = infeasible_cost;
+        // The tx type decision's note (primary types) and the ist decision's (secondary
+        // transforms, `ist_log_value`).
         DecisionNote* note = nullptr;
+        DecisionNote* ist_note = nullptr;
     };
 
     // The coefficient context bytes above and left of a transform block.
@@ -715,6 +778,20 @@ class SuperblockSearch {
 
     // Transforms the residual buffer with `type` into the type's slot of `type_coeffs`.
     std::span<Coeff const> transform(TxBlockPlace const& place, TxType type);
+
+    // The secondary transform of `choice` of an intra luma block whose intraDir is
+    // `intra_dir`, from its primary type's slot of `type_coeffs` into `secondary_coeffs`, and
+    // the clearing of those positions once the levels are quantized.
+    [[nodiscard]] SecondaryTxBlock secondary_block(
+        TxBlockPlace const& place,
+        TxChoice choice,
+        PredictionMode intra_dir
+    ) const;
+    std::span<Coeff const> secondary_transform(
+        TxBlockPlace const& place,
+        SecondaryTxBlock const& block
+    );
+    void clear_secondary(TxBlockPlace const& place, SecondaryTxBlock const& block);
 
     // The coefficient syntax of the transform block quantized with `type`; its levels are
     // `qcoeff`.
@@ -743,6 +820,13 @@ class SuperblockSearch {
         uint8_t context = 0;
     };
 
+    // The transform type syntax of a luma block coded with `coded`; none for chroma.
+    [[nodiscard]] static std::optional<TxTypeSyntax> tx_type_syntax(
+        TxBlockPlace const& place,
+        TxTypeContext const& type_context,
+        TxChoice coded
+    );
+
     // Costs the levels `levels` left in `qcoeff` and `dqcoeff` as the block's coefficients of
     // `type` (`syntax` their syntax): the rate of the coefficient and transform type syntax and
     // the SSE of the reconstruction. Infeasible when the transform type syntax cannot carry
@@ -752,12 +836,18 @@ class SuperblockSearch {
         CoeffBlock syntax,
         TxTypeContext const& type_context,
         RdoqResult const& levels,
-        TxType type
+        TxChoice choice
     );
 
-    // Adds `dqcoeff`, inverse transformed with `type`, to the prediction in the reconstruction
-    // buffer; returns its SSE against the source.
-    int64_t reconstruct(TxBlockPlace const& place, TxType type, int eob);
+    // Adds `dqcoeff`, inverse transformed with `choice` (the secondary transform first, whose
+    // kernel set reads `intra_dir`), to the prediction in the reconstruction buffer; returns
+    // its SSE against the source.
+    int64_t reconstruct(
+        TxBlockPlace const& place,
+        TxChoice choice,
+        int eob,
+        PredictionMode intra_dir = PredictionMode::Dc
+    );
 
     // Keeps the levels and reconstruction of the transform block just coded as the best.
     void keep_best_tx(TxBlockPlace const& place);
@@ -787,6 +877,15 @@ class SuperblockSearch {
         LumaTx tx{};
         bool has_coefficients = false;
     };
+
+    // Codes one luma transform block with the policy's primary types for `type_features`, then
+    // the policy's secondary transforms on those that carry one; see `finish_tx_block`.
+    TxOutcome search_tx_types(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxTypeFeatures const& type_features,
+        RdCost bound
+    );
 
     // Codes the luma transform blocks of `partition`: with `fixed` types and quantizers, or
     // searching the policy's types for each. Returns the sum of their costs, infeasible from
@@ -831,6 +930,20 @@ class SuperblockSearch {
         LumaMode luma
     );
 
+    // Fills `buffers_.cfl` for the block, whose luma is coded with `luma` and whose chroma
+    // neighbours are reconstructed.
+    void prepare_cfl(PartitionBlock const& block, LumaMode luma);
+
+    // The explicit and derived alphas of `prepare_cfl`.
+    void prepare_cfl_alphas(PartitionBlock const& block);
+
+    // Chroma from luma: the prediction of plane 1 or 2 of the block `prepare_cfl` prepared,
+    // into the prediction buffer and the residual buffer. Returns the residual's sum of
+    // squares.
+    int64_t predict_cfl(TxBlockPlace const& place, CflChoice choice);
+
+    [[nodiscard]] bool chroma_from_luma_allowed(PartitionBlock const& block, LumaMode luma) const;
+
     struct ChromaOutcome {
         RdCost cost = 0;
         bool has_coefficients = false;
@@ -845,7 +958,8 @@ class SuperblockSearch {
         LumaMode luma,
         UvPredictionMode uv,
         RdCost bound,
-        std::optional<uint8_t> fixed = std::nullopt
+        std::optional<uint8_t> fixed = std::nullopt,
+        CflChoice cfl = {}
     );
 
     // ---- Blocks.
@@ -899,14 +1013,53 @@ class SuperblockSearch {
         RdCost bound
     );
 
+    // The mrl decision: codes the block's best luma mode, which is directional, again with the
+    // reference lines the policy gives, from the luma checkpoint, and updates `best` (and the
+    // saved best luma) where one costs less.
+    void search_mrl(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound,
+        LumaChoice& best,
+        bool& saved
+    );
+
+    // The chroma from luma candidates the search codes.
+    struct CflShortlist {
+        std::inplace_vector<CflChoice, cfl_choice_count> choices;
+        // What each adds to the luma-only mode info rate.
+        std::array<Rate, cfl_choice_count> rates{};
+        // Indices into `choices`, in the order the search tries them.
+        std::inplace_vector<size_t, cfl_choice_count> order;
+        // The prediction cost of the best, which ranks UV_CFL_PRED among the chroma modes.
+        RdCost best_score = 0;
+    };
+
     // The candidates of a chroma mode decision the search codes.
     struct ChromaShortlist {
         std::inplace_vector<UvPredictionMode, chroma_candidate_capacity> modes;
-        // What each mode adds to the luma-only mode info rate.
+        // What each mode adds to the luma-only mode info rate (UV_CFL_PRED: its best choice).
         std::array<Rate, chroma_candidate_capacity> rates{};
         // Indices into `modes`, in the order the search tries them.
         std::inplace_vector<size_t, chroma_candidate_capacity> order;
+        // With UV_CFL_PRED among `modes`.
+        CflShortlist cfl;
     };
+
+    // The policy's chroma from luma candidates the syntax can code, their rates, and their
+    // order by the prediction-cost stage. `rank`: whether UV_CFL_PRED needs its best score.
+    void cfl_shortlist(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        LumaMode luma,
+        bool rank,
+        CflShortlist& out,
+        DecisionNote& note
+    );
+
+    // The prediction-cost stage of `list`: orders its choices by SATD cost and keeps the
+    // first `exact`.
+    void rank_cfl_choices(CflShortlist& list, size_t exact, DecisionNote& note);
 
     // The policy's chroma modes the syntax can code next to `luma` and their rates, ranked by the
     // prediction-cost stage when the policy keeps fewer than all.
@@ -915,12 +1068,14 @@ class SuperblockSearch {
         BlockFeatures const& features,
         LumaMode luma,
         ChromaModeCandidates const& answer,
-        DecisionNote& note
+        DecisionNote& note,
+        DecisionNote& cfl_note
     );
 
     struct ChromaChoice {
         RdCost cost = infeasible_cost;
         UvPredictionMode uv = UvPredictionMode::Dc;
+        CflChoice cfl{};
         bool has_coefficients = false;
         uint8_t trellis = 0;
     };

@@ -51,18 +51,21 @@ enum class DecisionKind : uint8_t {
     InterReference,
     MotionCentre,
     CompoundReference,
+    Cfl,
+    Mrl,
+    Ist,
 };
 
-inline constexpr size_t decision_kind_count = 9;
+inline constexpr size_t decision_kind_count = 12;
 
 [[nodiscard]] constexpr size_t to_index(DecisionKind kind) {
     return static_cast<size_t>(kind);
 }
 
 // One decision point of one picture. `sub` tells apart the decision points of one block:
-//   tx partition: the IntraJointMode of the luma mode it is asked for (`inter_joint_sub` for
-//   an inter block);
-//   tx type: that joint mode | tx partition << 8 | transform block index << 12;
+//   tx partition: the IntraJointMode of the luma mode it is asked for, with its mrl_index << 6
+//   (`inter_joint_sub` for an inter block);
+//   tx type and ist: that joint mode | tx partition << 8 | transform block index << 12;
 //   motion centre: the reference's position.
 struct DecisionKey {
     DecisionKind kind = DecisionKind::Superblock;
@@ -82,6 +85,7 @@ inline constexpr unsigned inter_joint_sub = 63;
     return static_cast<uint16_t>(
         is_inter ? inter_joint_sub
                  : static_cast<unsigned>(luma_joint_mode(luma.mode, luma.angle_delta))
+                       | (unsigned{luma.mrl_index} << 6U)
     );
 }
 
@@ -100,7 +104,8 @@ inline constexpr unsigned inter_joint_sub = 63;
 // A policy's answer in a form every decision point shares: the candidates as the numbers
 // the syntax codes (PartitionType, IntraJointMode, UVMode, TxPartition or TxType; the lambda
 // scale for a superblock; for motion centres four bytes per vector, its row and column in
-// whole samples as little-endian 16-bit integers).
+// whole samples as little-endian 16-bit integers; for chroma from luma a bit per
+// `cfl_choice_index`, least significant first, which keeps the candidates in index order).
 struct DecisionAnswer {
     std::inplace_vector<uint8_t, luma_joint_mode_count> candidates;
     uint8_t exact_count = all_candidates;
@@ -242,10 +247,13 @@ class MapPolicy final : public CandidatePolicy {
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const override;
+    [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
+    [[nodiscard]] MrlCandidates mrl_lines(MrlFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const override;
@@ -265,8 +273,12 @@ class MapPolicy final : public CandidatePolicy {
 [[nodiscard]] DecisionAnswer to_answer(PartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(LumaModeCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(ChromaModeCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(CflCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(MrlCandidates const& candidates);
+[[nodiscard]] CflCandidates cfl_choices_of(DecisionAnswer const& answer);
 [[nodiscard]] DecisionAnswer to_answer(TxPartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(TxTypeCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(IstCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(InterReferenceCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(MotionCentres const& centres);
 [[nodiscard]] MotionCentres motion_centres_of(DecisionAnswer const& answer);

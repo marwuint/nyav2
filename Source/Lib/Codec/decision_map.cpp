@@ -147,8 +147,58 @@ DecisionAnswer to_answer(ChromaModeCandidates const& candidates) {
     return answer_of<UvPredictionMode>(candidates);
 }
 
+DecisionAnswer to_answer(MrlCandidates const& candidates) {
+    return answer_of<uint8_t>(candidates);
+}
+
+DecisionAnswer to_answer(CflCandidates const& candidates) {
+    DecisionAnswer out{
+        .candidates = {},
+        .exact_count = candidates.exact_count,
+        .refine_count = candidates.refine_count,
+        .early_exit = candidates.early_exit,
+    };
+    out.candidates.resize((cfl_choice_count + 7) / 8);
+    for (CflChoice const choice : candidates.items) {
+        if (is_valid(choice)) {
+            size_t const index = cfl_choice_index(choice);
+            out.candidates[index / 8] =
+                static_cast<uint8_t>(out.candidates[index / 8] | (1U << (index % 8)));
+        }
+    }
+    return out;
+}
+
+CflCandidates cfl_choices_of(DecisionAnswer const& answer) {
+    CflCandidates out;
+    copy_hints(answer, out);
+    for (size_t index = 0; index < cfl_choice_count && index / 8 < answer.candidates.size();
+         ++index) {
+        CflChoice const choice = cfl_choice_of_index(index);
+        if ((answer.candidates[index / 8] & (1U << (index % 8))) != 0 && is_valid(choice)) {
+            out.items.push_back(choice);
+        }
+    }
+    return out;
+}
+
 DecisionAnswer to_answer(TxPartitionCandidates const& candidates) {
     return answer_of<TxPartition>(candidates);
+}
+
+DecisionAnswer to_answer(IstCandidates const& candidates) {
+    DecisionAnswer out{
+        .candidates = {},
+        .exact_count = candidates.exact_count,
+        .refine_count = candidates.refine_count,
+        .early_exit = candidates.early_exit,
+    };
+    for (IstChoice const choice : candidates.items) {
+        if (is_valid(choice)) {
+            out.candidates.push_back(static_cast<uint8_t>(ist_choice_index(choice)));
+        }
+    }
+    return out;
 }
 
 DecisionAnswer to_answer(TxTypeCandidates const& candidates) {
@@ -311,9 +361,7 @@ ChromaModeCandidates MapPolicy::chroma_modes(ChromaModeFeatures const& features)
             ChromaModeCandidates out;
             copy_hints(*exact, out);
             for (uint8_t const value : exact->candidates) {
-                if (value < intra_mode_count
-                    && out.items.size()
-                           < std::inplace_vector<nyav2::UvPredictionMode, 13>::capacity()) {
+                if (value < uv_intra_mode_count && out.items.size() < chroma_candidate_capacity) {
                     out.items.push_back(static_cast<UvPredictionMode>(value));
                 }
             }
@@ -321,6 +369,35 @@ ChromaModeCandidates MapPolicy::chroma_modes(ChromaModeFeatures const& features)
         }
     }
     return fallback_->chroma_modes(features);
+}
+
+CflCandidates MapPolicy::cfl_choices(CflFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        if (DecisionAnswer const* const exact =
+                map->find(block_key(DecisionKind::Cfl, features.block.rect))) {
+            return cfl_choices_of(*exact);
+        }
+    }
+    return fallback_->cfl_choices(features);
+}
+
+MrlCandidates MapPolicy::mrl_lines(MrlFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        if (DecisionAnswer const* const exact =
+                map->find(block_key(DecisionKind::Mrl, features.block.rect))) {
+            MrlCandidates out;
+            copy_hints(*exact, out);
+            for (uint8_t const value : exact->candidates) {
+                if (value < mrl_line_count && out.items.size() < mrl_line_count) {
+                    out.items.push_back(value);
+                }
+            }
+            return out;
+        }
+    }
+    return fallback_->mrl_lines(features);
 }
 
 TxPartitionCandidates MapPolicy::tx_partitions(TxPartitionFeatures const& features) const {
@@ -345,6 +422,28 @@ TxPartitionCandidates MapPolicy::tx_partitions(TxPartitionFeatures const& featur
         }
     }
     return fallback_->tx_partitions(features);
+}
+
+IstCandidates MapPolicy::ist_choices(TxTypeFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        DecisionKey const key = block_key(
+            DecisionKind::Ist,
+            features.block.rect,
+            tx_type_sub(features.luma, features.partition, features.index, features.is_inter)
+        );
+        if (DecisionAnswer const* const exact = map->find(key)) {
+            IstCandidates out;
+            copy_hints(*exact, out);
+            for (uint8_t const value : exact->candidates) {
+                if (value < ist_choice_count && out.items.size() < ist_choice_count) {
+                    out.items.push_back(ist_choice_of_index(value));
+                }
+            }
+            return out;
+        }
+    }
+    return fallback_->ist_choices(features);
 }
 
 TxTypeCandidates MapPolicy::tx_types(TxTypeFeatures const& features) const {

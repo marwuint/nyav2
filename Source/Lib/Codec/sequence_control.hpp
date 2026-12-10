@@ -144,6 +144,21 @@ struct DecisionConfig {
     DecisionSink* sink = nullptr;
 };
 
+// A coding tool as the preset sets it, or on or off whatever the preset.
+enum class ToolSwitch : uint8_t {
+    Preset,
+    Off,
+    On,
+};
+
+// The intra tools of `IntraToolSet`, each as the user sets it.
+struct IntraToolConfig {
+    ToolSwitch cfl = ToolSwitch::Preset;
+    ToolSwitch mhccp = ToolSwitch::Preset;
+    ToolSwitch mrls = ToolSwitch::Preset;
+    ToolSwitch ist = ToolSwitch::Preset;
+};
+
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
 struct EncoderConfig {
     int width = 0;
@@ -180,6 +195,7 @@ struct EncoderConfig {
     CpuLevel max_cpu_level = CpuLevel::Avx512;
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
+    IntraToolConfig intra_tools{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -229,7 +245,7 @@ class SequenceControl {
 
     // Feature levels for one picture. The preset itself is not readable from here.
     [[nodiscard]] PictureFeatures picture_features(PictureTraits traits) const {
-        return derive_picture_features(preset_, traits);
+        return derive_picture_features(preset_, traits, intra_tools);
     }
 
     [[nodiscard]] int superblock_count() const {
@@ -277,6 +293,8 @@ class SequenceControl {
     // The partition types the sequence header turns on.
     bool ext_partitions = false;
     bool uneven_4way_partitions = false;
+    // The intra tools the sequence header turns on.
+    IntraToolSet intra_tools{};
 
     // Mode decision: the policy every superblock asks, and the configuration it came from.
     std::shared_ptr<CandidatePolicy const> policy;

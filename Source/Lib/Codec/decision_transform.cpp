@@ -6,14 +6,36 @@
 
 namespace nyav2::decision {
 
+namespace {
+
+// Notes the cost of `choice` with the tx type decision (a primary type) or the ist decision.
+void note_tx_cost(DecisionNote* type_note, DecisionNote* ist_note, TxChoice choice, RdCost cost) {
+    if (choice.sec_tx_type == 0 && type_note != nullptr) {
+        type_note->cost(static_cast<uint8_t>(choice.type), cost);
+    } else if (choice.sec_tx_type != 0 && ist_note != nullptr) {
+        ist_note->cost(ist_log_value(choice), cost);
+    }
+}
+
+// Notes `chosen` with both decisions: its primary type, and its secondary transform or none.
+void note_tx_chosen(DecisionNote* type_note, DecisionNote* ist_note, TxChoice chosen) {
+    if (type_note != nullptr) {
+        type_note->chosen(static_cast<uint8_t>(chosen.type));
+    }
+    if (ist_note != nullptr) {
+        ist_note->chosen(chosen.sec_tx_type == 0 ? no_ist_log_value : ist_log_value(chosen));
+    }
+}
+
+} // namespace
+
 IntraBlockContext SuperblockSearch::intra_context(
     PartitionBlock const& block,
     TxBlockPlace const& place
 ) const {
     bool const up = tile_.contains(block.mi_row - 1, block.mi_col);
     bool const left = tile_.contains(block.mi_row, block.mi_col - 1);
-    std::array<uint8_t, grid_cells> const& smooth =
-        place.plane == 0 ? context_.y_smooth : context_.uv_smooth;
+    CellFlag const smooth = place.plane == 0 ? CellFlag::YSmooth : CellFlag::UvSmooth;
     return {
         .superblock_size = sequence_.superblock_size,
         .block_size = block.size,
@@ -25,8 +47,8 @@ IntraBlockContext SuperblockSearch::intra_context(
         .tile_mi_col_end = tile_.col_end,
         .up_available = up,
         .left_available = left,
-        .above_smooth = up && smooth[grid(block.mi_row - 1, block.mi_col)] != 0,
-        .left_smooth = left && smooth[grid(block.mi_row, block.mi_col - 1)] != 0,
+        .above_smooth = up && context_.has(grid(block.mi_row - 1, block.mi_col), smooth),
+        .left_smooth = left && context_.has(grid(block.mi_row, block.mi_col - 1), smooth),
         .allow_corners = place.allow_corners,
         .coded = context_.coded,
         .coded_stride = max_sb_mi,
@@ -37,8 +59,11 @@ int64_t SuperblockSearch::predict(
     PartitionBlock const& block,
     TxBlockPlace const& place,
     PredictionMode mode,
-    int angle_delta
+    int angle_delta,
+    bool cfl_dc,
+    int mrl_index
 ) {
+    NY_ASSERT(mrl_index == 0 || place.plane == 0);
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     PlaneView const prediction(buffers_.prediction.data(), width, width, height);
@@ -77,7 +102,9 @@ int64_t SuperblockSearch::predict(
         {
             .mode = mode,
             .angle_delta = angle_delta,
+            .mrl_index = mrl_index,
             .plane = place.plane,
+            .cfl_dc = cfl_dc,
             .enable_ibp = true,
             .enable_edge_filter = true,
             .depth = sequence_.bit_depth,
@@ -165,6 +192,46 @@ std::span<Coeff const> SuperblockSearch::transform(TxBlockPlace const& place, Tx
     return coeffs;
 }
 
+SecondaryTxBlock SuperblockSearch::secondary_block(
+    TxBlockPlace const& place,
+    TxChoice const choice,
+    PredictionMode const intra_dir
+) const {
+    return {
+        .tx_size = place.size,
+        .tx_type = choice.type,
+        .sec_tx_type = choice.sec_tx_type,
+        .kernel_set = stx_kernel_set(place.size, choice.type, false, intra_dir, choice.stx_set),
+        .is_inter = false,
+        .intra_mode = intra_dir,
+        .bit_depth = sequence_.bit_depth,
+    };
+}
+
+std::span<Coeff const> SuperblockSearch::secondary_transform(
+    TxBlockPlace const& place,
+    SecondaryTxBlock const& block
+) {
+    size_t const coded = coded_coefficients(place.size);
+    std::span<Coeff const> const primary = std::span<Coeff const>{buffers_.type_coeffs}.subspan(
+        to_index(block.tx_type) * max_coded_coeffs,
+        coded
+    );
+    std::span<Coeff> const out = std::span{buffers_.secondary_coeffs}.first(coded);
+    static_cast<void>(
+        forward_secondary_block(primary, out, block, scan_order(place.size, block.tx_type).scan)
+    );
+    return out;
+}
+
+void SuperblockSearch::clear_secondary(TxBlockPlace const& place, SecondaryTxBlock const& block) {
+    std::span<int16_t const> const scan = scan_order(place.size, block.tx_type).scan;
+    for (int16_t const position :
+         scan.first(static_cast<size_t>(stx_coded_count(place.size, block.tx_type)))) {
+        buffers_.secondary_coeffs[static_cast<size_t>(position)] = 0;
+    }
+}
+
 CoeffBlock SuperblockSearch::coeff_block(
     PartitionBlock const& block,
     TxBlockPlace const& place,
@@ -225,39 +292,58 @@ RdoqResult SuperblockSearch::quantize(
     return rdoq_quantize(block, rdoq_options_, *buffers_.rdoq, out);
 }
 
+std::optional<TxTypeSyntax> SuperblockSearch::tx_type_syntax(
+    TxBlockPlace const& place,
+    TxTypeContext const& type_context,
+    TxChoice const coded
+) {
+    if (place.plane != 0) {
+        return std::nullopt;
+    }
+    return TxTypeSyntax{
+        .context = type_context,
+        .tx_type = coded.type,
+        .sec_tx_type = coded.sec_tx_type,
+        .most_probable_stx_set = coded.stx_set,
+    };
+}
+
 SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
     TxBlockPlace const& place,
     CoeffBlock syntax,
     TxTypeContext const& type_context,
     RdoqResult const& levels,
-    TxType type
+    TxChoice const choice
 ) {
     int const eob = levels.eob;
     // The syntax cannot carry this type with this many coefficients (an intra block with one
-    // coefficient is DCT_DCT).
+    // coefficient is DCT_DCT), nor a secondary transform where it codes no sec_tx_type.
     if (place.plane == 0 && eob > 0
-        && (allowed_tx_types(type_context, eob) & (1U << to_index(type))) == 0) {
+        && ((allowed_tx_types(type_context, eob) & (1U << to_index(choice.type))) == 0
+            || (choice.sec_tx_type != 0 && !secondary_tx_coded(type_context, choice.type, eob)))) {
         return {};
     }
-    TxType const coded_type = eob == 0 ? TxType::DctDct : type;
-    syntax.tx_type = coded_type;
-    std::optional<TxTypeSyntax> type_syntax;
-    if (place.plane == 0) {
-        type_syntax = TxTypeSyntax{.context = type_context, .tx_type = coded_type};
-    }
+    TxChoice const coded = eob == 0 ? TxChoice{} : choice;
+    syntax.tx_type = coded.type;
+    std::optional<TxTypeSyntax> const type_syntax = tx_type_syntax(place, type_context, coded);
     // The quantizer costed the levels with the estimator's tables already.
     TxBlockRate const rate =
         sequence_.decisions.rate_model == RateModelKind::Estimated
             ? buffers_.estimated.coefficients(syntax, type_syntax, levels.rate, eob)
             : rates_.coefficients(syntax, type_syntax);
     return {
-        .cost = cost(rate.rate, reconstruct(place, coded_type, eob)),
+        .cost = cost(rate.rate, reconstruct(place, coded, eob, type_context.intra_mode)),
         .eob = eob,
         .context = rate.context,
     };
 }
 
-int64_t SuperblockSearch::reconstruct(TxBlockPlace const& place, TxType type, int eob) {
+int64_t SuperblockSearch::reconstruct(
+    TxBlockPlace const& place,
+    TxChoice const choice,
+    int eob,
+    PredictionMode const intra_dir
+) {
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     size_t const coded = coded_coefficients(place.size);
@@ -268,13 +354,24 @@ int64_t SuperblockSearch::reconstruct(TxBlockPlace const& place, TxType type, in
         buffers_.reconstruction.begin()
     );
     if (eob > 0) {
+        std::span<Coeff> const dqcoeff = std::span{buffers_.dqcoeff}.first(coded);
+        if (choice.sec_tx_type != 0) {
+            // The primary inverse then reads the whole low-frequency corner the secondary one
+            // fills, which `eob` does not bound.
+            inverse_secondary_block(
+                dqcoeff,
+                secondary_block(place, choice, intra_dir),
+                scan_order(place.size, choice.type).scan
+            );
+            eob = static_cast<int>(coded);
+        }
         BitDepth const depth = sequence_.bit_depth;
         sequence_.kernels->inverse_transform_2d_add(
-            std::span{buffers_.dqcoeff}.first(coded),
+            dqcoeff,
             reconstruction,
             {
                 .tx_size = place.size,
-                .tx_type = type,
+                .tx_type = choice.type,
                 .bit_depth = depth,
                 .eob = eob,
                 .lossless = false,
@@ -321,7 +418,7 @@ void SuperblockSearch::write_tx_block(
         superblock_.coefficients
             .insert(superblock_.coefficients.end(), levels.begin(), levels.end());
         if (place.plane == 0) {
-            superblock_.tx_types.push_back(best.eob == 0 ? TxType::DctDct : best.type);
+            superblock_.tx_types.push_back(best.eob == 0 ? TxChoice{} : best.choice);
         }
         record_filter_tx(sequence_, coding_.filters.facts, place, best.eob);
     }
@@ -335,83 +432,100 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
 ) {
     TxTypeContext const type_context = tx_type_context(place.size, luma);
     CoefficientContexts const neighbours = coefficient_contexts(place);
-    DecisionNote* const note = search.note;
 
     TxOutcome best;
     uint8_t best_context = 0;
     bool tried_empty = false;
     bool tried_dct = false;
-    // The cost of each type the first pass could code, in the order tried.
-    std::inplace_vector<std::pair<RdCost, TxType>, tx_type_count> rounded;
-    // Quantizes `type` (with the trellis or by rounding; `again` from its transform of the
-    // first pass), costs the levels and keeps them when cheapest. Empty when there is nothing
-    // new to cost: the levels code nothing and the empty block was tried already (it costs the
-    // same whatever the type), or the trellis run again kept the rounded levels. An infeasible
-    // cost when the syntax cannot carry them.
-    auto const try_levels =
-        [&](TxType const type, bool const trellis, bool const again) -> std::optional<TxCandidate> {
-        std::span<Coeff const> const coeffs =
-            again ? std::span<Coeff const>{buffers_.type_coeffs}.subspan(
-                        to_index(type) * max_coded_coeffs,
-                        coded_coefficients(place.size)
-                    )
-                  : transform(place, type);
+    // The primary types whose slot of `type_coeffs` holds this block's transform, one bit each.
+    uint32_t transformed = 0;
+    // The cost of each transform the first pass could code, in the order tried.
+    std::inplace_vector<std::pair<RdCost, TxChoice>, tx_choice_capacity> rounded;
+    // Quantizes `choice` (with the trellis or by rounding; `again` on the second pass), costs
+    // the levels and keeps them when cheapest. Empty when there is nothing new to cost: the
+    // levels code nothing and the empty block was tried already (it costs the same whatever
+    // the transform), or the trellis run again kept the rounded levels. An infeasible cost
+    // when the syntax cannot carry them.
+    auto const try_levels = [&](TxChoice const choice,
+                                bool const trellis,
+                                bool const again) -> std::optional<TxCandidate> {
+        TxType const type = choice.type;
+        uint32_t const bit = 1U << to_index(type);
+        std::span<Coeff const> coeffs = std::span<Coeff const>{buffers_.type_coeffs}.subspan(
+            to_index(type) * max_coded_coeffs,
+            coded_coefficients(place.size)
+        );
+        if ((transformed & bit) == 0) {
+            coeffs = transform(place, type);
+            transformed |= bit;
+        }
+        std::optional<SecondaryTxBlock> secondary;
+        if (choice.sec_tx_type != 0) {
+            secondary = secondary_block(place, choice, type_context.intra_mode);
+            coeffs = secondary_transform(place, *secondary);
+        }
         CoeffBlock const syntax = coeff_block(block, place, type, search, neighbours);
         CoeffRateContext const rate_context = coeff_rate_context(*buffers_.tables, syntax);
         RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis);
+        if (secondary) {
+            clear_secondary(place, *secondary);
+        }
         if ((again && levels.choice == RdoqChoice::Rounding) || (levels.eob == 0 && tried_empty)) {
             return std::nullopt;
         }
-        TxCandidate const candidate = evaluate_levels(place, syntax, type_context, levels, type);
+        TxCandidate const candidate = evaluate_levels(place, syntax, type_context, levels, choice);
         if (candidate.cost >= infeasible_cost) {
             return candidate;
         }
         tried_empty = tried_empty || levels.eob == 0;
         if (candidate.cost < best.cost) {
-            best = {.cost = candidate.cost, .type = type, .eob = candidate.eob, .trellis = trellis};
+            best = {
+                .cost = candidate.cost,
+                .choice = choice,
+                .eob = candidate.eob,
+                .trellis = trellis,
+            };
             best_context = candidate.context;
             keep_best_tx(place);
         }
         return candidate;
     };
-    // The first pass over `type`: rounding, or the one quantizer asked for. True to stop
-    // trying types.
+    // The first pass over `choice`: rounding, or the one quantizer asked for. True to stop
+    // trying transforms.
     bool const first_trellis = search.quantizer == TxQuantizer::Trellis;
-    auto const first_pass = [&](TxType const type) {
-        tried_dct = tried_dct || type == TxType::DctDct;
-        std::optional<TxCandidate> const candidate = try_levels(type, first_trellis, false);
+    auto const first_pass = [&](TxChoice const choice) {
+        tried_dct = tried_dct || choice == TxChoice{};
+        std::optional<TxCandidate> const candidate = try_levels(choice, first_trellis, false);
         if (!candidate) {
             return false;
         }
-        if (note != nullptr) {
-            note->cost(static_cast<uint8_t>(type), candidate->cost);
-        }
+        note_tx_cost(search.note, search.ist_note, choice, candidate->cost);
         if (candidate->cost >= infeasible_cost) {
             return false;
         }
-        rounded.push_back({candidate->cost, type});
+        rounded.push_back({candidate->cost, choice});
         return search.early_exit == EarlyExit::OnZeroResidual && candidate->eob == 0;
     };
-    for (TxType const type : search.types) {
-        if (first_pass(type)) {
+    for (TxChoice const choice : search.types) {
+        if (first_pass(choice)) {
             break;
         }
     }
-    // Every type left only the first coefficient, which the syntax reads as DCT_DCT. A
+    // Every transform left only the first coefficient, which the syntax reads as DCT_DCT. A
     // decision made next to other neighbours meets this when it is coded again.
     if (rounded.empty() && !tried_dct) {
-        static_cast<void>(first_pass(TxType::DctDct));
+        static_cast<void>(first_pass(TxChoice{}));
     }
     // The trellis runs on empty roundings too: skipping them (as svt-av1 does) saves 2% of the
     // time at preset 8 and costs 0.5% BD-rate, 1.8% on one clip (ticket 63).
     if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
-        std::ranges::stable_sort(rounded, {}, &std::pair<RdCost, TxType>::first);
+        std::ranges::stable_sort(rounded, {}, &std::pair<RdCost, TxChoice>::first);
         size_t const survivors = stage_size(search.trellis_count, rounded.size());
         for (size_t i = 0; i < survivors; ++i) {
-            auto const [rounded_cost, type] = rounded[i];
-            std::optional<TxCandidate> const candidate = try_levels(type, true, true);
-            if (note != nullptr && candidate && candidate->cost < rounded_cost) {
-                note->cost(static_cast<uint8_t>(type), candidate->cost);
+            auto const [rounded_cost, choice] = rounded[i];
+            std::optional<TxCandidate> const candidate = try_levels(choice, true, true);
+            if (candidate && candidate->cost < rounded_cost) {
+                note_tx_cost(search.note, search.ist_note, choice, candidate->cost);
             }
         }
     }
@@ -419,19 +533,14 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         best.cost = infeasible_cost;
         return best;
     }
-    if (note != nullptr) {
-        note->chosen(static_cast<uint8_t>(best.type));
-    }
+    note_tx_chosen(search.note, search.ist_note, best.choice);
     if (final_) {
         // Commit the chosen levels' rate to the row's state.
-        CoeffBlock syntax = coeff_block(block, place, best.type, search, neighbours);
+        TxChoice const coded = best.eob == 0 ? TxChoice{} : best.choice;
+        CoeffBlock syntax = coeff_block(block, place, best.choice.type, search, neighbours);
         syntax.coeffs = std::span{buffers_.best_qcoeff}.first(coded_coefficients(place.size));
-        syntax.tx_type = best.eob == 0 ? TxType::DctDct : best.type;
-        std::optional<TxTypeSyntax> type_syntax;
-        if (place.plane == 0) {
-            type_syntax = TxTypeSyntax{.context = type_context, .tx_type = syntax.tx_type};
-        }
-        static_cast<void>(coefficient_rate(syntax, type_syntax));
+        syntax.tx_type = coded.type;
+        static_cast<void>(coefficient_rate(syntax, tx_type_syntax(place, type_context, coded)));
     }
     write_tx_block(place, best, best_context);
     return best;

@@ -150,8 +150,8 @@ intra_neighbours(IntraBlockContext const& context, TxSize tx_size, int row_off, 
 
 // What to predict and the sequence tools that shape it.
 struct IntraPredictionParams {
-    // An intra mode; chroma passes to_prediction_mode of its mode, but chroma from luma
-    // (the subsampled DC of large blocks and the skipped IBP DC) is not covered.
+    // An intra mode; chroma passes to_prediction_mode of its mode (DC_PRED for chroma from
+    // luma, with `cfl_dc`).
     PredictionMode mode = PredictionMode::Dc;
     // Steps of intra_angle_step degrees; directional modes only.
     int angle_delta = 0;
@@ -161,6 +161,10 @@ struct IntraPredictionParams {
     // only with mrl_index > 0.
     bool mrl_second_line = false;
     int plane = 0;
+    // The DC base of chroma from luma (UVMode is UV_CFL_PRED; `mode` is DC_PRED, chroma only):
+    // a chroma block wider or taller than 32 averages every second edge sample (spec 7.13.2.11),
+    // and the IBP DC blend is skipped.
+    bool cfl_dc = false;
     // Sequence flags enable_ibp and enable_intra_edge_filter.
     bool enable_ibp = false;
     bool enable_edge_filter = false;
@@ -175,11 +179,13 @@ struct IntraPredictionParams {
     bool const mrl_ok = params.mrl_index >= 0 && params.mrl_index <= max_mrl_index
                         && (params.mrl_index == 0 || (directional && params.plane == 0))
                         && (!params.mrl_second_line || params.mrl_index > 0);
-    return is_intra_mode(params.mode) && delta_ok && mrl_ok && params.plane >= 0
+    bool const cfl_ok = !params.cfl_dc || (params.mode == PredictionMode::Dc && params.plane > 0);
+    return is_intra_mode(params.mode) && delta_ok && mrl_ok && cfl_ok && params.plane >= 0
            && params.plane <= 2;
 }
 
-// AV2 spec 7.13.2.1 to 7.13.2.18 without palette, chroma from luma and DIP. AVM:
+// AV2 spec 7.13.2.1 to 7.13.2.18 without palette and DIP; for chroma from luma the DC base only
+// (7.13.5 adds the luma part, Intra/cfl.hpp). AVM:
 // av2_predict_intra_block after the availability, with av2_build_intra_predictors_high
 // (mrl_index > 0) and av2_build_intra_predictors_high_default (mrl_index 0).
 //

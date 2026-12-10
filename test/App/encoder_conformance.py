@@ -35,6 +35,11 @@ too. A cut of another clip, a street scene, codes compounds and skip mode where 
 codes cached decisions next to other neighbours than the search saw. Both decoders must
 output the reconstruction in display order.
 
+Each intra tool is forced on at both sizes and bit depths, on a cut of a textured clip whose
+chroma is rebuilt to need the tool; the decision log must show the search choosing it. The
+tool also gets a case on the clip as it is, one in the full search, and a recorded decision
+map replayed and garbled with the tool on.
+
 All the other cases code every picture as a key frame (--keyint 1).
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
@@ -50,6 +55,7 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -67,6 +73,10 @@ import conformance  # noqa: E402
 CLIP = "blue_sky_1080p25-48f-10b.y4m"
 FRAMES = 3
 ALL_INTRA = ["--keyint", "1"]
+# The full search. It tries every kernel of every secondary transform set on each block (352 s
+# at 72x40), so the cases that check other tools with it turn IST off; IST has a case of its
+# own.
+FULL = ["--policy", "full", "--sb-size", "64", "--ist", "0"]
 THREADS = (1, 2, 32)
 # Cases encoded at the same time.
 WORKERS = max(1, (os.cpu_count() or 4) // 4)
@@ -134,6 +144,12 @@ class Case:
     # first frame: the top left of the picture, or with a pan the middle.
     clip: str = CLIP
     origin: tuple[int, int] | None = None
+    # The cut's chroma replaced by a function of its luma, "line" or "curve" (see
+    # chroma_from_luma).
+    chroma_from_luma: str = ""
+    # Decision kinds of the log, each with values one of which some decision of that kind must
+    # choose.
+    chooses: tuple[tuple[str, range], ...] = ()
 
 
 def cases() -> list[Case]:
@@ -153,7 +169,133 @@ def cases() -> list[Case]:
     )
     matrix += decision_cases(len(matrix))
     matrix += inter_cases(len(matrix))
+    matrix += intra_tool_cases(len(matrix))
     return matrix
+
+
+# A textured window of a clip, for the intra tools' content.
+TEXTURE = ("crowd_run_1080p50-48f-10b.y4m", (800, 500))
+# The chroma from luma choices: UV_CFL_PRED in the decision log's chroma_mode decisions, and
+# the derived alpha and the explicit alphas in its cfl decisions (cfl_choice_index in
+# Codec/candidate_policy.hpp).
+CHOOSES_CFL = (("chroma_mode", range(13, 14)), ("cfl", range(0, 1)), ("cfl", range(4, 293)))
+# The multi-hypothesis directions in the cfl decisions.
+CHOOSES_MHCCP = (("chroma_mode", range(13, 14)), ("cfl", range(1, 2)), ("cfl", range(2, 4)))
+# A reference line past the nearest in the mrl decisions, and a line past the second.
+CHOOSES_MRL = (("mrl", range(1, 4)),)
+CHOOSES_FAR_MRL = (("mrl", range(2, 4)),)
+# A secondary transform in the ist decisions (on DCT_DCT below 21, on ADST_ADST from 21 to
+# 41; 42 is none), and one of DCT_DCT from a set past the most probable.
+CHOOSES_IST = (("ist", range(0, 42)),)
+CHOOSES_IST_SETS = (("ist", range(3, 21)),)
+
+
+def intra_tool_cases(first: int) -> list[Case]:
+    """The intra tools, each forced on; `first` is the index of the first."""
+    clip, origin = TEXTURE
+    one = [*ALL_INTRA, "--frames", "1"]
+    cfl = [*ALL_INTRA, "--cfl", "1"]
+    record = first + 6
+    matrix = [
+        Case(size, depth, QPS[0], [*cfl, "--decision-log", "{log}"], clip=clip, origin=origin,
+             chroma_from_luma="line", chooses=CHOOSES_CFL)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, FILTER_QP, cfl),
+        Case((72, 40), 8, QPS[0], [*FULL, "--cfl", "1", *one], clip=clip,
+             origin=origin, chroma_from_luma="line"),
+        Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-out", "{map_out}"], clip=clip, origin=origin,
+             chroma_from_luma="line"),
+        Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
+             origin=origin, chroma_from_luma="line", map_from=record, same_stream_as=record),
+        Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-in", "{map_in}"], clip=clip, origin=origin,
+             chroma_from_luma="line", map_from=record, garble=True),
+    ]
+    # MHCCP with CfL, which codes cfl_mhccp, and alone, which infers it.
+    mhccp = [*cfl, "--mhccp", "1"]
+    matrix += [
+        Case(size, depth, QPS[0], [*mhccp, "--decision-log", "{log}"], clip=clip, origin=origin,
+             chroma_from_luma="curve", chooses=CHOOSES_MHCCP)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, "--mhccp", "1", "--decision-log", "{log}"], clip=clip,
+             origin=origin, chroma_from_luma="curve", chooses=CHOOSES_MHCCP),
+        Case((202, 118), 10, FILTER_QP, mhccp),
+        Case((72, 40), 8, QPS[0], [*FULL, "--cfl", "1", "--mhccp", "1", *one],
+             clip=clip, origin=origin, chroma_from_luma="curve"),
+        # The reference stops at the tile's right and bottom edges.
+        Case((176, 144), 8, QPS[0], [*mhccp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             clip=clip, origin=origin, chroma_from_luma="curve"),
+    ]
+    # Multiple reference lines; preset 4 and the full search try the far ones, and 2x2 tiles cut
+    # the UsesMrls neighbours.
+    mrls = [*ALL_INTRA, "--mrls", "1"]
+    mrl_record = first + len(matrix) + 8
+    matrix += [
+        Case(size, depth, QPS[0], [*mrls, "--decision-log", "{log}"], clip=clip, origin=origin, chooses=CHOOSES_MRL)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, FILTER_QP, mrls, clip=clip, origin=origin),
+        Case((202, 118), 10, QPS[0], [*mrls, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
+             chooses=CHOOSES_FAR_MRL),
+        Case((72, 40), 8, QPS[0], [*FULL, "--mrls", "1", *one], clip=clip,
+             origin=origin),
+        Case((176, 144), 10, QPS[0], [*mrls, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*mrls, "--decision-map-out", "{map_out}"], clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*mrls, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
+             origin=origin, map_from=mrl_record, same_stream_as=mrl_record),
+    ]
+    # Intra secondary transforms; preset 4 tries the three most probable sets, and with MRLS
+    # the kernel set follows the line's intraDir.
+    ist = [*ALL_INTRA, "--ist", "1"]
+    ist_record = first + len(matrix) + 9
+    matrix += [
+        Case(size, depth, QPS[0], [*ist, "--decision-log", "{log}"], clip=clip, origin=origin, chooses=CHOOSES_IST)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, FILTER_QP, ist, clip=clip, origin=origin),
+        Case((202, 118), 10, QPS[0], [*ist, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
+             chooses=CHOOSES_IST_SETS),
+        # Every kernel of every set on each block: 352 s at 72x40, so smaller.
+        Case((40, 24), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--ist", "1", *one], clip=clip,
+             origin=origin),
+        Case((176, 144), 10, QPS[0], [*ist, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             clip=clip, origin=origin),
+        Case((176, 144), 8, QPS[0], [*ist, "--mrls", "1", "--preset", "4", "--decision-log", "{log}"], clip=clip,
+             origin=origin, chooses=(*CHOOSES_IST, *CHOOSES_MRL)),
+        Case((202, 118), 8, QPS[0], [*ist, "--decision-map-out", "{map_out}"], clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*ist, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
+             origin=origin, map_from=ist_record, same_stream_as=ist_record),
+    ]
+    return matrix
+
+
+def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes], shape: str) -> list[bytes]:
+    """Each 10-bit frame with its chroma replaced by a function of the sum of the 2x2 luma each
+    chroma sample sits on: with `shape` "line" U falls and V rises with it, as CfL predicts them;
+    with "curve" U and V are parabolas of it, as MHCCP predicts them."""
+    (width, height), (chroma_width, chroma_height) = fmt.planes[0], fmt.planes[1]
+    out = []
+    for frame in frames:
+        luma = struct.unpack(f"<{width * height}H", frame[: 2 * width * height])
+        sums = [
+            luma[2 * y * width + 2 * x] + luma[2 * y * width + 2 * x + 1]
+            + luma[(2 * y + 1) * width + 2 * x] + luma[(2 * y + 1) * width + 2 * x + 1]
+            for y in range(chroma_height) for x in range(chroma_width)
+        ]
+        if shape == "line":
+            u = [min(max(900 - total // 8, 0), 1023) for total in sums]
+            v = [min(max(100 + total // 8, 0), 1023) for total in sums]
+        else:
+            u = [min(max(150 + total * total // 20000, 0), 1023) for total in sums]
+            v = [min(max(850 - total // 16 - total * total // 40000, 0), 1023) for total in sums]
+        out.append(frame[: 2 * width * height] + struct.pack(f"<{len(u)}H", *u) + struct.pack(f"<{len(v)}H", *v))
+    return out
 
 
 def inter_cases(first: int) -> list[Case]:
@@ -216,7 +358,7 @@ def inter_cases(first: int) -> list[Case]:
         Case((72, 40), 10, QPS[0], [*ra, "--hierarchical-levels", "2", "--preset", "2", "--sb-size", "64"],
              frames=3, pan=(4, 2)),
         Case(odd, 8, FILTER_QP, [*ra, "--hierarchical-levels", "3", "--preset", "13"], frames=9, pan=(6, 4)),
-        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", "--policy", "full", "--sb-size", "64"],
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL],
              frames=2, pan=(2, 2)),
         # Street content with compounds and skip mode: in the last picture two skip mode blocks
         # coded from the partition cache see other neighbours than when they were searched, so
@@ -271,7 +413,7 @@ def decision_cases(first: int) -> list[Case]:
     one = [*ALL_INTRA, "--frames", "1"]
     record = first + 4
     return [
-        Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", *one]),
+        Case((72, 40), 10, QPS[0], [*FULL, *one]),
         # Extended and uneven 4-way partitions, angle deltas, every transform partition.
         Case((176, 144), 8, QPS[0], ["--preset", "3", *one]),
         Case((202, 118), 10, FILTER_QP, [*ALL_INTRA, "--preset", "13"]),
@@ -299,8 +441,8 @@ def decision_cases(first: int) -> list[Case]:
         ),
         Case((202, 118), 10, QPS[0], ["--coefficient-tool", "tcq"]),
         Case((176, 144), 8, FILTER_QP, ["--coefficient-tool", "tcq", "--quantizer", "rounding"]),
-        Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", "--coefficient-tool", "tcq", *one]),
-        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--coefficient-tool", "parity-hiding", *one]),
+        Case((72, 40), 10, QPS[0], [*FULL, "--coefficient-tool", "tcq", *one]),
+        Case((72, 40), 8, QPS[0], [*FULL, "--coefficient-tool", "parity-hiding", *one]),
     ]
 
 
@@ -352,6 +494,19 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
             out += bytes([rng.randrange(4), rng.randrange(4), rng.randrange(2), candidates])
             out += noise(candidates)
     target.write_bytes(bytes(out))
+
+
+def chosen_values(log: Path, kind: str) -> set[int]:
+    """The values the decision log's decisions of `kind` chose."""
+    lines = log.read_text().splitlines()
+    header = lines[0].split("\t")
+    kinds, chosen, candidates = (header.index(name) for name in ("kind", "chosen", "candidates"))
+    values = set()
+    for line in lines[1:]:
+        fields = line.split("\t")
+        if fields[kinds] == kind and int(fields[chosen]) >= 0:
+            values.add(int(fields[candidates].split(",")[int(fields[chosen])].split(":")[0]))
+    return values
 
 
 def full_search_marks(log: Path) -> set[str]:
@@ -409,6 +564,11 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
     cut_frames = cut_frames[: case.frames]
     if case.pan is not None or case.origin is not None:
         cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, case.pan or (0, 0), case.edges, case.origin)
+    if case.chroma_from_luma:
+        if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
+            cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
+        cut_frames = chroma_from_luma(cut_fmt, cut_frames, case.chroma_from_luma)
+        label += f" chroma a {case.chroma_from_luma} of luma"
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:
@@ -445,6 +605,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
         out.lines.append(f"{label}: the replayed map does not give the recorded stream")
     if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log-{THREADS[0]}.tsv"):
         out.lines.append(f"{label}: the log does not mark some superblocks sampled and some not")
+    for kind, values in case.chooses:
+        if not set(values) & chosen_values(scratch / f"log-{THREADS[0]}.tsv", kind):
+            out.lines.append(f"{label}: no {kind} decision chooses a value in {values}")
     judges = {judge: setup["decoders"][judge] for judge in case.judges}
     problems = judge(scratch / f"stream-{THREADS[0]}.ivf", scratch / f"recon-{THREADS[0]}.yuv", fmt, judges, scratch)
     if problems:

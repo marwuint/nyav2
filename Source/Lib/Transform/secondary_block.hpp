@@ -94,6 +94,14 @@ forward_secondary_block(std::span<int> coeffs, SecondaryTxBlock const& block, st
     coeffs.size() >= stx_block_area(block.tx_size)
 ) NY_PRE(scan.size() >= stx_block_area(block.tx_size));
 
+// The same out of place: reads `primary`, writes only the first `stx_coded_count` scan
+// positions of `secondary`, so a caller that keeps the rest of `secondary` zero (and clears
+// those positions again) never rewrites the whole block.
+int64_t
+forward_secondary_block(std::span<int const> primary, std::span<int> secondary, SecondaryTxBlock const& block, std::span<int16_t const> scan) NY_PRE(is_valid(block)) NY_PRE(
+    primary.size() >= stx_block_area(block.tx_size)
+) NY_PRE(secondary.size() >= stx_block_area(block.tx_size)) NY_PRE(scan.size() >= stx_block_area(block.tx_size));
+
 // AV2 spec 7.15.3: inverse secondary transform in place, on dequantized coefficients whose end
 // of block is at most `stx_coded_count`. AVM: av2_inv_stxfm.
 void inverse_secondary_block(std::span<int> coeffs, SecondaryTxBlock const& block, std::span<int16_t const> scan) NY_PRE(is_valid(block)) NY_PRE(

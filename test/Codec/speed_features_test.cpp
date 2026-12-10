@@ -12,14 +12,19 @@ using nyav2::Preset;
 constexpr PictureTraits key{.is_intra = true, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
+constexpr nyav2::IntraToolSet all_tools{.cfl = true, .mhccp = true, .mrls = true, .ist = true};
+
+// The features of a picture of a sequence with every intra tool on.
+PictureFeatures features(int preset, PictureTraits traits) {
+    return nyav2::derive_picture_features(Preset{preset}, traits, all_tools);
+}
 
 // A faster preset never searches more than a slower one.
 void ladder_is_monotonic() {
     for (PictureTraits const traits : {key, base, leaf}) {
         for (int preset = nyav2::min_preset; preset < nyav2::max_preset; ++preset) {
-            PictureFeatures const slow = nyav2::derive_picture_features(Preset{preset}, traits);
-            PictureFeatures const fast =
-                nyav2::derive_picture_features(Preset{preset + 1}, traits);
+            PictureFeatures const slow = features(preset, traits);
+            PictureFeatures const fast = features(preset + 1, traits);
             CHECK(fast.ext_partition_level <= slow.ext_partition_level);
             CHECK(fast.rect_partition_level <= slow.rect_partition_level);
             CHECK(fast.intra_angle_delta_level <= slow.intra_angle_delta_level);
@@ -27,6 +32,11 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_luma_refine_count <= slow.intra_luma_refine_count);
             CHECK(fast.intra_chroma_level <= slow.intra_chroma_level);
             CHECK(fast.intra_chroma_exact_count <= slow.intra_chroma_exact_count);
+            CHECK(fast.intra_cfl_level <= slow.intra_cfl_level);
+            CHECK(fast.intra_cfl_exact_count <= slow.intra_cfl_exact_count);
+            CHECK(fast.intra_mhccp_level <= slow.intra_mhccp_level);
+            CHECK(fast.intra_mrl_level <= slow.intra_mrl_level);
+            CHECK(fast.intra_ist_level <= slow.intra_ist_level);
             CHECK(fast.tx_partition_level <= slow.tx_partition_level);
             CHECK(fast.tx_type_level <= slow.tx_type_level);
             // The pruning rules only grow with speed.
@@ -58,9 +68,9 @@ void sequence_features_are_valid() {
 
 void traits_change_the_levels() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
-        PictureFeatures const intra = nyav2::derive_picture_features(Preset{preset}, key);
-        PictureFeatures const reference = nyav2::derive_picture_features(Preset{preset}, base);
-        PictureFeatures const fast = nyav2::derive_picture_features(Preset{preset}, leaf);
+        PictureFeatures const intra = features(preset, key);
+        PictureFeatures const reference = features(preset, base);
+        PictureFeatures const fast = features(preset, leaf);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
         CHECK(fast.tx_type_level <= reference.tx_type_level);
@@ -68,6 +78,26 @@ void traits_change_the_levels() {
         CHECK(fast.intra_luma_refine_count >= 1);
         CHECK(fast.intra_luma_refine_count <= fast.intra_luma_exact_count);
         CHECK(fast.intra_chroma_exact_count >= 1);
+        CHECK(fast.intra_cfl_exact_count >= 1);
+    }
+}
+
+// A tool the sequence turns off is off in every picture; one it turns on is searched in every
+// picture.
+void sequence_tools_gate_the_levels() {
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        for (PictureTraits const traits : {key, base, leaf}) {
+            PictureFeatures const off =
+                nyav2::derive_picture_features(Preset{preset}, traits, nyav2::IntraToolSet{});
+            CHECK(off.intra_cfl_level == 0);
+            CHECK(off.intra_mhccp_level == 0);
+            CHECK(off.intra_mrl_level == 0);
+            CHECK(off.intra_ist_level == 0);
+            CHECK(features(preset, traits).intra_cfl_level >= 1);
+            CHECK(features(preset, traits).intra_mhccp_level >= 1);
+            CHECK(features(preset, traits).intra_mrl_level >= 1);
+            CHECK(features(preset, traits).intra_ist_level >= 1);
+        }
     }
 }
 
@@ -77,5 +107,6 @@ int main() {
     ladder_is_monotonic();
     sequence_features_are_valid();
     traits_change_the_levels();
+    sequence_tools_gate_the_levels();
     return check_result();
 }

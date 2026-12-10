@@ -8,6 +8,7 @@
 
 #include "Intra/intra_block.hpp"
 
+#include "Common/divisor.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Intra/intra_edge.hpp"
 #include "Intra/intra_predictors.hpp"
@@ -488,6 +489,47 @@ void blend_ibp_dc(
 }
 
 // AV2 spec 7.13.2.2, 7.13.2.10, 7.13.2.12 and 7.13.2.13.
+// AV2 spec 7.13.2.11, the DC base of a chroma from luma block wider or taller than 32: every
+// second sample of an edge longer than 32. AVM: highbd_dc_predictor_subsampled.
+void predict_dc_subsampled(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    bool have_above,
+    bool have_left,
+    BitDepth depth
+) {
+    int sum = 0;
+    int count = 0;
+    if (have_left) {
+        int const step = dst.height > 32 ? 2 : 1;
+        for (int k = 0; k < dst.height; k += step) {
+            sum += left[k];
+            ++count;
+        }
+    }
+    if (have_above) {
+        int const step = dst.width > 32 ? 2 : 1;
+        for (int k = 0; k < dst.width; k += step) {
+            sum += above[k];
+            ++count;
+        }
+    }
+    int const max = max_sample(depth);
+    int value = (max + 1) / 2;
+    if (count > 0) {
+        int shift = 0;
+        int const scale = detail::resolve_divisor_32(static_cast<uint32_t>(count), shift);
+        // sum and scale are not negative.
+        uint64_t const scaled = (static_cast<uint64_t>(sum) * static_cast<uint64_t>(scale))
+                                + ((uint64_t{1} << static_cast<unsigned>(shift)) >> 1U);
+        value = std::min(static_cast<int>(scaled >> static_cast<unsigned>(shift)), max);
+    }
+    for (int y = 0; y < dst.height; ++y) {
+        std::ranges::fill(dst.row(y), static_cast<Sample>(value));
+    }
+}
+
 void predict_non_directional(
     PlaneView dst,
     EdgeBuffers& edges,
@@ -514,6 +556,10 @@ void predict_non_directional(
     }
     bool const have_above = n.above > 0;
     bool const have_left = n.left > 0;
+    if (p.cfl_dc && (dst.width > 32 || dst.height > 32)) {
+        predict_dc_subsampled(dst, above, left, have_above, have_left, p.depth);
+        return;
+    }
     if (have_above && have_left) {
         predict_dc(dst, above, left, p.depth);
     } else if (have_above) {
@@ -524,7 +570,7 @@ void predict_non_directional(
         predict_dc_128(dst, above, left, p.depth);
     }
     bool const is_4x4 = dst.width == 4 && dst.height == 4;
-    if (p.enable_ibp && !is_4x4) {
+    if (p.enable_ibp && !is_4x4 && !p.cfl_dc) {
         blend_ibp_dc(dst, edges.above(), edges.left(), have_above, have_left);
     }
 }

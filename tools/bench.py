@@ -7,7 +7,8 @@
     tools/bench.py selftest
 
 `run` encodes every clip at every QP on one physical core and writes `NAME.json`. For each
-encode it records the CPU time of the encoder process, its user-space cycles and instructions
+encode it records the CPU time of the encoder process, its peak resident set and context
+switches, its user-space cycles, instructions and L1 data-cache load misses and its page faults
 (from `perf stat`, when perf is usable; else a note on standard error and no counters), the
 payload bytes of the bitstream (the IVF container excluded), the mean clock (cycles per CPU
 second), and these scores of the decoded pictures against the source: PSNR and SSIM from
@@ -189,6 +190,8 @@ def selftest_bd_rate() -> None:
 # ---- Running an encoder --------------------------------------------------------------------
 
 PERF_EVENTS = "instructions:u,cycles:u"
+# Counted with them where the machine has them; a point without one leaves it out.
+MEMORY_EVENTS = "L1-dcache-load-misses:u,page-faults"
 DEFAULT_TIMEOUT = 1800.0
 
 
@@ -284,19 +287,31 @@ class Timing:
     wall_seconds: float
     cycles: int | None  # user-space, None without perf
     instructions: int | None
+    l1d_misses: int | None = None  # user-space L1 data-cache load misses, None without perf
+    page_faults: int | None = None  # of the encoder alone, None without perf
+    max_rss_kb: int = 0  # peak resident set
+    context_switches: int = 0  # voluntary and involuntary, perf's own few included
 
 
 def timed(command: list[str], cpu: int, timeout: float | None = None) -> Timing:
     """Runs `command` pinned to `cpu`; returns its CPU seconds (user plus system), its wall
-    seconds and, when perf works, its user-space cycles and instructions.
+    seconds, peak resident set and context switches and, when perf works, its user-space
+    cycles, instructions and L1 data-cache load misses and its page faults.
 
     The command runs in its own process group, which a `timeout` in seconds kills with
     `PointTimeout`.
     """
     problem = perf_problem()
     counts = Path(tempfile.mkstemp(prefix="perf-", suffix=".csv")[1])
-    perf = ["perf", "stat", "-x,", "-e", PERF_EVENTS, "-o", str(counts), "--"]
-    full = ["taskset", "-c", str(cpu), *([] if problem else perf), *command]
+    perf = ["perf", "stat", "-x,", "-e", f"{PERF_EVENTS},{MEMORY_EVENTS}", "-o", str(counts), "--"]
+    # perf exits 0 for a command that fails before perf runs again (`false` at nice 19 on a
+    # busy core), so the command's own status comes through a file.
+    exit_file = Path(tempfile.mkstemp(prefix="exit-")[1])
+    report = 'file=$1; shift; "$@"; code=$?; echo $code > "$file"; exit $code'
+    full = [
+        "taskset", "-c", str(cpu), *([] if problem else perf),
+        "sh", "-c", report, "sh", str(exit_file), *command,
+    ]  # fmt: skip
     start = time.monotonic()
     process = subprocess.Popen(
         full, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True
@@ -326,15 +341,24 @@ def timed(command: list[str], cpu: int, timeout: float | None = None) -> Timing:
         kill()
         measured = parse_perf(counts.read_text())
         counts.unlink()
+        reported = exit_file.read_text().strip()
+        exit_file.unlink()
     wall = time.monotonic() - start
     if expired.is_set():
         raise PointTimeout(f"over {timeout:g} s: {shlex.join(command)}")
-    code = os.waitstatus_to_exitcode(status)
+    code = int(reported) if reported else os.waitstatus_to_exitcode(status)
     if code != 0:
         sys.stderr.write(errors.decode(errors="replace"))
         raise BenchError(f"failed ({code}): {shlex.join(command)}")
     return Timing(
-        usage.ru_utime + usage.ru_stime, wall, measured.get("cycles"), measured.get("instructions")
+        usage.ru_utime + usage.ru_stime,
+        wall,
+        measured.get("cycles"),
+        measured.get("instructions"),
+        measured.get("L1-dcache-load-misses"),
+        measured.get("page-faults"),
+        usage.ru_maxrss,
+        usage.ru_nvcsw + usage.ru_nivcsw,
     )
 
 
@@ -426,6 +450,11 @@ def measure_point(
     cycles = [t.cycles for t in runs if t.cycles is not None]
     instructions = [t.instructions for t in runs if t.instructions is not None]
     median_cycles = int(statistics.median(cycles)) if cycles else None
+
+    def median(field: str) -> int | None:
+        values = [getattr(t, field) for t in runs if getattr(t, field) is not None]
+        return int(statistics.median(values)) if values else None
+
     return {
         "clip": clip.stem,
         "qp": qp,
@@ -437,6 +466,10 @@ def measure_point(
         "cycles": median_cycles,
         "instructions": int(statistics.median(instructions)) if instructions else None,
         "ghz": gigahertz(median_cycles, cpu_seconds),
+        "l1d_misses": median("l1d_misses"),
+        "page_faults": median("page_faults"),
+        "max_rss_kb": median("max_rss_kb"),
+        "context_switches": median("context_switches"),
         "cpu": cpu,
         "batch": batch,
         **measured,
@@ -960,8 +993,10 @@ def selftest_counters() -> None:
         raise AssertionError("a 30 s sleep finished inside 0.3 s")
     measured = timed([sys.executable, "-c", "sum(range(10**6))"], cpu)
     assert measured.cpu_seconds > 0
+    assert measured.max_rss_kb > 0, measured
     if perf_problem() is None:
         assert measured.cycles and measured.instructions, measured
+        assert measured.page_faults, measured
         assert 0.1 < gigahertz(measured.cycles, measured.cpu_seconds) < 10
     else:
         assert measured.cycles is None and measured.instructions is None

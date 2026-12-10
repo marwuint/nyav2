@@ -25,11 +25,12 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             if (!feasible) {
                 return;
             }
-            int64_t const residual_sse = predict(block, place, luma.mode, luma.angle_delta);
+            int64_t const residual_sse =
+                predict(block, place, luma.mode, luma.angle_delta, false, luma.mrl_index);
             auto const index = static_cast<size_t>(place.index);
             TxOutcome result;
             if (fixed != nullptr) {
-                std::array<TxType, 1> const type{fixed->types[index]};
+                std::array<TxChoice, 1> const type{fixed->types[index]};
                 TxQuantizer const quantizer = ((fixed->trellis >> index) & 1U) != 0
                                                   ? TxQuantizer::Trellis
                                                   : TxQuantizer::Rounding;
@@ -41,77 +42,29 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                 );
             } else {
                 TxTypeContext const type_context = tx_type_context(place.size, luma);
-                TxTypeFeatures const type_features{
-                    .block = features,
-                    .is_inter = inter_block_,
-                    .luma = luma,
-                    .partition = partition,
-                    .index = place.index,
-                    .tx_size = place.size,
-                    .row4 = place.row_off,
-                    .col4 = place.col_off,
-                    .intra_dir = type_context.intra_mode,
-                    .legal = allowed_tx_types(type_context, 2),
-                    .residual = ConstResidualView(
-                        buffers_.residual.data(),
-                        tx_width(place.size),
-                        tx_width(place.size),
-                        tx_height(place.size)
-                    ),
-                    .residual_sse = residual_sse,
-                };
-                DecisionKey const type_key =
-                    key(DecisionKind::TxType,
-                        block,
-                        tx_type_sub(luma, partition, place.index, inter_block_));
-                bool const decides = std::popcount(type_features.legal) > 1;
-                TxTypeCandidates answer;
-                if (decides) {
-                    answer = policy_.tx_types(type_features);
-                    record(type_key, to_answer(answer));
-                }
-                std::inplace_vector<TxType, tx_type_count> types;
-                for (TxType const type : answer.items) {
-                    if (is_valid(type) && (type_features.legal & (1U << to_index(type))) != 0
-                        && std::ranges::find(types, type) == types.end()) {
-                        types.push_back(type);
-                    }
-                }
-                if (types.empty()) {
-                    types.push_back(TxType::DctDct);
-                }
-                DecisionNote type_note = note(type_key, decides);
-                DecisionNote* const noted =
-                    decides && log_ != nullptr && !final_ ? &type_note : nullptr;
-                if (noted != nullptr) {
-                    LoggedFeatures logged_features = logged(features);
-                    logged_features.legal = type_features.legal;
-                    logged_features.luma = luma;
-                    logged_features.tx_partition = partition;
-                    logged_features.tx_index = static_cast<uint8_t>(place.index);
-                    logged_features.tx_size = place.size;
-                    logged_features.row4 = static_cast<uint8_t>(place.row_off);
-                    logged_features.col4 = static_cast<uint8_t>(place.col_off);
-                    logged_features.intra_dir = type_context.intra_mode;
-                    logged_features.residual_sse = residual_sse;
-                    noted->features(logged_features);
-                    std::inplace_vector<uint8_t, luma_joint_mode_count> values;
-                    for (TxType const type : types) {
-                        values.push_back(static_cast<uint8_t>(type));
-                    }
-                    noted->candidates(values, answer);
-                }
-                result = finish_tx_block(
+                result = search_tx_types(
                     block,
                     place,
-                    luma,
                     {
-                        .types = types,
-                        .early_exit = answer.early_exit,
-                        .trellis_count = answer.refine_count,
-                        .bound = bound - out.cost,
-                        .note = noted,
-                    }
+                        .block = features,
+                        .is_inter = inter_block_,
+                        .luma = luma,
+                        .partition = partition,
+                        .index = place.index,
+                        .tx_size = place.size,
+                        .row4 = place.row_off,
+                        .col4 = place.col_off,
+                        .intra_dir = type_context.intra_mode,
+                        .legal = allowed_tx_types(type_context, 2),
+                        .residual = ConstResidualView(
+                            buffers_.residual.data(),
+                            tx_width(place.size),
+                            tx_width(place.size),
+                            tx_height(place.size)
+                        ),
+                        .residual_sse = residual_sse,
+                    },
+                    bound - out.cost
                 );
             }
             if (result.cost >= infeasible_cost) {
@@ -119,7 +72,7 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                 return;
             }
             out.cost += result.cost;
-            out.tx.types[index] = result.type;
+            out.tx.types[index] = result.choice;
             if (result.trellis) {
                 out.tx.trellis = static_cast<uint8_t>(out.tx.trellis | (1U << index));
             }
@@ -130,6 +83,106 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
         out.cost = infeasible_cost;
     }
     return out;
+}
+
+SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
+    PartitionBlock const& block,
+    TxBlockPlace const& place,
+    TxTypeFeatures const& type_features,
+    RdCost bound
+) {
+    LumaMode const luma = type_features.luma;
+    TxTypeContext const type_context = tx_type_context(place.size, luma);
+    uint16_t const sub = tx_type_sub(luma, type_features.partition, place.index, inter_block_);
+    DecisionKey const type_key = key(DecisionKind::TxType, block, sub);
+    bool const decides = std::popcount(type_features.legal) > 1;
+    TxTypeCandidates answer;
+    if (decides) {
+        answer = policy_.tx_types(type_features);
+        record(type_key, to_answer(answer));
+    }
+    std::inplace_vector<TxChoice, tx_choice_capacity> choices;
+    for (TxType const type : answer.items) {
+        TxChoice const choice{.type = type};
+        if (is_valid(type) && (type_features.legal & (1U << to_index(type))) != 0
+            && !std::ranges::contains(choices, choice)) {
+            choices.push_back(choice);
+        }
+    }
+    if (choices.empty()) {
+        choices.push_back(TxChoice{});
+    }
+    size_t const primaries = choices.size();
+    // The secondary transforms, on the primary types that carry one.
+    bool const ist = !inter_block_ && type_context.enable_intra_ist
+                     && type_context.intra_mode != PredictionMode::Paeth;
+    DecisionKey const ist_key = key(DecisionKind::Ist, block, sub);
+    IstCandidates ist_answer;
+    if (ist) {
+        ist_answer = policy_.ist_choices(type_features);
+        record(ist_key, to_answer(ist_answer));
+        for (size_t p = 0; p < primaries; ++p) {
+            TxType const type = choices[p].type;
+            for (IstChoice const c : ist_answer.items) {
+                TxChoice const choice{
+                    .type = type,
+                    .sec_tx_type = c.sec_tx_type,
+                    .stx_set = c.stx_set,
+                };
+                if (has_secondary_tx(type) && is_valid(c)
+                    && c.stx_set < stx_set_choices(place.size, type)
+                    && !std::ranges::contains(choices, choice)) {
+                    choices.push_back(choice);
+                }
+            }
+        }
+    }
+    DecisionNote type_note = note(type_key, decides);
+    DecisionNote ist_note = note(ist_key, ist);
+    bool const logging = log_ != nullptr && !final_;
+    DecisionNote* const noted = decides && logging ? &type_note : nullptr;
+    DecisionNote* const ist_noted = ist && logging ? &ist_note : nullptr;
+    if (noted != nullptr || ist_noted != nullptr) {
+        LoggedFeatures logged_features = logged(type_features.block);
+        logged_features.legal = type_features.legal;
+        logged_features.luma = luma;
+        logged_features.tx_partition = type_features.partition;
+        logged_features.tx_index = static_cast<uint8_t>(place.index);
+        logged_features.tx_size = place.size;
+        logged_features.row4 = static_cast<uint8_t>(place.row_off);
+        logged_features.col4 = static_cast<uint8_t>(place.col_off);
+        logged_features.intra_dir = type_context.intra_mode;
+        logged_features.residual_sse = type_features.residual_sse;
+        if (noted != nullptr) {
+            noted->features(logged_features);
+            std::inplace_vector<uint8_t, luma_joint_mode_count> values;
+            for (TxChoice const choice : std::span(choices).first(primaries)) {
+                values.push_back(static_cast<uint8_t>(choice.type));
+            }
+            noted->candidates(values, answer);
+        }
+        if (ist_noted != nullptr) {
+            ist_noted->features(logged_features);
+            std::inplace_vector<uint16_t, tx_choice_capacity> values{no_ist_log_value};
+            for (TxChoice const choice : std::span(choices).subspan(primaries)) {
+                values.push_back(ist_log_value(choice));
+            }
+            ist_noted->candidates(values, ist_answer);
+        }
+    }
+    return finish_tx_block(
+        block,
+        place,
+        luma,
+        {
+            .types = choices,
+            .early_exit = answer.early_exit,
+            .trellis_count = answer.refine_count,
+            .bound = bound,
+            .note = noted,
+            .ist_note = ist_noted,
+        }
+    );
 }
 
 uint16_t SuperblockSearch::legal_tx_partitions(BlockSize size) const {
@@ -232,7 +285,9 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     DecisionNote& note
 ) {
     LumaShortlist out;
-    for (LumaMode const luma : answer.items) {
+    for (LumaMode luma : answer.items) {
+        // The mrl decision chooses the line.
+        luma.mrl_index = 0;
         if (is_valid(luma) && std::ranges::find(out.modes, luma) == out.modes.end()) {
             out.modes.push_back(luma);
         }
@@ -293,7 +348,7 @@ void SuperblockSearch::plain_stage(
     Rate const plain_size = tx_size_rate(tx_syntax(block.size, TxPartition::None));
     // DCT_DCT everywhere, rounded.
     LumaTx plain;
-    plain.types.fill(TxType::DctDct);
+    plain.types.fill(TxChoice{});
     std::array<RdCost, luma_joint_mode_count> costs{};
     for (size_t const i : list.order) {
         LumaOutcome const outcome = code_luma_blocks(
@@ -357,10 +412,53 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
         pop_checkpoint();
         return best;
     }
+    luma_note.chosen(static_cast<uint8_t>(joint_index(best.luma)));
+    if (tools_.enable_mrls && is_directional_mode(best.luma.mode)) {
+        search_mrl(block, features, bound, best, saved);
+    }
     take_best();
     pop_checkpoint();
-    luma_note.chosen(static_cast<uint8_t>(joint_index(best.luma)));
     return best;
+}
+
+void SuperblockSearch::search_mrl(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    RdCost bound,
+    LumaChoice& best,
+    bool& saved
+) {
+    DecisionKey const mrl_key = key(DecisionKind::Mrl, block);
+    MrlCandidates const answer = policy_.mrl_lines({.block = features, .luma = best.luma});
+    record(mrl_key, to_answer(answer));
+    DecisionNote mrl_note = note(mrl_key);
+    // Line 0 is coded already.
+    std::inplace_vector<uint8_t, mrl_line_count> lines{0};
+    for (uint8_t const line : answer.items) {
+        if (line < mrl_line_count && !std::ranges::contains(lines, line)) {
+            lines.push_back(line);
+        }
+    }
+    if (log_ != nullptr) {
+        LoggedFeatures logged_features = logged(features);
+        logged_features.luma = best.luma;
+        mrl_note.features(logged_features);
+        mrl_note.candidates(lines, answer);
+        mrl_note.cost(0, best.cost);
+    }
+    LumaMode const base = best.luma;
+    for (uint8_t const line : std::span(lines).subspan(1)) {
+        LumaMode const luma{.mode = base.mode, .angle_delta = base.angle_delta, .mrl_index = line};
+        restore_checkpoint();
+        Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+        LumaChoice const choice =
+            search_luma_mode(block, features, luma, rate, std::min(bound, best.cost), saved);
+        mrl_note.cost(line, choice.cost);
+        if (choice.cost < best.cost) {
+            best = choice;
+        }
+    }
+    mrl_note.chosen(best.luma.mrl_index);
 }
 
 } // namespace nyav2::decision

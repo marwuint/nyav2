@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Codec/block_geometry.hpp"
+#include "Codec/mode_info.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
@@ -35,9 +36,15 @@
 //   superblock   once per superblock: the lambda scale of its blocks
 //   partition    each block of the partition tree
 //   luma mode    each block mode decision codes (PARTITION_NONE)
+//   mrl          each block whose best luma mode is directional, where the sequence turns
+//                MRLS on: the reference lines to code it with besides line 0
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
+//   ist          each intra luma transform block, where the sequence turns IST on: the
+//                secondary transforms to try on its DCT_DCT and ADST_ADST types
 //   chroma mode  each coded block, after its luma decision
+//   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
+//                chroma from luma predictions to rank and how many of them to code
 //   inter ref    each coded block of an inter picture, after its intra decision: the
 //                references to predict from and how many candidates the search evaluates
 //
@@ -79,6 +86,9 @@ struct Candidates {
 struct LumaMode {
     PredictionMode mode = PredictionMode::Dc;
     int8_t angle_delta = 0;
+    // The reference line, mrl_index: directional modes only. The luma mode decision asks for
+    // line 0; the mrl decision tries the others. The search leaves mrl_sec_index 0.
+    uint8_t mrl_index = 0;
 
     friend constexpr bool operator==(LumaMode, LumaMode) = default;
 };
@@ -86,7 +96,9 @@ struct LumaMode {
 [[nodiscard]] constexpr bool is_valid(LumaMode luma) {
     return is_intra_mode(luma.mode) && luma.angle_delta >= -max_angle_delta
            && luma.angle_delta <= max_angle_delta
-           && (is_directional_mode(luma.mode) || luma.angle_delta == 0);
+           && (is_directional_mode(luma.mode) || luma.angle_delta == 0)
+           && luma.mrl_index < mrl_line_count
+           && (is_directional_mode(luma.mode) || luma.mrl_index == 0);
 }
 
 // Spec intraDir: the mode the transform type syntax of a luma transform of `size` reads, the
@@ -95,21 +107,64 @@ struct LumaMode {
     is_valid(size)
 );
 
-// IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use.
+// IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use. The reference
+// line is not part of it; luma_mode_of_joint gives line 0.
 [[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));
 [[nodiscard]] LumaMode luma_mode_of_joint(int joint) NY_PRE(
     joint >= 0 && joint < luma_joint_mode_count
 );
 
 inline constexpr size_t partition_candidate_capacity = 10;
-// The uv modes without chroma from luma.
-inline constexpr size_t chroma_candidate_capacity = 13;
+// Every uv mode, chroma from luma included.
+inline constexpr size_t chroma_candidate_capacity = uv_intra_mode_count;
+
+// Every chroma from luma prediction, numbered: the derived alpha 0, the multi-hypothesis
+// directions 1 to 3, then each explicit pair of alphas (both zero included, which no choice
+// has) as 4 + (alpha_u + 8) * 17 + alpha_v + 8.
+inline constexpr int cfl_alpha_values = (2 * cfl_alphabet_size) + 1;
+inline constexpr size_t cfl_choice_count =
+    1 + mhccp_direction_count + (cfl_alpha_values * cfl_alpha_values);
+
+[[nodiscard]] constexpr size_t cfl_choice_index(CflChoice choice) {
+    switch (choice.type) {
+    case CflType::DerivedAlpha:
+        return 0;
+    case CflType::MultiHypothesis:
+        return 1 + size_t{choice.mh_dir};
+    case CflType::Explicit:
+        break;
+    }
+    int const pair = ((choice.alpha_u + cfl_alphabet_size) * cfl_alpha_values) + choice.alpha_v
+                     + cfl_alphabet_size;
+    return size_t{1 + mhccp_direction_count} + static_cast<size_t>(pair);
+}
+
+[[nodiscard]] constexpr CflChoice cfl_choice_of_index(size_t index) NY_PRE(
+    index < cfl_choice_count
+) {
+    if (index == 0) {
+        return {.type = CflType::DerivedAlpha};
+    }
+    if (index <= mhccp_direction_count) {
+        return {.type = CflType::MultiHypothesis, .mh_dir = static_cast<uint8_t>(index - 1)};
+    }
+    int const pair = static_cast<int>(index) - 1 - mhccp_direction_count;
+    return {
+        .type = CflType::Explicit,
+        .alpha_u = static_cast<int8_t>((pair / cfl_alpha_values) - cfl_alphabet_size),
+        .alpha_v = static_cast<int8_t>((pair % cfl_alpha_values) - cfl_alphabet_size),
+    };
+}
 
 using PartitionCandidates = Candidates<PartitionType, partition_candidate_capacity>;
 using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
 using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
+using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
+// Reference lines, mrl_index 1 to 3.
+using MrlCandidates = Candidates<uint8_t, mrl_line_count>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
+using IstCandidates = Candidates<IstChoice, ist_choice_count>;
 // References, by their position in the frame's list (LAST_FRAME is 0).
 using InterReferenceCandidates = Candidates<uint8_t, refs_per_frame>;
 
@@ -195,6 +250,31 @@ struct LumaModeFeatures {
 struct ChromaModeFeatures {
     BlockFeatures block;
     // The block's luma decision.
+    LumaMode luma;
+    // Whether the syntax can code UV_CFL_PRED for the block (spec cflAllowed or
+    // is_mhccp_allowed).
+    bool cfl_allowed = false;
+};
+
+// The search ranks the candidates by their prediction cost and codes the best `exact_count`.
+struct CflFeatures {
+    BlockFeatures block;
+    LumaMode luma;
+    // Of U and V: the explicit alpha (eighths) of the least-squares line from the block's
+    // reconstructed luma AC values to its source chroma minus the DC prediction, rounded and
+    // clipped to -8 to 8.
+    std::array<int8_t, 2> fitted{};
+    // Spec cflAllowed and is_mhccp_allowed: whether the syntax can code explicit and derived
+    // alphas, and multi-hypothesis predictions.
+    bool cfl_allowed = false;
+    bool mhccp_allowed = false;
+};
+
+// The search codes the block's best luma mode again with each line it is given, transform
+// search included, and keeps the cheapest.
+struct MrlFeatures {
+    BlockFeatures block;
+    // The best luma mode, directional, with line 0.
     LumaMode luma;
 };
 
@@ -307,10 +387,15 @@ class CandidatePolicy {
     [[nodiscard]] virtual ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const = 0;
+    [[nodiscard]] virtual CflCandidates cfl_choices(CflFeatures const& features) const = 0;
+    [[nodiscard]] virtual MrlCandidates mrl_lines(MrlFeatures const& features) const = 0;
     [[nodiscard]] virtual TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const = 0;
     [[nodiscard]] virtual TxTypeCandidates tx_types(TxTypeFeatures const& features) const = 0;
+    // The secondary transforms to try on the transform block's DCT_DCT and ADST_ADST types,
+    // asked for an intra luma block where the sequence turns IST on.
+    [[nodiscard]] virtual IstCandidates ist_choices(TxTypeFeatures const& features) const = 0;
     [[nodiscard]] virtual InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const = 0;
@@ -334,10 +419,13 @@ class FullPolicy final : public CandidatePolicy {
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const override;
+    [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
+    [[nodiscard]] MrlCandidates mrl_lines(MrlFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const override;
@@ -360,10 +448,13 @@ class PresetPolicy final : public CandidatePolicy {
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const override;
+    [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
+    [[nodiscard]] MrlCandidates mrl_lines(MrlFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const override;

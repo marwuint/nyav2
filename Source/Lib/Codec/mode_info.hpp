@@ -3,6 +3,8 @@
 #include "Codec/block_geometry.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
+#include "Common/tx_size.hpp"
+#include "Entropy/intra_mode_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/mv_prediction.hpp"
 
@@ -13,11 +15,96 @@
 
 namespace nyav2 {
 
+// The chroma from luma prediction of a block whose UVMode is UV_CFL_PRED: cfl_index, then
+// CflAlphaU and CflAlphaV of an explicit one (eighths, -8 to 8, not both 0) or cfl_mh_dir of
+// a multi-hypothesis one.
+struct CflChoice {
+    CflType type = CflType::Explicit;
+    int8_t alpha_u = 0;
+    int8_t alpha_v = 0;
+    uint8_t mh_dir = 0;
+
+    friend constexpr bool operator==(CflChoice, CflChoice) = default;
+};
+
+[[nodiscard]] constexpr bool is_valid(CflChoice choice) {
+    switch (choice.type) {
+    case CflType::Explicit:
+        return choice.alpha_u >= -cfl_alphabet_size && choice.alpha_u <= cfl_alphabet_size
+               && choice.alpha_v >= -cfl_alphabet_size && choice.alpha_v <= cfl_alphabet_size
+               && (choice.alpha_u != 0 || choice.alpha_v != 0) && choice.mh_dir == 0;
+    case CflType::DerivedAlpha:
+        return choice.alpha_u == 0 && choice.alpha_v == 0 && choice.mh_dir == 0;
+    case CflType::MultiHypothesis:
+        return choice.alpha_u == 0 && choice.alpha_v == 0 && choice.mh_dir < mhccp_direction_count;
+    }
+    return false;
+}
+
+// The transform of a luma transform block: its primary type and, for DCT_DCT and ADST_ADST of
+// an intra block where the sequence turns IST on, its secondary transform.
+struct TxChoice {
+    TxType type = TxType::DctDct;
+    // sec_tx_type: 0 none, else the kernel 1 to 3 of the set.
+    uint8_t sec_tx_type = 0;
+    // most_probable_stx_set, the coded kernel set (Transform/secondary_block.hpp); 0 without a
+    // secondary transform.
+    uint8_t stx_set = 0;
+
+    friend constexpr bool operator==(TxChoice, TxChoice) = default;
+};
+
+// A secondary transform the search tries on the DCT_DCT and ADST_ADST types of a transform
+// block: the kernel and the coded set. ADST_ADST blocks of 8x8 and larger have 4 sets, the
+// others 7.
+struct IstChoice {
+    uint8_t sec_tx_type = 1;
+    uint8_t stx_set = 0;
+
+    friend constexpr bool operator==(IstChoice, IstChoice) = default;
+};
+
+inline constexpr int ist_kernel_count = 3;
+inline constexpr int ist_set_count = 7;
+// IstChoice values: stx_set * 3 + sec_tx_type - 1, the index decision maps and logs use.
+inline constexpr size_t ist_choice_count = size_t{ist_set_count} * ist_kernel_count;
+
+[[nodiscard]] constexpr bool is_valid(IstChoice choice) {
+    return choice.sec_tx_type >= 1 && choice.sec_tx_type <= ist_kernel_count
+           && choice.stx_set < ist_set_count;
+}
+
+[[nodiscard]] constexpr size_t ist_choice_index(IstChoice choice) NY_PRE(is_valid(choice)) {
+    return (size_t{choice.stx_set} * ist_kernel_count) + choice.sec_tx_type - 1;
+}
+
+[[nodiscard]] constexpr IstChoice ist_choice_of_index(size_t index) NY_PRE(
+    index < ist_choice_count
+) {
+    return {
+        .sec_tx_type = static_cast<uint8_t>((index % ist_kernel_count) + 1),
+        .stx_set = static_cast<uint8_t>(index / ist_kernel_count),
+    };
+}
+
+// The syntax of uv mode `uv`, with the chroma from luma choice `cfl` when it is UV_CFL_PRED.
+[[nodiscard]] constexpr ChromaModeSyntax chroma_mode_syntax(UvPredictionMode uv, CflChoice cfl) {
+    if (uv != UvPredictionMode::Cfl) {
+        return {.mode = uv};
+    }
+    return {
+        .mode = uv,
+        .cfl_type = cfl.type,
+        .mh_dir = cfl.mh_dir,
+        .alpha_u = cfl.alpha_u,
+        .alpha_v = cfl.alpha_v,
+    };
+}
+
 // What the bitstream says about one coded block. Mode decision fills it, entropy coding and
 // the in-loop filters read it, and later blocks read it as neighbour context.
 //
-// The mode fields are raw numbers until the mode enums are ported. Keep the record within one
-// cache line.
+// The mode fields are raw numbers until the mode enums are ported.
 struct BlockModeInfo {
     uint16_t mi_row = 0;
     uint16_t mi_col = 0;
@@ -39,9 +126,15 @@ struct BlockModeInfo {
     std::array<Mv, 2> mv{};
     // YMode of an inter block (`mode` stays DC_PRED, as the intra mode contexts read it).
     PredictionMode inter_mode = PredictionMode::Dc;
+    // mrl_index; mrl_sec_index is 0.
+    uint8_t mrl_index = 0;
+    // With UV_CFL_PRED.
+    CflChoice cfl{};
 };
 
-static_assert(sizeof(BlockModeInfo) <= 64);
+// A picture holds a record per 4x4 position and plane group, so each byte costs 0.26 MB at
+// 1080p.
+static_assert(sizeof(BlockModeInfo) <= 40);
 
 // AV2 codes luma and chroma with separate partition trees in intra pictures (semi-decoupled
 // partitioning). Each tree has its own neighbour context.

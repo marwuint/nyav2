@@ -101,6 +101,82 @@ void fill(nyav2::Picture& picture, uint64_t seed) {
     }
 }
 
+// Rings about a point near the top left: a triangle wave of the squared distance, which no
+// directional mode follows for long, so every block leaves a curved residual.
+void fill_rings(nyav2::Picture& picture, uint64_t /*seed*/) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        int const scale = plane == 0 ? 1 : 2;
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample> const row = view.row(y);
+            for (int x = 0; x < view.width; ++x) {
+                int const dx = (x * scale) - 40;
+                int const dy = (y * scale) - 20;
+                int const phase = (((dx * dx) + (dy * dy)) / 24) % 64;
+                row[static_cast<size_t>(x)] =
+                    static_cast<Sample>(256 + (std::abs(phase - 32) * 16));
+            }
+        }
+    }
+}
+
+// fill()'s luma; each chroma sample a function of the sum of the 2x2 luma it sits on: a line,
+// falling for U and rising for V, as CfL predicts it, or with `curve` a parabola, as MHCCP
+// predicts it.
+void fill_chroma_of_luma(nyav2::Picture& picture, uint64_t seed, bool curve) {
+    fill(picture, seed);
+    PlaneView const luma = picture.plane(0);
+    for (int plane = 1; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            for (int x = 0; x < view.width; ++x) {
+                int sum = 0;
+                for (int dy = 0; dy < 2; ++dy) {
+                    for (int dx = 0; dx < 2; ++dx) {
+                        int const column = (2 * x) + dx;
+                        sum += luma.row((2 * y) + dy)[static_cast<size_t>(column)];
+                    }
+                }
+                int value = plane == 1 ? 900 - (sum / 8) : 100 + (sum / 8);
+                if (curve) {
+                    value = plane == 1 ? 150 + (sum * sum / 20000)
+                                       : 850 - (sum / 16) - (sum * sum / 40000);
+                }
+                view.row(y)[static_cast<size_t>(x)] =
+                    static_cast<Sample>(std::clamp(value, 0, 1023));
+            }
+        }
+    }
+}
+
+void fill_chroma_from_luma(nyav2::Picture& picture, uint64_t seed) {
+    fill_chroma_of_luma(picture, seed, false);
+}
+
+void fill_chroma_curve_of_luma(nyav2::Picture& picture, uint64_t seed) {
+    fill_chroma_of_luma(picture, seed, true);
+}
+
+// Vertical stripes, with the last row of every eight noise: a block on the 8x8 grid sees
+// noise in its nearest reference line above and the stripes one line further out.
+void fill_stripes_behind_noise(nyav2::Picture& picture, uint64_t seed) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample> const row = view.row(y);
+            for (int x = 0; x < view.width; ++x) {
+                int value = 300 + (40 * (x % 16));
+                if (plane == 0 && y % 8 == 7) {
+                    uint64_t const noise =
+                        mix(seed ^ (static_cast<uint64_t>(y) << 20U) ^ static_cast<uint64_t>(x));
+                    value += static_cast<int>(noise % 241) - 120;
+                }
+                row[static_cast<size_t>(x)] = static_cast<Sample>(value);
+            }
+        }
+    }
+}
+
 class Collector final : public DecisionSink {
   public:
     void picture(PictureDecisions&& decisions) override {
@@ -115,8 +191,12 @@ struct Run {
     std::vector<PictureDecisions> decisions;
 };
 
-// Encodes `count` pictures. The decisions come back when the configuration asks for any.
-Run encode(EncoderConfig config, int count, uint64_t seed = 1) {
+// Encodes `count` pictures, each painted by `paint`. The decisions come back when the
+// configuration asks for any.
+// Paints a source picture from a seed.
+using Paint = void (*)(nyav2::Picture&, uint64_t);
+
+Run encode(EncoderConfig config, int count, uint64_t seed = 1, Paint paint = fill) {
     Collector collector;
     config.decisions.sink = &collector;
     auto created = Encoder::create(config);
@@ -127,7 +207,7 @@ Run encode(EncoderConfig config, int count, uint64_t seed = 1) {
     std::unique_ptr<Encoder> const encoder = std::move(*created);
     for (int i = 0; i < count; ++i) {
         PicturePtr picture = encoder->acquire_picture();
-        fill(picture->source, seed + static_cast<uint64_t>(i));
+        paint(picture->source, seed + static_cast<uint64_t>(i));
         encoder->submit(std::move(picture));
     }
     encoder->finish();
@@ -225,6 +305,18 @@ class ProbePolicy final : public CandidatePolicy {
         return out;
     }
 
+    [[nodiscard]] nyav2::CflCandidates cfl_choices(
+        nyav2::CflFeatures const& features
+    ) const override {
+        return full_.cfl_choices(features);
+    }
+
+    [[nodiscard]] nyav2::MrlCandidates mrl_lines(
+        nyav2::MrlFeatures const& features
+    ) const override {
+        return full_.mrl_lines(features);
+    }
+
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override {
@@ -233,6 +325,12 @@ class ProbePolicy final : public CandidatePolicy {
 
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
         return full_.tx_types(features);
+    }
+
+    [[nodiscard]] nyav2::IstCandidates ist_choices(
+        TxTypeFeatures const& features
+    ) const override {
+        return full_.ist_choices(features);
     }
 
     [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
@@ -450,21 +548,80 @@ void a_wider_partition_set_never_costs_more() {
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
 }
 
+// Whether some mrl decision chose a line past the nearest.
+[[nodiscard]] bool far_line_chosen(Run const& run) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::Mrl && record.chosen >= 0
+                   && record.candidates[static_cast<size_t>(record.chosen)].value > 0;
+        });
+    });
+}
+
+// Whether some ist decision chose a secondary transform.
+[[nodiscard]] bool secondary_transform_chosen(Run const& run) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::Ist && record.chosen >= 0
+                   && record.candidates[static_cast<size_t>(record.chosen)].value
+                          != nyav2::no_ist_log_value;
+        });
+    });
+}
+
 // Three rates per superblock: what the search estimated with the entropy state the superblock
 // started from, what the final pass committed symbol by symbol with the adapting state, and what
 // the tile writer wrote (in-loop filters are off, so it writes nothing more). The final pass
 // codes each query into a fresh range coder, whose start-up rounding the continuous writer does
 // not pay, so the committed rate runs about 0.7% above the written one. The bounds, measured on
-// these pictures at presets 4, 8 and 13 with margin:
+// these pictures at presets 4, 8 and 13 with margin, and at preset 8 with chroma from luma on
+// a picture that needs it:
 //   written vs committed: within 1.5% per picture; within 4% + 8 bits per superblock;
 //   estimated vs committed: within 3% per picture; within 16% + 8 bits per superblock.
+// The MRLS and IST point checks that some block codes a reference line past the nearest and
+// some a secondary transform.
 void the_rates_agree_with_the_writer() {
-    for (int const preset : {4, 8, 13}) {
+    struct Point {
+        int preset;
+        bool cfl;
+        bool mhccp;
+        bool mrls = false;
+        bool ist = false;
+    };
+
+    auto const tool = [](bool on) {
+        return on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+    };
+    for (Point const point : {
+             Point{.preset = 4, .cfl = false, .mhccp = false},
+             Point{.preset = 8, .cfl = false, .mhccp = false},
+             Point{.preset = 13, .cfl = false, .mhccp = false},
+             Point{.preset = 8, .cfl = true, .mhccp = false},
+             Point{.preset = 8, .cfl = true, .mhccp = true},
+             Point{.preset = 8, .cfl = true, .mhccp = true, .mrls = true, .ist = true},
+         }) {
         EncoderConfig config = all_intra(328, 200);
-        config.preset = preset;
+        config.preset = point.preset;
         config.thread_count = 3;
-        Run const run = encode(config, 2);
+        config.intra_tools.cfl = tool(point.cfl);
+        config.intra_tools.mhccp = tool(point.mhccp);
+        config.intra_tools.mrls = tool(point.mrls);
+        config.intra_tools.ist = tool(point.ist);
+        config.decisions.log = point.mrls || point.ist;
+        Paint paint = fill;
+        if (point.mhccp) {
+            paint = fill_chroma_curve_of_luma;
+        } else if (point.cfl) {
+            paint = fill_chroma_from_luma;
+        }
+        Run const run = encode(config, 2, 1, paint);
         CHECK(run.decisions.size() == 2);
+        if (point.mrls) {
+            CHECK(far_line_chosen(run));
+        }
+        if (point.ist) {
+            CHECK(secondary_transform_chosen(run));
+        }
         for (PictureDecisions const& picture : run.decisions) {
             int64_t estimated = 0;
             int64_t committed = 0;
@@ -489,9 +646,11 @@ void the_rates_agree_with_the_writer() {
 
 // The estimator against the exact model, both on the entropy state the superblock started
 // from, over the chosen tree. Measured on these pictures at presets 4, 8 and 13 and QPs 60, 120
-// and 200: within 0.13% per picture and 1.2% (or 2 bits) per superblock. Bounds, checked at
-// presets 8 and 13 and QPs 60 and 200: 0.3% per picture; 2% + 2 bits per superblock. With the
-// exact model the two are the same number.
+// and 200: within 0.23% per picture and 2% + 2.7 bits per superblock, 2% alone with IST off.
+// The estimate costs sec_tx_type and the kernel set on the CDFs the superblock started from,
+// and a superblock of a few bits at QP 200 codes several of them while they adapt. Bounds,
+// checked at presets 8 and 13 and QPs 60 and 200: 0.3% per picture; 2% + 4 bits per
+// superblock. With the exact model the two are the same number.
 void the_estimator_agrees_with_the_exact_model() {
     struct Point {
         RateModelKind model;
@@ -524,7 +683,7 @@ void the_estimator_agrees_with_the_exact_model() {
                 exact += e;
                 bool const close = point.model == RateModelKind::Exact
                                        ? superblock.estimated.value == e
-                                       : within(superblock.estimated.value, e, e, 5, 2);
+                                       : within(superblock.estimated.value, e, e, 5, 4);
                 outliers += close ? 0 : 1;
             }
             CHECK(!picture.superblocks.empty());
@@ -575,6 +734,18 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         return out;
     }
 
+    [[nodiscard]] nyav2::CflCandidates cfl_choices(
+        nyav2::CflFeatures const& features
+    ) const override {
+        return full_.cfl_choices(features);
+    }
+
+    [[nodiscard]] nyav2::MrlCandidates mrl_lines(
+        nyav2::MrlFeatures const& features
+    ) const override {
+        return full_.mrl_lines(features);
+    }
+
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override {
@@ -583,6 +754,12 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
 
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
         return full_.tx_types(features);
+    }
+
+    [[nodiscard]] nyav2::IstCandidates ist_choices(
+        TxTypeFeatures const& features
+    ) const override {
+        return full_.ist_choices(features);
     }
 
     [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
@@ -805,6 +982,7 @@ class GarbagePolicy final : public CandidatePolicy {
             return LumaMode{
                 .mode = static_cast<PredictionMode>(h % 24),
                 .angle_delta = static_cast<int8_t>(static_cast<int>((h >> 8U) % 9) - 4),
+                .mrl_index = static_cast<uint8_t>((h >> 16U) % 5),
             };
         });
     }
@@ -815,6 +993,34 @@ class GarbagePolicy final : public CandidatePolicy {
         return answer<ChromaModeCandidates>(features.block.rect, 3, 0, [](uint64_t h) {
             return static_cast<UvPredictionMode>(h % 20);
         });
+    }
+
+    // Types past the three, alphas past 8, both alphas zero, directions past 2.
+    [[nodiscard]] nyav2::CflCandidates cfl_choices(
+        nyav2::CflFeatures const& features
+    ) const override {
+        return answer<nyav2::CflCandidates>(features.block.rect, 21, 0, [](uint64_t h) {
+            return nyav2::CflChoice{
+                .type = static_cast<nyav2::CflType>(h % 4),
+                .alpha_u = static_cast<int8_t>(static_cast<int>((h >> 8U) % 21) - 10),
+                .alpha_v = static_cast<int8_t>(static_cast<int>((h >> 16U) % 21) - 10),
+                .mh_dir = static_cast<uint8_t>((h >> 24U) % 5),
+            };
+        });
+    }
+
+    // Lines past the three.
+    [[nodiscard]] nyav2::MrlCandidates mrl_lines(
+        nyav2::MrlFeatures const& features
+    ) const override {
+        return answer<nyav2::MrlCandidates>(
+            features.block.rect,
+            22,
+            static_cast<uint64_t>(joint(features.luma)),
+            [](uint64_t h) {
+                return static_cast<uint8_t>(h % 6);
+            }
+        );
     }
 
     [[nodiscard]] TxPartitionCandidates tx_partitions(
@@ -838,6 +1044,24 @@ class GarbagePolicy final : public CandidatePolicy {
                 ^ static_cast<uint64_t>(features.index),
             [](uint64_t h) {
                 return static_cast<nyav2::TxType>(h % 20);
+            }
+        );
+    }
+
+    // Kernels past the three and sets past the seven, and sets an ADST_ADST block lacks.
+    [[nodiscard]] nyav2::IstCandidates ist_choices(
+        TxTypeFeatures const& features
+    ) const override {
+        return answer<nyav2::IstCandidates>(
+            features.block.rect,
+            23,
+            (static_cast<uint64_t>(joint(features.luma)) << 16U)
+                ^ static_cast<uint64_t>(features.index),
+            [](uint64_t h) {
+                return nyav2::IstChoice{
+                    .sec_tx_type = static_cast<uint8_t>(h % 5),
+                    .stx_set = static_cast<uint8_t>((h >> 8U) % 9),
+                };
             }
         );
     }
@@ -921,6 +1145,9 @@ void garbage_answers_still_code_a_stream() {
         GarbagePolicy const policy(seed);
         EncoderConfig config = all_intra(202, 118);
         config.decisions.custom_policy = &policy;
+        config.intra_tools.cfl = nyav2::ToolSwitch::On;
+        config.intra_tools.mrls = nyav2::ToolSwitch::On;
+        config.intra_tools.ist = nyav2::ToolSwitch::On;
         Run const one = encode(config, 2, seed);
         config.thread_count = 3;
         Run const three = encode(config, 2, seed);
@@ -929,10 +1156,16 @@ void garbage_answers_still_code_a_stream() {
     }
     EncoderConfig config = all_intra(202, 118);
     config.decisions.record = true;
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    config.intra_tools.mrls = nyav2::ToolSwitch::On;
+    config.intra_tools.ist = nyav2::ToolSwitch::On;
     Run const recorded = encode(config, 2);
     for (uint64_t const seed : {7U, 8U}) {
         StoredDecisionMaps const maps(garbled(recorded_maps(recorded), seed));
         EncoderConfig replay = all_intra(202, 118);
+        replay.intra_tools.cfl = nyav2::ToolSwitch::On;
+        replay.intra_tools.mrls = nyav2::ToolSwitch::On;
+        replay.intra_tools.ist = nyav2::ToolSwitch::On;
         replay.decisions.policy = PolicyKind::Map;
         replay.decisions.maps = &maps;
         Run const one = encode(replay, 2);
@@ -1067,8 +1300,8 @@ void the_search_takes_every_kind_of_choice() {
     // Per kind, a bit per chosen value.
     std::array<uint64_t, nyav2::decision_kind_count> chosen{};
     for (DecisionRecord const& record : run.decisions.front().log) {
-        if (record.chosen >= 0) {
-            uint8_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
+        if (record.chosen >= 0 && record.key.kind != DecisionKind::Cfl) {
+            uint16_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
             chosen[nyav2::to_index(record.key.kind)] |= uint64_t{1} << value;
         }
     }
@@ -1106,6 +1339,115 @@ void the_search_takes_every_kind_of_choice() {
     CHECK(tx_types != uint64_t{1} << static_cast<unsigned>(nyav2::TxType::DctDct));
 }
 
+// ---- Intra tools: each is picked on content built to need it.
+
+[[nodiscard]] bool chroma_mode_chosen(Run const& run, UvPredictionMode uv) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::ChromaMode && record.chosen >= 0
+                   && record.candidates[static_cast<size_t>(record.chosen)].value
+                          == nyav2::to_index(uv);
+        });
+    });
+}
+
+// Whether some cfl decision chose a multi-hypothesis direction (cfl_choice_index 1 to 3).
+[[nodiscard]] bool mhccp_chosen(Run const& run) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            if (record.key.kind != DecisionKind::Cfl || record.chosen < 0) {
+                return false;
+            }
+            uint16_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
+            return value >= 1 && value <= nyav2::mhccp_direction_count;
+        });
+    });
+}
+
+// D + lambda * R over every picture's chosen trees.
+[[nodiscard]] RdCost total_cost(Run const& run) {
+    RdCost total = 0;
+    for (PictureDecisions const& picture : run.decisions) {
+        for (nyav2::SuperblockRates const& superblock : picture.superblocks) {
+            total += superblock.cost;
+        }
+    }
+    return total;
+}
+
+[[nodiscard]] size_t stream_bytes(Run const& run) {
+    size_t bytes = 0;
+    for (Packet const& packet : run.packets) {
+        bytes += packet.data.size();
+    }
+    return bytes;
+}
+
+// With chroma a line through luma and MHCCP off, the search codes CfL, and the stream is much
+// smaller than without it. IST stays off so that only the chroma decisions differ.
+void the_search_picks_cfl_where_chroma_follows_luma() {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.log = true;
+    config.intra_tools.ist = nyav2::ToolSwitch::Off;
+    config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
+    config.intra_tools.cfl = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_chroma_from_luma);
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_chroma_from_luma);
+    CHECK(!chroma_mode_chosen(off, UvPredictionMode::Cfl));
+    CHECK(chroma_mode_chosen(on, UvPredictionMode::Cfl));
+    CHECK(stream_bytes(on) * 10 < stream_bytes(off) * 9);
+}
+
+// With chroma a parabola of luma and CfL on, the search codes MHCCP, and the stream is smaller
+// than with CfL alone. IST stays off so that only the chroma decisions differ: with it on, the
+// luma of the two encodes trades rate for distortion differently and the bytes no longer
+// compare (608 and 649 bytes with IST off, 625 and 633 with it on).
+void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.log = true;
+    config.intra_tools.ist = nyav2::ToolSwitch::Off;
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_chroma_curve_of_luma);
+    config.intra_tools.mhccp = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_chroma_curve_of_luma);
+    CHECK(!mhccp_chosen(off));
+    CHECK(mhccp_chosen(on));
+    CHECK(stream_bytes(on) * 20 < stream_bytes(off) * 19);
+}
+
+// With the nearest reference line noise and the stripes behind it, the search predicts from a
+// farther line, and the picture costs less than with MRLS off. Preset 5 has no zero-residual
+// partition exit, which on this content stops the splits once a whole block predicts from the
+// far line without residual.
+void the_search_picks_a_far_line_behind_a_noisy_one() {
+    EncoderConfig config = all_intra(128, 64);
+    config.preset = 5;
+    config.decisions.log = true;
+    config.intra_tools.mrls = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_stripes_behind_noise);
+    config.intra_tools.mrls = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_stripes_behind_noise);
+    CHECK(!far_line_chosen(off));
+    CHECK(far_line_chosen(on));
+    CHECK(total_cost(on) * 10 < total_cost(off) * 9);
+}
+
+// On rings the search codes secondary transforms, and the picture costs at least 2% less than
+// with IST off (3.9% at preset 8, 6.7% at preset 5).
+void the_search_picks_secondary_transforms_on_rings() {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.log = true;
+    config.intra_tools.ist = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_rings);
+    config.intra_tools.ist = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_rings);
+    CHECK(!secondary_transform_chosen(off));
+    CHECK(secondary_transform_chosen(on));
+    CHECK(total_cost(on) * 50 < total_cost(off) * 49);
+}
+
 } // namespace
 
 int main() {
@@ -1121,5 +1463,9 @@ int main() {
     full_search_samples_the_asked_share();
     the_log_marks_sampled_superblocks();
     the_search_takes_every_kind_of_choice();
+    the_search_picks_cfl_where_chroma_follows_luma();
+    the_search_picks_mhccp_where_chroma_is_a_curve_of_luma();
+    the_search_picks_a_far_line_behind_a_noisy_one();
+    the_search_picks_secondary_transforms_on_rings();
     return check_result();
 }

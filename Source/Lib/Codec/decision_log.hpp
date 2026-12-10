@@ -47,9 +47,20 @@ struct LoggedFeatures {
 // A cost the search did not compute.
 inline constexpr RdCost not_evaluated = -1;
 
+// The ist decision's values: a secondary transform on DCT_DCT as its `ist_choice_index`, on
+// ADST_ADST that plus `ist_choice_count`, and none of them as `no_ist_log_value`.
+inline constexpr uint16_t no_ist_log_value = 2 * ist_choice_count;
+
+[[nodiscard]] constexpr uint16_t ist_log_value(TxChoice choice) NY_PRE(choice.sec_tx_type != 0) {
+    size_t const index =
+        ist_choice_index({.sec_tx_type = choice.sec_tx_type, .stx_set = choice.stx_set});
+    return static_cast<uint16_t>(index + (choice.type == TxType::AdstAdst ? ist_choice_count : 0));
+}
+
 struct LoggedCandidate {
-    // The coded value, as in `DecisionAnswer`.
-    uint8_t value = 0;
+    // The coded value, as in `DecisionAnswer`; for a chroma from luma choice its
+    // `cfl_choice_index`.
+    uint16_t value = 0;
     // The prediction-cost stage, in its own scale (`satd_cost`).
     RdCost prediction_cost = not_evaluated;
     // A luma mode's exact cost with the plain transform, which ranks the modes for the
