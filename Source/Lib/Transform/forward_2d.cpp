@@ -29,42 +29,6 @@ constexpr int wht_unit_quant_factor = 8;
 // Transform sides above this are coded with 32 coefficients.
 constexpr int max_coded_side = 32;
 
-// AVM: REPLACE_ADST4, REPLACE_ADST8, REPLACE_ADST16.
-[[nodiscard]] constexpr bool replaces_adst_with_ddt(int const length) {
-    return length == 8 || length == 16;
-}
-
-// Kernel for one direction of `length` samples: `use_ddt` swaps ADST and FLIPADST for the
-// data-driven kernels where AVM does.
-[[nodiscard]] constexpr Kernel1d direction_kernel(
-    TxType1d const type,
-    int const length,
-    bool const use_ddt
-) {
-    Kernel1d const kernel = kernel_of(type);
-    if (!use_ddt || !replaces_adst_with_ddt(length)) {
-        return kernel;
-    }
-    if (kernel == Kernel1d::Adst) {
-        return Kernel1d::Ddtx;
-    }
-    if (kernel == Kernel1d::Fdst) {
-        return Kernel1d::Fddt;
-    }
-    return kernel;
-}
-
-// AVM: fwd_tx_shift[tx_size][0] and [1], the rounding shifts of the column and the row pass.
-// clang-format off
-constexpr std::array<int, tx_size_count> column_shifts{
-    1, 2, 2, 3, 3, 1, 1, 1, 2, 2, 3, 3, 3, 1, 1, 1, 3, 2, 3, 1, 1, 2, 4, 1, 1,
-};
-
-constexpr std::array<int, tx_size_count> row_shifts{
-    10, 10, 11, 12, 14, 11, 11, 12, 11, 13, 12, 14, 14, 11, 11, 12, 10, 13, 12, 12, 12, 13, 11, 12, 12,
-};
-// clang-format on
-
 // The 3 - av2_get_tx_scale shift of the lossless identity transform, as the multiplier
 // 1 << (3 - scale) indexed by av2_get_tx_scale.
 constexpr std::array<int, 3> lossless_idtx_multiplier = {8, 4, 2};
@@ -87,6 +51,14 @@ constexpr std::array<int, 3> lossless_idtx_multiplier = {8, 4, 2};
 
 } // namespace
 
+bool forward_transform_args_hold(
+    ConstResidualView const residual,
+    size_t const coeffs_length,
+    ForwardTransformParams const& params
+) {
+    return forward_transform_args_valid(residual, coeffs_length, params);
+}
+
 void forward_transform_2d(
     ConstResidualView const residual,
     std::span<Coeff> const coeffs,
@@ -98,12 +70,12 @@ void forward_transform_2d(
     }
 
     auto const width = static_cast<size_t>(tx_width(params.tx_size));
-    Kernel1d const row_kernel = direction_kernel(
+    Kernel1d const row_kernel = forward_direction_kernel(
         horizontal_kernel(params.tx_type),
         tx_width(params.tx_size),
         params.use_ddt
     );
-    Kernel1d const col_kernel = direction_kernel(
+    Kernel1d const col_kernel = forward_direction_kernel(
         vertical_kernel(params.tx_type),
         tx_height(params.tx_size),
         params.use_ddt
@@ -131,7 +103,7 @@ void forward_transform_2d(
         block,
         columns,
         {
-            .shift = column_shifts[size_index],
+            .shift = forward_column_shifts[size_index],
             .line = tx_width(params.tx_size),
             .skip_line = 0,
             .zero_line = skip_height,
@@ -144,7 +116,7 @@ void forward_transform_2d(
         columns,
         rows,
         {
-            .shift = row_shifts[size_index],
+            .shift = forward_row_shifts[size_index],
             .line = tx_height(params.tx_size),
             .skip_line = skip_height,
             .zero_line = skip_width,

@@ -3,7 +3,9 @@
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
+#include "Transform/inverse_1d.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -33,6 +35,43 @@ struct Inverse2dParams {
     // enables (8 and 16, not 4).
     bool use_ddt;
 };
+
+// AVM: inv_tx_shift. The rounding shift after the row pass and after the column pass,
+// indexed by TxSize.
+inline constexpr std::array<int, tx_size_count> inverse_first_shifts{
+    7, 7, 6, 6, 6, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 6, 6, 6, 6,
+};
+
+inline constexpr std::array<int, tx_size_count> inverse_second_shifts{
+    10, 11, 13, 13, 13, 10, 10, 11, 11, 12, 12, 12, 12,
+    12, 12, 13, 13, 13, 13, 11, 11, 12, 12, 13, 13,
+};
+
+// AVM: REPLACE_ADST4, REPLACE_ADST8, REPLACE_ADST16.
+[[nodiscard]] constexpr bool ddt_replaces_adst(int const length) {
+    return length == 8 || length == 16;
+}
+
+// AVM's tx_type_index for a 1D kernel, after the optional ADST -> DDT replacement.
+[[nodiscard]] constexpr Kernel1d inverse_direction_kernel(
+    TxType1d const kernel,
+    int const length,
+    bool const use_ddt
+) {
+    bool const ddt = use_ddt && ddt_replaces_adst(length);
+    switch (kernel) {
+    case TxType1d::Adst1d:
+        return ddt ? Kernel1d::Ddtx : Kernel1d::Adst;
+    case TxType1d::Flipadst1d:
+        return ddt ? Kernel1d::Fddt : Kernel1d::Fdst;
+    case TxType1d::Idtx1d:
+        return Kernel1d::Idtx;
+    case TxType1d::Dct1d:
+    case TxType1d::Ddt1d:
+        break;
+    }
+    return Kernel1d::Dct2;
+}
 
 // Coefficient buffer layout: row major with `coded_width` entries per row, where the coded
 // dimensions are the transform dimensions capped at 32.
@@ -94,6 +133,26 @@ void inverse_transform_2d_add(
     PlaneView dest,
     Inverse2dParams const& params
 ) NY_PRE(inverse_transform_args_valid(coeffs.size(), dest, params));
+
+// `inverse_transform_args_valid`, compiled with the scalar kernel, for the variant's
+// precondition (see `forward_transform_args_hold`).
+[[nodiscard]] bool inverse_transform_args_hold(
+    size_t coeffs_length,
+    PlaneView dest,
+    Inverse2dParams const& params
+);
+
+// The AVX2 variant (inverse_avx2.cpp): the same contract and output at every transform size
+// and type, 8 to 12 bits. A lossless call runs the scalar Walsh-Hadamard transform.
+namespace avx2 {
+
+void inverse_transform_2d_add(
+    std::span<Coeff const> coeffs,
+    PlaneView dest,
+    Inverse2dParams const& params
+) NY_PRE(inverse_transform_args_hold(coeffs.size(), dest, params));
+
+} // namespace avx2
 
 // Upstream: av2_highbd_iwht4x4_add, _vert_add and _horz_add (each with its `_16` and `_1`
 // variant, chosen by `eob`). Reads 16 coefficients, or only the first when `eob` is 1.

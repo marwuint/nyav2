@@ -3,6 +3,7 @@
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/quant_variants.hpp"
+#include "Kernel/transform_variants.hpp"
 #include "check.hpp"
 
 #include <algorithm>
@@ -322,8 +323,22 @@ constexpr std::array entries{
     entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
     entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),
     entry<&KernelTable::deblock_edge>("deblock_edge"),
-    entry<&KernelTable::forward_transform_2d>("forward_transform_2d"),
-    entry<&KernelTable::inverse_transform_2d_add>("inverse_transform_2d_add"),
+    entry<&KernelTable::forward_transform_2d>(
+        "forward_transform_2d",
+        nyav2::test::check_forward_transform_2d
+    ),
+    entry<&KernelTable::inverse_transform_2d_add>(
+        "inverse_transform_2d_add",
+        nyav2::test::check_inverse_transform_2d_add
+    ),
+    entry<&KernelTable::forward_secondary_transform>(
+        "forward_secondary_transform",
+        nyav2::test::check_forward_secondary_transform
+    ),
+    entry<&KernelTable::inverse_secondary_transform>(
+        "inverse_secondary_transform",
+        nyav2::test::check_inverse_secondary_transform
+    ),
     entry<&KernelTable::convolve_horizontal>(
         "convolve_horizontal",
         nyav2::test::check_convolve_horizontal

@@ -11,6 +11,7 @@
 #include "Globals/contracts.hpp"
 #include "Transform/forward_1d.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -45,6 +46,43 @@ struct ForwardTransformParams {
     }
     return Kernel1d::Dct2;
 }
+
+// AVM: REPLACE_ADST4, REPLACE_ADST8, REPLACE_ADST16.
+[[nodiscard]] constexpr bool replaces_adst_with_ddt(int const length) {
+    return length == 8 || length == 16;
+}
+
+// Kernel for one direction of `length` samples: `use_ddt` swaps ADST and FLIPADST for the
+// data-driven kernels where AVM does.
+[[nodiscard]] constexpr Kernel1d forward_direction_kernel(
+    TxType1d const type,
+    int const length,
+    bool const use_ddt
+) {
+    Kernel1d const kernel = kernel_of(type);
+    if (!use_ddt || !replaces_adst_with_ddt(length)) {
+        return kernel;
+    }
+    if (kernel == Kernel1d::Adst) {
+        return Kernel1d::Ddtx;
+    }
+    if (kernel == Kernel1d::Fdst) {
+        return Kernel1d::Fddt;
+    }
+    return kernel;
+}
+
+// AVM: fwd_tx_shift[tx_size][0] and [1], the rounding shifts of the column and the row pass,
+// indexed by TxSize.
+// clang-format off
+inline constexpr std::array<int, tx_size_count> forward_column_shifts{
+    1, 2, 2, 3, 3, 1, 1, 1, 2, 2, 3, 3, 3, 1, 1, 1, 3, 2, 3, 1, 1, 2, 4, 1, 1,
+};
+
+inline constexpr std::array<int, tx_size_count> forward_row_shifts{
+    10, 10, 11, 12, 14, 11, 11, 12, 11, 13, 12, 14, 14, 11, 11, 12, 10, 13, 12, 12, 12, 13, 11, 12, 12,
+};
+// clang-format on
 
 // True when the 1D kernels `tx_type` selects exist for the width and height of `tx_size`.
 // The kernels AVM has: DCT2 up to 64, IDTX up to 32, the rest up to 16.
@@ -99,6 +137,27 @@ void forward_transform_2d(
     std::span<Coeff> coeffs,
     ForwardTransformParams const& params
 ) NY_PRE(forward_transform_args_valid(residual, coeffs.size(), params));
+
+// `forward_transform_args_valid`, compiled with the scalar kernel. A variant's precondition
+// calls this one: the predicate indexes the tables of Common/tx_size.hpp, and inlined into an
+// AVX2 file it would emit a copy of them into that level's library.
+[[nodiscard]] bool forward_transform_args_hold(
+    ConstResidualView residual,
+    size_t coeffs_length,
+    ForwardTransformParams const& params
+);
+
+// The AVX2 variant (forward_avx2.cpp): the same contract and output at every transform size
+// and type, 8 to 12 bits. A lossless call runs the scalar Walsh-Hadamard transform.
+namespace avx2 {
+
+void forward_transform_2d(
+    ConstResidualView residual,
+    std::span<Coeff> coeffs,
+    ForwardTransformParams const& params
+) NY_PRE(forward_transform_args_hold(residual, coeffs.size(), params));
+
+} // namespace avx2
 
 // Upstream: av2_highbd_fwht4x4_c. Reversible 4x4 Walsh-Hadamard transform, 16 outputs
 // scaled by 8, row-major.

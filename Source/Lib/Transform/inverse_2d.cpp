@@ -23,39 +23,6 @@ constexpr int unit_quant_shift = 3;
 // AVM: MAX_TX_SQUARE, the coded 32x32 coefficient area.
 constexpr size_t max_coded_area = 1024;
 
-// AVM: inv_tx_shift. The rounding shift after the row pass and after the column pass,
-// indexed by TxSize.
-constexpr std::array<int, tx_size_count> first_shift{
-    7, 7, 6, 6, 6, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 6, 6, 6, 6,
-};
-
-constexpr std::array<int, tx_size_count> second_shift{
-    10, 11, 13, 13, 13, 10, 10, 11, 11, 12, 12, 12, 12,
-    12, 12, 13, 13, 13, 13, 11, 11, 12, 12, 13, 13,
-};
-
-// AVM: REPLACE_ADST4, REPLACE_ADST8, REPLACE_ADST16.
-[[nodiscard]] constexpr bool ddt_replaces_adst(int const length) {
-    return length == 8 || length == 16;
-}
-
-// AVM's tx_type_index for a 1D kernel, after the optional ADST -> DDT replacement.
-[[nodiscard]] Kernel1d select_kernel(TxType1d const kernel, int const length, bool const use_ddt) {
-    bool const ddt = use_ddt && ddt_replaces_adst(length);
-    switch (kernel) {
-    case TxType1d::Adst1d:
-        return ddt ? Kernel1d::Ddtx : Kernel1d::Adst;
-    case TxType1d::Flipadst1d:
-        return ddt ? Kernel1d::Fddt : Kernel1d::Fdst;
-    case TxType1d::Idtx1d:
-        return Kernel1d::Idtx;
-    case TxType1d::Dct1d:
-    case TxType1d::Ddt1d:
-        break;
-    }
-    return Kernel1d::Dct2;
-}
-
 // AVM: round_shift. Adds half the divisor before the arithmetic shift.
 [[nodiscard]] int64_t round_shift(int64_t const value, int const bits) {
     // NOLINTNEXTLINE(bugprone-signed-bitwise)
@@ -198,6 +165,14 @@ void lossless_inverse_transform_add(
     inverse_wht4x4_add(coeffs, dest, params.eob, params.bit_depth, mode);
 }
 
+bool inverse_transform_args_hold(
+    size_t const coeffs_length,
+    PlaneView const dest,
+    Inverse2dParams const& params
+) {
+    return inverse_transform_args_valid(coeffs_length, dest, params);
+}
+
 void inverse_transform_2d_add(
     std::span<Coeff const> const coeffs,
     PlaneView const dest,
@@ -244,12 +219,12 @@ void inverse_transform_2d_add(
 
     // Rows: `height` vectors of `width` coefficients; the result is transposed into tmp.
     inverse_transform_1d(
-        select_kernel(horizontal_kernel(params.tx_type), width, ddt),
+        inverse_direction_kernel(horizontal_kernel(params.tx_type), width, ddt),
         width,
         block,
         tmp,
         Inverse1dParams{
-            .shift = first_shift[to_index(tx_size)],
+            .shift = inverse_first_shifts[to_index(tx_size)],
             .line = height,
             .skip_line = 0,
             .zero_line = 0,
@@ -259,12 +234,12 @@ void inverse_transform_2d_add(
     );
     // Columns: `width` vectors of `height` values; the result is back in raster order.
     inverse_transform_1d(
-        select_kernel(vertical_kernel(params.tx_type), height, ddt),
+        inverse_direction_kernel(vertical_kernel(params.tx_type), height, ddt),
         height,
         tmp,
         block,
         Inverse1dParams{
-            .shift = second_shift[to_index(tx_size)],
+            .shift = inverse_second_shifts[to_index(tx_size)],
             .line = width,
             .skip_line = 0,
             .zero_line = 0,
