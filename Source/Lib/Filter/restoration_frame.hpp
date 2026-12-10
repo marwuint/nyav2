@@ -192,7 +192,7 @@ struct LrSbRows {
 // the full width. So superblock rows can be restored once CDEF has finished them and deblocking
 // has finished two rows past Y1 - 8. `lr` and `cdef` are distinct pictures with the coded size
 // of `blocks`.
-void loop_restore_sb_rows(Picture& lr, Picture const& cdef, LrStripeBoundaries const& boundaries, LrFrameParams const& params, LrBlockInfo const& blocks, LrSbRows rows) NY_PRE(
+void loop_restore_sb_rows(Picture& lr, Picture const& cdef, LrStripeBoundaries const& boundaries, LrFrameParams const& params, LrBlockInfo const& blocks, LrSbRows rows, RestorationKernels const& kernels = {}) NY_PRE(
     rows.sb_size == 64 || rows.sb_size == 128 || rows.sb_size == 256
 ) NY_PRE(rows.begin >= 0 && rows.begin <= rows.end) NY_PRE(lr.format() == cdef.format() && lr.width() == cdef.width() && lr.height() == cdef.height());
 

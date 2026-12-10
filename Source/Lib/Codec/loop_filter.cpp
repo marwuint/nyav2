@@ -813,7 +813,8 @@ void restore_superblock_row(SequenceControl const& sequence, PictureControl& pic
         state.lr_boundaries,
         params.restoration_units,
         blocks,
-        {.sb_size = superblock_samples(sequence), .begin = sb_row, .end = sb_row + 1}
+        {.sb_size = superblock_samples(sequence), .begin = sb_row, .end = sb_row + 1},
+        restoration_kernels(*sequence.kernels)
     );
 }
 

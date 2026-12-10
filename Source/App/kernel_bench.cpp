@@ -103,6 +103,8 @@ uint32_t (*volatile sad_scalars_entry)(
 // Inputs of the in-loop filter kernels: a CDEF input window of 64x64 samples with its border.
 struct FilterData {
     std::vector<Sample> cdef;
+    std::array<int16_t, 20> wiener_filter{};
+    std::vector<uint8_t> pc_classes;
 };
 
 constexpr int cdef_window_side = 64;
@@ -117,6 +119,14 @@ FilterData make_filter_data() {
     );
     std::ranges::generate(data.cdef, [&] {
         return static_cast<Sample>(sample(rng));
+    });
+    // A filter of the size of the signalled ones, and the classes of a 16x16 region.
+    constexpr std::array<int16_t, 20> wiener{-9, 12, 3, -2, 4,  -5, 1, 0, -3, 2,
+                                             1,  -1, 0, 2,  -2, 1,  7, 0, 5,  -4};
+    data.wiener_filter = wiener;
+    data.pc_classes.resize(16);
+    std::ranges::generate(data.pc_classes, [&] {
+        return static_cast<uint8_t>(rng() % 256);
     });
     return data;
 }
@@ -524,6 +534,73 @@ struct Bench {
         return {data.filters.cdef.data() + origin, nyav2::cdef_bstride, size, size};
     }
 
+    void restoration(int64_t iterations) const {
+        auto const& filter = data.filters.wiener_filter;
+        // A block of the 10 bit plane with the four samples around it that a luma tap reads.
+        auto const source = [&](int64_t i, int size) {
+            Position const at = position(i);
+            return ConstPlaneView(
+                data.a.data() + offset(at) + (4 * plane_size) + 4,
+                plane_size,
+                size,
+                size
+            );
+        };
+        for (int const size : {8, 4}) {
+            PlaneView const dst(data.out.data(), plane_size, size, size);
+            nyav2::NonsepFilterConfig const luma = nyav2::wienerns_filter_config(false);
+            report(
+                std::format("convolve_nonsep_luma_{0}x{0}", size),
+                measure(repeats, iterations, [&](int64_t i) {
+                    kernels.convolve_nonsep(dst, source(i, size), luma, filter, depth);
+                    return static_cast<uint64_t>(dst.data[0]) + dst.data[size - 1];
+                })
+            );
+            nyav2::NonsepFilterConfig const chroma = nyav2::wienerns_filter_config(true);
+            report(
+                std::format("convolve_nonsep_dual_chroma_{0}x{0}", size),
+                measure(repeats, iterations, [&](int64_t i) {
+                    kernels.convolve_nonsep_dual(
+                        dst,
+                        source(i, size),
+                        source(i + 3, size),
+                        chroma,
+                        filter,
+                        depth
+                    );
+                    return static_cast<uint64_t>(dst.data[0]) + dst.data[size - 1];
+                })
+            );
+        }
+        // The classifier of a 64x64 region, with the transform skip of every 4x4 block set.
+        auto const lut = nyav2::make_pc_wiener_qval_lut(5000, depth);
+        std::vector<uint8_t> tskip(256, 1);
+        std::vector<uint8_t> found(256);
+        report("pc_wiener_classify_64x64", measure(repeats, iterations / 16, [&](int64_t i) {
+                   Position const at = position(i);
+                   ConstPlaneView const region(
+                       data.a.data() + offset(at) + (2 * plane_size) + 2,
+                       plane_size,
+                       64,
+                       64
+                   );
+                   kernels.pc_wiener_classify(
+                       nyav2::ByteView(found.data(), 16, 16, 16),
+                       region,
+                       nyav2::ConstByteView(tskip.data(), 16, 16, 16),
+                       lut,
+                       depth
+                   );
+                   return static_cast<uint64_t>(found[0]) + found[255];
+               }));
+        PlaneView const region(data.out.data(), plane_size, 16, 16);
+        nyav2::ConstByteView const classes(data.filters.pc_classes.data(), 4, 4, 4);
+        report("pc_wiener_filter_16x16", measure(repeats, iterations / 4, [&](int64_t i) {
+                   kernels.pc_wiener_filter(region, source(i, 16), classes, 1, depth);
+                   return static_cast<uint64_t>(region.data[0]) + region.data[15];
+               }));
+    }
+
     void filters(int64_t iterations) const {
         // Strengths and damping of a 10 bit picture at a mid quantizer.
         for (int const size : {8, 4}) {
@@ -578,6 +655,7 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     bench.others(base * scale / 4);
     bench.inter(base * scale / 16);
     bench.filters(base * scale / 4);
+    bench.restoration(base * scale / 16);
     for (int const side : {4, 8, 16, 32, 64}) {
         int64_t const iterations =
             std::max<int64_t>((base * scale * 4) / (static_cast<int64_t>(side) * side), 1000);

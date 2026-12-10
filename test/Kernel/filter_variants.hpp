@@ -2,6 +2,7 @@
 
 #include "Common/sample.hpp"
 #include "Filter/cdef_block.hpp"
+#include "Filter/restoration_kernels.hpp"
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
@@ -13,7 +14,9 @@
 #include <cstdint>
 #include <print>
 #include <random>
+#include <span>
 #include <utility>
+#include <vector>
 
 // Variant tests of the in-loop filters, restoration and CCSO, the GDF and the deblocking
 // filter: every size, bit depth and filter kind the kernel takes, random and extreme inputs,
@@ -226,6 +229,326 @@ inline void check_cdef_filter_block(KernelTable const& table, std::mt19937& rng)
                                     edges
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A block of `width` x `height` samples in a buffer that holds `reach_rows` rows and
+// `reach_cols` columns around it, and nothing else but the stride's padding.
+struct PaddedBlock {
+    PaddedBlock(int width, int height, NonsepReach reach, int pad, Flush flush, Sample guard)
+        : buffer(width + (2 * reach.cols), height + (2 * reach.rows), pad, flush, guard)
+        , reach_(reach)
+        , width_(width)
+        , height_(height) {}
+
+    [[nodiscard]] ConstPlaneView block() const {
+        return {&buffer.at(reach_.cols, reach_.rows), buffer.view().stride, width_, height_};
+    }
+
+    // Fills the window, including the border, as `fill` does.
+    void fill_window(Fill how, BitDepth depth, std::mt19937& rng) const {
+        for (int y = 0; y < buffer.view().height; ++y) {
+            for (int x = 0; x < buffer.view().width; ++x) {
+                buffer.at(x, y) =
+                    static_cast<Sample>(pattern_sample(how, x, y, max_sample(depth), rng));
+            }
+        }
+    }
+
+    Guarded<Sample> buffer;
+
+  private:
+    NonsepReach reach_;
+    int width_;
+    int height_;
+};
+
+// A filter for every coefficient position a config of the restoration kernels uses.
+inline std::vector<int16_t> random_nonsep_filter(Fill how, std::mt19937& rng) {
+    std::vector<int16_t> filter(20);
+    std::uniform_int_distribution<int> value(-128, 127);
+    for (int16_t& c : filter) {
+        switch (how) {
+        case Fill::Zero:
+            c = 0;
+            break;
+        case Fill::Max:
+            c = 2000;
+            break;
+        case Fill::Extremes:
+            c = static_cast<int16_t>((rng() & 1U) != 0 ? 2000 : -2000);
+            break;
+        default:
+            c = static_cast<int16_t>(value(rng));
+            break;
+        }
+    }
+    return filter;
+}
+
+// Taps no AVM filter has: three taps of one position, a tap at the centre of a filter that
+// subtracts it, and mirror taps that are not neighbours in the list.
+inline NonsepFilterConfig odd_nonsep_config(bool subtract_center, bool with_second) {
+    static constexpr auto taps = std::to_array<NonsepTap>({
+        {0, 1, 0},
+        {1, 0, 1},
+        {-1, 0, 1},
+        {0, 0, 1},
+        {2, 1, 2},
+        {0, -1, 0},
+        {-2, 2, 3},
+        {0, 0, 4},
+        {1, 1, 5},
+    });
+    static constexpr auto taps2 = std::to_array<NonsepTap>({
+        {1, 0, 6},
+        {-1, 0, 6},
+        {0, 2, 7},
+        {1, -1, 8},
+    });
+    return {
+        .prec_bits = 5,
+        .taps = taps,
+        .taps2 = with_second ? std::span<NonsepTap const>(taps2) : std::span<NonsepTap const>(),
+        .subtract_center = subtract_center,
+    };
+}
+
+inline std::vector<NonsepFilterConfig> nonsep_configs(bool dual) {
+    std::vector<NonsepFilterConfig> configs;
+    for (bool const is_uv : {false, true}) {
+        for (bool const centre : {false, true}) {
+            NonsepFilterConfig const config =
+                centre ? wienerns_filter_config_with_center(is_uv) : wienerns_filter_config(is_uv);
+            if (config.taps2.empty() != dual) {
+                configs.push_back(config);
+            }
+        }
+    }
+    if (!dual) {
+        configs.push_back(pc_wiener_filter_config());
+    }
+    configs.push_back(odd_nonsep_config(false, dual));
+    configs.push_back(odd_nonsep_config(true, dual));
+    return configs;
+}
+
+inline void report_nonsep(
+    char const* name,
+    NonsepFilterConfig const& config,
+    int w,
+    int h,
+    Fill how,
+    BitDepth depth
+) {
+    std::println(
+        stderr,
+        "  {}: {}x{}, {} taps, {} second, subtract {}, {} bits, fill {}",
+        name,
+        w,
+        h,
+        config.taps.size(),
+        config.taps2.size(),
+        config.subtract_center,
+        bit_count(depth),
+        static_cast<int>(how)
+    );
+}
+
+// `convolve_nonsep` or `convolve_nonsep_dual` on every block size from 1x1 to 8x8.
+template<bool Dual>
+void check_nonsep(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (NonsepFilterConfig const& config : nonsep_configs(Dual)) {
+        NonsepReach reach = nonsep_reach(config.taps);
+        if (Dual) {
+            NonsepReach const second = nonsep_reach(config.taps2);
+            reach.rows = std::max(reach.rows, second.rows);
+            reach.cols = std::max(reach.cols, second.cols);
+        }
+        for (BitDepth const depth : every_depth) {
+            for (int h = 1; h <= 8; ++h) {
+                for (int w = 1; w <= 8; ++w) {
+                    Fill const how = every_fill[static_cast<size_t>(rng() % every_fill.size())];
+                    std::vector<int16_t> const filter = random_nonsep_filter(how, rng);
+                    int const block_pad = pad(rng);
+                    for (Flush const flush : {Flush::End, Flush::Start}) {
+                        PaddedBlock const src(w, h, reach, block_pad, flush, 0);
+                        PaddedBlock const src2(w, h, reach, block_pad, flush, 0);
+                        src.fill_window(how, depth, rng);
+                        src2.fill_window(how, depth, rng);
+                        Guarded<Sample> const want(w, h, block_pad, flush, 0);
+                        if constexpr (Dual) {
+                            convolve_nonsep_dual(
+                                want.view(),
+                                src.block(),
+                                src2.block(),
+                                config,
+                                filter,
+                                depth
+                            );
+                        } else {
+                            convolve_nonsep(want.view(), src.block(), config, filter, depth);
+                        }
+                        for (Sample const guard : guard_values<Sample>) {
+                            PaddedBlock const in(w, h, reach, block_pad, flush, guard);
+                            PaddedBlock const in2(w, h, reach, block_pad, flush, guard);
+                            in.buffer.copy_from(src.buffer);
+                            in2.buffer.copy_from(src2.buffer);
+                            Guarded<Sample> const got(w, h, block_pad, flush, guard);
+                            if constexpr (Dual) {
+                                table.convolve_nonsep_dual(
+                                    got.view(),
+                                    in.block(),
+                                    in2.block(),
+                                    config,
+                                    filter,
+                                    depth
+                                );
+                            } else {
+                                table
+                                    .convolve_nonsep(got.view(), in.block(), config, filter, depth);
+                            }
+                            bool const ok = got.same_samples(want) && got.intact();
+                            CHECK(ok);
+                            if (!ok) {
+                                report_nonsep(
+                                    Dual ? "convolve_nonsep_dual" : "convolve_nonsep",
+                                    config,
+                                    w,
+                                    h,
+                                    how,
+                                    depth
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+inline void check_convolve_nonsep(KernelTable const& table, std::mt19937& rng) {
+    check_nonsep<false>(table, rng);
+}
+
+inline void check_convolve_nonsep_dual(KernelTable const& table, std::mt19937& rng) {
+    check_nonsep<true>(table, rng);
+}
+
+inline void check_pc_wiener_filter(KernelTable const& table, std::mt19937& rng) {
+    NonsepReach const reach = nonsep_reach(pc_wiener_filter_config().taps);
+    std::uniform_int_distribution<int> pad(0, 9);
+    constexpr std::array<int, 6> widths{4, 8, 12, 16, 36, 64};
+    constexpr std::array<int, 4> heights{4, 8, 12, 20};
+    for (BitDepth const depth : every_depth) {
+        for (int const w : widths) {
+            for (int const h : heights) {
+                for (int set_index = 0; set_index < pc_wiener_filter_sets; ++set_index) {
+                    Fill const how = every_fill[static_cast<size_t>(rng() % every_fill.size())];
+                    int const block_pad = pad(rng);
+                    for (Flush const flush : {Flush::End, Flush::Start}) {
+                        PaddedBlock const src(w, h, reach, block_pad, flush, 0);
+                        src.fill_window(how, depth, rng);
+                        Guarded<uint8_t> const classes(w / 4, h / 4, block_pad, flush, 0);
+                        for (size_t i = 0; i < classes.size(); ++i) {
+                            classes[i] = static_cast<uint8_t>(rng() % pc_wiener_lut_classes);
+                        }
+                        Guarded<Sample> const want(w, h, block_pad, flush, 0);
+                        pc_wiener_filter(
+                            want.view(),
+                            src.block(),
+                            classes.cview(),
+                            set_index,
+                            depth
+                        );
+                        for (Sample const guard : guard_values<Sample>) {
+                            PaddedBlock const in(w, h, reach, block_pad, flush, guard);
+                            in.buffer.copy_from(src.buffer);
+                            Guarded<Sample> const got(w, h, block_pad, flush, guard);
+                            table.pc_wiener_filter(
+                                got.view(),
+                                in.block(),
+                                classes.cview(),
+                                set_index,
+                                depth
+                            );
+                            bool const ok = got.same_samples(want) && got.intact();
+                            CHECK(ok);
+                            if (!ok) {
+                                std::println(
+                                    stderr,
+                                    "  pc_wiener_filter: {}x{}, set {}, {} bits, fill {}",
+                                    w,
+                                    h,
+                                    set_index,
+                                    bit_count(depth),
+                                    static_cast<int>(how)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+inline void check_pc_wiener_classify(KernelTable const& table, std::mt19937& rng) {
+    constexpr NonsepReach reach{.rows = pc_wiener_border, .cols = pc_wiener_border};
+    std::uniform_int_distribution<int> pad(0, 9);
+    std::uniform_int_distribution<int> qstep(1, 1 << 16);
+    for (BitDepth const depth : every_depth) {
+        for (int w = 4; w <= pc_wiener_max_width; w += 4) {
+            for (int const h : {4, 8, 12, 16, 28}) {
+                Fill const how = every_fill[static_cast<size_t>(rng() % every_fill.size())];
+                PcWienerQvalLut const lut = make_pc_wiener_qval_lut(qstep(rng), depth);
+                int const block_pad = pad(rng);
+                for (Flush const flush : {Flush::End, Flush::Start}) {
+                    PaddedBlock const src(w, h, reach, block_pad, flush, 0);
+                    src.fill_window(how, depth, rng);
+                    // Smooth images with a few steps as well as the fills: the classes are
+                    // decided by the gradients, which noise saturates.
+                    if (rng() % 3 == 0) {
+                        int const step = 1 + static_cast<int>(rng() % 64U);
+                        for (int y = 0; y < src.buffer.view().height; ++y) {
+                            for (int x = 0; x < src.buffer.view().width; ++x) {
+                                int const v = std::min(
+                                    static_cast<int>(max_sample(depth)),
+                                    (((x / 3) + (y / 5)) * step) + static_cast<int>(rng() % 3U)
+                                );
+                                src.buffer.at(x, y) = static_cast<Sample>(v);
+                            }
+                        }
+                    }
+                    Guarded<uint8_t> const tskip(w / 4, h / 4, block_pad, flush, 0);
+                    for (size_t i = 0; i < tskip.size(); ++i) {
+                        tskip[i] = static_cast<uint8_t>(rng() % 2U);
+                    }
+                    Guarded<uint8_t> const want(w / 4, h / 4, block_pad, flush, 0);
+                    pc_wiener_classify(want.view(), src.block(), tskip.cview(), lut, depth);
+                    for (uint8_t const guard : guard_values<uint8_t>) {
+                        PaddedBlock const in(w, h, reach, block_pad, flush, guard);
+                        in.buffer.copy_from(src.buffer);
+                        Guarded<uint8_t> const got(w / 4, h / 4, block_pad, flush, guard);
+                        table.pc_wiener_classify(got.view(), in.block(), tskip.cview(), lut, depth);
+                        bool const ok = got.same_samples(want) && got.intact();
+                        CHECK(ok);
+                        if (!ok) {
+                            std::println(
+                                stderr,
+                                "  pc_wiener_classify: {}x{}, {} bits, fill {}",
+                                w,
+                                h,
+                                bit_count(depth),
+                                static_cast<int>(how)
+                            );
                         }
                     }
                 }

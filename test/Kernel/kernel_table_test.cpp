@@ -61,6 +61,10 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.cdef_find_dir != nullptr);
     CHECK(table.cdef_filter_block != nullptr);
     CHECK(table.deblock_edge != nullptr);
+    CHECK(table.convolve_nonsep != nullptr);
+    CHECK(table.convolve_nonsep_dual != nullptr);
+    CHECK(table.pc_wiener_classify != nullptr);
+    CHECK(table.pc_wiener_filter != nullptr);
     CHECK(table.forward_transform_2d != nullptr);
     CHECK(table.inverse_transform_2d_add != nullptr);
     CHECK(table.convolve_horizontal != nullptr);
@@ -326,6 +330,19 @@ constexpr std::array entries{
         nyav2::test::check_cdef_filter_block
     ),
     entry<&KernelTable::deblock_edge>("deblock_edge"),
+    entry<&KernelTable::convolve_nonsep>("convolve_nonsep", nyav2::test::check_convolve_nonsep),
+    entry<&KernelTable::convolve_nonsep_dual>(
+        "convolve_nonsep_dual",
+        nyav2::test::check_convolve_nonsep_dual
+    ),
+    entry<&KernelTable::pc_wiener_classify>(
+        "pc_wiener_classify",
+        nyav2::test::check_pc_wiener_classify
+    ),
+    entry<&KernelTable::pc_wiener_filter>(
+        "pc_wiener_filter",
+        nyav2::test::check_pc_wiener_filter
+    ),
     entry<&KernelTable::forward_transform_2d>("forward_transform_2d"),
     entry<&KernelTable::inverse_transform_2d_add>("inverse_transform_2d_add"),
     entry<&KernelTable::convolve_horizontal>(

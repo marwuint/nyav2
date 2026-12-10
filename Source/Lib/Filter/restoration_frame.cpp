@@ -285,6 +285,7 @@ struct RestorationFrameContext {
     ConstPlaneView luma_cdef;
     PcWienerQvalLut const& lut;
     int set_index = 0;
+    RestorationKernels const& kernels;
 };
 
 // The samples of a region and of `region_border` around it as spec get_source_sample returns
@@ -370,7 +371,7 @@ ByteView classify_region(
         int const width = std::min(pc_wiener_max_width, source.width - x);
         int const block_x = x / pc_wiener_block_size;
         int const block_w = width / pc_wiener_block_size;
-        pc_wiener_classify(
+        frame.kernels.classify(
             classes.subview(block_x, 0, block_w, rows),
             source.subview(x, 0, width, source.height),
             frame.blocks.tx_skip
@@ -449,7 +450,7 @@ void restore_region(
     if (unit.type == RestorationType::PcWiener) {
         NY_ASSERT(plane.index == 0);
         ByteView const classes = classify_region(frame, scratch, source, {x0, y0});
-        pc_wiener_filter(dst, source, classes, frame.set_index, depth);
+        frame.kernels.pc_filter(dst, source, classes, frame.set_index, depth);
     } else if (plane.index == 0) {
         NonsepFilterConfig const config = wienerns_filter_config(false);
         int const num_classes = frame.params.num_filter_classes;
@@ -463,7 +464,7 @@ void restore_region(
                         classes.data
                             [(static_cast<ptrdiff_t>(r / block) * classes.stride) + (c / block)];
                     WienerNsFilter const& filter = params.frame_filters[subclass[cls]];
-                    convolve_nonsep(
+                    frame.kernels.convolve(
                         dst.subview(c, r, block, block),
                         source.subview(c, r, block, block),
                         config,
@@ -476,7 +477,7 @@ void restore_region(
             WienerNsFilter const& filter =
                 params.frame_filters_on ? params.frame_filters[0] : unit.filter;
             convolve_blocks(dst, [&](int c, int r, int w, int h) {
-                convolve_nonsep(
+                frame.kernels.convolve(
                     dst.subview(c, r, w, h),
                     source.subview(c, r, w, h),
                     config,
@@ -492,7 +493,7 @@ void restore_region(
         PlaneView const luma = padded_view(scratch.luma, width, height, luma_border);
         fetch_luma(luma, frame, plane, extent, {x0, y0});
         convolve_blocks(dst, [&](int c, int r, int w, int h) {
-            convolve_nonsep_dual(
+            frame.kernels.convolve_dual(
                 dst.subview(c, r, w, h),
                 source.subview(c, r, w, h),
                 luma.subview(c, r, w, h),
@@ -593,7 +594,8 @@ void loop_restore_sb_rows(
     LrStripeBoundaries const& boundaries,
     LrFrameParams const& params,
     LrBlockInfo const& blocks,
-    LrSbRows rows
+    LrSbRows rows,
+    RestorationKernels const& kernels
 ) {
     int const sb_size = rows.sb_size;
     int const sb_row_begin = rows.begin;
@@ -620,6 +622,7 @@ void loop_restore_sb_rows(
         .luma_cdef = luma_cdef,
         .lut = lut,
         .set_index = pc_wiener_filter_set_index(params.base_q_idx),
+        .kernels = kernels,
     };
     RestorationScratch scratch;
     for (int index = 0; index < cdef.plane_count(); ++index) {

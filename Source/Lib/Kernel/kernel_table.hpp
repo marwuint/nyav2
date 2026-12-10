@@ -5,6 +5,7 @@
 #include "Dsp/distortion.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
+#include "Filter/restoration_kernels.hpp"
 #include "Inter/blend.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
@@ -75,6 +76,35 @@ struct KernelTable {
         CdefFilterParams const& params
     );
     void (*deblock_edge)(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& params);
+    void (*convolve_nonsep)(
+        PlaneView dst,
+        ConstPlaneView src,
+        NonsepFilterConfig const& config,
+        std::span<int16_t const> filter,
+        BitDepth depth
+    );
+    void (*convolve_nonsep_dual)(
+        PlaneView dst,
+        ConstPlaneView src,
+        ConstPlaneView src2,
+        NonsepFilterConfig const& config,
+        std::span<int16_t const> filter,
+        BitDepth depth
+    );
+    void (*pc_wiener_classify)(
+        ByteView classes,
+        ConstPlaneView src,
+        ConstByteView tskip,
+        PcWienerQvalLut const& lut,
+        BitDepth depth
+    );
+    void (*pc_wiener_filter)(
+        PlaneView dst,
+        ConstPlaneView src,
+        ConstByteView classes,
+        int set_index,
+        BitDepth depth
+    );
 
     // Transform
     void (*forward_transform_2d)(
@@ -167,6 +197,16 @@ struct KernelTable {
 // The CDEF kernels of `table`, for `cdef_filter_unit_rows`.
 [[nodiscard]] inline CdefKernels cdef_kernels(KernelTable const& table) {
     return {.find_dir = table.cdef_find_dir, .filter_block = table.cdef_filter_block};
+}
+
+// The restoration kernels of `table`, for `loop_restore_sb_rows`.
+[[nodiscard]] inline RestorationKernels restoration_kernels(KernelTable const& table) {
+    return {
+        .convolve = table.convolve_nonsep,
+        .convolve_dual = table.convolve_nonsep_dual,
+        .classify = table.pc_wiener_classify,
+        .pc_filter = table.pc_wiener_filter,
+    };
 }
 
 // The table of one level. Valid for the whole program.
