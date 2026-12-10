@@ -231,12 +231,13 @@ class MotionEstimation final : public ParallelStage {
     mutable ObjectPool<SuperblockMotion> scratch_;
 };
 
-// Holds each picture until the lookahead behind it has arrived, in decode order. ExactRate control
-// and the temporal dependency model read that window.
+// Holds each picture until the lookahead behind it has arrived, in decode order, and then
+// propagates the temporal dependency model over that window (Codec/tpl.hpp).
 class InitialRateControl final : public OrderedStage {
   public:
     explicit InitialRateControl(SequenceControl const& sequence)
-        : lookahead_(static_cast<size_t>(sequence.lookahead)) {}
+        : lookahead_(static_cast<size_t>(sequence.lookahead))
+        , tpl_(tpl_enabled(sequence)) {}
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Decode;
@@ -259,16 +260,26 @@ class InitialRateControl final : public OrderedStage {
     void release_front(Emitter& out) {
         PicturePtr picture = std::move(window_.front());
         window_.pop_front();
+        if (tpl_) {
+            std::vector<TplWindowPicture> window;
+            window.reserve(window_.size() + 1);
+            window.push_back({.display_order = picture->display_order, .stats = &picture->tpl});
+            for (PicturePtr const& later : window_) {
+                window.push_back({.display_order = later->display_order, .stats = &later->tpl});
+            }
+            picture->tpl.inherited = propagate_tpl(window);
+        }
         // The number of pictures visible behind this one. It depends on the stream alone.
         picture->digest = digest_mix(picture->digest, window_.size());
         out.emit(std::move(picture));
     }
 
     size_t lookahead_;
+    bool tpl_;
     std::deque<PicturePtr> window_;
 };
 
-// Temporal dependency model and other statistics computed from source pictures.
+// Statistics computed from source pictures.
 class SourceBasedOperations final : public ParallelStage {
   public:
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {

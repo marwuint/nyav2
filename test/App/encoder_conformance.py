@@ -178,6 +178,8 @@ def lookahead_cases(first: int) -> list[Case]:
     tiles64 = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
     qmap = ["--decision-map-in", "{map_in}"]
     plain = first
+    ra3 = [*ra, "--hierarchical-levels", "3"]
+    ra_off = first + 7
     return [
         # Delta q from decision maps of superblock offsets: steps of 4 (delta_q_res 2) in 2x2
         # tiles, where CurrentQIndex starts again at each tile; the same map with delta q off,
@@ -197,6 +199,22 @@ def lookahead_cases(first: int) -> list[Case]:
         # Every in-loop filter at superblock quantizers; deblocking reads each block's.
         Case(odd, 8, FILTER_QP, [*ra, "--hierarchical-levels", "3", *ALL_FILTERS, *qmap], frames=9,
              qindex_map=(128, 2, 40)),
+        # The temporal dependency model in random access and low delay, against it off. It
+        # codes its superblock offsets with delta q, or with --delta-q 0 scales lambdas
+        # instead, which must differ.
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "0"], frames=9, pan=(4, 2)),
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1"], frames=9, pan=(4, 2), differs_from=ra_off),
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1", "--delta-q", "0"], frames=9, pan=(4, 2),
+             differs_from=ra_off + 1),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--tpl", "0"], frames=7, pan=(6, 2)),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--tpl", "1"], frames=7, pan=(6, 2),
+             differs_from=ra_off + 3),
+        # In 2x2 tiles at 10 bits with a lookahead of two pictures; and with no lookahead,
+        # where it does not run.
+        Case(odd, 10, FILTER_QP, [*ra3, *tiles64, "--tpl", "1", "--lookahead", "2"], frames=9),
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1", "--lookahead", "0"], frames=9, pan=(4, 2)),
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "0", "--lookahead", "0"], frames=9, pan=(4, 2),
+             same_stream_as=ra_off + 6),
     ]
 
 

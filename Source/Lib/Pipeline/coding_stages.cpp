@@ -6,6 +6,7 @@
 #include "Codec/reference_manager.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/tile_writer.hpp"
+#include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 #include "Runtime/object_pool.hpp"
@@ -23,13 +24,27 @@ namespace nyav2 {
 
 namespace {
 
-// Constant quality: the picture manager chose the quantizer from the picture's place in the
-// structure, in decode order, because later frame headers read it (RefBaseQIdx).
+// Constant quality: the picture manager chose the quantizer, in decode order, because later
+// frame headers read it (RefBaseQIdx). This stage gives the picture the superblock priors of
+// the temporal dependency model at that quantizer (Codec/tpl.hpp).
 class RateControl final : public ParallelStage {
   public:
+    explicit RateControl(SequenceControl const& sequence)
+        : sequence_(sequence) {}
+
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.qindex));
+        picture.superblock_priors = tpl_superblock_priors(sequence_, picture);
+        for (SuperblockCell const& cell : picture.superblock_priors) {
+            picture.digest = digest_mix(
+                picture.digest,
+                (uint64_t{cell.lambda_scale_q4} << 8U) | static_cast<uint8_t>(cell.qindex_offset)
+            );
+        }
     }
+
+  private:
+    SequenceControl const& sequence_;
 };
 
 // Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later
@@ -307,7 +322,7 @@ class Packetization final : public OrderedStage {
 void install_coding_stages(StageContext const& context) {
     Pipeline& pipeline = context.pipeline;
     SequenceControl const& sequence = context.sequence;
-    pipeline.set_stage(StageId::RateControl, std::make_unique<RateControl>());
+    pipeline.set_stage(StageId::RateControl, std::make_unique<RateControl>(sequence));
     pipeline.set_stage(
         StageId::ModeDecisionConfiguration,
         std::make_unique<ModeDecisionConfiguration>(sequence)

@@ -1,5 +1,7 @@
 #include "Codec/rate_control.hpp"
 
+#include "Codec/tpl.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -52,11 +54,17 @@ LayerOffsets layer_offsets(StructureConfig const& structure) {
 
 QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& input) {
     int const depth_offset = (bit_count(input.bit_depth) - 8) * qindex_per_depth_bit;
+    int const lowest = min_qindex + 1;
+    int const highest = max_qindex(input.bit_depth);
+    if (input.retained_q16) {
+        int const leaf = std::clamp(config.qp + depth_offset, lowest, highest);
+        return {.qindex = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth)};
+    }
     int const picture_offset = input.type == FrameType::Key
                                    ? config.offsets.key
                                    : config.offsets.layers[input.temporal_layer];
     int const qindex = config.qp + depth_offset + picture_offset;
-    return {.qindex = std::clamp(qindex, min_qindex + 1, max_qindex(input.bit_depth))};
+    return {.qindex = std::clamp(qindex, lowest, highest)};
 }
 
 } // namespace nyav2

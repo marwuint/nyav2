@@ -192,8 +192,8 @@ EncoderConfig low_delay() {
     return config;
 }
 
-// The analysis of the temporal dependency model, over a window of 12 pictures in random access
-// and of 4 in low delay.
+// The temporal dependency model with its superblock offsets, over a window of 12 pictures in
+// random access and of 4 in low delay.
 EncoderConfig lookahead_tools() {
     EncoderConfig config = small();
     config.hierarchical_levels = 3;

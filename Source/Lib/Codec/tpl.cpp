@@ -143,7 +143,216 @@ constexpr size_t block_samples = static_cast<size_t>(tpl_block_side) * tpl_block
     );
 }
 
+[[nodiscard]] int floor_div(int const value, int const divisor) {
+    int const quotient = value / divisor;
+    return (value % divisor != 0 && value < 0) ? quotient - 1 : quotient;
+}
+
+// Adds `flow` to the blocks of `stats`' layout that `moved`, a block moved by its vector,
+// covers, each by the share of `moved` it covers; what falls outside the picture is lost.
+void spread(
+    TplStats const& layout,
+    PlaneRect const moved,
+    int64_t const flow,
+    std::vector<int64_t>& to
+) {
+    int64_t const whole = int64_t{moved.width} * moved.height;
+    int const col_end = floor_div(moved.x + moved.width - 1, tpl_block_side);
+    int const row_end = floor_div(moved.y + moved.height - 1, tpl_block_side);
+    for (int row = std::max(floor_div(moved.y, tpl_block_side), 0);
+         row <= std::min(row_end, layout.rows - 1);
+         ++row) {
+        int const top = std::max(moved.y, row * tpl_block_side);
+        int const bottom =
+            std::min({moved.y + moved.height, (row + 1) * tpl_block_side, layout.height});
+        for (int col = std::max(floor_div(moved.x, tpl_block_side), 0);
+             col <= std::min(col_end, layout.cols - 1);
+             ++col) {
+            int const left = std::max(moved.x, col * tpl_block_side);
+            int const right =
+                std::min({moved.x + moved.width, (col + 1) * tpl_block_side, layout.width});
+            if (right > left && bottom > top) {
+                to[(static_cast<size_t>(row) * static_cast<size_t>(layout.cols))
+                   + static_cast<size_t>(col)] +=
+                    flow * (int64_t{right - left} * (bottom - top)) / whole;
+            }
+        }
+    }
+}
+
+[[nodiscard]] int64_t floor_sqrt(int64_t const value) {
+    int64_t root = 0;
+    for (int64_t bit = int64_t{1} << 30; bit > 0; bit >>= 1) {
+        int64_t const candidate = root + bit;
+        if (candidate * candidate <= value) {
+            root = candidate;
+        }
+    }
+    return root;
+}
+
+// The quantizer index in [1, MaxQ] whose AC step is nearest `step_q8`, a step in 1/256; of
+// two equally near, the one nearer `from`.
+[[nodiscard]] int qindex_of_step(int64_t const step_q8, int const from, BitDepth const depth) {
+    int best = from;
+    int64_t best_error = INT64_MAX;
+    for (int distance = 0; distance <= max_qindex(depth); ++distance) {
+        for (int const qindex : {from - distance, from + distance}) {
+            if (qindex < 1 || qindex > max_qindex(depth)) {
+                continue;
+            }
+            int64_t const error =
+                std::abs((int64_t{ac_quant(qindex, 0, 0, depth)} * 256) - step_q8);
+            if (error < best_error) {
+                best = qindex;
+                best_error = error;
+            }
+        }
+    }
+    return best;
+}
+
+// r = sum(intra) / sum(intra + inherited) in 1/65536, at least 1.
+[[nodiscard]] int retained_q16(int64_t const intra, int64_t const dependent) {
+    if (dependent <= 0) {
+        return 65536;
+    }
+    return static_cast<int>(std::clamp<int64_t>((intra * 65536) / dependent, 1, 65536));
+}
+
 } // namespace
+
+std::vector<int64_t> propagate_tpl(std::span<TplWindowPicture const> const window) {
+    TplStats const& layout = *window[0].stats;
+    std::vector<std::vector<int64_t>> inherited(window.size());
+    for (std::vector<int64_t>& costs : inherited) {
+        costs.assign(layout.blocks.size(), 0);
+    }
+    for (size_t i = window.size() - 1; i > 0; --i) {
+        TplStats const& stats = *window[i].stats;
+        NY_ASSERT(stats.blocks.size() == layout.blocks.size());
+        // Where each reference sits in the window: before the picture, in decode order.
+        std::array<std::vector<int64_t>*, max_tpl_references> targets{};
+        bool any = false;
+        for (size_t r = 0; r < stats.references.size(); ++r) {
+            for (size_t j = 0; j < i; ++j) {
+                if (window[j].display_order == stats.references[r]) {
+                    targets[r] = &inherited[j];
+                    any = true;
+                }
+            }
+        }
+        if (!any) {
+            continue;
+        }
+        for (int row = 0; row < stats.rows; ++row) {
+            for (int col = 0; col < stats.cols; ++col) {
+                size_t const index = (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
+                                     + static_cast<size_t>(col);
+                TplBlock const& block = stats.blocks[index];
+                if (block.reference < 0
+                    || targets[static_cast<size_t>(block.reference)] == nullptr) {
+                    continue;
+                }
+                // The share of the block that inter prediction removes, in 1/65536.
+                int64_t const share =
+                    (int64_t{block.intra_cost - block.inter_cost} * 65536) / block.intra_cost;
+                int64_t const flow =
+                    ((int64_t{block.intra_cost} + inherited[i][index]) * share) >> 16;
+                if (flow == 0) {
+                    continue;
+                }
+                int const x = col * tpl_block_side;
+                int const y = row * tpl_block_side;
+                spread(
+                    layout,
+                    {
+                        .x = x + block.mv.col,
+                        .y = y + block.mv.row,
+                        .width = std::min(tpl_block_side, stats.width - x),
+                        .height = std::min(tpl_block_side, stats.height - y),
+                    },
+                    flow,
+                    *targets[static_cast<size_t>(block.reference)]
+                );
+            }
+        }
+    }
+    return std::move(inherited[0]);
+}
+
+std::optional<int> tpl_retained_q16(TplStats const& stats) {
+    if (stats.inherited.empty()) {
+        return std::nullopt;
+    }
+    int64_t intra = 0;
+    int64_t dependent = 0;
+    for (size_t i = 0; i < stats.blocks.size(); ++i) {
+        intra += stats.blocks[i].intra_cost;
+        dependent += stats.blocks[i].intra_cost + stats.inherited[i];
+    }
+    return retained_q16(intra, dependent);
+}
+
+int tpl_picture_offset(int const retained, int const leaf_qindex, BitDepth const depth) {
+    int64_t const step_q8 = int64_t{ac_quant(leaf_qindex, 0, 0, depth)} * floor_sqrt(retained);
+    return qindex_of_step(step_q8, leaf_qindex, depth) - leaf_qindex;
+}
+
+std::vector<SuperblockCell> tpl_superblock_priors(
+    SequenceControl const& sequence,
+    PictureControl const& picture
+) {
+    TplStats const& stats = picture.tpl;
+    std::optional<int> const picture_retained = tpl_retained_q16(stats);
+    if (!picture_retained) {
+        return {};
+    }
+    int const sb_side = sequence.superblock_size_mi * 4;
+    std::vector<int64_t> intra(static_cast<size_t>(sequence.superblock_count()), 0);
+    std::vector<int64_t> dependent(intra.size(), 0);
+    for (int row = 0; row < stats.rows; ++row) {
+        for (int col = 0; col < stats.cols; ++col) {
+            size_t const index = (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
+                                 + static_cast<size_t>(col);
+            auto const sb = static_cast<size_t>(sequence.superblock_index(
+                (row * tpl_block_side) / sb_side,
+                (col * tpl_block_side) / sb_side
+            ));
+            intra[sb] += stats.blocks[index].intra_cost;
+            dependent[sb] += stats.blocks[index].intra_cost + stats.inherited[index];
+        }
+    }
+    bool const delta_q = sequence.lookahead_tools.delta_q;
+    int64_t const step = ac_quant(picture.qindex, 0, 0, sequence.bit_depth);
+    std::vector<SuperblockCell> priors(intra.size());
+    for (size_t sb = 0; sb < priors.size(); ++sb) {
+        // r_sb / r in 1/65536, within 1/16 and 16.
+        int64_t const ratio = std::clamp<int64_t>(
+            (int64_t{retained_q16(intra[sb], dependent[sb])} * 65536) / *picture_retained,
+            65536 / 16,
+            int64_t{65536} * 16
+        );
+        SuperblockCell& cell = priors[sb];
+        if (delta_q) {
+            int const target =
+                qindex_of_step(step * floor_sqrt(ratio), picture.qindex, sequence.bit_depth);
+            int const offset =
+                std::clamp(target - picture.qindex, -tpl_max_delta_q, tpl_max_delta_q);
+            // The nearest multiple of the step, halves away from zero.
+            int const half = tpl_delta_q_step / 2;
+            cell.qindex_offset = static_cast<int8_t>(
+                offset >= 0 ? ((offset + half) / tpl_delta_q_step) * tpl_delta_q_step
+                            : -(((-offset + half) / tpl_delta_q_step) * tpl_delta_q_step)
+            );
+        } else {
+            // libaom keeps the scaled lambda within half and one and a half times its own.
+            cell.lambda_scale_q4 =
+                static_cast<uint8_t>(std::clamp<int64_t>((ratio * 16) >> 16, 8, 24));
+        }
+    }
+    return priors;
+}
 
 bool tpl_enabled(SequenceControl const& sequence) {
     return sequence.lookahead_tools.tpl && sequence.lookahead > 0

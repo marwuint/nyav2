@@ -149,7 +149,8 @@ struct LookaheadConfig {
     // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
     // delta q. Without it the offsets are ignored.
     bool delta_q = true;
-    // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead.
+    // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead. Off by
+    // default: its offsets lose on SSIM and XPSNR against the layer table (ticket 68).
     bool tpl = false;
 };
 

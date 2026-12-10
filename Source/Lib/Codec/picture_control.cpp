@@ -122,6 +122,7 @@ void PictureControl::recycle() {
     lookahead_sources.clear();
     tpl.references.clear();
     tpl.analysed = false;
+    tpl.inherited.clear();
     decode_order = -1;
     plan = {};
     type = FrameType::Key;

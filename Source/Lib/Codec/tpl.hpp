@@ -26,6 +26,22 @@
 // order have passed motion estimation. So while picture R is in motion estimation every
 // picture N with decode(R) - decode(N) <= lookahead is still held, and no stage writes its
 // source: picture decision gives R exactly those of its references (`lookahead_sources`).
+//
+// Propagation. When the InitialRateControl stage releases a picture P, the pictures after it
+// in decode order that it holds have been measured. Going back from the last of them, each
+// block hands its references the share of its cost that inter prediction removes, libaom's
+// mc_flow: (intra + inherited) * (intra - inter) / intra, split over the blocks of the
+// reference that the moved block covers, by area. P's blocks keep what reaches them. All of it
+// is integer and in decode order, so it does not depend on threads.
+//
+// What the model gives a picture, from r = sum(intra) / sum(intra + inherited), the share of
+// the picture that no later picture inherits (libaom's r0):
+// - its quantizer: the step of the top layer's quantizer index times sqrt(r), in place of the
+//   layer table of Codec/rate_control.cpp;
+// - per superblock, with delta q, the quantizer index whose step is the picture's times
+//   sqrt(r_sb / r), in steps of 4 within +-32 (libaom's objective delta q mode);
+// - per superblock, without delta q, a lambda scaled by r_sb / r (libaom's
+//   av1_get_cb_rdmult).
 
 namespace nyav2 {
 
@@ -66,6 +82,8 @@ struct TplStats {
     // The display order of each reference a block may name.
     std::inplace_vector<int64_t, max_tpl_references> references;
     bool analysed = false;
+    // Per block, the cost the later pictures inherit; empty until propagated.
+    std::vector<int64_t> inherited;
 };
 
 // Whether the sequence runs the model: a lookahead, and pictures that are not all keys.
@@ -86,5 +104,36 @@ void analyse_tpl_strip(
     int strip,
     SuperblockMotion& motion
 ) NY_PRE(strip >= 0 && strip < tpl_strip_count(sequence));
+
+// One measured picture of the window, in decode order.
+struct TplWindowPicture {
+    int64_t display_order = 0;
+    TplStats const* stats = nullptr;
+};
+
+// The cost each block of `window[0]` inherits from the pictures after it in `window`, which
+// all share its layout. A reference outside the window inherits nothing.
+[[nodiscard]] std::vector<int64_t> propagate_tpl(std::span<TplWindowPicture const> window) NY_PRE(
+    !window.empty()
+);
+
+// The share of the picture's cost that no later picture inherits, r0, in 1/65536; nullopt
+// before propagation.
+[[nodiscard]] std::optional<int> tpl_retained_q16(TplStats const& stats);
+
+// The quantizer index offset from `leaf_qindex` whose step is the leaf's times sqrt(r0).
+[[nodiscard]] int tpl_picture_offset(int retained_q16, int leaf_qindex, BitDepth depth) NY_PRE(
+    retained_q16 > 0 && retained_q16 <= 65536
+);
+
+inline constexpr int tpl_delta_q_step = 4;
+inline constexpr int tpl_max_delta_q = 32;
+
+// The superblock priors of a propagated picture coded at `picture.qindex`: offsets with delta
+// q, lambda scales without. Empty when the picture has no propagation.
+[[nodiscard]] std::vector<SuperblockCell> tpl_superblock_priors(
+    SequenceControl const& sequence,
+    PictureControl const& picture
+);
 
 } // namespace nyav2

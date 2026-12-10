@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <numeric>
 #include <span>
 #include <utility>
 #include <vector>
@@ -15,11 +16,171 @@
 // The hashes and sample positions here shift non-negative values.
 // NOLINTBEGIN(bugprone-signed-bitwise)
 
-// What the analysis of the temporal dependency model finds: motion between source pictures.
+// What the temporal dependency model promises: credit follows motion back to the pictures that
+// later pictures predict from, and stops where nothing predicts.
 namespace {
 
 using namespace nyav2;
 
+constexpr int cols = 8;
+constexpr int rows = 4;
+constexpr uint32_t intra = 1000;
+
+// A block no reference predicts.
+TplBlock uncoded() {
+    TplBlock block;
+    block.intra_cost = intra;
+    block.inter_cost = intra;
+    return block;
+}
+
+// A picture of `cols` x `rows` blocks, each coded intra at `intra`.
+TplStats layout() {
+    TplStats stats;
+    stats.width = cols * tpl_block_side;
+    stats.height = rows * tpl_block_side;
+    stats.cols = cols;
+    stats.rows = rows;
+    stats.blocks.assign(static_cast<size_t>(cols) * rows, uncoded());
+    stats.analysed = true;
+    return stats;
+}
+
+// A picture whose every block `reference` (display order) predicts perfectly, without motion.
+TplStats predicted_from(int64_t reference) {
+    TplStats stats = layout();
+    stats.references.push_back(reference);
+    for (TplBlock& block : stats.blocks) {
+        block.inter_cost = 0;
+        block.reference = 0;
+    }
+    return stats;
+}
+
+size_t index(int row, int col) {
+    return (static_cast<size_t>(row) * cols) + static_cast<size_t>(col);
+}
+
+TplBlock& at(TplStats& stats, int row, int col) {
+    return stats.blocks[index(row, col)];
+}
+
+int64_t sum(std::vector<int64_t> const& costs) {
+    return std::accumulate(costs.begin(), costs.end(), int64_t{0});
+}
+
+std::vector<int64_t> inherited(std::vector<TplStats> const& pictures) {
+    std::vector<TplWindowPicture> window;
+    window.reserve(pictures.size());
+    for (size_t i = 0; i < pictures.size(); ++i) {
+        window.push_back({.display_order = static_cast<int64_t>(i), .stats = &pictures[i]});
+    }
+    return propagate_tpl(window);
+}
+
+// A static scene in low delay, each picture predicted from the one before: every later
+// picture's cost reaches the first, which then carries all of it.
+void a_static_scene_makes_the_first_picture_carry_everything() {
+    std::vector<TplStats> pictures{layout()};
+    for (int64_t i = 1; i < 6; ++i) {
+        pictures.push_back(predicted_from(i - 1));
+    }
+    std::vector<int64_t> const first = inherited(pictures);
+    CHECK(sum(first) == int64_t{5} * cols * rows * intra);
+    for (int64_t const cost : first) {
+        CHECK(cost == int64_t{5} * intra);
+    }
+    TplStats carrier = pictures[0];
+    carrier.inherited = first;
+    // r0 = 1/6 of the cost stays with the picture.
+    CHECK(tpl_retained_q16(carrier) == 65536 / 6);
+    // A picture nothing predicts from keeps all of its cost.
+    TplStats last = pictures.back();
+    last.inherited = inherited({pictures.back()});
+    CHECK(tpl_retained_q16(last) == 65536);
+}
+
+// The pictures after a scene cut, a key and a picture predicted from it, give the pictures
+// before the cut nothing.
+void a_scene_cut_stops_propagation() {
+    std::vector<TplStats> const before{layout(), predicted_from(0), predicted_from(1)};
+    std::vector<TplStats> across = before;
+    across.push_back(layout());
+    across.push_back(predicted_from(3));
+    CHECK(inherited(across) == inherited(before));
+    CHECK(sum(inherited(before)) == int64_t{2} * cols * rows * intra);
+}
+
+// An object two blocks wide moves two blocks right between the pictures and covers background.
+// The second picture predicts the object from where it was, codes the background it uncovers
+// as intra, and predicts the rest in place: the background the object covers gets no credit,
+// and the object gets its own.
+void an_occluded_region_gets_no_credit() {
+    std::vector<TplStats> pictures{layout(), predicted_from(0)};
+    for (int row = 0; row < rows; ++row) {
+        // Uncovered background.
+        at(pictures[1], row, 0) = uncoded();
+        at(pictures[1], row, 1) = uncoded();
+        // The object.
+        at(pictures[1], row, 2).mv = {.row = 0, .col = -2 * tpl_block_side};
+        at(pictures[1], row, 3).mv = {.row = 0, .col = -2 * tpl_block_side};
+    }
+    std::vector<int64_t> const first = inherited(pictures);
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            int64_t const cost = first[index(row, col)];
+            CHECK(cost == (col == 2 || col == 3 ? 0 : int64_t{intra}));
+        }
+    }
+}
+
+// A vector between blocks splits the cost by area, and what lands outside the picture is lost.
+void credit_splits_by_area() {
+    std::vector<TplStats> pictures{layout(), layout()};
+    pictures[1].references.push_back(0);
+    TplBlock& block = at(pictures[1], 1, 1);
+    block = {.intra_cost = intra, .inter_cost = 0, .reference = 0, .mv = {.row = 8, .col = 4}};
+    TplBlock& edge = at(pictures[1], 0, 0);
+    edge = {.intra_cost = intra, .inter_cost = 0, .reference = 0, .mv = {.row = -8, .col = -8}};
+    std::vector<int64_t> const first = inherited(pictures);
+    auto const cost = [&](int row, int col) {
+        return first[index(row, col)];
+    };
+    // 12 x 8, 4 x 8, 12 x 8 and 4 x 8 of 256 samples.
+    CHECK(cost(1, 1) == intra * 96 / 256);
+    CHECK(cost(1, 2) == intra * 32 / 256);
+    CHECK(cost(2, 1) == intra * 96 / 256);
+    CHECK(cost(2, 2) == intra * 32 / 256);
+    // Only the 8 x 8 corner of the edge block stays inside.
+    CHECK(cost(0, 0) == intra * 64 / 256);
+    CHECK(sum(first) == cost(1, 1) + cost(1, 2) + cost(2, 1) + cost(2, 2) + cost(0, 0));
+}
+
+// The picture's step is the leaf's times sqrt(r0): a quarter of the cost kept halves the step.
+void the_picture_step_follows_the_square_root() {
+    for (BitDepth const depth : {BitDepth::Eight, BitDepth::Ten}) {
+        for (int const leaf : {60, 150, 230}) {
+            CHECK(tpl_picture_offset(65536, leaf, depth) == 0);
+            int const offset = tpl_picture_offset(65536 / 4, leaf, depth);
+            int64_t const half = ac_quant(leaf, 0, 0, depth) / 2;
+            int64_t const step = ac_quant(leaf + offset, 0, 0, depth);
+            int64_t const below = ac_quant(leaf + offset - 1, 0, 0, depth);
+            int64_t const above = ac_quant(leaf + offset + 1, 0, 0, depth);
+            CHECK(std::abs(step - half) <= std::abs(below - half));
+            CHECK(std::abs(step - half) <= std::abs(above - half));
+            int previous = 0;
+            for (int retained = 65536; retained >= 64; retained /= 2) {
+                int const less = tpl_picture_offset(retained, leaf, depth);
+                CHECK(less <= previous);
+                previous = less;
+            }
+        }
+    }
+}
+
+// The analysis on real samples: a textured picture and the same picture moved 8 samples right
+// and 4 down. The moved picture finds the motion in its reference's source and predicts its
+// inside blocks better than intra does.
 void the_analysis_finds_motion_between_sources() {
     EncoderConfig config;
     config.width = 256;
@@ -86,6 +247,11 @@ void the_analysis_finds_motion_between_sources() {
 } // namespace
 
 int main() {
+    a_static_scene_makes_the_first_picture_carry_everything();
+    a_scene_cut_stops_propagation();
+    an_occluded_region_gets_no_credit();
+    credit_splits_by_area();
+    the_picture_step_follows_the_square_root();
     the_analysis_finds_motion_between_sources();
     return check_result();
 }

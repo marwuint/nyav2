@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 // The quantizer of each picture of a structure: what the per-layer table promises its users.
 namespace {
@@ -18,7 +19,12 @@ constexpr std::array<BitDepth, 2> depths{BitDepth::Eight, BitDepth::Ten};
 int qindex(RateControlConfig const& config, FrameType type, int layer, BitDepth depth) {
     return assign_qp(
                config,
-               {.type = type, .temporal_layer = static_cast<uint8_t>(layer), .bit_depth = depth}
+               {
+                   .type = type,
+                   .temporal_layer = static_cast<uint8_t>(layer),
+                   .bit_depth = depth,
+                   .retained_q16 = std::nullopt,
+               }
     )
         .qindex;
 }
@@ -83,11 +89,43 @@ void every_qp_gives_a_valid_index() {
     }
 }
 
+// Where the dependency model has data, it alone places the picture: the step of the `--qp`
+// base times the square root of the share no later picture inherits, whatever the layer.
+void the_model_replaces_the_table() {
+    RateControlConfig const config{
+        .qp = 150,
+        .offsets = layer_offsets({.kind = StructureKind::RandomAccess, .levels = 4}),
+    };
+    for (BitDepth const depth : depths) {
+        // `--qp` is on the 8-bit scale: 24 indices more for every bit beyond.
+        int const base = 150 + ((bit_count(depth) - 8) * 24);
+        for (int const layer : {0, 3}) {
+            auto const at = [&](int retained) {
+                return assign_qp(
+                           config,
+                           {
+                               .type = FrameType::Inter,
+                               .temporal_layer = static_cast<uint8_t>(layer),
+                               .bit_depth = depth,
+                               .retained_q16 = retained,
+                           }
+                )
+                    .qindex;
+            };
+            CHECK(at(65536) == base);
+            // A quarter retained halves the step: one doubling, 24 indices.
+            CHECK(at(16384) == base - 24);
+            CHECK(at(1) >= min_qindex + 1);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     lower_layers_get_lower_quantizers();
     intra_only_streams_use_the_base();
     every_qp_gives_a_valid_index();
+    the_model_replaces_the_table();
     return check_result();
 }
