@@ -27,6 +27,7 @@
 #include "Intra/cfl.hpp"
 #include "Intra/intra_block.hpp"
 #include "Quant/quantize.hpp"
+#include "Transform/secondary_block.hpp"
 
 #include <algorithm>
 #include <array>
@@ -110,6 +111,9 @@ enum class CellFlag : uint8_t {
 inline constexpr size_t max_tx_samples = size_t{64} * 64;
 // Coded coefficients of the largest transform: a 64 sample side codes 32.
 inline constexpr size_t max_coded_coeffs = size_t{32} * 32;
+// The transforms one luma transform block can try: every primary type, then each secondary
+// transform on DCT_DCT and on ADST_ADST.
+inline constexpr size_t tx_choice_capacity = tx_type_count + (2 * ist_choice_count);
 // The dead zone of plain rounding, in 1/256 of a quantizer step (`RoundingOffsets`): a level is
 // rounded up from 256 - offset 256ths of the way to it.
 inline constexpr uint8_t plain_rounding_offset = 96;
@@ -142,8 +146,8 @@ inline FullPolicy const full_policy{};
 struct ModeDecisionScratch::Buffers {
     // How the luma transform blocks of a block were coded, in coding order.
     struct LumaTx {
-        // The type each block was quantized with.
-        std::array<TxType, max_tx_partition_blocks> types{};
+        // The transform each block was quantized with.
+        std::array<TxChoice, max_tx_partition_blocks> types{};
         // The blocks whose levels came from the trellis rather than from plain rounding, one
         // bit per block: coding the block again runs only that quantizer.
         uint8_t trellis = 0;
@@ -411,6 +415,9 @@ struct ModeDecisionScratch::Buffers {
     std::array<Residual, decision::max_tx_samples> residual{};
     // The residual transformed with each type, a slot of `max_coded_coeffs` per type.
     std::vector<Coeff> type_coeffs;
+    // One secondary transform's coefficients. Zero but for the positions the transform being
+    // quantized wrote, which are cleared again after, so a block never rewrites it whole.
+    std::array<Coeff, decision::max_coded_coeffs> secondary_coeffs{};
     std::unique_ptr<RdoqWorkspace> rdoq;
     std::array<Coeff, decision::max_coded_coeffs> qcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
@@ -721,7 +728,7 @@ class SuperblockSearch {
         RdCost cost = infeasible_cost;
         // The transform that was quantized. With no coefficient left the syntax codes DCT_DCT,
         // but coding the block again must use this one: DCT_DCT may keep coefficients.
-        TxType type = TxType::DctDct;
+        TxChoice choice;
         int eob = 0;
         // Whether the levels came from the trellis.
         bool trellis = false;
@@ -739,8 +746,9 @@ class SuperblockSearch {
 
     // What `finish_tx_block` tries for one transform block.
     struct TxTypeSearch {
-        // Luma: the types to try, in order. Chroma codes DCT_DCT.
-        std::span<TxType const> types;
+        // Luma: the transforms to try, in order, each secondary one after its primary type.
+        // Chroma codes DCT_DCT.
+        std::span<TxChoice const> types;
         // Stop after a type that codes nothing.
         EarlyExit early_exit = EarlyExit::None;
         TxQuantizer quantizer = TxQuantizer::Search;
@@ -750,7 +758,10 @@ class SuperblockSearch {
         bool eob_u_nonzero = false;
         // A cost from which the block is not worth coding.
         RdCost bound = infeasible_cost;
+        // The tx type decision's note (primary types) and the ist decision's (secondary
+        // transforms, `ist_log_value`).
         DecisionNote* note = nullptr;
+        DecisionNote* ist_note = nullptr;
     };
 
     // The coefficient context bytes above and left of a transform block.
@@ -763,6 +774,20 @@ class SuperblockSearch {
 
     // Transforms the residual buffer with `type` into the type's slot of `type_coeffs`.
     std::span<Coeff const> transform(TxBlockPlace const& place, TxType type);
+
+    // The secondary transform of `choice` of an intra luma block whose intraDir is
+    // `intra_dir`, from its primary type's slot of `type_coeffs` into `secondary_coeffs`, and
+    // the clearing of those positions once the levels are quantized.
+    [[nodiscard]] SecondaryTxBlock secondary_block(
+        TxBlockPlace const& place,
+        TxChoice choice,
+        PredictionMode intra_dir
+    ) const;
+    std::span<Coeff const> secondary_transform(
+        TxBlockPlace const& place,
+        SecondaryTxBlock const& block
+    );
+    void clear_secondary(TxBlockPlace const& place, SecondaryTxBlock const& block);
 
     // The coefficient syntax of the transform block quantized with `type`; its levels are
     // `qcoeff`.
@@ -791,6 +816,13 @@ class SuperblockSearch {
         uint8_t context = 0;
     };
 
+    // The transform type syntax of a luma block coded with `coded`; none for chroma.
+    [[nodiscard]] static std::optional<TxTypeSyntax> tx_type_syntax(
+        TxBlockPlace const& place,
+        TxTypeContext const& type_context,
+        TxChoice coded
+    );
+
     // Costs the levels `levels` left in `qcoeff` and `dqcoeff` as the block's coefficients of
     // `type` (`syntax` their syntax): the rate of the coefficient and transform type syntax and
     // the SSE of the reconstruction. Infeasible when the transform type syntax cannot carry
@@ -800,12 +832,18 @@ class SuperblockSearch {
         CoeffBlock syntax,
         TxTypeContext const& type_context,
         RdoqResult const& levels,
-        TxType type
+        TxChoice choice
     );
 
-    // Adds `dqcoeff`, inverse transformed with `type`, to the prediction in the reconstruction
-    // buffer; returns its SSE against the source.
-    int64_t reconstruct(TxBlockPlace const& place, TxType type, int eob);
+    // Adds `dqcoeff`, inverse transformed with `choice` (the secondary transform first, whose
+    // kernel set reads `intra_dir`), to the prediction in the reconstruction buffer; returns
+    // its SSE against the source.
+    int64_t reconstruct(
+        TxBlockPlace const& place,
+        TxChoice choice,
+        int eob,
+        PredictionMode intra_dir = PredictionMode::Dc
+    );
 
     // Keeps the levels and reconstruction of the transform block just coded as the best.
     void keep_best_tx(TxBlockPlace const& place);
@@ -835,6 +873,15 @@ class SuperblockSearch {
         LumaTx tx{};
         bool has_coefficients = false;
     };
+
+    // Codes one luma transform block with the policy's primary types for `type_features`, then
+    // the policy's secondary transforms on those that carry one; see `finish_tx_block`.
+    TxOutcome search_tx_types(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxTypeFeatures const& type_features,
+        RdCost bound
+    );
 
     // Codes the luma transform blocks of `partition`: with `fixed` types and quantizers, or
     // searching the policy's types for each. Returns the sum of their costs, infeasible from

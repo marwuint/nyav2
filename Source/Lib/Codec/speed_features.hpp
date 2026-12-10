@@ -28,6 +28,7 @@ struct IntraToolSet {
     bool cfl = false; // enable_cfl_intra: chroma from luma
     bool mhccp = false; // enable_mhccp: multi-hypothesis chroma from luma
     bool mrls = false; // enable_mrls: multiple reference lines for directional luma modes
+    bool ist = false; // enable_intra_ist: secondary transforms of intra luma blocks
 
     friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
 };
@@ -98,6 +99,9 @@ struct PictureFeatures {
     // Reference lines for the best directional luma mode, where the sequence turns MRLS on: 0
     // line 0 only; 1 also line 1; 2 lines 1 to 3.
     uint8_t intra_mrl_level = 1;
+    // Secondary transforms of intra luma blocks, where the sequence turns IST on: 0 none; 1 the
+    // three kernels of the most probable set; 2 of the three most probable sets; 3 of every set.
+    uint8_t intra_ist_level = 1;
     // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.

@@ -711,7 +711,11 @@ TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) cons
     if (inter_block_) {
         return {.tx_size = size, .is_inter = true};
     }
-    return {.tx_size = size, .intra_mode = intra_dir(luma, size)};
+    return {
+        .tx_size = size,
+        .enable_intra_ist = sequence_.intra_tools.ist,
+        .intra_mode = intra_dir(luma, size),
+    };
 }
 
 void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision const& leaf) {

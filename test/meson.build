@@ -48,7 +48,7 @@ slow_tests = {
   'encoder_determinism_test': 240,
   'frame_header_oracle': 120,
   'inter_decision_test': 90,
-  'mode_decision_test': 90,
+  'mode_decision_test': 180,
 }
 
 foreach module : [

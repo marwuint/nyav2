@@ -140,15 +140,18 @@ int stx_coded_count(TxSize const size, TxType const tx_type) {
     return stx_output_count(size_class(size, tx_type));
 }
 
-int64_t forward_secondary_block(
-    std::span<int> const coeffs,
+namespace {
+
+// The secondary transform of the primary coefficients `coeffs` into `out`, whose first
+// `stx_output_count` entries it sets; returns their energy (see `forward_secondary_block`).
+int64_t secondary_outputs(
+    std::span<int const> const coeffs,
     SecondaryTxBlock const& block,
-    std::span<int16_t const> const scan
+    std::array<int, ist_8x8_width_max>& out
 ) {
     int const cls = size_class(block.tx_size, block.tx_type);
     int const inputs = stx_input_count(cls);
     std::array<int, ist_8x8_width_max> in{};
-    std::array<int, ist_8x8_width_max> out{};
     for (int i = 0; i < inputs; ++i) {
         in[static_cast<size_t>(i)] = coeffs[stx_position(block, cls, i)];
     }
@@ -177,12 +180,39 @@ int64_t forward_secondary_block(
     } else {
         energy >>= static_cast<unsigned>(tx_shift);
     }
+    return static_cast<int64_t>(energy);
+}
 
+} // namespace
+
+int64_t forward_secondary_block(
+    std::span<int> const coeffs,
+    SecondaryTxBlock const& block,
+    std::span<int16_t const> const scan
+) {
+    std::array<int, ist_8x8_width_max> out{};
+    int64_t const energy = secondary_outputs(coeffs, block, out);
     std::ranges::fill(coeffs.first(stx_block_area(block.tx_size)), 0);
-    for (int i = 0; i < inputs; ++i) {
+    int const outputs = stx_coded_count(block.tx_size, block.tx_type);
+    for (int i = 0; i < outputs; ++i) {
         coeffs[static_cast<size_t>(scan[static_cast<size_t>(i)])] = out[static_cast<size_t>(i)];
     }
-    return static_cast<int64_t>(energy);
+    return energy;
+}
+
+int64_t forward_secondary_block(
+    std::span<int const> const primary,
+    std::span<int> const secondary,
+    SecondaryTxBlock const& block,
+    std::span<int16_t const> const scan
+) {
+    std::array<int, ist_8x8_width_max> out{};
+    int64_t const energy = secondary_outputs(primary, block, out);
+    int const outputs = stx_coded_count(block.tx_size, block.tx_type);
+    for (int i = 0; i < outputs; ++i) {
+        secondary[static_cast<size_t>(scan[static_cast<size_t>(i)])] = out[static_cast<size_t>(i)];
+    }
+    return energy;
 }
 
 // AV2 spec 7.15.3

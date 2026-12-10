@@ -53,9 +53,10 @@ enum class DecisionKind : uint8_t {
     CompoundReference,
     Cfl,
     Mrl,
+    Ist,
 };
 
-inline constexpr size_t decision_kind_count = 11;
+inline constexpr size_t decision_kind_count = 12;
 
 [[nodiscard]] constexpr size_t to_index(DecisionKind kind) {
     return static_cast<size_t>(kind);
@@ -64,7 +65,7 @@ inline constexpr size_t decision_kind_count = 11;
 // One decision point of one picture. `sub` tells apart the decision points of one block:
 //   tx partition: the IntraJointMode of the luma mode it is asked for, with its mrl_index << 6
 //   (`inter_joint_sub` for an inter block);
-//   tx type: that joint mode | tx partition << 8 | transform block index << 12;
+//   tx type and ist: that joint mode | tx partition << 8 | transform block index << 12;
 //   motion centre: the reference's position.
 struct DecisionKey {
     DecisionKind kind = DecisionKind::Superblock;
@@ -252,6 +253,7 @@ class MapPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const override;
@@ -276,6 +278,7 @@ class MapPolicy final : public CandidatePolicy {
 [[nodiscard]] CflCandidates cfl_choices_of(DecisionAnswer const& answer);
 [[nodiscard]] DecisionAnswer to_answer(TxPartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(TxTypeCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(IstCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(InterReferenceCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(MotionCentres const& centres);
 [[nodiscard]] MotionCentres motion_centres_of(DecisionAnswer const& answer);

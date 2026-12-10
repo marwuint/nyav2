@@ -36,6 +36,7 @@ constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   
 constexpr Ladder<uint8_t> cfl_ladder{                  3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> cfl_exact_ladder{          255, 255,   8,   6,   4,   4,   3,   3,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
@@ -79,6 +80,7 @@ SequenceFeatures derive_sequence_features(Preset preset) {
             .cfl = chroma_from_luma_ladder[p] != 0,
             .mhccp = chroma_from_luma_ladder[p] != 0,
             .mrls = false,
+            .ist = false,
         },
     };
 }
@@ -103,6 +105,7 @@ PictureFeatures derive_picture_features(
         .intra_cfl_exact_count = cfl_exact_ladder[p],
         .intra_mhccp_level = mhccp_ladder[p],
         .intra_mrl_level = mrl_ladder[p],
+        .intra_ist_level = ist_ladder[p],
         .tx_partition_level = tx_partition_ladder[p],
         .tx_type_level = tx_type_ladder[p],
         .tx_type_early_exit = tx_type_exit_ladder[p],
@@ -128,6 +131,7 @@ PictureFeatures derive_picture_features(
     features.intra_cfl_level = tools.cfl ? std::max<uint8_t>(features.intra_cfl_level, 1) : 0;
     features.intra_mhccp_level = tools.mhccp ? std::max<uint8_t>(features.intra_mhccp_level, 1) : 0;
     features.intra_mrl_level = tools.mrls ? std::max<uint8_t>(features.intra_mrl_level, 1) : 0;
+    features.intra_ist_level = tools.ist ? std::max<uint8_t>(features.intra_ist_level, 1) : 0;
     if (traits.is_intra) {
         features.motion_search_level = 0;
         features.inter_reference_count = 0;

@@ -3,6 +3,7 @@
 #include "Codec/block_geometry.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
+#include "Common/tx_size.hpp"
 #include "Entropy/intra_mode_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/mv_prediction.hpp"
@@ -38,6 +39,52 @@ struct CflChoice {
         return choice.alpha_u == 0 && choice.alpha_v == 0 && choice.mh_dir < mhccp_direction_count;
     }
     return false;
+}
+
+// The transform of a luma transform block: its primary type and, for DCT_DCT and ADST_ADST of
+// an intra block where the sequence turns IST on, its secondary transform.
+struct TxChoice {
+    TxType type = TxType::DctDct;
+    // sec_tx_type: 0 none, else the kernel 1 to 3 of the set.
+    uint8_t sec_tx_type = 0;
+    // most_probable_stx_set, the coded kernel set (Transform/secondary_block.hpp); 0 without a
+    // secondary transform.
+    uint8_t stx_set = 0;
+
+    friend constexpr bool operator==(TxChoice, TxChoice) = default;
+};
+
+// A secondary transform the search tries on the DCT_DCT and ADST_ADST types of a transform
+// block: the kernel and the coded set. ADST_ADST blocks of 8x8 and larger have 4 sets, the
+// others 7.
+struct IstChoice {
+    uint8_t sec_tx_type = 1;
+    uint8_t stx_set = 0;
+
+    friend constexpr bool operator==(IstChoice, IstChoice) = default;
+};
+
+inline constexpr int ist_kernel_count = 3;
+inline constexpr int ist_set_count = 7;
+// IstChoice values: stx_set * 3 + sec_tx_type - 1, the index decision maps and logs use.
+inline constexpr size_t ist_choice_count = size_t{ist_set_count} * ist_kernel_count;
+
+[[nodiscard]] constexpr bool is_valid(IstChoice choice) {
+    return choice.sec_tx_type >= 1 && choice.sec_tx_type <= ist_kernel_count
+           && choice.stx_set < ist_set_count;
+}
+
+[[nodiscard]] constexpr size_t ist_choice_index(IstChoice choice) NY_PRE(is_valid(choice)) {
+    return (size_t{choice.stx_set} * ist_kernel_count) + choice.sec_tx_type - 1;
+}
+
+[[nodiscard]] constexpr IstChoice ist_choice_of_index(size_t index) NY_PRE(
+    index < ist_choice_count
+) {
+    return {
+        .sec_tx_type = static_cast<uint8_t>((index % ist_kernel_count) + 1),
+        .stx_set = static_cast<uint8_t>(index / ist_kernel_count),
+    };
 }
 
 // The syntax of uv mode `uv`, with the chroma from luma choice `cfl` when it is UV_CFL_PRED.

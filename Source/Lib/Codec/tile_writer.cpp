@@ -492,11 +492,12 @@ class TileWriter {
         std::span<uint8_t> const above = std::span{above_contexts_[plane]}.subspan(x4, w4);
         std::span<uint8_t> const left = std::span{left_contexts_[plane]}.subspan(y4, h4);
         // Chroma is DCT_DCT: the sequence sets enable_chroma_dctonly.
-        TxType tx_type = TxType::DctDct;
+        TxChoice transform;
         if (place.plane == 0) {
-            tx_type = tx_types_.front();
+            transform = tx_types_.front();
             tx_types_ = tx_types_.subspan(1);
         }
+        TxType const tx_type = transform.type;
         CoeffBlock const coeff_block{
             .coeffs = coeffs,
             .tx_size = place.size,
@@ -513,9 +514,12 @@ class TileWriter {
                     .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
                                         : TxTypeContext{
                                               .tx_size = place.size,
+                                              .enable_intra_ist = sequence_.intra_tools.ist,
                                               .intra_mode = intra_dir(luma, place.size),
                                           },
                     .tx_type = tx_type,
+                    .sec_tx_type = transform.sec_tx_type,
+                    .most_probable_stx_set = transform.stx_set,
                 };
                 write_transform_type(encoder_, *fc_, type, eob);
             }
@@ -553,7 +557,7 @@ class TileWriter {
     WienerNsBank bank_;
     // The coefficients and luma transform types of the current superblock not written yet.
     std::span<Coeff const> coefficients_;
-    std::span<TxType const> tx_types_;
+    std::span<TxChoice const> tx_types_;
     std::span<InterModeSyntax const> inter_modes_;
 };
 

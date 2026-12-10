@@ -156,6 +156,7 @@ struct IntraToolConfig {
     ToolSwitch cfl = ToolSwitch::Preset;
     ToolSwitch mhccp = ToolSwitch::Preset;
     ToolSwitch mrls = ToolSwitch::Preset;
+    ToolSwitch ist = ToolSwitch::Preset;
 };
 
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.

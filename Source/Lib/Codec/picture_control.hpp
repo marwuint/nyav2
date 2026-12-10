@@ -173,9 +173,9 @@ struct SuperblockState {
     // in raster order. Capacity is reserved once, so coding a picture does not allocate.
     std::vector<PartitionType> partitions;
     std::vector<Coeff> coefficients;
-    // The primary transform type of every luma transform block, in coding order; DCT_DCT for
-    // a block without coefficients.
-    std::vector<TxType> tx_types;
+    // The transform of every luma transform block, in coding order; DCT_DCT for a block
+    // without coefficients.
+    std::vector<TxChoice> tx_types;
     // The inter mode syntax of every inter block, in coding order: what motion vector
     // prediction gave the search (the differences, NewMvContext), which the tile writer does
     // not derive again.

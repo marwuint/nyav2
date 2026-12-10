@@ -457,6 +457,11 @@ constexpr std::array tool_options{
         .field = &IntraToolConfig::mrls,
         .help = "reference lines for directional luma modes (enable_mrls)",
     },
+    ToolOption{
+        .name = "--ist",
+        .field = &IntraToolConfig::ist,
+        .help = "secondary transforms of intra luma blocks (enable_intra_ist)",
+    },
 };
 
 struct DecisionOption {

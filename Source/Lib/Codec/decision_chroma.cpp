@@ -190,7 +190,7 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
     RdCost& total = out.cost;
     int eob_u = 0;
     int index = 0;
-    constexpr std::array<TxType, 1> dct{TxType::DctDct};
+    constexpr std::array<TxChoice, 1> dct{TxChoice{}};
     for (int plane = 1; plane < planes_ && total < infeasible_cost; ++plane) {
         for_each_plane_tx_block(
             partition_picture_,

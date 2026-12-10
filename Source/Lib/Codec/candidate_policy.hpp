@@ -40,6 +40,8 @@
 //                MRLS on: the reference lines to code it with besides line 0
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
+//   ist          each intra luma transform block, where the sequence turns IST on: the
+//                secondary transforms to try on its DCT_DCT and ADST_ADST types
 //   chroma mode  each coded block, after its luma decision
 //   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
 //                chroma from luma predictions to rank and how many of them to code
@@ -162,6 +164,7 @@ using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
 using MrlCandidates = Candidates<uint8_t, mrl_line_count>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
+using IstCandidates = Candidates<IstChoice, ist_choice_count>;
 // References, by their position in the frame's list (LAST_FRAME is 0).
 using InterReferenceCandidates = Candidates<uint8_t, refs_per_frame>;
 
@@ -390,6 +393,9 @@ class CandidatePolicy {
         TxPartitionFeatures const& features
     ) const = 0;
     [[nodiscard]] virtual TxTypeCandidates tx_types(TxTypeFeatures const& features) const = 0;
+    // The secondary transforms to try on the transform block's DCT_DCT and ADST_ADST types,
+    // asked for an intra luma block where the sequence turns IST on.
+    [[nodiscard]] virtual IstCandidates ist_choices(TxTypeFeatures const& features) const = 0;
     [[nodiscard]] virtual InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const = 0;
@@ -419,6 +425,7 @@ class FullPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const override;
@@ -447,6 +454,7 @@ class PresetPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features
     ) const override;

@@ -186,6 +186,21 @@ DecisionAnswer to_answer(TxPartitionCandidates const& candidates) {
     return answer_of<TxPartition>(candidates);
 }
 
+DecisionAnswer to_answer(IstCandidates const& candidates) {
+    DecisionAnswer out{
+        .candidates = {},
+        .exact_count = candidates.exact_count,
+        .refine_count = candidates.refine_count,
+        .early_exit = candidates.early_exit,
+    };
+    for (IstChoice const choice : candidates.items) {
+        if (is_valid(choice)) {
+            out.candidates.push_back(static_cast<uint8_t>(ist_choice_index(choice)));
+        }
+    }
+    return out;
+}
+
 DecisionAnswer to_answer(TxTypeCandidates const& candidates) {
     return answer_of<TxType>(candidates);
 }
@@ -407,6 +422,28 @@ TxPartitionCandidates MapPolicy::tx_partitions(TxPartitionFeatures const& featur
         }
     }
     return fallback_->tx_partitions(features);
+}
+
+IstCandidates MapPolicy::ist_choices(TxTypeFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        DecisionKey const key = block_key(
+            DecisionKind::Ist,
+            features.block.rect,
+            tx_type_sub(features.luma, features.partition, features.index, features.is_inter)
+        );
+        if (DecisionAnswer const* const exact = map->find(key)) {
+            IstCandidates out;
+            copy_hints(*exact, out);
+            for (uint8_t const value : exact->candidates) {
+                if (value < ist_choice_count && out.items.size() < ist_choice_count) {
+                    out.items.push_back(ist_choice_of_index(value));
+                }
+            }
+            return out;
+        }
+    }
+    return fallback_->ist_choices(features);
 }
 
 TxTypeCandidates MapPolicy::tx_types(TxTypeFeatures const& features) const {

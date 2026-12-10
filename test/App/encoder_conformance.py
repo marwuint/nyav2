@@ -180,6 +180,10 @@ CHOOSES_MHCCP = (("chroma_mode", range(13, 14)), ("cfl", range(1, 2)), ("cfl", r
 # A reference line past the nearest in the mrl decisions, and a line past the second.
 CHOOSES_MRL = (("mrl", range(1, 4)),)
 CHOOSES_FAR_MRL = (("mrl", range(2, 4)),)
+# A secondary transform in the ist decisions (on DCT_DCT below 21, on ADST_ADST from 21 to
+# 41; 42 is none), and one of DCT_DCT from a set past the most probable.
+CHOOSES_IST = (("ist", range(0, 42)),)
+CHOOSES_IST_SETS = (("ist", range(3, 21)),)
 
 
 def intra_tool_cases(first: int) -> list[Case]:
@@ -240,6 +244,29 @@ def intra_tool_cases(first: int) -> list[Case]:
         Case((202, 118), 8, QPS[0], [*mrls, "--decision-map-out", "{map_out}"], clip=clip, origin=origin),
         Case((202, 118), 8, QPS[0], [*mrls, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
              origin=origin, map_from=mrl_record, same_stream_as=mrl_record),
+    ]
+    # Intra secondary transforms; preset 4 tries the three most probable sets, and with MRLS
+    # the kernel set follows the line's intraDir.
+    ist = [*ALL_INTRA, "--ist", "1"]
+    ist_record = first + len(matrix) + 9
+    matrix += [
+        Case(size, depth, QPS[0], [*ist, "--decision-log", "{log}"], clip=clip, origin=origin, chooses=CHOOSES_IST)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, FILTER_QP, ist, clip=clip, origin=origin),
+        Case((202, 118), 10, QPS[0], [*ist, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
+             chooses=CHOOSES_IST_SETS),
+        # Every kernel of every set on each block: 352 s at 72x40, so smaller.
+        Case((40, 24), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--ist", "1", *one], clip=clip,
+             origin=origin),
+        Case((176, 144), 10, QPS[0], [*ist, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             clip=clip, origin=origin),
+        Case((176, 144), 8, QPS[0], [*ist, "--mrls", "1", "--preset", "4", "--decision-log", "{log}"], clip=clip,
+             origin=origin, chooses=(*CHOOSES_IST, *CHOOSES_MRL)),
+        Case((202, 118), 8, QPS[0], [*ist, "--decision-map-out", "{map_out}"], clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*ist, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
+             origin=origin, map_from=ist_record, same_stream_as=ist_record),
     ]
     return matrix
 

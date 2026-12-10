@@ -101,6 +101,25 @@ void fill(nyav2::Picture& picture, uint64_t seed) {
     }
 }
 
+// Rings about a point near the top left: a triangle wave of the squared distance, which no
+// directional mode follows for long, so every block leaves a curved residual.
+void fill_rings(nyav2::Picture& picture, uint64_t /*seed*/) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        int const scale = plane == 0 ? 1 : 2;
+        for (int y = 0; y < view.height; ++y) {
+            std::span<Sample> const row = view.row(y);
+            for (int x = 0; x < view.width; ++x) {
+                int const dx = (x * scale) - 40;
+                int const dy = (y * scale) - 20;
+                int const phase = (((dx * dx) + (dy * dy)) / 24) % 64;
+                row[static_cast<size_t>(x)] =
+                    static_cast<Sample>(256 + (std::abs(phase - 32) * 16));
+            }
+        }
+    }
+}
+
 // fill()'s luma; each chroma sample a function of the sum of the 2x2 luma it sits on: a line,
 // falling for U and rising for V, as CfL predicts it, or with `curve` a parabola, as MHCCP
 // predicts it.
@@ -306,6 +325,12 @@ class ProbePolicy final : public CandidatePolicy {
 
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
         return full_.tx_types(features);
+    }
+
+    [[nodiscard]] nyav2::IstCandidates ist_choices(
+        TxTypeFeatures const& features
+    ) const override {
+        return full_.ist_choices(features);
     }
 
     [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
@@ -533,6 +558,17 @@ void a_wider_partition_set_never_costs_more() {
     });
 }
 
+// Whether some ist decision chose a secondary transform.
+[[nodiscard]] bool secondary_transform_chosen(Run const& run) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::Ist && record.chosen >= 0
+                   && record.candidates[static_cast<size_t>(record.chosen)].value
+                          != nyav2::no_ist_log_value;
+        });
+    });
+}
+
 // Three rates per superblock: what the search estimated with the entropy state the superblock
 // started from, what the final pass committed symbol by symbol with the adapting state, and what
 // the tile writer wrote (in-loop filters are off, so it writes nothing more). The final pass
@@ -542,13 +578,15 @@ void a_wider_partition_set_never_costs_more() {
 // a picture that needs it:
 //   written vs committed: within 1.5% per picture; within 4% + 8 bits per superblock;
 //   estimated vs committed: within 3% per picture; within 16% + 8 bits per superblock.
-// The MRLS point checks that some block codes a reference line past the nearest.
+// The MRLS and IST point checks that some block codes a reference line past the nearest and
+// some a secondary transform.
 void the_rates_agree_with_the_writer() {
     struct Point {
         int preset;
         bool cfl;
         bool mhccp;
         bool mrls = false;
+        bool ist = false;
     };
 
     auto const tool = [](bool on) {
@@ -560,7 +598,7 @@ void the_rates_agree_with_the_writer() {
              Point{.preset = 13, .cfl = false, .mhccp = false},
              Point{.preset = 8, .cfl = true, .mhccp = false},
              Point{.preset = 8, .cfl = true, .mhccp = true},
-             Point{.preset = 8, .cfl = true, .mhccp = true, .mrls = true},
+             Point{.preset = 8, .cfl = true, .mhccp = true, .mrls = true, .ist = true},
          }) {
         EncoderConfig config = all_intra(328, 200);
         config.preset = point.preset;
@@ -568,7 +606,8 @@ void the_rates_agree_with_the_writer() {
         config.intra_tools.cfl = tool(point.cfl);
         config.intra_tools.mhccp = tool(point.mhccp);
         config.intra_tools.mrls = tool(point.mrls);
-        config.decisions.log = point.mrls;
+        config.intra_tools.ist = tool(point.ist);
+        config.decisions.log = point.mrls || point.ist;
         Paint paint = fill;
         if (point.mhccp) {
             paint = fill_chroma_curve_of_luma;
@@ -579,6 +618,9 @@ void the_rates_agree_with_the_writer() {
         CHECK(run.decisions.size() == 2);
         if (point.mrls) {
             CHECK(far_line_chosen(run));
+        }
+        if (point.ist) {
+            CHECK(secondary_transform_chosen(run));
         }
         for (PictureDecisions const& picture : run.decisions) {
             int64_t estimated = 0;
@@ -710,6 +752,12 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
 
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
         return full_.tx_types(features);
+    }
+
+    [[nodiscard]] nyav2::IstCandidates ist_choices(
+        TxTypeFeatures const& features
+    ) const override {
+        return full_.ist_choices(features);
     }
 
     [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
@@ -998,6 +1046,24 @@ class GarbagePolicy final : public CandidatePolicy {
         );
     }
 
+    // Kernels past the three and sets past the seven, and sets an ADST_ADST block lacks.
+    [[nodiscard]] nyav2::IstCandidates ist_choices(
+        TxTypeFeatures const& features
+    ) const override {
+        return answer<nyav2::IstCandidates>(
+            features.block.rect,
+            23,
+            (static_cast<uint64_t>(joint(features.luma)) << 16U)
+                ^ static_cast<uint64_t>(features.index),
+            [](uint64_t h) {
+                return nyav2::IstChoice{
+                    .sec_tx_type = static_cast<uint8_t>(h % 5),
+                    .stx_set = static_cast<uint8_t>((h >> 8U) % 9),
+                };
+            }
+        );
+    }
+
     // References past the frame's, repeated or missing: the search keeps those it has.
     [[nodiscard]] nyav2::InterReferenceCandidates inter_references(
         nyav2::InterFeatures const& features
@@ -1078,6 +1144,8 @@ void garbage_answers_still_code_a_stream() {
         EncoderConfig config = all_intra(202, 118);
         config.decisions.custom_policy = &policy;
         config.intra_tools.cfl = nyav2::ToolSwitch::On;
+        config.intra_tools.mrls = nyav2::ToolSwitch::On;
+        config.intra_tools.ist = nyav2::ToolSwitch::On;
         Run const one = encode(config, 2, seed);
         config.thread_count = 3;
         Run const three = encode(config, 2, seed);
@@ -1087,11 +1155,15 @@ void garbage_answers_still_code_a_stream() {
     EncoderConfig config = all_intra(202, 118);
     config.decisions.record = true;
     config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    config.intra_tools.mrls = nyav2::ToolSwitch::On;
+    config.intra_tools.ist = nyav2::ToolSwitch::On;
     Run const recorded = encode(config, 2);
     for (uint64_t const seed : {7U, 8U}) {
         StoredDecisionMaps const maps(garbled(recorded_maps(recorded), seed));
         EncoderConfig replay = all_intra(202, 118);
         replay.intra_tools.cfl = nyav2::ToolSwitch::On;
+        replay.intra_tools.mrls = nyav2::ToolSwitch::On;
+        replay.intra_tools.ist = nyav2::ToolSwitch::On;
         replay.decisions.policy = PolicyKind::Map;
         replay.decisions.maps = &maps;
         Run const one = encode(replay, 2);
@@ -1356,6 +1428,20 @@ void the_search_picks_a_far_line_behind_a_noisy_one() {
     CHECK(total_cost(on) * 10 < total_cost(off) * 9);
 }
 
+// On rings the search codes secondary transforms, and the picture costs at least 2% less than
+// with IST off (3.9% at preset 8, 6.7% at preset 5).
+void the_search_picks_secondary_transforms_on_rings() {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.log = true;
+    config.intra_tools.ist = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_rings);
+    config.intra_tools.ist = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_rings);
+    CHECK(!secondary_transform_chosen(off));
+    CHECK(secondary_transform_chosen(on));
+    CHECK(total_cost(on) * 50 < total_cost(off) * 49);
+}
+
 } // namespace
 
 int main() {
@@ -1374,5 +1460,6 @@ int main() {
     the_search_picks_cfl_where_chroma_follows_luma();
     the_search_picks_mhccp_where_chroma_is_a_curve_of_luma();
     the_search_picks_a_far_line_behind_a_noisy_one();
+    the_search_picks_secondary_transforms_on_rings();
     return check_result();
 }

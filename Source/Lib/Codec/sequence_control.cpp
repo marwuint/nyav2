@@ -225,6 +225,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.intra_tools.mhccp = config.format == ChromaFormat::Yuv420
                             && resolve(config.intra_tools.mhccp, features.intra_tools.mhccp);
     seq.intra_tools.mrls = resolve(config.intra_tools.mrls, features.intra_tools.mrls);
+    seq.intra_tools.ist = resolve(config.intra_tools.ist, features.intra_tools.ist);
     seq.policy = make_policy(config.decisions);
     seq.decisions = config.decisions;
 

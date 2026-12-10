@@ -354,6 +354,14 @@ TxTypeCandidates FullPolicy::tx_types(TxTypeFeatures const& features) const {
     return out;
 }
 
+IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& /*features*/) const {
+    IstCandidates out;
+    for (size_t index = 0; index < ist_choice_count; ++index) {
+        out.items.push_back(ist_choice_of_index(index));
+    }
+    return out;
+}
+
 InterReferenceCandidates FullPolicy::inter_references(InterFeatures const& features) const {
     InterReferenceCandidates out;
     for (InterReference const& reference : features.references) {
@@ -556,6 +564,18 @@ TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& fea
         if (keep) {
             out.items.push_back(partition);
         }
+    }
+    return out;
+}
+
+IstCandidates PresetPolicy::ist_choices(TxTypeFeatures const& features) const {
+    // The kernels of the most probable set from level 1, of the three most probable from
+    // level 2, of every set at level 3.
+    constexpr std::array<size_t, 4> sets{0, 1, 3, size_t{ist_set_count}};
+    size_t const level = std::min<size_t>(features.block.picture->speed.intra_ist_level, 3);
+    IstCandidates out;
+    for (size_t index = 0; index < sets[level] * ist_kernel_count; ++index) {
+        out.items.push_back(ist_choice_of_index(index));
     }
     return out;
 }
