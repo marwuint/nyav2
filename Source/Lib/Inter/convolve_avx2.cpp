@@ -1,15 +1,38 @@
-// AVX2 variants of the sub-pixel filter passes (AV2 spec 7.13.3.18). The scalar kernels in
-// convolve.cpp are the specification; these give the same output for every input at 8 and 10
-// bits and hand a 12-bit call to them.
+// Copyright (c) 2017, Alliance for Open Media. All rights reserved.
+// SPDX-License-Identifier: BSD-2-Clause
+// Copyright (c) 2021, Alliance for Open Media. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+// Derived from svt-av1: Source/Lib/ASM_AVX2/highbd_convolve_2d_avx2.c
+// (svt_av1_highbd_convolve_2d_sr_avx2), Source/Lib/ASM_AVX2/highbd_jnt_convolve_avx2.c
+// (svt_av1_highbd_jnt_convolve_2d_avx2), Source/Lib/ASM_AVX2/convolve_avx2.h
+// (prepare_coeffs_4tap_avx2, prepare_coeffs_6tap_avx2, prepare_coeffs_8tap_avx2,
+// convolve16_4tap_avx2, convolve16_6tap_avx2, convolve16_8tap_avx2)
+// Derived from avm: av2/common/x86/highbd_convolve_2d_avx2.c
+// (av2_highbd_convolve_2d_sr_specialized_avx2, CONVOLVE_SR_VERT_FILTER_6TAP and _4TAP),
+// avm_dsp/x86/convolve_avx2.h (CONVOLVE_HORIZ_FILTER_6TAP and _4TAP), av2/common/filter.h
+// (get_filter_tap)
 //
-// Both passes multiply 16-bit values by 16-bit taps with `madd`, which sums two products into
-// 32 bits exactly: a sample or an intermediate value and a tap each fit 16 bits, and a sum of
-// eight products fits 32. The rounding is the scalar `round2` (add half, arithmetic shift).
-// Every load reads only samples of the views: the horizontal pass loads the samples past a
-// group of outputs from where they end, never one element further.
+// AVX2 variants of the sub-pixel filter passes (AV2 spec 7.13.3.18); the scalar kernels in
+// convolve.cpp are their specification. What the port changes:
+// - The passes are separate table entries, as `predict_block` runs them, so the horizontal
+//   pass writes the caller's intermediate view and the vertical passes read it. Upstream
+//   fuses them over strips of 8 columns with a scratch `im_block` of stride 8; each pass here
+//   keeps upstream's loop over those strips and over pairs of rows.
+// - AV2's intermediate and compound prediction are the spec's values with no offset, so the
+//   rounding constants lose upstream's `1 << (bd + FILTER_BITS - 1)` and its subtraction, and
+//   the compound pass stores the 32-bit `InterPred` where upstream packs an offset
+//   CONV_BUF_TYPE and averages. The single prediction's second shift (`bits`) is 0 at every
+//   depth of `inter_rounding`, so it is left out.
+// - The tap count comes from the kernel's zero end taps (AVM's get_filter_tap), with AVM's
+//   6-tap and 4-tap paths; upstream SVT-AV1's highbd 2D path always runs 8 taps.
+// - No access outside the views: the last strip of a row loads only the samples it has,
+//   a strip narrower than 8 stores only its columns (upstream stores 8, 4 or 2), and with an
+//   odd number of rows the second row of the last pair is neither loaded past the view nor
+//   stored. 12-bit blocks take the same paths: InterRound0 of 5 keeps the intermediate in
+//   16 bits there.
 
 #include "Common/sample.hpp"
-#include "Dsp/simd_avx2.hpp"
+#include "Dsp/synonyms_avx2.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
@@ -17,97 +40,400 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 // The intrinsics are the point of an AVX2 file.
-// NOLINTBEGIN(bugprone-signed-bitwise, portability-simd-intrinsics)
+// Register arrays are C arrays as upstream's: std::array drops __m256i's alignment attribute.
+// NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
 
 namespace {
 
-// The taps as four pairs, (k0, k1) to (k6, k7), each pair repeated in every 32-bit lane.
-struct TapPairs {
-    __m256i k01;
-    __m256i k23;
-    __m256i k45;
-    __m256i k67;
+[[nodiscard]] constexpr size_t as_size(int v) {
+    return static_cast<size_t>(v);
+}
+
+// AVM's get_filter_tap: the taps of a kernel without its zero ends. A 2-tap kernel takes the
+// 4-tap path, whose outer taps are then zero.
+[[nodiscard]] int get_filter_tap(SubpelKernel filter) {
+    if ((filter[0] | filter[7]) != 0) {
+        return 8;
+    }
+    if ((filter[1] | filter[6]) != 0) {
+        return 6;
+    }
+    return 4;
+}
+
+void prepare_coeffs_4tap_avx2(SubpelKernel filter, __m256i* const coeffs /* [2] */) {
+    __m128i const coeff_8 = xx_loadu_128(filter.data());
+    __m256i const coeff = _mm256_broadcastsi128_si256(coeff_8);
+
+    // coeffs 2 3 2 3 2 3 2 3
+    coeffs[0] = _mm256_shuffle_epi32(coeff, 0x55);
+    // coeffs 4 5 4 5 4 5 4 5
+    coeffs[1] = _mm256_shuffle_epi32(coeff, 0xaa);
+}
+
+void prepare_coeffs_6tap_avx2(SubpelKernel filter, __m256i* const coeffs /* [3] */) {
+    __m128i const coeffs_8 = xx_loadu_128(filter.data());
+    __m256i const coeff = _mm256_broadcastsi128_si256(coeffs_8);
+
+    // coeffs 1 2 1 2 1 2 1 2
+    coeffs[0] = _mm256_shuffle_epi8(coeff, _mm256_set1_epi32(0x05040302));
+    // coeffs 3 4 3 4 3 4 3 4
+    coeffs[1] = _mm256_shuffle_epi8(coeff, _mm256_set1_epi32(0x09080706));
+    // coeffs 5 6 5 6 5 6 5 6
+    coeffs[2] = _mm256_shuffle_epi8(coeff, _mm256_set1_epi32(0x0D0C0B0A));
+}
+
+void prepare_coeffs_8tap_avx2(SubpelKernel filter, __m256i* const coeffs /* [4] */) {
+    __m128i const coeff_8 = xx_loadu_128(filter.data());
+    __m256i const coeff = _mm256_broadcastsi128_si256(coeff_8);
+
+    // coeffs 0 1 0 1 0 1 0 1
+    coeffs[0] = _mm256_shuffle_epi32(coeff, 0x00);
+    // coeffs 2 3 2 3 2 3 2 3
+    coeffs[1] = _mm256_shuffle_epi32(coeff, 0x55);
+    // coeffs 4 5 4 5 4 5 4 5
+    coeffs[2] = _mm256_shuffle_epi32(coeff, 0xaa);
+    // coeffs 6 7 6 7 6 7 6 7
+    coeffs[3] = _mm256_shuffle_epi32(coeff, 0xff);
+}
+
+[[nodiscard]] __m256i convolve16_4tap_avx2(__m256i const* ss, __m256i const* coeffs) {
+    __m256i const res_1 = _mm256_madd_epi16(ss[0], coeffs[0]);
+    __m256i const res_2 = _mm256_madd_epi16(ss[1], coeffs[1]);
+    return _mm256_add_epi32(res_1, res_2);
+}
+
+[[nodiscard]] __m256i convolve16_6tap_avx2(__m256i const* ss, __m256i const* coeffs) {
+    __m256i const res_01 = _mm256_madd_epi16(ss[0], coeffs[0]);
+    __m256i const res_23 = _mm256_madd_epi16(ss[1], coeffs[1]);
+    __m256i const res_45 = _mm256_madd_epi16(ss[2], coeffs[2]);
+    __m256i const res_0123 = _mm256_add_epi32(res_01, res_23);
+    return _mm256_add_epi32(res_0123, res_45);
+}
+
+[[nodiscard]] __m256i convolve16_8tap_avx2(__m256i const* ss, __m256i const* coeffs) {
+    __m256i const res_01 = _mm256_madd_epi16(ss[0], coeffs[0]);
+    __m256i const res_23 = _mm256_madd_epi16(ss[1], coeffs[1]);
+    __m256i const res_45 = _mm256_madd_epi16(ss[2], coeffs[2]);
+    __m256i const res_67 = _mm256_madd_epi16(ss[3], coeffs[3]);
+    __m256i const res_0123 = _mm256_add_epi32(res_01, res_23);
+    __m256i const res_4567 = _mm256_add_epi32(res_45, res_67);
+    return _mm256_add_epi32(res_0123, res_4567);
+}
+
+// The coefficient registers of a kernel with `Taps` taps (one pair per register), and the
+// first of its taps: the sample or row the window starts at.
+template<int Taps>
+struct Coeffs {
+    static constexpr size_t pairs = Taps / 2;
+    static constexpr int lead = (subpel_taps - Taps) / 2;
+    __m256i c[pairs]{};
+
+    explicit Coeffs(SubpelKernel filter) {
+        if constexpr (Taps == 8) {
+            prepare_coeffs_8tap_avx2(filter, c);
+        } else if constexpr (Taps == 6) {
+            prepare_coeffs_6tap_avx2(filter, c);
+        } else {
+            prepare_coeffs_4tap_avx2(filter, c);
+        }
+    }
+
+    [[nodiscard]] __m256i convolve(__m256i const* ss) const {
+        if constexpr (Taps == 8) {
+            return convolve16_8tap_avx2(ss, c);
+        } else if constexpr (Taps == 6) {
+            return convolve16_6tap_avx2(ss, c);
+        } else {
+            return convolve16_4tap_avx2(ss, c);
+        }
+    }
 };
 
-TapPairs tap_pairs(SubpelKernel kernel) {
-    __m128i const taps = _mm_loadu_si128(reinterpret_cast<__m128i const*>(kernel.data()));
-    __m256i const both = _mm256_broadcastsi128_si256(taps);
-    return {
-        .k01 = _mm256_shuffle_epi32(both, 0x00),
-        .k23 = _mm256_shuffle_epi32(both, 0x55),
-        .k45 = _mm256_shuffle_epi32(both, 0xAA),
-        .k67 = _mm256_shuffle_epi32(both, 0xFF),
+// Byte shuffles that move the samples of a register down by k (0 to 8), zeroing the top.
+constexpr std::array<std::array<uint8_t, 16>, 9> shift_down_samples = [] {
+    std::array<std::array<uint8_t, 16>, 9> t{};
+    for (size_t k = 0; k < t.size(); ++k) {
+        for (size_t b = 0; b < 16; ++b) {
+            size_t const from = b + (2 * k);
+            t[k][b] = from < 16 ? static_cast<uint8_t>(from) : uint8_t{0x80};
+        }
+    }
+    return t;
+}();
+
+// Upstream's row loads take 16 samples (`_mm256_loadu_si256`); a row of a strip has `n`
+// (at least 1). Loads them with zeros above, reading nothing past them.
+class RowLoad {
+  public:
+    explicit RowLoad(int n)
+        : n_(n)
+        , shift_(
+              n >= 8 && n < 16 ? xx_loadu_128(shift_down_samples[as_size(16 - n)].data())
+                               : _mm_setzero_si128()
+          ) {}
+
+    [[nodiscard]] __m256i operator()(Sample const* p) const {
+        if (n_ >= 16) {
+            return yy_loadu_256(p);
+        }
+        if (n_ >= 8) {
+            // The samples 8 to n - 1 are the top of the 8 that end at the last one.
+            __m128i const hi = _mm_shuffle_epi8(xx_loadu_128(p + n_ - 8), shift_);
+            return yy_set_m128i(hi, xx_loadu_128(p));
+        }
+        std::array<Sample, 16> row{};
+        std::memcpy(row.data(), p, sizeof(Sample) * as_size(n_));
+        return yy_loadu_256(row.data());
+    }
+
+  private:
+    int n_;
+    __m128i shift_;
+};
+
+// One row of a strip of the intermediate array, `m` (1 to 8) of its 8 values; upstream reads
+// 8 from its `im_block`.
+[[nodiscard]] __m128i load_im_row(InterIntermediate const* p, int m) {
+    if (m >= 8) {
+        return xx_loadu_128(p);
+    }
+    if (m >= 4) {
+        // Values 4 to m - 1 are the top of the 4 that end at the last one.
+        __m128i const hi = _mm_srl_epi64(xx_loadl_64(p + m - 4), _mm_cvtsi32_si128(16 * (8 - m)));
+        return _mm_unpacklo_epi64(xx_loadl_64(p), hi);
+    }
+    std::array<InterIntermediate, 8> row{};
+    std::memcpy(row.data(), p, sizeof(InterIntermediate) * as_size(m));
+    return xx_loadu_128(row.data());
+}
+
+// The first `m` (1 to 8) of the eight 16-bit values of v; upstream stores 8 (when more than 4
+// columns are left), 4 or 2.
+template<typename T>
+void store_row_16(T* p, __m128i v, int m) {
+    if (m >= 8) {
+        xx_storeu_128(p, v);
+        return;
+    }
+    if ((m & 4) != 0) {
+        xx_storel_64(p, v);
+        v = _mm_srli_si128(v, 8);
+        p += 4;
+    }
+    if ((m & 2) != 0) {
+        xx_storel_32(p, v);
+        v = _mm_srli_si128(v, 4);
+        p += 2;
+    }
+    if ((m & 1) != 0) {
+        *p = static_cast<T>(_mm_extract_epi16(v, 0));
+    }
+}
+
+// The first `m` (1 to 8) of the eight 32-bit values of v.
+void store_row_32(InterPred* p, __m256i v, int m) {
+    if (m >= 8) {
+        yy_storeu_256(p, v);
+        return;
+    }
+    __m256i const mask =
+        _mm256_cmpgt_epi32(_mm256_set1_epi32(m), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    _mm256_maskstore_epi32(p, mask, v);
+}
+
+// The rounding of a pass: add half, arithmetic shift (`round2`).
+struct Rounding {
+    __m256i round_const;
+    __m128i round_shift;
+
+    explicit Rounding(int bits)
+        : round_const(_mm256_set1_epi32((1 << bits) >> 1))
+        , round_shift(_mm_cvtsi32_si128(bits)) {}
+
+    [[nodiscard]] __m256i operator()(__m256i v) const {
+        return _mm256_sra_epi32(_mm256_add_epi32(v, round_const), round_shift);
+    }
+};
+
+// Upstream's "Horizontal filter" block for two rows: the 8 outputs of each, row0's in the low
+// half. `r0` holds samples 0 to 7 of both rows and `r1` samples 8 to 15.
+template<int Taps>
+[[nodiscard]] __m256i horizontal_two_rows(
+    __m256i row0,
+    __m256i row1,
+    Coeffs<Taps> const& coeffs_x,
+    Rounding const& round_x
+) {
+    __m256i const r0 = yy_unpacklo_epi128(row0, row1);
+    __m256i const r1 = yy_unpackhi_epi128(row0, row1);
+    __m256i s[4]{};
+
+    // even pixels
+    s[0] = r0;
+    s[1] = _mm256_alignr_epi8(r1, r0, 4);
+    if constexpr (Taps >= 6) {
+        s[2] = _mm256_alignr_epi8(r1, r0, 8);
+    }
+    if constexpr (Taps == 8) {
+        s[3] = _mm256_alignr_epi8(r1, r0, 12);
+    }
+    __m256i const res_even = round_x(coeffs_x.convolve(s));
+
+    // odd pixels
+    s[0] = _mm256_alignr_epi8(r1, r0, 2);
+    s[1] = _mm256_alignr_epi8(r1, r0, 6);
+    if constexpr (Taps >= 6) {
+        s[2] = _mm256_alignr_epi8(r1, r0, 10);
+    }
+    if constexpr (Taps == 8) {
+        s[3] = _mm256_alignr_epi8(r1, r0, 14);
+    }
+    __m256i const res_odd = round_x(coeffs_x.convolve(s));
+
+    __m256i const res_even1 = _mm256_packs_epi32(res_even, res_even);
+    __m256i const res_odd1 = _mm256_packs_epi32(res_odd, res_odd);
+    return _mm256_unpacklo_epi16(res_even1, res_odd1);
+}
+
+template<int Taps>
+void convolve_horizontal_taps(
+    ConstPlaneView src,
+    SubpelKernel kernel,
+    InterIntermediateView dst,
+    BitDepth depth
+) {
+    Coeffs<Taps> const coeffs_x(kernel);
+    Rounding const round_x(inter_rounding(depth, false).round0);
+    Sample const* const src_ptr = src.data + Coeffs<Taps>::lead;
+    int const im_h = dst.height;
+    for (int j = 0; j < dst.width; j += 8) {
+        int const columns = std::min(8, dst.width - j);
+        RowLoad const load(src.width - Coeffs<Taps>::lead - j);
+        for (int i = 0; i < im_h; i += 2) {
+            Sample const* const row = src_ptr + (i * src.stride) + j;
+            __m256i const row0 = load(row);
+            __m256i row1 = _mm256_set1_epi16(0);
+            if (i + 1 < im_h) {
+                row1 = load(row + src.stride);
+            }
+            __m256i const res = horizontal_two_rows(row0, row1, coeffs_x, round_x);
+            InterIntermediate* const out = dst.data + (i * dst.stride) + j;
+            store_row_16(out, _mm256_castsi256_si128(res), columns);
+            if (i + 1 < im_h) {
+                store_row_16(out + dst.stride, _mm256_extracti128_si256(res, 1), columns);
+            }
+        }
+    }
+}
+
+// Upstream's "Vertical filter" block for one strip: before each pair of output rows, `s`
+// holds the pairs of intermediate rows interleaved, those of the first output row in the
+// low halves, columns 0 to 3 in s[0 .. pairs - 1] and 4 to 7 in s[pairs ..]. `Store` takes
+// the two rounded results (columns 0 to 3 and 4 to 7) of rows i and i + 1.
+template<int Taps, typename Store>
+void vertical_strip(
+    ConstInterIntermediateView src,
+    Coeffs<Taps> const& coeffs_y,
+    int j,
+    int h,
+    Rounding const& round_y,
+    Store const& store
+) {
+    constexpr int pairs = Taps / 2;
+    int const columns = std::min(8, src.width - j);
+    InterIntermediate const* const im_block = src.data + (Coeffs<Taps>::lead * src.stride) + j;
+    auto const row = [&](int r) {
+        return load_im_row(im_block + (r * src.stride), columns);
     };
+    __m256i s[2 * Coeffs<Taps>::pairs]{};
+    __m128i last = row(0);
+    for (int k = 0; k + 1 < pairs; ++k) {
+        __m128i const r1 = row((2 * k) + 1);
+        __m128i const r2 = row((2 * k) + 2);
+        __m256i const s0 = yy_set_m128i(r1, last);
+        __m256i const s1 = yy_set_m128i(r2, r1);
+        s[k] = _mm256_unpacklo_epi16(s0, s1);
+        s[pairs + k] = _mm256_unpackhi_epi16(s0, s1);
+        last = r2;
+    }
+    for (int i = 0; i < h; i += 2) {
+        int const top = i + Taps - 2;
+        __m128i const r1 = row(top + 1);
+        __m128i const r2 = i + 1 < h ? row(top + 2) : _mm_setzero_si128();
+        __m256i const s6 = yy_set_m128i(r1, last);
+        __m256i const s7 = yy_set_m128i(r2, r1);
+        last = r2;
+        s[pairs - 1] = _mm256_unpacklo_epi16(s6, s7);
+        s[(2 * pairs) - 1] = _mm256_unpackhi_epi16(s6, s7);
+
+        __m256i const res_a = round_y(coeffs_y.convolve(s));
+        __m256i const res_b = round_y(coeffs_y.convolve(s + pairs));
+        store(i, res_a, res_b);
+
+        for (int k = 0; k + 1 < pairs; ++k) {
+            s[k] = s[k + 1];
+            s[pairs + k] = s[pairs + k + 1];
+        }
+    }
 }
 
-__m256i round_shift(__m256i sum, __m256i half, __m128i shift) {
-    return _mm256_sra_epi32(_mm256_add_epi32(sum, half), shift);
+template<int Taps>
+void convolve_vertical_taps(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    PlaneView dst,
+    BitDepth depth
+) {
+    Coeffs<Taps> const coeffs_y(kernel);
+    Rounding const round_y(inter_rounding(depth, false).round1);
+    __m256i const clip_pixel = _mm256_set1_epi16(static_cast<int16_t>(max_sample(depth)));
+    __m256i const zero = _mm256_setzero_si256();
+    int const h = dst.height;
+    for (int j = 0; j < dst.width; j += 8) {
+        int const columns = std::min(8, dst.width - j);
+        vertical_strip(src, coeffs_y, j, h, round_y, [&](int i, __m256i res_a, __m256i res_b) {
+            __m256i res_16bit = _mm256_packs_epi32(res_a, res_b);
+            res_16bit = _mm256_min_epi16(res_16bit, clip_pixel);
+            res_16bit = _mm256_max_epi16(res_16bit, zero);
+            Sample* const out = dst.data + (i * dst.stride) + j;
+            store_row_16(out, _mm256_castsi256_si128(res_16bit), columns);
+            if (i + 1 < h) {
+                store_row_16(out + dst.stride, _mm256_extracti128_si256(res_16bit, 1), columns);
+            }
+        });
+    }
 }
 
-__m128i round_shift(__m128i sum, __m128i half, __m128i shift) {
-    return _mm_sra_epi32(_mm_add_epi32(sum, half), shift);
-}
-
-// Horizontal pass: per 128-bit lane, `lo` holds the samples w0..w7 of a run and `hi` w8..w14
-// (the 16th element is never used). Returns the eight int16 outputs of the run, rounded.
-__m256i horizontal_16(__m256i lo, __m256i hi, TapPairs const& k, __m256i half, __m128i shift) {
-    __m256i const even = _mm256_add_epi32(
-        _mm256_add_epi32(
-            _mm256_madd_epi16(lo, k.k01),
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 4), k.k23)
-        ),
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 8), k.k45),
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 12), k.k67)
-        )
-    );
-    __m256i const odd = _mm256_add_epi32(
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 2), k.k01),
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 6), k.k23)
-        ),
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 10), k.k45),
-            _mm256_madd_epi16(_mm256_alignr_epi8(hi, lo, 14), k.k67)
-        )
-    );
-    __m256i const e = round_shift(even, half, shift);
-    __m256i const o = round_shift(odd, half, shift);
-    // (e0, o1, e2, o3) and (e4, o5, e6, o7): outputs 0 to 7 in order once packed.
-    return _mm256_packs_epi32(_mm256_unpacklo_epi32(e, o), _mm256_unpackhi_epi32(e, o));
-}
-
-__m128i horizontal_8(__m128i lo, __m128i hi, TapPairs const& k, __m128i half, __m128i shift) {
-    auto const k01 = _mm256_castsi256_si128(k.k01);
-    auto const k23 = _mm256_castsi256_si128(k.k23);
-    auto const k45 = _mm256_castsi256_si128(k.k45);
-    auto const k67 = _mm256_castsi256_si128(k.k67);
-    __m128i const even = _mm_add_epi32(
-        _mm_add_epi32(_mm_madd_epi16(lo, k01), _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 4), k23)),
-        _mm_add_epi32(
-            _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 8), k45),
-            _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 12), k67)
-        )
-    );
-    __m128i const odd = _mm_add_epi32(
-        _mm_add_epi32(
-            _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 2), k01),
-            _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 6), k23)
-        ),
-        _mm_add_epi32(
-            _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 10), k45),
-            _mm_madd_epi16(_mm_alignr_epi8(hi, lo, 14), k67)
-        )
-    );
-    __m128i const e = round_shift(even, half, shift);
-    __m128i const o = round_shift(odd, half, shift);
-    return _mm_packs_epi32(_mm_unpacklo_epi32(e, o), _mm_unpackhi_epi32(e, o));
+template<int Taps>
+void convolve_vertical_compound_taps(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    InterPredView dst,
+    BitDepth depth
+) {
+    Coeffs<Taps> const coeffs_y(kernel);
+    Rounding const round_y(inter_rounding(depth, true).round1);
+    int const h = dst.height;
+    for (int j = 0; j < dst.width; j += 8) {
+        int const columns = std::min(8, dst.width - j);
+        vertical_strip(src, coeffs_y, j, h, round_y, [&](int i, __m256i res_a, __m256i res_b) {
+            // Columns 0 to 3 of a row are in res_a, 4 to 7 in res_b; row i in the low halves.
+            InterPred* const out = dst.data + (i * dst.stride) + j;
+            store_row_32(out, yy_unpacklo_epi128(res_a, res_b), columns);
+            if (i + 1 < h) {
+                store_row_32(out + dst.stride, yy_unpackhi_epi128(res_a, res_b), columns);
+            }
+        });
+    }
 }
 
 } // namespace
@@ -118,254 +444,18 @@ void convolve_horizontal(
     InterIntermediateView dst,
     BitDepth depth
 ) {
-    if (depth == BitDepth::Twelve) {
-        nyav2::convolve_horizontal(src, kernel, dst, depth);
+    switch (get_filter_tap(kernel)) {
+    case 8:
+        convolve_horizontal_taps<8>(src, kernel, dst, depth);
+        return;
+    case 6:
+        convolve_horizontal_taps<6>(src, kernel, dst, depth);
+        return;
+    default:
+        convolve_horizontal_taps<4>(src, kernel, dst, depth);
         return;
     }
-    int const round0 = inter_rounding(depth, false).round0;
-    TapPairs const k = tap_pairs(kernel);
-    __m256i const half = _mm256_set1_epi32(1 << (round0 - 1));
-    __m128i const shift = _mm_cvtsi32_si128(round0);
-    __m128i const half_128 = _mm256_castsi256_si128(half);
-    int const width = dst.width;
-    for (int r = 0; r < dst.height; ++r) {
-        Sample const* const in = src.data + (r * src.stride);
-        InterIntermediate* const out = dst.data + (r * dst.stride);
-        int c = 0;
-        // Outputs c to c + 15 read samples c to c + 22. The second load ends there: it reads
-        // c + 7 to c + 22 and moves them one place down, so that per lane it holds the samples
-        // after the first load's.
-        for (; c + 16 <= width; c += 16) {
-            __m256i const lo = load_256(in + c);
-            __m256i const tail = load_256(in + c + 7);
-            __m256i const hi =
-                _mm256_alignr_epi8(_mm256_permute2x128_si256(tail, tail, 0x81), tail, 2);
-            store_256(out + c, horizontal_16(lo, hi, k, half, shift));
-        }
-        // Outputs c to c + 7 read samples c to c + 14.
-        if (c + 8 <= width) {
-            __m128i const lo = load_128(in + c);
-            __m128i const hi = _mm_srli_si128(load_128(in + c + 7), 2);
-            store_128(out + c, horizontal_8(lo, hi, k, half_128, shift));
-            c += 8;
-        }
-        // Outputs c to c + 3 read samples c to c + 10.
-        if (c + 4 <= width) {
-            __m128i const lo = load_128(in + c);
-            __m128i const hi = _mm_srli_si128(load_64(in + c + 7), 2);
-            store_64(out + c, horizontal_8(lo, hi, k, half_128, shift));
-            c += 4;
-        }
-        for (; c < width; ++c) {
-            int32_t sum = 0;
-            for (int t = 0; t < subpel_taps; ++t) {
-                sum += kernel[static_cast<size_t>(t)] * in[c + t];
-            }
-            out[c] = static_cast<InterIntermediate>((sum + (1 << (round0 - 1))) >> round0);
-        }
-    }
 }
-
-namespace {
-
-// The vertical pass over one run of columns: the eight rows from `p` (stride `stride`),
-// interleaved in pairs and multiplied by the tap pairs. `lo` gets columns 0 to 3 of each lane
-// (0-3 and 8-11 of a 16-column run), `hi` columns 4 to 7 (4-7 and 12-15).
-struct VerticalSums {
-    __m256i lo;
-    __m256i hi;
-};
-
-VerticalSums vertical_16(InterIntermediate const* p, ptrdiff_t stride, TapPairs const& k) {
-    __m256i const r0 = load_256(p);
-    __m256i const r1 = load_256(p + stride);
-    __m256i const r2 = load_256(p + (2 * stride));
-    __m256i const r3 = load_256(p + (3 * stride));
-    __m256i const r4 = load_256(p + (4 * stride));
-    __m256i const r5 = load_256(p + (5 * stride));
-    __m256i const r6 = load_256(p + (6 * stride));
-    __m256i const r7 = load_256(p + (7 * stride));
-    __m256i const lo = _mm256_add_epi32(
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r0, r1), k.k01),
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r2, r3), k.k23)
-        ),
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r4, r5), k.k45),
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r6, r7), k.k67)
-        )
-    );
-    __m256i const hi = _mm256_add_epi32(
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r0, r1), k.k01),
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r2, r3), k.k23)
-        ),
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r4, r5), k.k45),
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r6, r7), k.k67)
-        )
-    );
-    return {.lo = lo, .hi = hi};
-}
-
-// Eight columns (or four, with `load_64`), in the low lane only.
-template<__m128i (*Load)(InterIntermediate const*)>
-VerticalSums vertical_8(InterIntermediate const* p, ptrdiff_t stride, TapPairs const& k) {
-    auto const row = [&](int t) {
-        return _mm256_castsi128_si256(Load(p + (t * stride)));
-    };
-    __m256i const r0 = row(0);
-    __m256i const r1 = row(1);
-    __m256i const r2 = row(2);
-    __m256i const r3 = row(3);
-    __m256i const r4 = row(4);
-    __m256i const r5 = row(5);
-    __m256i const r6 = row(6);
-    __m256i const r7 = row(7);
-    __m256i const lo = _mm256_add_epi32(
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r0, r1), k.k01),
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r2, r3), k.k23)
-        ),
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r4, r5), k.k45),
-            _mm256_madd_epi16(_mm256_unpacklo_epi16(r6, r7), k.k67)
-        )
-    );
-    __m256i const hi = _mm256_add_epi32(
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r0, r1), k.k01),
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r2, r3), k.k23)
-        ),
-        _mm256_add_epi32(
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r4, r5), k.k45),
-            _mm256_madd_epi16(_mm256_unpackhi_epi16(r6, r7), k.k67)
-        )
-    );
-    return {.lo = lo, .hi = hi};
-}
-
-__m128i load_8_of(InterIntermediate const* p) {
-    return load_128(p);
-}
-
-__m128i load_4_of(InterIntermediate const* p) {
-    return load_64(p);
-}
-
-int32_t vertical_sum(InterIntermediate const* p, ptrdiff_t stride, SubpelKernel kernel) {
-    int32_t sum = 0;
-    for (int t = 0; t < subpel_taps; ++t) {
-        sum += kernel[static_cast<size_t>(t)] * p[t * stride];
-    }
-    return sum;
-}
-
-// The vertical pass with `Out` storing a run: `store16(dst, lo, hi)` sixteen columns,
-// `store8(dst, lo, hi)` eight, `store4(dst, lo)` four (the low lane of `lo` only), and
-// `store1(dst, sum)` one scalar sum.
-template<typename Out>
-void vertical_pass(
-    ConstInterIntermediateView src,
-    SubpelKernel kernel,
-    int width,
-    int height,
-    Out const& out
-) {
-    TapPairs const k = tap_pairs(kernel);
-    ptrdiff_t const stride = src.stride;
-    for (int r = 0; r < height; ++r) {
-        InterIntermediate const* const in = src.data + (r * stride);
-        int c = 0;
-        for (; c + 16 <= width; c += 16) {
-            VerticalSums const s = vertical_16(in + c, stride, k);
-            out.store16(r, c, s.lo, s.hi);
-        }
-        if (c + 8 <= width) {
-            VerticalSums const s = vertical_8<load_8_of>(in + c, stride, k);
-            out.store8(r, c, s.lo, s.hi);
-            c += 8;
-        }
-        if (c + 4 <= width) {
-            VerticalSums const s = vertical_8<load_4_of>(in + c, stride, k);
-            out.store4(r, c, s.lo);
-            c += 4;
-        }
-        for (; c < width; ++c) {
-            out.store1(r, c, vertical_sum(in + c, stride, kernel));
-        }
-    }
-}
-
-// Single prediction: Clip1(Round2(sum, InterRound1)) as 16-bit samples.
-struct SingleOut {
-    PlaneView dst;
-    int round1 = 0;
-    int max = 0;
-    __m256i half{};
-    __m128i shift{};
-    __m256i max_value{};
-
-    [[nodiscard]] __m256i pack(__m256i lo, __m256i hi) const {
-        // packus saturates below 0; the minimum clips above the bit depth's maximum.
-        return _mm256_min_epu16(
-            _mm256_packus_epi32(round_shift(lo, half, shift), round_shift(hi, half, shift)),
-            max_value
-        );
-    }
-
-    void store16(int r, int c, __m256i lo, __m256i hi) const {
-        store_256(dst.data + (r * dst.stride) + c, pack(lo, hi));
-    }
-
-    void store8(int r, int c, __m256i lo, __m256i hi) const {
-        store_128(dst.data + (r * dst.stride) + c, _mm256_castsi256_si128(pack(lo, hi)));
-    }
-
-    void store4(int r, int c, __m256i lo) const {
-        store_64(dst.data + (r * dst.stride) + c, _mm256_castsi256_si128(pack(lo, lo)));
-    }
-
-    void store1(int r, int c, int32_t sum) const {
-        int32_t const v = (sum + (1 << (round1 - 1))) >> round1;
-        dst.data[(r * dst.stride) + c] = static_cast<Sample>(std::clamp(v, 0, max));
-    }
-};
-
-// Compound prediction: Round2(sum, InterRound1) as 32-bit values.
-struct CompoundOut {
-    InterPredView dst;
-    int round1 = 0;
-    __m256i half{};
-    __m128i shift{};
-
-    void store16(int r, int c, __m256i lo, __m256i hi) const {
-        __m256i const l = round_shift(lo, half, shift);
-        __m256i const h = round_shift(hi, half, shift);
-        InterPred* const p = dst.data + (r * dst.stride) + c;
-        store_256(p, _mm256_permute2x128_si256(l, h, 0x20));
-        store_256(p + 8, _mm256_permute2x128_si256(l, h, 0x31));
-    }
-
-    void store8(int r, int c, __m256i lo, __m256i hi) const {
-        __m256i const l = round_shift(lo, half, shift);
-        __m256i const h = round_shift(hi, half, shift);
-        store_256(dst.data + (r * dst.stride) + c, _mm256_permute2x128_si256(l, h, 0x20));
-    }
-
-    void store4(int r, int c, __m256i lo) const {
-        store_128(
-            dst.data + (r * dst.stride) + c,
-            _mm256_castsi256_si128(round_shift(lo, half, shift))
-        );
-    }
-
-    void store1(int r, int c, int32_t sum) const {
-        dst.data[(r * dst.stride) + c] = (sum + (1 << (round1 - 1))) >> round1;
-    }
-};
-
-} // namespace
 
 void convolve_vertical(
     ConstInterIntermediateView src,
@@ -373,20 +463,17 @@ void convolve_vertical(
     PlaneView dst,
     BitDepth depth
 ) {
-    if (depth == BitDepth::Twelve) {
-        nyav2::convolve_vertical(src, kernel, dst, depth);
+    switch (get_filter_tap(kernel)) {
+    case 8:
+        convolve_vertical_taps<8>(src, kernel, dst, depth);
+        return;
+    case 6:
+        convolve_vertical_taps<6>(src, kernel, dst, depth);
+        return;
+    default:
+        convolve_vertical_taps<4>(src, kernel, dst, depth);
         return;
     }
-    int const round1 = inter_rounding(depth, false).round1;
-    SingleOut const out{
-        .dst = dst,
-        .round1 = round1,
-        .max = max_sample(depth),
-        .half = _mm256_set1_epi32(1 << (round1 - 1)),
-        .shift = _mm_cvtsi32_si128(round1),
-        .max_value = _mm256_set1_epi16(static_cast<int16_t>(max_sample(depth))),
-    };
-    vertical_pass(src, kernel, dst.width, dst.height, out);
 }
 
 void convolve_vertical_compound(
@@ -395,20 +482,19 @@ void convolve_vertical_compound(
     InterPredView dst,
     BitDepth depth
 ) {
-    if (depth == BitDepth::Twelve) {
-        nyav2::convolve_vertical_compound(src, kernel, dst, depth);
+    switch (get_filter_tap(kernel)) {
+    case 8:
+        convolve_vertical_compound_taps<8>(src, kernel, dst, depth);
+        return;
+    case 6:
+        convolve_vertical_compound_taps<6>(src, kernel, dst, depth);
+        return;
+    default:
+        convolve_vertical_compound_taps<4>(src, kernel, dst, depth);
         return;
     }
-    int const round1 = inter_rounding(depth, true).round1;
-    CompoundOut const out{
-        .dst = dst,
-        .round1 = round1,
-        .half = _mm256_set1_epi32(1 << (round1 - 1)),
-        .shift = _mm_cvtsi32_si128(round1),
-    };
-    vertical_pass(src, kernel, dst.width, dst.height, out);
 }
 
 } // namespace nyav2::avx2
 
-// NOLINTEND(bugprone-signed-bitwise, portability-simd-intrinsics)
+// NOLINTEND(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)

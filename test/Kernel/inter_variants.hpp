@@ -12,12 +12,16 @@
 #include <print>
 #include <random>
 
-// Variant tests of the sub-pixel filter passes: every block side, both bit depths, every
+// Variant tests of the sub-pixel filter passes: every block side, every bit depth, every
 // filter and phase, random and extreme inputs, with guarded buffers (variant_check.hpp).
 
 namespace nyav2::test {
 
-inline constexpr std::array<BitDepth, 2> simd_depths{BitDepth::Eight, BitDepth::Ten};
+inline constexpr std::array<BitDepth, 3> every_depth{
+    BitDepth::Eight,
+    BitDepth::Ten,
+    BitDepth::Twelve,
+};
 
 inline constexpr std::array<InterpFilter, 4> every_interp_filter{
     InterpFilter::EightTap,
@@ -65,7 +69,7 @@ void for_each_pass_case(bool vertical, std::mt19937& rng, F const& f) {
     std::uniform_int_distribution<int> filter(0, static_cast<int>(every_interp_filter.size()) - 1);
     std::uniform_int_distribution<int> fill(0, static_cast<int>(every_fill.size()) - 1);
     std::uniform_int_distribution<int> pad(0, 9);
-    for (BitDepth const depth : simd_depths) {
+    for (BitDepth const depth : every_depth) {
         for (int side = 1; side <= max_inter_block_size; ++side) {
             PassCase const c{
                 .width = vertical ? small(rng) : side,

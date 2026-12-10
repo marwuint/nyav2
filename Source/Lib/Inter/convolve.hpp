@@ -116,8 +116,7 @@ void compound_average(
     BitDepth depth
 ) NY_PRE(compound_average_args_valid(pred0, pred1, weight, dst));
 
-// The AVX2 variants (convolve_avx2.cpp): the same contracts and output; a 12-bit call takes
-// the scalar kernel.
+// The AVX2 variants (convolve_avx2.cpp): the same contracts and output at every bit depth.
 namespace avx2 {
 
 void convolve_horizontal(
