@@ -78,6 +78,8 @@ GPU_LOCK_DIRECTORY = Path(
 # One device probe may take this long, and is tried this often, before the backend is skipped.
 GPU_PROBE_SECONDS = 60
 GPU_PROBE_ATTEMPTS = 3
+# Tries at creating a metric handler on the GPU.
+GPU_INIT_ATTEMPTS = 4
 
 # The viewing condition of an SDR display, in nits; libjxl's butteraugli uses the same.
 BUTTERAUGLI_INTENSITY = 80.0
@@ -543,7 +545,15 @@ class VshipBackend(Backend):
         try:
             for init, score in self.init_structs(source, decoded, gpu):
                 handler = ctypes.c_void_p()
-                created = library.lib.Vship_InitHandler(ctypes.byref(handler), ctypes.byref(init))
+                # Creating the device can fail while other processes hold the GPU's memory;
+                # it is tried again before the point is given up.
+                for attempt in range(GPU_INIT_ATTEMPTS):
+                    created = library.lib.Vship_InitHandler(
+                        ctypes.byref(handler), ctypes.byref(init)
+                    )
+                    if created == 0 or attempt == GPU_INIT_ATTEMPTS - 1:
+                        break
+                    time.sleep(2.0 * (attempt + 1))
                 library.check(created)
                 jobs.append((handler, score))
             values: dict[str, list[float]] = {}

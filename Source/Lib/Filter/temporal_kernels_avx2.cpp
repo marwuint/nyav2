@@ -39,14 +39,14 @@ namespace nyav2::avx2 {
 
 namespace {
 
-constexpr int side = filter_block_max_side;
+constexpr int area_side = filter_block_max_side;
 
 // `width` samples of a row as 16 lanes; the lanes past the width are zero.
 [[nodiscard]] __m256i load_row(Sample const* row, int width) {
-    if (width == side) {
+    if (width == area_side) {
         return yy_loadu_256(row);
     }
-    alignas(32) std::array<Sample, side> lanes{};
+    alignas(32) std::array<Sample, area_side> lanes{};
     std::memcpy(lanes.data(), row, static_cast<size_t>(width) * sizeof(Sample));
     return yy_loadu_256(lanes.data());
 }
@@ -77,7 +77,7 @@ constexpr int side = filter_block_max_side;
 
 // The sums of three squared differences across, for every row of the block with a zero row above
 // and below, in `across`.
-using AcrossSums = std::array<std::array<int32_t, side>, side + 2>;
+using AcrossSums = std::array<std::array<int32_t, area_side>, area_side + 2>;
 
 void across_sums(ConstPlaneView const centre, ConstPlaneView const predicted, AcrossSums& across) {
     int const width = centre.width;
@@ -85,7 +85,7 @@ void across_sums(ConstPlaneView const centre, ConstPlaneView const predicted, Ac
     // Squares with a zero column each side, and the sums of three of them across, with a zero
     // row above and below.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-    alignas(32) std::array<std::array<int32_t, 24>, side + 2> squares [[gnu::uninitialized]];
+    alignas(32) std::array<std::array<int32_t, 24>, area_side + 2> squares [[gnu::uninitialized]];
     for (int r = 0; r < height; ++r) {
         __m256i const diff = _mm256_sub_epi16(
             load_row(centre.data + (r * centre.stride), width),
@@ -99,7 +99,7 @@ void across_sums(ConstPlaneView const centre, ConstPlaneView const predicted, Ac
         row[0] = 0;
         row[static_cast<size_t>(width) + 1] = 0;
         auto& sums = across[static_cast<size_t>(r) + 1];
-        for (size_t c = 0; c < side; c += 8) {
+        for (size_t c = 0; c < area_side; c += 8) {
             __m256i const sum = _mm256_add_epi32(
                 _mm256_add_epi32(yy_loadu_256(row.data() + c), yy_loadu_256(row.data() + c + 1)),
                 yy_loadu_256(row.data() + c + 2)
@@ -107,7 +107,7 @@ void across_sums(ConstPlaneView const centre, ConstPlaneView const predicted, Ac
             yy_storeu_256(sums.data() + c, sum);
         }
     }
-    for (size_t c = 0; c < side; c += 8) {
+    for (size_t c = 0; c < area_side; c += 8) {
         yy_storeu_256(across[0].data() + c, _mm256_setzero_si256());
         yy_storeu_256(across[static_cast<size_t>(height) + 1].data() + c, _mm256_setzero_si256());
     }
@@ -131,8 +131,8 @@ void filter_add(
 
     // The number of squares in the window of each column, and which lanes exist.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-    alignas(32) std::array<int32_t, side> columns [[gnu::uninitialized]];
-    for (int c = 0; c < side; ++c) {
+    alignas(32) std::array<int32_t, area_side> columns [[gnu::uninitialized]];
+    for (int c = 0; c < area_side; ++c) {
         columns[static_cast<size_t>(c)] =
             c < width ? 1 + (c > 0 ? 1 : 0) + (c < width - 1 ? 1 : 0) : 1;
     }
@@ -212,10 +212,10 @@ void filter_add(
         __m256i const weight16 =
             _mm256_permute4x64_epi64(_mm256_packus_epi32(weight_low, weight_high), 0xD8);
         uint16_t* const count_row = count.data + (r * count.stride);
-        if (width == side) {
+        if (width == area_side) {
             yy_storeu_256(count_row, _mm256_add_epi16(yy_loadu_256(count_row), weight16));
         } else {
-            alignas(32) std::array<uint16_t, side> lanes{};
+            alignas(32) std::array<uint16_t, area_side> lanes{};
             std::memcpy(lanes.data(), count_row, static_cast<size_t>(width) * sizeof(uint16_t));
             yy_storeu_256(lanes.data(), _mm256_add_epi16(yy_loadu_256(lanes.data()), weight16));
             std::memcpy(count_row, lanes.data(), static_cast<size_t>(width) * sizeof(uint16_t));

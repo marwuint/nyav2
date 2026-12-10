@@ -33,12 +33,16 @@ ModeDecisionScratch::ModeDecisionScratch(ModeDecisionScratch&&) noexcept = defau
 ModeDecisionScratch& ModeDecisionScratch::operator=(ModeDecisionScratch&&) noexcept = default;
 ModeDecisionScratch::~ModeDecisionScratch() = default;
 
-void prepare_mode_decision(SequenceControl const& sequence, PictureControl& picture) {
+void prepare_mode_decision(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    MotionFieldScratch& scratch
+) {
     prepare_intra_picture(sequence, picture);
     picture.rdmult = rd_multiplier(picture.qindex, sequence.bit_depth);
     picture.inter.reset();
     if (!picture.is_intra()) {
-        picture.inter = make_inter_frame(sequence, picture);
+        picture.inter = make_inter_frame(sequence, picture, scratch, picture.coding->motion_field);
     }
     DecisionConfig const& config = sequence.decisions;
     picture.decision_map = config.maps != nullptr && config.policy == PolicyKind::Map

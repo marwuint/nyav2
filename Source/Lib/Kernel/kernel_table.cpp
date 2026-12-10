@@ -23,6 +23,8 @@ constexpr KernelTable scalar_table{
     .sad_grid = sad_grid,
     .dequantize_block = dequantize_block,
     .scale_coefficients = scale_coefficients,
+    .tcq_search = tcq_search,
+    .coeff_error = coeff_error,
     .predict_intra = scalar_intra_predictors,
     .predict_directional_z1_idif = predict_directional_z1_idif,
     .predict_directional_z2_idif = predict_directional_z2_idif,
@@ -102,6 +104,8 @@ constexpr KernelTable avx2_table = [] {
     table.subtract_luma_average = avx2::subtract_luma_average;
     table.predict_cfl = avx2::predict_cfl;
     table.sample_sums = avx2::sample_sums;
+    table.tcq_search = avx2::tcq_search;
+    table.coeff_error = avx2::coeff_error;
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;

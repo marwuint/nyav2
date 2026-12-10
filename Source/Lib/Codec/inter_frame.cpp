@@ -22,7 +22,12 @@ namespace {
 
 } // namespace
 
-InterFrame make_inter_frame(SequenceControl const& sequence, PictureControl const& picture) {
+InterFrame make_inter_frame(
+    SequenceControl const& sequence,
+    PictureControl const& picture,
+    MotionFieldScratch& scratch,
+    MotionField& field
+) {
     SequenceHeader const header = make_sequence_header(sequence);
     FrameHeader const frame =
         make_frame_header(sequence, header, picture, picture.coding->filters.params);
@@ -110,7 +115,7 @@ InterFrame make_inter_frame(SequenceControl const& sequence, PictureControl cons
         for (size_t i = 0; std::cmp_less(i, refs); ++i) {
             saved[i] = &picture.references[i]->saved_motion_field();
         }
-        ProjectedMotionField projected = project_motion_field(
+        [[maybe_unused]] ProjectedMotionField const projected = project_motion_field(
             prediction,
             {
                 .frame_width = sequence.width,
@@ -121,15 +126,16 @@ InterFrame make_inter_frame(SequenceControl const& sequence, PictureControl cons
                 .reduced_ref_frame_mvs_mode = seq.reduced_ref_frame_mvs_mode,
                 .bru_ref = RefFrame::None,
             },
-            std::span{saved}.first(static_cast<size_t>(refs))
+            std::span{saved}.first(static_cast<size_t>(refs)),
+            scratch,
+            field
         );
         NY_ASSERT(
             projected.closest_past == prediction.closest_past
             && projected.closest_future == prediction.closest_future
         );
-        out.field = std::move(projected.field);
     } else {
-        out.field = make_motion_field(sequence.mi_rows, sequence.mi_cols);
+        reset_motion_field(field, sequence.mi_rows, sequence.mi_cols);
     }
     clear_mv_banks(out.banks);
     return out;

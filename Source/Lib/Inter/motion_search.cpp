@@ -3,6 +3,7 @@
 #include "Common/mv.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
+#include "Common/zeroed_pages.hpp"
 #include "Dsp/block_match.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
@@ -12,6 +13,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -299,11 +302,15 @@ MotionPyramid MotionPyramid::create(
         data.width = width >> level;
         data.height = height >> level;
         data.border = std::max(border >> level, 32);
-        data.samples.assign(
+        std::optional<ZeroedPages> pages = ZeroedPages::allocate(
             static_cast<size_t>(data.stride())
-                * static_cast<size_t>(data.height + (2 * data.border)),
-            0
+            * static_cast<size_t>(data.height + (2 * data.border)) * sizeof(Sample)
         );
+        if (!pages) {
+            // As a failed vector allocation would.
+            std::abort();
+        }
+        data.pages = std::move(*pages);
     }
     return pyramid;
 }
@@ -333,9 +340,9 @@ void extend_plane(PlaneView const padded, int const border) {
 void MotionPyramid::build(ConstPlaneView const luma, MotionSearchKernels const& kernels) {
     ConstPlaneView above = luma;
     for (int level = 1; level < levels_; ++level) {
-        Level& data = levels_data_[static_cast<size_t>(level - 1)];
+        Level const& data = levels_data_[static_cast<size_t>(level - 1)];
         PlaneView const padded(
-            data.samples.data(),
+            data.samples(),
             data.stride(),
             data.width + (2 * data.border),
             data.height + (2 * data.border)
@@ -355,7 +362,7 @@ std::inplace_vector<SearchPlane, max_pyramid_levels> MotionPyramid::planes(
         Level const& data = levels_data_[static_cast<size_t>(level - 1)];
         out.push_back({
             .padded = ConstPlaneView(
-                data.samples.data(),
+                data.samples(),
                 data.stride(),
                 data.width + (2 * data.border),
                 data.height + (2 * data.border)
@@ -518,15 +525,19 @@ namespace {
 constexpr int motion_tile_side = 64;
 constexpr int motion_tile_rows = motion_tile_side + inter_extra_rows;
 
-// Distortion of the prediction of `block` from `ref` at `mv` (7.13.3.18 with the single
-// rounding), in `metric`.
-// The tile buffers of one search, cleared once per search rather than once per vector.
+// The tile buffers of one search. Each tile's convolutions write the part of both buffers
+// that is then read, so neither is zeroed: 17 KB of stores per search would flush the L1 cache.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 struct SubpelScratch {
     std::array<InterIntermediate, static_cast<size_t>(motion_tile_rows) * motion_tile_side>
-        intermediate{};
-    std::array<Sample, static_cast<size_t>(motion_tile_side) * motion_tile_side> prediction{};
+        intermediate;
+    std::array<Sample, static_cast<size_t>(motion_tile_side) * motion_tile_side> prediction;
 };
 
+// NOLINTEND(cppcoreguidelines-pro-type-member-init)
+
+// Distortion of the prediction of `block` from `ref` at `mv` (7.13.3.18 with the single
+// rounding), in `metric`.
 struct SubpelEvaluator {
     SubpelScratch& scratch;
     SearchBlock block;
@@ -589,7 +600,7 @@ SubpelMatch subpel_search(
 ) {
     FullpelBounds const bounds =
         fullpel_bounds(ref, block.x, block.y, block.source.width, block.source.height);
-    SubpelScratch scratch;
+    [[gnu::uninitialized]] SubpelScratch scratch; // NOLINT(cppcoreguidelines-pro-type-member-init)
     SubpelEvaluator const evaluator{
         .scratch = scratch,
         .block = block,

@@ -356,6 +356,8 @@ constexpr std::array entries{
         "scale_coefficients",
         nyav2::test::check_scale_coefficients
     ),
+    entry<&KernelTable::tcq_search>("tcq_search", nyav2::test::check_tcq_search),
+    entry<&KernelTable::coeff_error>("coeff_error", nyav2::test::check_coeff_error),
     entry<&KernelTable::predict_intra>("predict_intra", nyav2::test::check_predict_intra),
     entry<&KernelTable::predict_directional_z1_idif>(
         "predict_directional_z1_idif",
