@@ -550,7 +550,6 @@ RdoqResult pick_best(
     std::span<Coeff> const round_q = std::span{work.round_qcoeff}.first(n);
     std::span<Coeff> const round_dq = std::span{work.round_dqcoeff}.first(n);
     plain_rounding(block, facts, round_q);
-    Evaluated const rounding = evaluate(block, round_q, round_dq, {});
 
     Evaluated zero;
     zero.rate.all_zero = {.value = ctx.all_zero[1]};
@@ -561,10 +560,14 @@ RdoqResult pick_best(
     zero.cost = rd_cost(block.rdmult, zero.rate.total(), zero.distortion);
 
     RdoqResult result = to_result(search, RdoqChoice::Search);
-    if (rounding.cost < result.cost) {
-        result = to_result(rounding, RdoqChoice::Rounding);
-        std::ranges::copy(round_q, out.qcoeff.begin());
-        std::ranges::copy(round_dq, out.dqcoeff.begin());
+    // Rounding to the search's own levels costs the same, which does not beat it.
+    if (!std::ranges::equal(round_q, out.qcoeff)) {
+        if (Evaluated const rounding = evaluate(block, round_q, round_dq, {});
+            rounding.cost < result.cost) {
+            result = to_result(rounding, RdoqChoice::Rounding);
+            std::ranges::copy(round_q, out.qcoeff.begin());
+            std::ranges::copy(round_dq, out.dqcoeff.begin());
+        }
     }
     if (zero.cost < result.cost) {
         result = to_result(zero, RdoqChoice::AllZero);

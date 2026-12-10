@@ -77,8 +77,12 @@ void predict_block(
         subpel_kernel(filter, dst.height, (position.y >> phase_shift) & (subpel_phases - 1));
     constexpr int lead = (subpel_taps / 2) - 1;
 
-    SourceBuffer source{};
-    IntermediateBuffer intermediate{};
+    // Each tile writes the part of a buffer it reads, so neither is cleared (28 KB per call,
+    // for blocks down to 4x4).
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] SourceBuffer source;
+    [[gnu::uninitialized]] IntermediateBuffer intermediate;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     for (int ty = 0; ty < dst.height; ty += tile_side) {
         int const th = std::min(tile_side, dst.height - ty);
         for (int tx = 0; tx < dst.width; tx += tile_side) {

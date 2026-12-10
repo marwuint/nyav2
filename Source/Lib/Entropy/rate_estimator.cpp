@@ -63,7 +63,8 @@ void reverse_scan_rate(
     CoeffRateTables const& t = *ctx.tables;
     std::span<int16_t const> const scan = ctx.scan.scan;
     HiddenParity const hidden = hidden_parity(block, scan, eob);
-    LevelsBuffer buffer;
+    // Only the block's extent is cleared and read.
+    [[gnu::uninitialized]] LevelsBuffer buffer;
     std::span<uint8_t> const levels(buffer.data(), right_padded_extent(ctx.bwl, ctx.height));
     std::ranges::fill(levels, uint8_t{0});
     int tcq_state = 0;
