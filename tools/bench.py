@@ -2,47 +2,80 @@
 """Measure an encoder's speed and compression, and compare encoders by BD-rate.
 
     tools/bench.py run --name NAME --encoder TEMPLATE --decoder TEMPLATE [--qps ...] [CLIP ...]
+    tools/bench.py batch SPEC.json [--jobs N] [--timeout SECONDS] [--foreground]
     tools/bench.py compare REFERENCE.json TEST.json [TEST.json ...]
     tools/bench.py selftest
 
-`run` encodes every clip at every QP on one pinned core and writes `NAME.json`. For each
-encode it records the CPU time of the encoder process, the payload bytes of the bitstream
-(the IVF container excluded), and these scores of the decoded pictures against the source:
-PSNR and SSIM from ffmpeg, then SSIMULACRA2, Butteraugli, XPSNR and VMAF from
-`tools/metrics.py`. Metrics whose tool is missing are skipped, with the reason on standard
-error; `--metrics` and `--backend` choose among them. A template is a command line with the
-fields `{input}`, `{output}`, `{qp}` and `{frames}`; the decoder template reads the bitstream
-as `{input}` and must write a Y4M file to `{output}`. The encoder command must itself ask for
-one thread.
+`run` encodes every clip at every QP on one physical core and writes `NAME.json`. For each
+encode it records the CPU time of the encoder process, its user-space cycles and instructions
+(from `perf stat`, when perf is usable; else a note on standard error and no counters), the
+payload bytes of the bitstream (the IVF container excluded), the mean clock (cycles per CPU
+second), and these scores of the decoded pictures against the source: PSNR and SSIM from
+ffmpeg, then SSIMULACRA2, Butteraugli, XPSNR and VMAF from `tools/metrics.py`. Metrics whose
+tool is missing are skipped, with the reason on standard error; `--metrics` and `--backend`
+choose among them. A template is a command line with the fields `{input}`, `{output}`, `{qp}`
+and `{frames}`; the decoder template reads the bitstream as `{input}` and must write a Y4M file
+to `{output}`. The encoder command must itself ask for one thread.
 
-`compare` prints one row per clip and one for all clips: the encode time relative to the
-reference and the BD-rate for each metric. A metric that two results measured with different
-backends prints `n/a`, because the backends' scores differ. BD-rate is the mean difference in
-bitrate at equal quality, in percent, negative when the test encoder needs fewer bits. Each
-rate-quality curve is a PCHIP interpolant of log(bytes) over the metric, integrated over the
-quality range that both curves cover.
+The core comes from `tools/cores.py`: `--cpu auto` (the default) claims a free physical core
+for the whole run, waiting while none is free, and `--cpu N` claims the core that holds CPU N.
+The claim is machine-wide, covers both SMT threads, and ends with the process.
 
-`selftest` checks the interpolation and the BD-rate arithmetic on constructed curves.
+`batch` runs a list of rows over clips and QPs on claimed cores, detached from the caller
+(`setsid`; `--foreground` stays attached). The spec is a JSON file:
+
+    {"id": "p8-vs-p12", "clips": ["test/Sources/old_town_cross_1080p50-48f-10b.y4m"],
+     "qps": [110, 145, 180, 210], "frames": 0, "timeout": 1800, "extension": "ivf",
+     "rows": [{"name": "p8", "encoder": "...", "decoder": "..."}, ...]}
+
+Every point is written to `OUT/NAME/points/` as it finishes, so a restarted batch skips the
+finished ones. Each clip of each row is a chain that runs from the highest QP down and stops
+at the first encode that exceeds `timeout` seconds; the missing points are named in the
+row's `missing` list and on standard error. Chains of one clip run side by side, so rows
+interleave and share one machine state. Rows of one batch share its id.
+
+`compare` prints one row per clip and one for all clips: the encode time and the cycles
+relative to the reference, and the BD-rate for each metric. It names and skips a clip with
+fewer than two points in either row, and warns when the rows came from different batches,
+because the clock moves with the load and CPU seconds then differ by more than the encoders do.
+A metric that two results measured with different backends prints `n/a`, because the
+backends' scores differ. BD-rate is the mean difference in bitrate at equal quality, in
+percent, negative when the test encoder needs fewer bits. Each rate-quality curve is a PCHIP
+interpolant of log(bytes) over the metric, integrated over the quality range that both curves
+cover.
+
+`selftest` checks the interpolation and the BD-rate arithmetic on constructed curves, the
+counter parsing, the handling of partial rows and the batch plan.
 Docs/architecture.md gives the command lines for the reference encoders.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import dataclasses
+import io
 import json
 import math
+import multiprocessing
 import os
 import re
 import shlex
+import signal
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
+import cores
 import metrics
 
 ROOT = Path(__file__).resolve().parent.parent
+SOURCES = Path(os.environ.get("NYAV2_TEST_SOURCES", ROOT / "test/Sources"))
 QPS = (110, 145, 180, 210)
 METRICS = tuple(metrics.AXES)
 
@@ -124,7 +157,7 @@ def bd_rate(reference: list[tuple[float, float]], test: list[tuple[float, float]
     return (math.exp(difference / (hi - lo)) - 1) * 100
 
 
-def selftest() -> int:
+def selftest_bd_rate() -> None:
     def close(a: float, b: float) -> bool:
         return abs(a - b) < 1e-9
 
@@ -149,11 +182,22 @@ def selftest() -> int:
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad}")
-    print("selftest passed")
-    return 0
+
+
 
 
 # ---- Running an encoder --------------------------------------------------------------------
+
+PERF_EVENTS = "instructions:u,cycles:u"
+DEFAULT_TIMEOUT = 1800.0
+
+
+class BenchError(Exception):
+    """A point that cannot be measured: the encoder or decoder failed, or a count is wrong."""
+
+
+class PointTimeout(Exception):
+    """An encode that ran past its time limit."""
 
 
 def y4m_frame_count(path: Path) -> int:
@@ -190,18 +234,113 @@ def payload_bytes(path: Path) -> int:
         return total
 
 
-def timed(command: list[str]) -> tuple[float, float]:
-    """Runs `command`; returns its CPU seconds (user plus system) and its wall seconds."""
+def parse_perf(text: str) -> dict[str, int]:
+    """Counts from `perf stat -x,` output, by event name without its modifier.
+
+    An event perf could not count (`<not counted>`, `<not supported>`) is left out.
+    """
+    counts = {}
+    for line in text.splitlines():
+        fields = line.split(",")
+        if len(fields) > 2 and fields[0].strip().isdigit():
+            counts[fields[2].split(":")[0]] = int(fields[0])
+    return counts
+
+
+def perf_problem() -> str | None:
+    """Why `perf stat` cannot count user-space cycles and instructions here, or None.
+
+    Probed once per process; the answer is inherited by worker processes forked later.
+    """
+    if not hasattr(perf_problem, "answer"):
+        perf_problem.answer = probe_perf()  # type: ignore[attr-defined]
+    return perf_problem.answer  # type: ignore[attr-defined,no-any-return]
+
+
+def probe_perf() -> str | None:
+    with tempfile.NamedTemporaryFile("r", prefix="perf-probe-") as output:
+        try:
+            probe = subprocess.run(
+                ["perf", "stat", "-x,", "-e", PERF_EVENTS, "-o", output.name, "--", "true"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except FileNotFoundError:
+            return "perf is not installed"
+        except subprocess.TimeoutExpired:
+            return "perf did not return"
+        counts = parse_perf(output.read())
+    if probe.returncode != 0:
+        return f"perf stat failed: {(probe.stderr.strip() or 'no message').splitlines()[0]}"
+    if set(counts) != {"instructions", "cycles"}:
+        return f"perf counted {sorted(counts) or 'nothing'} (is perf_event_paranoid above 2?)"
+    return None
+
+
+@dataclasses.dataclass(frozen=True)
+class Timing:
+    cpu_seconds: float
+    wall_seconds: float
+    cycles: int | None  # user-space, None without perf
+    instructions: int | None
+
+
+def timed(command: list[str], cpu: int, timeout: float | None = None) -> Timing:
+    """Runs `command` pinned to `cpu`; returns its CPU seconds (user plus system), its wall
+    seconds and, when perf works, its user-space cycles and instructions.
+
+    The command runs in its own process group, which a `timeout` in seconds kills with
+    `PointTimeout`.
+    """
+    problem = perf_problem()
+    counts = Path(tempfile.mkstemp(prefix="perf-", suffix=".csv")[1])
+    perf = ["perf", "stat", "-x,", "-e", PERF_EVENTS, "-o", str(counts), "--"]
+    full = ["taskset", "-c", str(cpu), *([] if problem else perf), *command]
     start = time.monotonic()
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    errors = process.stderr.read()
-    _, status, usage = os.wait4(process.pid, 0)
+    process = subprocess.Popen(
+        full, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True
+    )
+    expired = threading.Event()
+
+    def kill() -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+    def expire() -> None:
+        expired.set()
+        kill()
+
+    timer = threading.Timer(timeout, expire) if timeout else None
+    if timer:
+        timer.start()
+    try:
+        errors = process.stderr.read()
+        _, status, usage = os.wait4(process.pid, 0)
+    except BaseException:
+        kill()
+        raise
+    finally:
+        if timer:
+            timer.cancel()
+        kill()
+        measured = parse_perf(counts.read_text())
+        counts.unlink()
     wall = time.monotonic() - start
-    process.returncode = os.waitstatus_to_exitcode(status)
-    if process.returncode != 0:
+    if expired.is_set():
+        raise PointTimeout(f"over {timeout:g} s: {shlex.join(command)}")
+    code = os.waitstatus_to_exitcode(status)
+    if code != 0:
         sys.stderr.write(errors.decode(errors="replace"))
-        raise SystemExit(f"failed ({process.returncode}): {shlex.join(command)}")
-    return usage.ru_utime + usage.ru_stime, wall
+        raise BenchError(f"failed ({code}): {shlex.join(command)}")
+    return Timing(
+        usage.ru_utime + usage.ru_stime, wall, measured.get("cycles"), measured.get("instructions")
+    )
+
+
+def gigahertz(cycles: int | None, cpu_seconds: float) -> float | None:
+    """Mean clock over a run, from user-space cycles per CPU second."""
+    return cycles / cpu_seconds / 1e9 if cycles and cpu_seconds > 0 else None
 
 
 def quality(source: Path, decoded: Path, frames: int) -> dict[str, float]:
@@ -225,7 +364,7 @@ def quality(source: Path, decoded: Path, frames: int) -> dict[str, float]:
     psnr = re.search(r"PSNR y:([\d.]+|inf) u:([\d.]+|inf) v:([\d.]+|inf)", log)
     ssim = re.search(r"SSIM Y:[\d.]+ \(([\d.]+|inf)\)", log)
     if not psnr or not ssim:
-        raise SystemExit(f"no PSNR or SSIM in the ffmpeg output:\n{log}")
+        raise BenchError(f"no PSNR or SSIM in the ffmpeg output:\n{log}")
     return {
         "psnr_y": float(psnr[1]),
         "psnr_u": float(psnr[2]),
@@ -234,12 +373,80 @@ def quality(source: Path, decoded: Path, frames: int) -> dict[str, float]:
     }
 
 
-def run(args: argparse.Namespace) -> int:
-    clips = [Path(c).resolve() for c in args.clips] or sorted((ROOT / "test/Sources").glob("*.y4m"))
-    if not clips:
-        raise SystemExit("no clips given and none in test/Sources")
-    work = args.out / args.name
-    work.mkdir(parents=True, exist_ok=True)
+@dataclasses.dataclass(frozen=True)
+class Row:
+    """One encoder configuration: what `run` measures under one name."""
+
+    name: str
+    encoder: str
+    decoder: str
+    extension: str = "ivf"
+    runs: int = 1
+
+
+@contextlib.contextmanager
+def affinity(threads: tuple[int, ...]) -> Iterator[None]:
+    """Restricts this thread, and the processes it starts, to `threads`."""
+    before = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, threads)
+    try:
+        yield
+    finally:
+        os.sched_setaffinity(0, before)
+
+
+def measure_point(
+    row: Row,
+    clip: Path,
+    qp: int,
+    frames: int,
+    work: Path,
+    backends: list[metrics.Backend],
+    batch: str,
+    core: cores.Core,
+    cpu: int,
+    timeout: float | None = None,
+) -> dict:
+    """Encodes `clip` at `qp` under `row` on `cpu` (a thread of the claimed `core`), then
+    decodes and scores it; the decode and the scores run on the claimed core too."""
+    stream = work / f"{clip.stem}-qp{qp}.{row.extension}"
+    decoded = work / f"{clip.stem}-qp{qp}.y4m"
+    fields = {"input": str(clip), "qp": qp, "frames": frames}
+    encode = shlex.split(row.encoder.format(output=str(stream), **fields))
+    decode = shlex.split(row.decoder.format(input=str(stream), output=str(decoded)))
+    with affinity(core.threads):
+        runs = [timed(encode, cpu, timeout) for _ in range(row.runs)]
+        subprocess.run(decode, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if y4m_frame_count(decoded) != frames:
+            raise BenchError(f"{decoded}: {y4m_frame_count(decoded)} frames, expected {frames}")
+        scores = metrics.measure(backends, clip, decoded, frames)
+        measured = quality(clip, decoded, frames)
+    decoded.unlink()
+    cpu_seconds = statistics.median(t.cpu_seconds for t in runs)
+    cycles = [t.cycles for t in runs if t.cycles is not None]
+    instructions = [t.instructions for t in runs if t.instructions is not None]
+    median_cycles = int(statistics.median(cycles)) if cycles else None
+    return {
+        "clip": clip.stem,
+        "qp": qp,
+        "frames": frames,
+        "bytes": payload_bytes(stream),
+        "cpu_seconds": cpu_seconds,
+        "cpu_seconds_range": [min(t.cpu_seconds for t in runs), max(t.cpu_seconds for t in runs)],
+        "wall_seconds": statistics.median(t.wall_seconds for t in runs),
+        "cycles": median_cycles,
+        "instructions": int(statistics.median(instructions)) if instructions else None,
+        "ghz": gigahertz(median_cycles, cpu_seconds),
+        "cpu": cpu,
+        "batch": batch,
+        **measured,
+        **scores.pooled,
+        "metric_seconds": scores.seconds,
+        "per_frame": scores.frames,
+    }
+
+
+def chosen_backends(args: argparse.Namespace) -> tuple[list[metrics.Backend], list[str]]:
     chosen = tuple(args.metrics.split(","))
     if unknown := set(chosen) - set(metrics.METRICS):
         raise SystemExit(f"unknown metrics {sorted(unknown)}; choose from {metrics.METRICS}")
@@ -248,50 +455,273 @@ def run(args: argparse.Namespace) -> int:
     for note in skipped:
         print(f"skipped {note}", file=sys.stderr)
     print("metrics:", ", ".join(f"{b.metric}/{b.name}" for b in backends), file=sys.stderr)
-    points = []
-    for clip in clips:
-        frames = min(args.frames or sys.maxsize, y4m_frame_count(clip))
-        for qp in args.qps:
-            stream = work / f"{clip.stem}-qp{qp}.{args.extension}"
-            decoded = work / f"{clip.stem}-qp{qp}.y4m"
-            fields = {"input": str(clip), "qp": qp, "frames": frames}
-            encode = shlex.split(args.encoder.format(output=str(stream), **fields))
-            decode = shlex.split(args.decoder.format(input=str(stream), output=str(decoded)))
-            runs = [timed(["taskset", "-c", str(args.cpu), *encode]) for _ in range(args.runs)]
-            subprocess.run(decode, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if y4m_frame_count(decoded) != frames:
-                raise SystemExit(f"{decoded}: {y4m_frame_count(decoded)} frames, expected {frames}")
-            scores = metrics.measure(backends, clip, decoded, frames)
-            point = {
-                "clip": clip.stem,
-                "qp": qp,
-                "frames": frames,
-                "bytes": payload_bytes(stream),
-                "cpu_seconds": statistics.median(cpu for cpu, _ in runs),
-                "cpu_seconds_range": [min(cpu for cpu, _ in runs), max(cpu for cpu, _ in runs)],
-                "wall_seconds": statistics.median(wall for _, wall in runs),
-                **quality(clip, decoded, frames),
-                **scores.pooled,
-                "metric_seconds": scores.seconds,
-                "per_frame": scores.frames,
-            }
-            decoded.unlink()
-            points.append(point)
-            print(json.dumps({k: v for k, v in point.items() if k != "per_frame"}), flush=True)
-    result = {
-        "name": args.name,
-        "encoder": args.encoder,
-        "decoder": args.decoder,
-        "cpu": args.cpu,
-        "runs": args.runs,
+    return backends, skipped
+
+
+def announce_counters() -> str:
+    """Says on standard error whether points get cycle and instruction counts."""
+    problem = perf_problem()
+    if problem:
+        print(f"no counters: {problem}; recording CPU time only", file=sys.stderr)
+        return problem
+    print(f"counters: {PERF_EVENTS} from perf stat", file=sys.stderr)
+    return "perf"
+
+
+def new_batch_id() -> str:
+    return f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+
+
+def result_record(row: Row, batch: str, cpu: str, counters: str, backends, skipped, points) -> dict:
+    return {
+        "name": row.name,
+        "encoder": row.encoder,
+        "decoder": row.decoder,
+        "cpu": cpu,
+        "runs": row.runs,
+        "batch": batch,
+        "counters": counters,
         "backends": {b.metric: b.name for b in backends},
         "skipped": skipped,
         "points": points,
     }
+
+
+def run(args: argparse.Namespace) -> int:
+    clips = [Path(c).resolve() for c in args.clips] or sorted(SOURCES.glob("*.y4m"))
+    if not clips:
+        raise SystemExit("no clips given and none in the test sources")
+    work = args.out / args.name
+    work.mkdir(parents=True, exist_ok=True)
+    backends, skipped = chosen_backends(args)
+    counters = announce_counters()
+    row = Row(args.name, args.encoder, args.decoder, args.extension, args.runs)
+    batch = args.batch or new_batch_id()
+    explicit = None if args.cpu == "auto" else int(args.cpu)
+    points = []
+    try:
+        with cores.core_claim(explicit, label=f"bench run {args.name}") as core:
+            cpu = core.id if explicit is None else explicit
+            print(f"core {core.id} (threads {list(core.threads)}), batch {batch}", file=sys.stderr)
+            for clip in clips:
+                frames = min(args.frames or sys.maxsize, y4m_frame_count(clip))
+                for qp in args.qps:
+                    point = measure_point(
+                        row, clip, qp, frames, work, backends, batch, core, cpu, args.timeout
+                    )
+                    points.append(point)
+                    print(json.dumps({k: v for k, v in point.items() if k != "per_frame"}), flush=True)
+    except (BenchError, PointTimeout) as error:
+        raise SystemExit(str(error)) from error
+    result = result_record(row, batch, str(args.cpu), counters, backends, skipped, points)
     target = args.out / f"{args.name}.json"
     target.write_text(json.dumps(result, indent=2) + "\n")
     print(f"wrote {target}", file=sys.stderr)
     return 0
+
+
+# ---- Batches -------------------------------------------------------------------------------
+
+
+def chain_plan(
+    qps: list[int], finished: set[int], timed_out: dict[int, float], timeout: float
+) -> list[int]:
+    """The QPs of one clip of one row still to run, highest first.
+
+    A finished QP is skipped. A QP that timed out at a limit of `timeout` seconds or more ends
+    the chain there: the QPs below it are slower still. After a larger `timeout` it runs again.
+    """
+    todo = []
+    for qp in sorted(qps, reverse=True):
+        if qp in finished:
+            continue
+        if timed_out.get(qp, 0.0) >= timeout:
+            break
+        todo.append(qp)
+    return todo
+
+
+@dataclasses.dataclass(frozen=True)
+class Batch:
+    id: str
+    rows: list[Row]
+    row_qps: dict[str, list[int]]
+    clips: list[Path]
+    frames: int
+    timeout: float
+    out: Path
+    backends: list
+    skipped: list[str]
+    counters: str
+
+
+def load_spec(path: Path) -> dict:
+    spec = json.loads(path.read_text())
+    names = [r.get("name") for r in spec.get("rows", [])]
+    if not names or len(set(names)) != len(names) or None in names:
+        raise SystemExit(f"{path}: `rows` must list rows with distinct names")
+    for r in spec["rows"]:
+        for key in ("encoder", "decoder"):
+            if key not in r:
+                raise SystemExit(f"{path}: row {r['name']} has no `{key}`")
+    return spec
+
+
+def point_files(out: Path, row: str, clip: str, qp: int) -> tuple[Path, Path]:
+    directory = out / row / "points"
+    return directory / f"{clip}-qp{qp}.json", directory / f"{clip}-qp{qp}.timeout"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    temporary = path.with_suffix(path.suffix + ".part")
+    temporary.write_text(text)
+    temporary.replace(path)
+
+
+def finished_and_timed_out(batch: Batch, row: Row, clip: str) -> tuple[set[int], dict[int, float]]:
+    finished: set[int] = set()
+    timed_out: dict[int, float] = {}
+    for qp in batch.row_qps[row.name]:
+        done, marker = point_files(batch.out, row.name, clip, qp)
+        if done.exists():
+            if json.loads(done.read_text())["encoder"] != row.encoder:
+                raise BenchError(f"{done} came from another encoder command; remove {done.parent}")
+            finished.add(qp)
+        elif marker.exists():
+            timed_out[qp] = json.loads(marker.read_text())["seconds"]
+    return finished, timed_out
+
+
+_BATCH: Batch | None = None  # the batch of this worker process
+
+
+def start_worker(args: argparse.Namespace) -> None:
+    """Builds the worker's own `Batch`: backends hold GPU state, which a fork would break."""
+    global _BATCH
+    _BATCH = make_batch(args, announce=False)
+
+
+def run_chain(task: tuple[int, int]) -> str:
+    """One clip of one row, from the highest QP down; returns a line for the log."""
+    assert _BATCH is not None
+    batch = _BATCH
+    row, clip = batch.rows[task[0]], batch.clips[task[1]]
+    label = f"{row.name} {clip.stem}"
+    try:
+        frames = min(batch.frames or sys.maxsize, y4m_frame_count(clip))
+        finished, timed_out = finished_and_timed_out(batch, row, clip.stem)
+        todo = chain_plan(batch.row_qps[row.name], finished, timed_out, batch.timeout)
+        (batch.out / row.name / "points").mkdir(parents=True, exist_ok=True)
+        notes = []
+        for qp in todo:
+            done, marker = point_files(batch.out, row.name, clip.stem, qp)
+            with cores.core_claim(label=f"bench batch {batch.id}: {label} qp{qp}") as core:
+                started = time.monotonic()
+                try:
+                    point = measure_point(
+                        row, clip, qp, frames, batch.out / row.name, batch.backends,
+                        batch.id, core, core.id, batch.timeout,
+                    )  # fmt: skip
+                except PointTimeout:
+                    write_atomically(marker, json.dumps({"seconds": batch.timeout}))
+                    notes.append(f"qp{qp} timed out after {batch.timeout:g} s")
+                    break
+            point["encoder"] = row.encoder
+            write_atomically(done, json.dumps(point))
+            notes.append(f"qp{qp} {point['cpu_seconds']:.1f} s ({time.monotonic() - started:.0f} s)")
+        return f"{label}: " + (", ".join(notes) or "nothing to do")
+    except (BenchError, Exception, SystemExit) as error:  # noqa: BLE001 - the batch goes on
+        return f"{label}: FAILED {error!r}"
+
+
+def assemble_row(batch: Batch, row: Row) -> dict:
+    """The row's result file from the points on disk, with the QPs that are missing named."""
+    points, missing = [], []
+    for clip in batch.clips:
+        finished, timed_out = finished_and_timed_out(batch, row, clip.stem)
+        stopped = False
+        for qp in sorted(batch.row_qps[row.name], reverse=True):
+            done, _ = point_files(batch.out, row.name, clip.stem, qp)
+            if qp in finished:
+                points.append(json.loads(done.read_text()))
+                continue
+            if qp in timed_out:
+                stopped = True
+                reason = f"timed out at {timed_out[qp]:g} s"
+            else:
+                reason = "not run: a higher QP timed out" if stopped else "not run"
+            missing.append({"clip": clip.stem, "qp": qp, "reason": reason})
+    result = result_record(
+        row, batch.id, "auto", batch.counters, batch.backends, batch.skipped, points
+    )
+    result["missing"] = missing
+    for point in points:
+        point.pop("encoder", None)
+    return result
+
+
+def make_batch(args: argparse.Namespace, announce: bool = True) -> Batch:
+    """The batch that `args.spec` describes. Choosing the backends probes the GPU, so a worker
+    makes its own, quietly, instead of inheriting one."""
+    spec = load_spec(args.spec)
+    batch_id = args.batch or spec.get("id") or f"batch-{args.spec.stem}"
+    clips = [Path(c).resolve() for c in spec.get("clips", [])] or sorted(SOURCES.glob("*.y4m"))
+    if not clips:
+        raise SystemExit("no clips in the spec and none in the test sources")
+    default_qps = spec.get("qps", list(QPS))
+    rows = [
+        Row(r["name"], r["encoder"], r["decoder"], r.get("extension", spec.get("extension", "ivf")),
+            r.get("runs", spec.get("runs", 1)))
+        for r in spec["rows"]
+    ]  # fmt: skip
+    row_qps = {r["name"]: list(r.get("qps", default_qps)) for r in spec["rows"]}
+    with contextlib.nullcontext() if announce else contextlib.redirect_stderr(io.StringIO()):
+        backends, skipped = chosen_backends(args)
+        counters = announce_counters()
+    return Batch(
+        batch_id, rows, row_qps, clips, args.frames or spec.get("frames", 0),
+        args.timeout or spec.get("timeout", DEFAULT_TIMEOUT), args.out, backends, skipped, counters,
+    )  # fmt: skip
+
+
+def batch_command(args: argparse.Namespace) -> int:
+    spec = load_spec(args.spec)
+    batch_id = args.batch or spec.get("id") or f"batch-{args.spec.stem}"
+    out = args.out
+    if not args.foreground:
+        out.mkdir(parents=True, exist_ok=True)
+        log = out / f"{batch_id}.log"
+        with open(log, "ab") as sink:
+            child = subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--foreground"],
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=sink,
+                start_new_session=True,
+            )
+        print(f"batch {batch_id}: pid {child.pid}, log {log}")
+        print(f"stop it with: kill -- -{child.pid}   (run the same command again to resume)")
+        return 0
+
+    batch = make_batch(args)
+    # Clip-major: the chains of one clip start together, so the rows of a batch interleave.
+    tasks = [(r, c) for c in range(len(batch.clips)) for r in range(len(batch.rows))]
+    jobs = args.jobs or cores.claimable_count(len(cores.physical_cores()))
+    print(f"batch {batch.id}: {len(tasks)} chains on up to {jobs} cores", file=sys.stderr)
+    failed = False
+    context = multiprocessing.get_context("spawn")
+    with context.Pool(min(jobs, len(tasks)), start_worker, (args,)) as pool:
+        for line in pool.imap_unordered(run_chain, tasks):
+            print(line, flush=True)
+            failed = failed or "FAILED" in line
+    for row in batch.rows:
+        result = assemble_row(batch, row)
+        (batch.out / row.name).mkdir(parents=True, exist_ok=True)
+        (batch.out / f"{row.name}.json").write_text(json.dumps(result, indent=2) + "\n")
+        for gap in result["missing"]:
+            print(f"missing {row.name} {gap['clip']} qp{gap['qp']}: {gap['reason']}", flush=True)
+    print(f"batch {batch.id} done", flush=True)
+    return 1 if failed else 0
 
 
 # ---- Comparing results ---------------------------------------------------------------------
@@ -311,45 +741,274 @@ def different_backends(reference: dict, test: dict, metric: str) -> bool:
     return bool(group) and used[0] != used[1]
 
 
+def batches_of(result: dict) -> set[str | None]:
+    return {p.get("batch", result.get("batch")) for p in result["points"]}
+
+
+def mean_ghz(result: dict) -> float | None:
+    clocks = [p["ghz"] for p in result["points"] if p.get("ghz")]
+    return statistics.mean(clocks) if clocks else None
+
+
+def batch_warning(reference: dict, test: dict) -> str | None:
+    """A warning when the two results were not measured in one batch, else None."""
+    ref_ids, test_ids = batches_of(reference), batches_of(test)
+    if len(ref_ids) == 1 and ref_ids == test_ids and None not in ref_ids:
+        return None
+
+    def describe(result: dict, ids: set[str | None]) -> str:
+        clock = mean_ghz(result)
+        named = ", ".join(sorted(i or "unknown batch" for i in ids))
+        return f"{result['name']} ({named}" + (f", {clock:.2f} GHz)" if clock else ")")
+
+    return (
+        f"warning: {describe(reference, ref_ids)} and {describe(test, test_ids)} were not "
+        "measured in one batch; the clock follows the load, so the time ratio carries that "
+        "difference. Trust the cycle ratio, or measure both rows in one `bench.py batch`."
+    )
+
+
+def matched_points(ref: list[dict], test: list[dict]) -> tuple[list[dict], list[dict], bool]:
+    """The points to sum for a time or cycle ratio: those at QPs both rows have, when the QP
+    sets differ but overlap; else every point. The flag says the sets were cut."""
+    common = {p["qp"] for p in ref} & {p["qp"] for p in test}
+    if common and common != {p["qp"] for p in ref} | {p["qp"] for p in test}:
+        return (
+            [p for p in ref if p["qp"] in common],
+            [p for p in test if p["qp"] in common],
+            True,
+        )
+    return ref, test, False
+
+
+def total(points: list[dict], key: str) -> float | None:
+    values = [p.get(key) for p in points]
+    return None if any(v is None for v in values) else float(sum(values))
+
+
+def ratio(test: float | None, reference: float | None) -> str:
+    return f"{test / reference:.4f}" if test is not None and reference else "n/a"
+
+
+def compare_rows(reference: dict, test: dict) -> tuple[list[str], list[str]]:
+    """Table lines (tab-separated) of `test` against `reference`, and the warnings."""
+    warnings = []
+    if warning := batch_warning(reference, test):
+        warnings.append(warning)
+    ref_clips, test_clips = by_clip(reference), by_clip(test)
+    clips = [c for c in ref_clips if c in test_clips]
+    if not clips:
+        raise ValueError(f"{test['name']} and {reference['name']} share no clip")
+    rates: dict[str, list[float]] = {m: [] for m in METRICS}
+    sums = {key: [0.0, 0.0] for key in ("cpu_seconds", "cycles")}  # reference, test
+    complete = {"cpu_seconds": True, "cycles": True}
+    lines = []
+    for clip in clips:
+        ref_points, test_points = ref_clips[clip], test_clips[clip]
+        if len(ref_points) < 2 or len(test_points) < 2:
+            warnings.append(
+                f"skipping {clip}: {reference['name']} has {len(ref_points)} point(s), "
+                f"{test['name']} has {len(test_points)}; BD-rate needs two or more"
+            )
+            continue
+        if ref_points[0]["frames"] != test_points[0]["frames"]:
+            raise ValueError(f"{clip}: the two results encode different frame counts")
+        ref_sum, test_sum, cut = matched_points(ref_points, test_points)
+        if cut:
+            qps = sorted({p["qp"] for p in ref_sum})
+            warnings.append(f"{clip}: the ratios sum the QPs both rows have, {qps}")
+        cells = []
+        for key in ("cpu_seconds", "cycles"):
+            ref_total, test_total = total(ref_sum, key), total(test_sum, key)
+            cells.append(ratio(test_total, ref_total))
+            if ref_total is None or test_total is None:
+                complete[key] = False
+            else:
+                sums[key][0] += ref_total
+                sums[key][1] += test_total
+        for metric in METRICS:
+            if metric not in ref_points[0] or metric not in test_points[0]:
+                cells.append("n/a")
+                continue
+            if different_backends(reference, test, metric):
+                cells.append("n/a")
+                continue
+            sign = 1 if metrics.AXES[metric][1] else -1
+            rate = bd_rate(
+                [(p["bytes"], sign * p[metric]) for p in ref_points],
+                [(p["bytes"], sign * p[metric]) for p in test_points],
+            )
+            rates[metric].append(rate)
+            cells.append(f"{rate:+.2f}")
+        lines.append("\t".join([test["name"], clip, *cells]))
+    means = [f"{statistics.mean(rates[m]):+.2f}" if rates[m] else "n/a" for m in METRICS]
+    overall = [
+        ratio(sums[key][1], sums[key][0]) if complete[key] and sums[key][0] else "n/a"
+        for key in sums
+    ]
+    lines.append("\t".join([test["name"], "all", *overall, *means]))
+    return lines, warnings
+
+
 def compare(args: argparse.Namespace) -> int:
     reference = json.loads(args.reference.read_text())
-    ref_clips = by_clip(reference)
-    print("\t".join(["encoder", "clip", "time_ratio", *(f"bd_rate_{m}_percent" for m in METRICS)]))
+    print(
+        "\t".join(
+            ["encoder", "clip", "time_ratio", "cycle_ratio", *(f"bd_rate_{m}_percent" for m in METRICS)]
+        )
+    )
     for path in args.tests:
-        test = json.loads(path.read_text())
-        test_clips = by_clip(test)
-        clips = [c for c in ref_clips if c in test_clips]
-        if not clips:
-            raise SystemExit(f"{path} and {args.reference} share no clip")
-        rates: dict[str, list[float]] = {m: [] for m in METRICS}
-        ref_time = test_time = 0.0
-        for clip in clips:
-            ref_points, test_points = ref_clips[clip], test_clips[clip]
-            if ref_points[0]["frames"] != test_points[0]["frames"]:
-                raise SystemExit(f"{clip}: the two results encode different frame counts")
-            ref_seconds = sum(p["cpu_seconds"] for p in ref_points)
-            test_seconds = sum(p["cpu_seconds"] for p in test_points)
-            ref_time += ref_seconds
-            test_time += test_seconds
-            cells = [f"{test_seconds / ref_seconds:.4f}"]
-            for metric in METRICS:
-                if metric not in ref_points[0] or metric not in test_points[0]:
-                    cells.append("n/a")
-                    continue
-                if different_backends(reference, test, metric):
-                    cells.append("n/a")
-                    continue
-                sign = 1 if metrics.AXES[metric][1] else -1
-                rate = bd_rate(
-                    [(p["bytes"], sign * p[metric]) for p in ref_points],
-                    [(p["bytes"], sign * p[metric]) for p in test_points],
-                )
-                rates[metric].append(rate)
-                cells.append(f"{rate:+.2f}")
-            print("\t".join([test["name"], clip, *cells]))
-        means = [f"{statistics.mean(rates[m]):+.2f}" if rates[m] else "n/a" for m in METRICS]
-        print("\t".join([test["name"], "all", f"{test_time / ref_time:.4f}", *means]))
+        try:
+            lines, warnings = compare_rows(reference, json.loads(path.read_text()))
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        for warning in warnings:
+            print(warning, file=sys.stderr)
+        print("\n".join(lines))
     return 0
+
+
+# ---- Self-test -----------------------------------------------------------------------------
+
+
+def synthetic_result(name: str, batch: str, scale: float, clips: dict[str, list[int]]) -> dict:
+    """A result of constructed points: bytes and quality of an invented codec at each QP."""
+    points = []
+    for clip, qps in clips.items():
+        for qp in qps:
+            seconds = scale * (300 - qp) / 100
+            points.append(
+                {
+                    "clip": clip,
+                    "qp": qp,
+                    "frames": 8,
+                    "bytes": 1e6 / qp,
+                    "psnr_y": 60 - qp / 5,
+                    "cpu_seconds": seconds,
+                    "cycles": int(seconds * 4e9),
+                    "ghz": 4.0,
+                    "batch": batch,
+                }
+            )
+    return {"name": name, "batch": batch, "points": points}
+
+
+def selftest_comparison() -> None:
+    clips = {"a": [110, 145, 180], "b": [110, 145, 180]}
+    reference = synthetic_result("ref", "one", 1.0, clips)
+    test = synthetic_result("test", "one", 0.5, clips)
+    lines, warnings = compare_rows(reference, test)
+    assert warnings == [], warnings
+    assert [line.split("\t")[:4] for line in lines] == [
+        ["test", "a", "0.5000", "0.5000"],
+        ["test", "b", "0.5000", "0.5000"],
+        ["test", "all", "0.5000", "0.5000"],
+    ], lines
+
+    # Another batch, and a slower clock: warned, and the cycle ratio stays right.
+    other = synthetic_result("test", "two", 0.5, clips)
+    for point in other["points"]:
+        point["cpu_seconds"] *= 1.1
+        point["ghz"] = 3.6
+    lines, warnings = compare_rows(reference, other)
+    assert len(warnings) == 1 and "not measured in one batch" in warnings[0], warnings
+    assert "3.60 GHz" in warnings[0] and "4.00 GHz" in warnings[0], warnings
+    assert lines[-1].split("\t")[2:4] == ["0.5500", "0.5000"], lines
+    older = synthetic_result("old", "one", 1.0, clips)
+    for point in older["points"]:
+        del point["batch"]
+    del older["batch"]
+    assert compare_rows(reference, older)[1], "a result with no batch id was not warned about"
+
+    # Partial rows: a clip with one point is named and skipped, the rest still compare, and
+    # the ratios sum the QPs both rows have.
+    partial = synthetic_result("partial", "one", 0.5, {"a": [145, 180], "b": [180]})
+    lines, warnings = compare_rows(reference, partial)
+    assert any("skipping b" in w and "partial has 1" in w for w in warnings), warnings
+    assert any("QPs both rows have, [145, 180]" in w for w in warnings), warnings
+    assert [line.split("\t")[1] for line in lines] == ["a", "all"], lines
+    assert lines[0].split("\t")[2] == "0.5000", lines
+    # Without counters the cycle ratio is n/a and the time ratio stays.
+    bare = synthetic_result("bare", "one", 0.5, clips)
+    for point in bare["points"]:
+        point["cycles"] = None
+    lines, _ = compare_rows(reference, bare)
+    assert lines[-1].split("\t")[2:4] == ["0.5000", "n/a"], lines
+    try:
+        compare_rows(reference, synthetic_result("other", "one", 1.0, {"z": [110, 145]}))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("two results with no clip in common compared")
+
+
+def selftest_counters() -> None:
+    sample = "148602,,instructions:u,171683,100.00,,\n197415,,cycles:u,171683,100.00,,\n"
+    assert parse_perf(sample) == {"instructions": 148602, "cycles": 197415}
+    assert parse_perf("<not counted>,,cycles:u,0,0.00,,\n") == {}
+    assert parse_perf("# started on Mon\n\n") == {}
+    assert gigahertz(4_000_000_000, 1.0) == 4.0
+    assert gigahertz(None, 1.0) is None and gigahertz(1, 0.0) is None
+
+    cpu = min(os.sched_getaffinity(0))
+    started = time.monotonic()
+    try:
+        timed(["sleep", "30"], cpu, timeout=0.3)
+    except PointTimeout:
+        assert time.monotonic() - started < 10
+    else:
+        raise AssertionError("a 30 s sleep finished inside 0.3 s")
+    measured = timed([sys.executable, "-c", "sum(range(10**6))"], cpu)
+    assert measured.cpu_seconds > 0
+    if perf_problem() is None:
+        assert measured.cycles and measured.instructions, measured
+        assert 0.1 < gigahertz(measured.cycles, measured.cpu_seconds) < 10
+    else:
+        assert measured.cycles is None and measured.instructions is None
+    try:
+        timed(["false"], cpu)
+    except BenchError:
+        pass
+    else:
+        raise AssertionError("a failing command passed")
+
+
+def selftest_batch() -> None:
+    qps = [110, 145, 180, 210]
+    assert chain_plan(qps, set(), {}, 60) == [210, 180, 145, 110]
+    assert chain_plan(qps, {210, 180}, {}, 60) == [145, 110]
+    # A timeout ends the chain: 110 is slower than 145 and is not tried.
+    assert chain_plan(qps, {210, 180}, {145: 60}, 60) == []
+    assert chain_plan(qps, {210, 180}, {145: 60}, 30) == []
+    # After a longer limit it runs again, and the QPs below it follow.
+    assert chain_plan(qps, {210, 180}, {145: 60}, 120) == [145, 110]
+
+
+def selftest() -> int:
+    selftest_bd_rate()
+    selftest_comparison()
+    selftest_counters()
+    selftest_batch()
+    print("selftest passed")
+    return 0
+
+
+# ---- Command line --------------------------------------------------------------------------
+
+
+def add_metric_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--metrics",
+        default=",".join(metrics.METRICS),
+        help="comma-separated metrics besides PSNR and SSIM (default: all)",
+    )
+    parser.add_argument(
+        "--backend",
+        action="append",
+        default=[],
+        metavar="METRIC=NAME",
+        help="backend for a metric, for example ssimulacra2=vship-vulkan; repeatable",
+    )
 
 
 def main() -> int:
@@ -365,30 +1024,44 @@ def main() -> int:
     run_parser.add_argument("--qps", type=int, nargs="+", default=list(QPS))
     run_parser.add_argument("--frames", type=int, default=0, help="frames per clip (0: all)")
     run_parser.add_argument("--extension", default="ivf", help="bitstream file extension")
-    run_parser.add_argument("--cpu", type=int, default=os.cpu_count() // 2, help="core to pin to")
+    run_parser.add_argument(
+        "--cpu",
+        default="auto",
+        help="CPU number whose physical core to claim and pin to, or `auto` for a free core",
+    )
     run_parser.add_argument("--runs", type=int, default=1, help="encodes per point; median time")
     run_parser.add_argument(
-        "--metrics",
-        default=",".join(metrics.METRICS),
-        help="comma-separated metrics besides PSNR and SSIM (default: all)",
+        "--timeout", type=float, default=None, help="seconds an encode may take (default: no limit)"
     )
-    run_parser.add_argument(
-        "--backend",
-        action="append",
-        default=[],
-        metavar="METRIC=NAME",
-        help="backend for a metric, for example ssimulacra2=vship-vulkan; repeatable",
-    )
+    run_parser.add_argument("--batch", help="batch id to record (default: one per run)")
+    add_metric_options(run_parser)
     run_parser.add_argument("--out", type=Path, default=ROOT / "out" / "bench")
-    run_parser.add_argument("clips", nargs="*", help="Y4M files (default: test/Sources/*.y4m)")
+    run_parser.add_argument("clips", nargs="*", help="Y4M files (default: test/Sources/*.y4m, or $NYAV2_TEST_SOURCES)")
     run_parser.set_defaults(function=run)
+
+    batch_parser = commands.add_parser(
+        "batch", help="run the rows of a spec file on claimed cores, detached and resumable"
+    )
+    batch_parser.add_argument("spec", type=Path, help="JSON file; see the module description")
+    batch_parser.add_argument("--jobs", type=int, default=0, help="chains at once (default: cores)")
+    batch_parser.add_argument(
+        "--timeout", type=float, default=0.0, help=f"seconds per encode (default {DEFAULT_TIMEOUT:g})"
+    )
+    batch_parser.add_argument("--frames", type=int, default=0, help="frames per clip (0: spec's)")
+    batch_parser.add_argument("--batch", help="batch id (default: the spec's `id`, else its name)")
+    batch_parser.add_argument(
+        "--foreground", action="store_true", help="stay attached instead of starting a new session"
+    )
+    add_metric_options(batch_parser)
+    batch_parser.add_argument("--out", type=Path, default=ROOT / "out" / "bench")
+    batch_parser.set_defaults(function=batch_command)
 
     compare_parser = commands.add_parser("compare", help="time ratio and BD-rate vs a reference")
     compare_parser.add_argument("reference", type=Path)
     compare_parser.add_argument("tests", type=Path, nargs="+")
     compare_parser.set_defaults(function=compare)
 
-    commands.add_parser("selftest", help="check the BD-rate arithmetic").set_defaults(
+    commands.add_parser("selftest", help="check the arithmetic and the batch logic").set_defaults(
         function=lambda _args: selftest()
     )
 

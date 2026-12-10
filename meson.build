@@ -33,10 +33,10 @@ cpp_flags = [
   '-Wcast-qual',
   '-Wundef',
   '-U_FORTIFY_SOURCE',
-  '-fhardened',
-  '-Wno-hardened',
-  '-D_GLIBCXX_ASSERTIONS',
 ]
+if get_option('hardening')
+  cpp_flags += ['-fhardened', '-Wno-hardened', '-D_GLIBCXX_ASSERTIONS']
+endif
 if get_option('contracts') != 'off'
   cpp_flags += [
     '-fcontracts',
@@ -66,3 +66,14 @@ run_target('lint-jumbo', command: [python, lint, 'jumbo'])
 run_target('lint-analyze', command: [python, lint, 'analyze'])
 run_target('clones', command: [python, lint, 'clones'])
 run_target('lint', command: [python, lint, 'all'])
+
+foreach tool : ['bench', 'cores', 'builds']
+  test(
+    tool + '_selftest',
+    python,
+    args: [files('tools' / tool + '.py'), 'selftest'],
+    env: {'PYTHONDONTWRITEBYTECODE': '1'},
+    suite: 'Tools',
+    timeout: 60,
+  )
+endforeach

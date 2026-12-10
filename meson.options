@@ -6,6 +6,12 @@ option(
   description: 'C++26 contract evaluation semantic (off = do not enable -fcontracts)',
 )
 option(
+  'hardening',
+  type: 'boolean',
+  value: true,
+  description: 'Build with -fhardened and -D_GLIBCXX_ASSERTIONS (false: timing builds, see Docs/architecture.md)',
+)
+option(
   'avm_dir',
   type: 'string',
   value: '',
