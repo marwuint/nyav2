@@ -79,12 +79,15 @@ struct DecisionRecord {
 struct SuperblockRates {
     // D + lambda * R of the chosen tree.
     RdCost cost = 0;
-    // Its rate with the entropy state the superblock started from, as the search estimated it.
-    ExactRate estimated;
+    // Its rate with the entropy state the superblock started from, as the search's rate model
+    // estimated it.
+    Rate estimated;
+    // The same with the exact rate model (equal to `estimated` when the search used it).
+    Rate exact;
     // Its rate with the entropy state adapting symbol by symbol, filter syntax left out.
-    ExactRate committed;
+    Rate committed;
     // What the tile writer wrote, filter syntax included.
-    ExactRate written;
+    Rate written;
 };
 
 // What one picture's search leaves for the sink.

@@ -79,6 +79,7 @@ void CodingState::recycle() {
         superblock.cost = 0;
         superblock.estimated_rate = {};
         superblock.committed_rate = {};
+        superblock.exact_rate = {};
         superblock.written_rate = {};
         superblock.digest = 0;
     }

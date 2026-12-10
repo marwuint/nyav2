@@ -103,8 +103,9 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_inter_ddt = false;
     tools.reduced_tx_part_set = false;
     tools.enable_cctx = false;
-    tools.tcq = TcqMode::Disabled;
-    tools.enable_parity_hiding = false;
+    CoefficientTool const coefficient_tool = sequence.decisions.coefficient_tool;
+    tools.tcq = coefficient_tool == CoefficientTool::Tcq ? TcqMode::Enabled : TcqMode::Disabled;
+    tools.enable_parity_hiding = coefficient_tool == CoefficientTool::ParityHiding;
     tools.cdf_averaging = sequence.cdf_averaging;
     LoopFilterConfig const& filters = sequence.filters;
     header.filter = {
@@ -156,8 +157,10 @@ FrameHeader make_key_frame_header(
         frame.tile_info.spacing = explicit_tiles(sequence);
     }
     frame.quantization = {.base_q_idx = static_cast<uint16_t>(qindex)};
-    frame.allow_tcq = false;
-    frame.allow_parity_hiding = false;
+    CoeffCodingFlags const coefficients =
+        intra_coefficient_flags(sequence.decisions.coefficient_tool);
+    frame.allow_tcq = coefficients.allow_tcq;
+    frame.allow_parity_hiding = coefficients.allow_parity_hiding;
     frame.deblocking = filters.deblocking;
     frame.gdf = filters.gdf;
     frame.cdef = filters.cdef;

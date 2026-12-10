@@ -1,0 +1,362 @@
+#include "Codec/decision_search.hpp"
+
+// Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
+// operation is well defined.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
+namespace nyav2::decision {
+
+SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    LumaMode luma,
+    TxPartition partition,
+    LumaTx const* fixed,
+    RdCost bound
+) {
+    LumaOutcome out{.cost = 0};
+    bool feasible = true;
+    for_each_plane_tx_block(
+        partition_picture_,
+        block,
+        0,
+        partition,
+        [&](TxBlockPlace const& place) {
+            if (!feasible) {
+                return;
+            }
+            int64_t const residual_sse = predict(block, place, luma.mode, luma.angle_delta);
+            auto const index = static_cast<size_t>(place.index);
+            TxOutcome result;
+            if (fixed != nullptr) {
+                std::array<TxType, 1> const type{fixed->types[index]};
+                TxQuantizer const quantizer = ((fixed->trellis >> index) & 1U) != 0
+                                                  ? TxQuantizer::Trellis
+                                                  : TxQuantizer::Rounding;
+                result = finish_tx_block(
+                    block,
+                    place,
+                    luma,
+                    {.types = type, .quantizer = quantizer, .bound = bound - out.cost}
+                );
+            } else {
+                TxTypeContext const type_context = tx_type_context(place.size, luma);
+                TxTypeFeatures const type_features{
+                    .block = features,
+                    .luma = luma,
+                    .partition = partition,
+                    .index = place.index,
+                    .tx_size = place.size,
+                    .row4 = place.row_off,
+                    .col4 = place.col_off,
+                    .intra_dir = type_context.intra_mode,
+                    .legal = allowed_tx_types(type_context, 2),
+                    .residual = ConstResidualView(
+                        buffers_.residual.data(),
+                        tx_width(place.size),
+                        tx_width(place.size),
+                        tx_height(place.size)
+                    ),
+                    .residual_sse = residual_sse,
+                };
+                DecisionKey const type_key =
+                    key(DecisionKind::TxType, block, tx_type_sub(luma, partition, place.index));
+                bool const decides = std::popcount(type_features.legal) > 1;
+                TxTypeCandidates answer;
+                if (decides) {
+                    answer = policy_.tx_types(type_features);
+                    record(type_key, to_answer(answer));
+                }
+                std::inplace_vector<TxType, tx_type_count> types;
+                for (TxType const type : answer.items) {
+                    if (is_valid(type) && (type_features.legal & (1U << to_index(type))) != 0
+                        && std::ranges::find(types, type) == types.end()) {
+                        types.push_back(type);
+                    }
+                }
+                if (types.empty()) {
+                    types.push_back(TxType::DctDct);
+                }
+                DecisionNote type_note = note(type_key, decides);
+                DecisionNote* const noted =
+                    decides && log_ != nullptr && !final_ ? &type_note : nullptr;
+                if (noted != nullptr) {
+                    LoggedFeatures logged_features = logged(features);
+                    logged_features.legal = type_features.legal;
+                    logged_features.luma = luma;
+                    logged_features.tx_partition = partition;
+                    logged_features.tx_index = static_cast<uint8_t>(place.index);
+                    logged_features.tx_size = place.size;
+                    logged_features.row4 = static_cast<uint8_t>(place.row_off);
+                    logged_features.col4 = static_cast<uint8_t>(place.col_off);
+                    logged_features.intra_dir = type_context.intra_mode;
+                    logged_features.residual_sse = residual_sse;
+                    noted->features(logged_features);
+                    std::inplace_vector<uint8_t, luma_joint_mode_count> values;
+                    for (TxType const type : types) {
+                        values.push_back(static_cast<uint8_t>(type));
+                    }
+                    noted->candidates(values, answer);
+                }
+                result = finish_tx_block(
+                    block,
+                    place,
+                    luma,
+                    {
+                        .types = types,
+                        .early_exit = answer.early_exit,
+                        .trellis_count = answer.refine_count,
+                        .bound = bound - out.cost,
+                        .note = noted,
+                    }
+                );
+            }
+            if (result.cost >= infeasible_cost) {
+                feasible = false;
+                return;
+            }
+            out.cost += result.cost;
+            out.tx.types[index] = result.type;
+            if (result.trellis) {
+                out.tx.trellis = static_cast<uint8_t>(out.tx.trellis | (1U << index));
+            }
+            out.has_coefficients = out.has_coefficients || result.eob > 0;
+        }
+    );
+    if (!feasible) {
+        out.cost = infeasible_cost;
+    }
+    return out;
+}
+
+uint16_t SuperblockSearch::legal_tx_partitions(BlockSize size) {
+    uint16_t bits = 0;
+    for (size_t p = 0; p < tx_partition_count; ++p) {
+        if (is_codable(tx_syntax(size, static_cast<TxPartition>(p)))) {
+            bits = static_cast<uint16_t>(bits | (1U << p));
+        }
+    }
+    return bits;
+}
+
+SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    LumaMode luma,
+    Rate mode_rate,
+    RdCost bound,
+    bool& saved
+) {
+    uint16_t const legal = legal_tx_partitions(block.size);
+    TxPartitionCandidates answer;
+    DecisionKey const partition_key = key(DecisionKind::TxPartition, block, tx_partition_sub(luma));
+    bool const decides = std::popcount(legal) > 1;
+    if (decides) {
+        answer = policy_.tx_partitions({.block = features, .luma = luma, .legal = legal});
+        record(partition_key, to_answer(answer));
+    }
+    std::inplace_vector<TxPartition, tx_partition_count> partitions;
+    for (TxPartition const p : answer.items) {
+        if (is_valid(p) && (legal & (1U << to_index(p))) != 0
+            && std::ranges::find(partitions, p) == partitions.end()) {
+            partitions.push_back(p);
+        }
+    }
+    if (partitions.empty()) {
+        partitions.push_back(static_cast<TxPartition>(std::countr_zero(legal)));
+    }
+    DecisionNote partition_note = note(partition_key, decides);
+    bool const logging = decides && log_ != nullptr;
+    if (logging) {
+        LoggedFeatures logged_features = logged(features);
+        logged_features.legal = legal;
+        logged_features.luma = luma;
+        partition_note.features(logged_features);
+        std::inplace_vector<uint8_t, luma_joint_mode_count> values;
+        for (TxPartition const p : partitions) {
+            values.push_back(static_cast<uint8_t>(p));
+        }
+        partition_note.candidates(values, answer);
+    }
+    LumaChoice best{.cost = infeasible_cost, .luma = luma};
+    bool first = true;
+    for (TxPartition const partition : partitions) {
+        if (!first) {
+            restore_checkpoint();
+        }
+        first = false;
+        Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, partition));
+        RdCost const header = cost(rate, 0);
+        RdCost const limit = std::min(bound, best.cost);
+        if (header >= limit) {
+            continue;
+        }
+        LumaOutcome const outcome =
+            code_luma_blocks(block, features, luma, partition, nullptr, limit - header);
+        RdCost const total =
+            outcome.cost >= infeasible_cost ? infeasible_cost : header + outcome.cost;
+        if (logging) {
+            partition_note.cost(static_cast<uint8_t>(partition), total);
+        }
+        if (total < best.cost) {
+            best = {
+                .cost = total,
+                .luma = luma,
+                .partition = partition,
+                .tx = outcome.tx,
+                .has_coefficients = outcome.has_coefficients,
+            };
+            keep_best(saved, block, 0, 1);
+        }
+        if (answer.early_exit == EarlyExit::OnZeroResidual && total < infeasible_cost
+            && !outcome.has_coefficients) {
+            break;
+        }
+    }
+    if (logging && best.cost < infeasible_cost) {
+        partition_note.chosen(static_cast<uint8_t>(best.partition));
+    }
+    return best;
+}
+
+SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    LumaModeCandidates const& answer,
+    DecisionNote& note
+) {
+    LumaShortlist out;
+    for (LumaMode const luma : answer.items) {
+        if (is_valid(luma) && std::ranges::find(out.modes, luma) == out.modes.end()) {
+            out.modes.push_back(luma);
+        }
+    }
+    if (out.modes.empty()) {
+        out.modes.push_back({});
+    }
+    if (log_ != nullptr) {
+        note.features(logged(features));
+        std::inplace_vector<uint8_t, luma_joint_mode_count> values;
+        for (LumaMode const luma : out.modes) {
+            values.push_back(static_cast<uint8_t>(joint_index(luma)));
+        }
+        note.candidates(values, answer);
+    }
+    for (size_t i = 0; i < out.modes.size(); ++i) {
+        out.rates[i] =
+            mode_info_rate(mode_syntax(block, out.modes[i], UvPredictionMode::Dc, false));
+    }
+    out.order.resize(out.modes.size());
+    std::ranges::iota(out.order, size_t{0});
+    size_t const exact = stage_size(answer.exact_count, out.modes.size());
+    if (exact == out.modes.size()) {
+        return out;
+    }
+    // The prediction-cost stage.
+    TxBlockPlace const whole{
+        .plane = 0,
+        .size = max_rect_tx_size(block.size),
+        .x = block.mi_col * 4,
+        .y = block.mi_row * 4,
+    };
+    std::array<RdCost, luma_joint_mode_count> scores{};
+    for (size_t i = 0; i < out.modes.size(); ++i) {
+        LumaMode const luma = out.modes[i];
+        static_cast<void>(predict(block, whole, luma.mode, luma.angle_delta));
+        scores[i] = satd_cost(
+            satd_multiplier_,
+            out.rates[i],
+            satd(tx_width(whole.size), tx_height(whole.size))
+        );
+        note.prediction_cost(static_cast<uint8_t>(joint_index(luma)), scores[i]);
+    }
+    std::ranges::stable_sort(out.order, [&](size_t a, size_t b) {
+        return scores[a] < scores[b];
+    });
+    out.order.resize(exact);
+    return out;
+}
+
+void SuperblockSearch::plain_stage(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    LumaShortlist& list,
+    size_t refine,
+    DecisionNote& note
+) {
+    Rate const plain_size = tx_size_rate(tx_syntax(block.size, TxPartition::None));
+    // DCT_DCT everywhere, rounded.
+    LumaTx plain;
+    plain.types.fill(TxType::DctDct);
+    std::array<RdCost, luma_joint_mode_count> costs{};
+    for (size_t const i : list.order) {
+        LumaOutcome const outcome = code_luma_blocks(
+            block,
+            features,
+            list.modes[i],
+            TxPartition::None,
+            &plain,
+            infeasible_cost
+        );
+        costs[i] = cost(list.rates[i] + plain_size, 0) + outcome.cost;
+        note.plain_cost(static_cast<uint8_t>(joint_index(list.modes[i])), costs[i]);
+        restore_checkpoint();
+    }
+    std::ranges::stable_sort(list.order, [&](size_t a, size_t b) {
+        return costs[a] < costs[b];
+    });
+    list.order.resize(refine);
+}
+
+SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    RdCost bound
+) {
+    DecisionKey const luma_key = key(DecisionKind::LumaMode, block);
+    LumaModeCandidates const answer = policy_.luma_modes({.block = features});
+    record(luma_key, to_answer(answer));
+    DecisionNote luma_note = note(luma_key);
+    LumaShortlist list = luma_shortlist(block, features, answer, luma_note);
+    push_checkpoint(block, 0, 1);
+    size_t const refine = stage_size(answer.refine_count, list.order.size());
+    if (refine < list.order.size() && (legal_tx_partitions(block.size) & 1U) != 0) {
+        plain_stage(block, features, list, refine, luma_note);
+    }
+    LumaChoice best;
+    bool first = true;
+    bool saved = false;
+    for (size_t const i : list.order) {
+        if (!first) {
+            restore_checkpoint();
+        }
+        first = false;
+        LumaChoice const choice = search_luma_mode(
+            block,
+            features,
+            list.modes[i],
+            list.rates[i],
+            std::min(bound, best.cost),
+            saved
+        );
+        if (log_ != nullptr) {
+            luma_note.cost(static_cast<uint8_t>(joint_index(list.modes[i])), choice.cost);
+        }
+        if (choice.cost < best.cost) {
+            best = choice;
+        }
+    }
+    if (best.cost >= infeasible_cost) {
+        restore_checkpoint();
+        pop_checkpoint();
+        return best;
+    }
+    take_best();
+    pop_checkpoint();
+    luma_note.chosen(static_cast<uint8_t>(joint_index(best.luma)));
+    return best;
+}
+
+} // namespace nyav2::decision
+
+// NOLINTEND(bugprone-signed-bitwise)

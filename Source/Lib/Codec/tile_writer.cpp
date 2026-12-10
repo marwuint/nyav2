@@ -338,7 +338,7 @@ class TileWriter {
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
         NY_ASSERT(tx_types_.empty());
-        superblock.written_rate = {static_cast<int64_t>(encoder_.tell_frac() - start)};
+        superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
     }
 
     // IntraJointModes at (mi_row, mi_col), DC_PRED outside the tile (spec get_joint_mode).
@@ -476,7 +476,7 @@ class TileWriter {
             .plane_bsize = subsampled_size(block.size, ss_x, ss_y),
             .neighbours = {.above = above, .left = left},
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
-            .flags = {},
+            .flags = intra_coefficient_flags(sequence_.decisions.coefficient_tool),
         };
         uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, [&](int eob) {
             if (place.plane == 0) {

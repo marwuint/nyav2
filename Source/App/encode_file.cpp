@@ -361,6 +361,30 @@ constexpr std::array filter_options{
     return true;
 }
 
+constexpr std::array<std::pair<std::string_view, RateModelKind>, 2> rate_models{
+    {
+        {"estimated", RateModelKind::Estimated},
+        {"exact", RateModelKind::Exact},
+    },
+};
+
+constexpr std::array<std::pair<std::string_view, CoefficientTool>, 3> coefficient_tools{
+    {
+        {"none", CoefficientTool::None},
+        {"parity-hiding", CoefficientTool::ParityHiding},
+        {"tcq", CoefficientTool::Tcq},
+    },
+};
+
+constexpr std::array<std::pair<std::string_view, QuantizerChoice>, 4> quantizer_choices{
+    {
+        {"preset", QuantizerChoice::SpeedFeature},
+        {"rounding", QuantizerChoice::Rounding},
+        {"fast-trellis", QuantizerChoice::FastTrellis},
+        {"trellis", QuantizerChoice::Trellis},
+    },
+};
+
 // Mode decision's options: they fill `EncoderConfig::decisions` and the decision file paths.
 // An option of the prediction structure or the entropy state across frames.
 struct StructureOption {
@@ -436,6 +460,38 @@ constexpr std::array decision_options{
                 return parse_policy(text, fallback) && fallback != PolicyKind::Map;
             },
         .help = "what the map policy uses where a map has no answer: full or preset (default)",
+    },
+    DecisionOption{
+        .name = "--rate-model",
+        .value = "<name>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_name(text, rate_models, options.config.decisions.rate_model);
+            },
+        .help = "how mode decision costs syntax: estimated (default) or exact, the real writers",
+    },
+    DecisionOption{
+        .name = "--coefficient-tool",
+        .value = "<name>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_name(
+                    text,
+                    coefficient_tools,
+                    options.config.decisions.coefficient_tool
+                );
+            },
+        .help = "coefficient coding tool of every frame: none, parity-hiding or tcq (default)",
+    },
+    DecisionOption{
+        .name = "--quantizer",
+        .value = "<name>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_name(text, quantizer_choices, options.config.decisions.quantizer);
+            },
+        .help = "how mode decision picks levels: preset (default), rounding, fast-trellis or "
+                "trellis",
     },
     DecisionOption{
         .name = "--decision-map-in",

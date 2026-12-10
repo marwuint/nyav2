@@ -1,0 +1,676 @@
+#include "Codec/decision_search.hpp"
+
+// Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
+// operation is well defined.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+
+namespace nyav2::decision {
+
+namespace {
+
+[[nodiscard]] uint8_t quantizer_level(QuantizerChoice choice, PictureFeatures const& features) {
+    switch (choice) {
+    case QuantizerChoice::SpeedFeature:
+        return features.quantizer_level;
+    case QuantizerChoice::Rounding:
+        return 0;
+    case QuantizerChoice::FastTrellis:
+        return 1;
+    case QuantizerChoice::Trellis:
+        break;
+    }
+    return 2;
+}
+
+// The trellis options of a quantizer level from 1, without and with TCQ. The fast ones follow
+// ticket 62's fast configuration where ticket 63 measured it worth its loss: RDOQ searches the
+// last 16 positions with two levels per coefficient, one parity change and no refinement; TCQ
+// searches every position (a position left out takes TCQ rounding, which costs far more) with
+// two points per state and the best state's contexts shared by all states.
+[[nodiscard]] RdoqOptions trellis_options(uint8_t level, bool tcq) {
+    if (level >= 2) {
+        return {};
+    }
+    if (tcq) {
+        return {.candidates = 2, .search_positions = 0, .exact_tcq_contexts = false};
+    }
+    return {
+        .candidates = 2,
+        .search_positions = 16,
+        .exact_tcq_contexts = false,
+        .parity_candidates = 1,
+        .refine_positions = 0,
+    };
+}
+
+} // namespace
+
+SuperblockSearch::SuperblockSearch(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    ModeDecisionScratch::Buffers& buffers,
+    int sb_row,
+    int sb_col
+)
+    : sequence_(sequence)
+    , picture_(picture)
+    , coding_(*picture.coding)
+    , buffers_(buffers)
+    , context_(buffers.context)
+    , superblock_(
+          coding_.superblocks[static_cast<size_t>(sequence.superblock_index(sb_row, sb_col))]
+      )
+    , sb_row_(sb_row)
+    , sb_col_(sb_col)
+    , sb_index_(sequence.superblock_index(sb_row, sb_col))
+    , tile_rect_(tile_of(sequence, sb_row, sb_col))
+    , tile_(tile_mi_bounds(sequence, tile_rect_))
+    , partition_picture_(partition_picture(sequence))
+    , root_(superblock_root(sequence, picture.is_intra(), sb_row, sb_col))
+    , planes_(plane_count(sequence.format))
+    , full_search_(full_search_sampled(sequence.decisions, picture.display_order, sb_index_))
+    , policy_(full_search_ ? full_policy : *sequence.policy)
+    , rates_(buffers.rates(sequence.decisions.rate_model))
+    , quantizer_level_(quantizer_level(sequence.decisions.quantizer, picture.features))
+    , rdoq_options_(trellis_options(quantizer_level_, false))
+    , tcq_options_(trellis_options(quantizer_level_, true))
+    , coeff_flags_(intra_coefficient_flags(sequence.decisions.coefficient_tool))
+    , report_exact_(sequence.decisions.sink != nullptr) {
+    // The scratch buffers hold a superblock of at most `max_sb_mi`.
+    NY_ASSERT(sequence.superblock_size_mi <= max_sb_mi);
+    decision_picture_ = {
+        .speed = picture.features,
+        .map = picture.decision_map,
+        .qindex = picture.qindex,
+        .bit_depth = sequence.bit_depth,
+        .format = sequence.format,
+        .mi_rows = sequence.mi_rows,
+        .mi_cols = sequence.mi_cols,
+    };
+    tools_ = {
+        .sb_size = sequence.superblock_size,
+        .bit_depth = sequence.bit_depth,
+        .monochrome = sequence.format == ChromaFormat::Yuv400,
+        .ss_x = subsampling_x(sequence.format),
+        .ss_y = subsampling_y(sequence.format),
+    };
+    auto const index = static_cast<size_t>(sb_index_);
+    if (!picture.decision_log.empty()) {
+        log_ = &picture.decision_log[index];
+    }
+    if (!picture.recorded_answers.empty()) {
+        answers_ = &picture.recorded_answers[index];
+    }
+}
+
+void SuperblockSearch::run() {
+    load_entropy();
+    load_context();
+    compute_sums();
+    ++buffers_.stamp;
+    buffers_.nodes.clear();
+    buffers_.saved.clear();
+    buffers_.best.clear();
+
+    SuperblockFeatures const sb_features{
+        .picture = &decision_picture_,
+        .sb_row = sb_row_,
+        .sb_col = sb_col_,
+        .rect = {.mi_row = root_.mi_row, .mi_col = root_.mi_col, .size = root_.size},
+        .luma = statistics(root_),
+    };
+    SuperblockPrior const prior = policy_.superblock(sb_features);
+    record(
+        {
+            .kind = DecisionKind::Superblock,
+            .size = root_.size,
+            .mi_row = mi16(root_.mi_row),
+            .mi_col = mi16(root_.mi_col),
+        },
+        to_answer(prior)
+    );
+    rdmult_ = scaled_rd_multiplier(
+        picture_.rdmult,
+        prior.lambda_scale_q4 == 0 ? 16 : prior.lambda_scale_q4
+    );
+    satd_multiplier_ = satd_multiplier_q8(rdmult_);
+    trellis_rdmult_ = rdoq_multiplier(rdmult_);
+
+    // The whole superblock, so the final pass starts from the state the search started
+    // from.
+    push_checkpoint(root_, 0, planes_);
+    // Read only by the contract checks.
+    [[maybe_unused]] RdCost const cost = search(root_, 0, 0);
+    NY_ASSERT(cost < infeasible_cost);
+
+    restore_checkpoint();
+    pop_checkpoint();
+    final_ = true;
+    superblock_.partitions.clear();
+    superblock_.coefficients.clear();
+    superblock_.tx_types.clear();
+    RdCost const applied = apply(root_);
+    NY_ASSERT(applied == cost);
+    superblock_.cost = applied;
+    superblock_.estimated_rate = estimated_;
+    superblock_.committed_rate = committed_;
+    superblock_.exact_rate = exact_;
+    store_context();
+    store_entropy();
+}
+
+uint16_t SuperblockSearch::mi16(int value) {
+    return static_cast<uint16_t>(value);
+}
+
+size_t SuperblockSearch::entropy_slot(int sb_row, bool start) const {
+    size_t const columns = tile_column_count(sequence_);
+    size_t const column = tile_column(sequence_, tile_rect_);
+    return (2 * ((static_cast<size_t>(sb_row) * columns) + column)) + (start ? 1 : 0);
+}
+
+FrameContext& SuperblockSearch::running() {
+    return coding_.decisions.entropy[entropy_slot(sb_row_, false)];
+}
+
+void SuperblockSearch::load_entropy() {
+    if (sb_col_ == tile_rect_.sb_col_begin) {
+        if (sb_row_ == tile_rect_.sb_row_begin) {
+            running() = *coding_.initial_cdfs;
+        } else {
+            running() = coding_.decisions.entropy[entropy_slot(sb_row_, true)];
+        }
+    }
+    *buffers_.frozen = running();
+    buffers_.tables->refresh(*buffers_.frozen);
+    rates_.set_context(*buffers_.frozen);
+    if (report_exact_ && sequence_.decisions.rate_model != RateModelKind::Exact) {
+        buffers_.exact.set_context(*buffers_.frozen);
+    }
+    buffers_.memo.clear();
+}
+
+void SuperblockSearch::store_entropy() {
+    int const seed_col = std::min(tile_rect_.sb_col_begin + 1, tile_rect_.sb_col_end - 1);
+    if (sb_col_ == seed_col && sb_row_ + 1 < tile_rect_.sb_row_end) {
+        coding_.decisions.entropy[entropy_slot(sb_row_ + 1, true)] = running();
+    }
+}
+
+int SuperblockSearch::sb_mi() const {
+    return sequence_.superblock_size_mi;
+}
+
+int SuperblockSearch::ss_x(int plane) const {
+    return plane == 0 ? 0 : subsampling_x(sequence_.format);
+}
+
+int SuperblockSearch::ss_y(int plane) const {
+    return plane == 0 ? 0 : subsampling_y(sequence_.format);
+}
+
+size_t SuperblockSearch::grid(int mi_row, int mi_col) const {
+    return (static_cast<size_t>(mi_row - root_.mi_row + 1) * grid_stride)
+           + static_cast<size_t>(mi_col - root_.mi_col + 1);
+}
+
+void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
+    size_t const cell = grid(mi_row, mi_col);
+    context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(PredictionMode::Dc, 0));
+    context_.y_smooth[cell] = 0;
+    context_.uv_smooth[cell] = 0;
+    if (!tile_.contains(mi_row, mi_col)) {
+        return;
+    }
+    BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
+    NY_ASSERT(info != nullptr);
+    auto const mode = static_cast<PredictionMode>(info->mode);
+    context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(mode, info->angle_delta));
+    context_.y_smooth[cell] = is_smooth(mode) ? 1 : 0;
+    context_.uv_smooth[cell] = is_smooth(static_cast<UvPredictionMode>(info->uv_mode)) ? 1 : 0;
+}
+
+void SuperblockSearch::load_context() {
+    DecisionContexts const& saved = coding_.decisions;
+    bool const top = sb_row_ == tile_rect_.sb_row_begin;
+    bool const left = sb_col_ == tile_rect_.sb_col_begin;
+    auto const col0 = static_cast<size_t>(root_.mi_col);
+    size_t const row0 = static_cast<size_t>(sb_row_) * static_cast<size_t>(sb_mi());
+    for (size_t i = 0; std::cmp_less(i, sb_mi()); ++i) {
+        context_.above_sizes[i] = top ? cleared_partition_context : saved.above_sizes[col0 + i];
+        context_.left_sizes[i] = left ? cleared_partition_context : saved.left_sizes[row0 + i];
+    }
+    for (int plane = 0; plane < planes_; ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        size_t const x0 = col0 >> static_cast<unsigned>(ss_x(plane));
+        for (size_t i = 0; std::cmp_less(i, sb_mi()); ++i) {
+            context_.above_coefficients[p][i] = top || x0 + i >= saved.above_coefficients[p].size()
+                                                    ? uint8_t{0}
+                                                    : saved.above_coefficients[p][x0 + i];
+            context_.left_coefficients[p][i] =
+                left ? uint8_t{0} : saved.left_coefficients[p][row0 + i];
+        }
+    }
+    std::ranges::fill(context_.joint, uint8_t{0});
+    std::ranges::fill(context_.y_smooth, uint8_t{0});
+    std::ranges::fill(context_.uv_smooth, uint8_t{0});
+    std::ranges::fill(context_.coded, uint8_t{0});
+    for (int c = -1; c < sb_mi(); ++c) {
+        load_grid_cell(root_.mi_row - 1, root_.mi_col + c);
+    }
+    for (int r = 0; r < sb_mi(); ++r) {
+        load_grid_cell(root_.mi_row + r, root_.mi_col - 1);
+    }
+}
+
+void SuperblockSearch::store_context() {
+    DecisionContexts& saved = coding_.decisions;
+    auto const col0 = static_cast<size_t>(root_.mi_col);
+    size_t const row0 = static_cast<size_t>(sb_row_) * static_cast<size_t>(sb_mi());
+    for (size_t i = 0; std::cmp_less(i, sb_mi()); ++i) {
+        saved.above_sizes[col0 + i] = context_.above_sizes[i];
+        saved.left_sizes[row0 + i] = context_.left_sizes[i];
+    }
+    for (int plane = 0; plane < planes_; ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        size_t const x0 = col0 >> static_cast<unsigned>(ss_x(plane));
+        size_t const count = static_cast<size_t>(sb_mi()) >> static_cast<unsigned>(ss_x(plane));
+        for (size_t i = 0; i < count && x0 + i < saved.above_coefficients[p].size(); ++i) {
+            saved.above_coefficients[p][x0 + i] = context_.above_coefficients[p][i];
+        }
+        for (size_t i = 0; std::cmp_less(i, sb_mi()); ++i) {
+            saved.left_coefficients[p][row0 + i] = context_.left_coefficients[p][i];
+        }
+    }
+}
+
+void SuperblockSearch::compute_sums() {
+    ConstPlaneView const luma = std::as_const(picture_.source).coded_plane(0);
+    for (int r = 0; r < sb_mi(); ++r) {
+        for (int c = 0; c < sb_mi(); ++c) {
+            int const mi_row = root_.mi_row + r;
+            int const mi_col = root_.mi_col + c;
+            SampleSums& sums =
+                buffers_.sums[(static_cast<size_t>(r) * max_sb_mi) + static_cast<size_t>(c)];
+            sums = mi_row < sequence_.mi_rows && mi_col < sequence_.mi_cols
+                       ? sample_sums(luma, mi_col * 4, mi_row * 4, 4, 4)
+                       : SampleSums{};
+        }
+    }
+}
+
+SourceStatistics SuperblockSearch::statistics(PartitionBlock const& block) const {
+    int const row_end = std::min(block.mi_row + block_height_mi(block.size), sequence_.mi_rows);
+    int const col_end = std::min(block.mi_col + block_width_mi(block.size), sequence_.mi_cols);
+    SampleSums sums;
+    int count = 0;
+    for (int r = block.mi_row; r < row_end; ++r) {
+        for (int c = block.mi_col; c < col_end; ++c) {
+            sums += buffers_.sums
+                        [(static_cast<size_t>(r - root_.mi_row) * max_sb_mi)
+                         + static_cast<size_t>(c - root_.mi_col)];
+            count += 16;
+        }
+    }
+    return source_statistics(sums, std::max(count, 1));
+}
+
+BlockSize SuperblockSearch::neighbour_size(BlockSize size) {
+    return size == cleared_partition_context ? BlockSize::Invalid : size;
+}
+
+BlockFeatures SuperblockSearch::block_features(PartitionBlock const& block) const {
+    int const w = block_width_mi(block.size);
+    int const h = block_height_mi(block.size);
+    int const last_row = std::min(block.mi_row + h, root_.mi_row + sb_mi()) - 1;
+    BlockFeatures features{
+        .picture = &decision_picture_,
+        .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
+        .luma = statistics(block),
+        .left_joint_mode = context_.joint[grid(last_row, block.mi_col - 1)],
+        .above_joint_mode = context_.joint[grid(block.mi_row - 1, block.mi_col + w - 1)],
+        .left_size =
+            neighbour_size(context_.left_sizes[static_cast<size_t>(block.mi_row - root_.mi_row)]),
+        .above_size =
+            neighbour_size(context_.above_sizes[static_cast<size_t>(block.mi_col - root_.mi_col)]),
+    };
+    for (int plane = 0; plane < planes_; ++plane) {
+        ConstPlaneView const source = std::as_const(picture_.source).coded_plane(plane);
+        int const x = (block.mi_col * 4) >> ss_x(plane);
+        int const y = (block.mi_row * 4) >> ss_y(plane);
+        int const width = std::min(block_width(block.size) >> ss_x(plane), source.width - x);
+        int const height = std::min(block_height(block.size) >> ss_y(plane), source.height - y);
+        features.source[static_cast<size_t>(plane)] = source.subview(x, y, width, height);
+    }
+    return features;
+}
+
+void SuperblockSearch::record(DecisionKey const& key, DecisionAnswer const& answer) {
+    if (answers_ != nullptr) {
+        answers_->push_back({.key = key, .answer = answer});
+    }
+}
+
+DecisionNote SuperblockSearch::note(DecisionKey const& key, bool decides) {
+    return {final_ || !decides ? nullptr : log_, key, full_search_};
+}
+
+DecisionKey SuperblockSearch::key(DecisionKind kind, PartitionBlock const& block, uint16_t sub) {
+    return {
+        .kind = kind,
+        .size = block.size,
+        .mi_row = mi16(block.mi_row),
+        .mi_col = mi16(block.mi_col),
+        .sub = sub,
+    };
+}
+
+void SuperblockSearch::push_state(
+    StateStack& stack,
+    PartitionBlock const& block,
+    int planes_begin,
+    int planes_end
+) {
+    Checkpoint const checkpoint{
+        .samples = stack.samples.size(),
+        .planes_begin = planes_begin,
+        .planes_end = planes_end,
+        .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
+    };
+    for (int plane = planes_begin; plane < planes_end; ++plane) {
+        PlaneRect const area = plane_area(checkpoint.rect, plane);
+        ConstPlaneView const recon = std::as_const(*picture_.reconstruction).coded_plane(plane);
+        for (int y = 0; y < area.height; ++y) {
+            std::span<Sample const> const row =
+                recon.row(area.y + y)
+                    .subspan(static_cast<size_t>(area.x), static_cast<size_t>(area.width));
+            stack.samples.insert(stack.samples.end(), row.begin(), row.end());
+        }
+    }
+    stack.checkpoints.push_back(checkpoint);
+    stack.contexts.push_back(context_);
+}
+
+void SuperblockSearch::restore_state(StateStack const& stack) {
+    Checkpoint const& checkpoint = stack.checkpoints.back();
+    size_t offset = checkpoint.samples;
+    for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
+        PlaneRect const area = plane_area(checkpoint.rect, plane);
+        PlaneView const recon = picture_.reconstruction->coded_plane(plane);
+        for (int y = 0; y < area.height; ++y) {
+            auto const width = static_cast<size_t>(area.width);
+            std::copy_n(
+                stack.samples.begin() + static_cast<ptrdiff_t>(offset),
+                width,
+                recon.row(area.y + y).begin() + area.x
+            );
+            offset += width;
+        }
+    }
+    context_ = stack.contexts.back();
+}
+
+void SuperblockSearch::pop_state(StateStack& stack) {
+    stack.samples.resize(stack.checkpoints.back().samples);
+    stack.checkpoints.pop_back();
+    stack.contexts.pop_back();
+}
+
+void SuperblockSearch::push_checkpoint(
+    PartitionBlock const& block,
+    int planes_begin,
+    int planes_end
+) {
+    push_state(buffers_.saved, block, planes_begin, planes_end);
+}
+
+void SuperblockSearch::restore_checkpoint() {
+    restore_state(buffers_.saved);
+}
+
+void SuperblockSearch::pop_checkpoint() {
+    pop_state(buffers_.saved);
+}
+
+void SuperblockSearch::keep_best(
+    bool& saved,
+    PartitionBlock const& block,
+    int planes_begin,
+    int planes_end
+) {
+    if (saved) {
+        pop_state(buffers_.best);
+    }
+    push_state(buffers_.best, block, planes_begin, planes_end);
+    saved = true;
+}
+
+void SuperblockSearch::take_best() {
+    restore_state(buffers_.best);
+    pop_state(buffers_.best);
+}
+
+PlaneRect SuperblockSearch::plane_area(BlockRect const& rect, int plane) const {
+    ConstPlaneView const recon = std::as_const(*picture_.reconstruction).coded_plane(plane);
+    int const x = (rect.mi_col * 4) >> ss_x(plane);
+    int const y = (rect.mi_row * 4) >> ss_y(plane);
+    return {
+        .x = x,
+        .y = y,
+        .width = std::max(0, std::min(block_width(rect.size) >> ss_x(plane), recon.width - x)),
+        .height = std::max(0, std::min(block_height(rect.size) >> ss_y(plane), recon.height - y)),
+    };
+}
+
+size_t SuperblockSearch::cache_cell(PartitionBlock const& block) const {
+    auto const r = static_cast<size_t>(block.mi_row - root_.mi_row);
+    auto const c = static_cast<size_t>(block.mi_col - root_.mi_col);
+    return (((r * max_sb_mi) + c) * block_size_count) + to_index(block.size);
+}
+
+CacheNode const* SuperblockSearch::cached(PartitionBlock const& block) const {
+    size_t const cell = cache_cell(block);
+    if (buffers_.cache_stamp[cell] != buffers_.stamp) {
+        return nullptr;
+    }
+    return &buffers_.nodes[buffers_.cache_slot[cell]];
+}
+
+void SuperblockSearch::cache(PartitionBlock const& block, CacheNode const& node) {
+    size_t const cell = cache_cell(block);
+    buffers_.cache_stamp[cell] = buffers_.stamp;
+    buffers_.cache_slot[cell] = static_cast<uint32_t>(buffers_.nodes.size());
+    buffers_.nodes.push_back(node);
+}
+
+Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
+    Rate const estimate = rates_.partition(syntax);
+    if (final_) {
+        account(estimate, buffers_.counter.partition(running(), syntax), [&] {
+            return buffers_.exact.partition(syntax);
+        });
+    }
+    return estimate;
+}
+
+Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
+    uint64_t const key =
+        (uint64_t{1} << 40U) | (static_cast<uint64_t>(to_index(syntax.size)) << 32U)
+        | (static_cast<uint64_t>(syntax.is_chroma_ref) << 31U)
+        | (static_cast<uint64_t>(luma_joint_mode(syntax.luma.mode, syntax.luma.angle_delta)) << 24U)
+        | (static_cast<uint64_t>(to_index(syntax.chroma.mode)) << 16U)
+        | (static_cast<uint64_t>(syntax.left_joint_mode) << 8U)
+        | static_cast<uint64_t>(syntax.above_joint_mode);
+    if (Rate const* const known = buffers_.memo.find(key)) {
+        return *known;
+    }
+    Rate const rate = rates_.intra_mode_info(syntax);
+    buffers_.memo.insert(key, rate);
+    return rate;
+}
+
+Rate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
+    Rate const estimate = mode_info_estimate(syntax);
+    if (final_) {
+        account(estimate, buffers_.counter.intra_mode_info(running(), syntax), [&] {
+            return buffers_.exact.intra_mode_info(syntax);
+        });
+    }
+    return estimate;
+}
+
+Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
+    uint64_t const key = (uint64_t{2} << 40U)
+                         | (static_cast<uint64_t>(to_index(syntax.block_size)) << 8U)
+                         | static_cast<uint64_t>(to_index(syntax.partition));
+    Rate const* const known = buffers_.memo.find(key);
+    Rate const estimate = known != nullptr ? *known : rates_.tx_size(syntax);
+    if (known == nullptr) {
+        buffers_.memo.insert(key, estimate);
+    }
+    if (final_) {
+        account(estimate, buffers_.counter.tx_size(running(), syntax), [&] {
+            return buffers_.exact.tx_size(syntax);
+        });
+    }
+    return estimate;
+}
+
+TxBlockRate SuperblockSearch::coefficient_rate(
+    CoeffBlock const& block,
+    std::optional<TxTypeSyntax> const& type
+) {
+    TxBlockRate const estimate = rates_.coefficients(block, type);
+    if (final_) {
+        account(estimate.rate, buffers_.counter.coefficients(running(), block, type).rate, [&] {
+            return buffers_.exact.coefficients(block, type).rate;
+        });
+    }
+    return estimate;
+}
+
+RdCost SuperblockSearch::cost(Rate rate, int64_t sse) const {
+    return rd_cost(rdmult_, rate, pixel_distortion(sse));
+}
+
+PartitionSyntax SuperblockSearch::partition_syntax(
+    PartitionBlock const& block,
+    PartitionType partition
+) const {
+    auto const row = static_cast<size_t>(block.mi_row - root_.mi_row);
+    auto const col = static_cast<size_t>(block.mi_col - root_.mi_col);
+    return {
+        .picture = partition_picture_,
+        .block = block,
+        .neighbours = partition_neighbours(
+            std::span<BlockSize const>{context_.above_sizes}.subspan(col),
+            std::span<BlockSize const>{context_.left_sizes}.subspan(row),
+            block.size
+        ),
+        .partition = partition,
+    };
+}
+
+IntraBlockSyntax SuperblockSearch::mode_syntax(
+    PartitionBlock const& block,
+    LumaMode luma,
+    UvPredictionMode uv,
+    bool with_chroma
+) const {
+    IntraBlockSyntax syntax;
+    syntax.tools = tools_;
+    syntax.size = block.size;
+    syntax.mi_row = block.mi_row;
+    syntax.mi_col = block.mi_col;
+    syntax.is_chroma_ref = with_chroma;
+    syntax.chroma_size = block.size;
+    syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta};
+    syntax.chroma.mode = uv;
+    int const h = block_height_mi(block.size);
+    int const w = block_width_mi(block.size);
+    syntax.left_joint_mode = context_.joint[grid(block.mi_row + h - 1, block.mi_col - 1)];
+    syntax.above_joint_mode = context_.joint[grid(block.mi_row - 1, block.mi_col + w - 1)];
+    return syntax;
+}
+
+BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition) {
+    return {.block_size = size, .tx_mode_select = true, .partition = partition};
+}
+
+TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) {
+    return {.tx_size = size, .intra_mode = intra_dir(luma, size)};
+}
+
+void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision const& leaf) {
+    auto const row = static_cast<size_t>(block.mi_row - root_.mi_row);
+    auto const col = static_cast<size_t>(block.mi_col - root_.mi_col);
+    update_partition_context(
+        std::span{context_.above_sizes}.subspan(col),
+        std::span{context_.left_sizes}.subspan(row),
+        block.size
+    );
+    auto const joint = static_cast<uint8_t>(joint_index(leaf.luma));
+    uint8_t const y_smooth = is_smooth(leaf.luma.mode) ? 1 : 0;
+    uint8_t const uv_smooth = is_smooth(leaf.uv) ? 1 : 0;
+    for (int r = 0; r < block_height_mi(block.size); ++r) {
+        for (int c = 0; c < block_width_mi(block.size); ++c) {
+            size_t const cell = grid(block.mi_row + r, block.mi_col + c);
+            context_.joint[cell] = joint;
+            context_.y_smooth[cell] = y_smooth;
+            context_.uv_smooth[cell] = uv_smooth;
+            context_.coded
+                [((row + static_cast<size_t>(r)) * max_sb_mi) + col + static_cast<size_t>(c)] = 1;
+        }
+    }
+}
+
+RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision const& leaf) {
+    NY_ASSERT(is_coded_block(partition_picture_, block));
+    if (final_) {
+        BlockModeInfo& info = coding_.mode_info.place(
+            PlaneGroup::Luma,
+            {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}
+        );
+        info.mode = static_cast<uint8_t>(leaf.luma.mode);
+        info.angle_delta = leaf.luma.angle_delta;
+        info.uv_mode = static_cast<uint8_t>(leaf.uv);
+        info.tx_partition = static_cast<uint8_t>(leaf.tx_partition);
+        record_filter_block(
+            sequence_,
+            coding_.filters.facts,
+            block.mi_row,
+            block.mi_col,
+            block.size,
+            picture_.qindex
+        );
+    }
+    // The same split of the mode info rate as the search's, so the costs agree to the unit:
+    // the luma part with the transform size, then what chroma adds.
+    bool const chroma = planes_ > 1;
+    Rate const mode_info = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, chroma));
+    Rate const luma_only =
+        chroma ? mode_info_estimate(mode_syntax(block, leaf.luma, leaf.uv, false)) : mode_info;
+    Rate const tx_size = tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
+    BlockFeatures const no_features{};
+    LumaOutcome const luma = code_luma_blocks(
+        block,
+        no_features,
+        leaf.luma,
+        leaf.tx_partition,
+        &leaf.luma_tx,
+        infeasible_cost
+    );
+    RdCost total = cost(luma_only + tx_size, 0) + luma.cost;
+    if (chroma) {
+        total +=
+            cost(mode_info - luma_only, 0)
+            + code_chroma_blocks(block, leaf.luma, leaf.uv, infeasible_cost, leaf.chroma_trellis)
+                  .cost;
+    }
+    finish_block(block, leaf);
+    return total;
+}
+
+} // namespace nyav2::decision
+
+// NOLINTEND(bugprone-signed-bitwise)

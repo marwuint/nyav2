@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <print>
@@ -31,6 +32,7 @@ using nyav2::BlockSize;
 using nyav2::CandidatePolicy;
 using nyav2::ChromaModeCandidates;
 using nyav2::ChromaModeFeatures;
+using nyav2::CoefficientTool;
 using nyav2::DecisionAnswer;
 using nyav2::DecisionCell;
 using nyav2::DecisionConfig;
@@ -57,6 +59,8 @@ using nyav2::PicturePtr;
 using nyav2::PlaneView;
 using nyav2::PolicyKind;
 using nyav2::PredictionMode;
+using nyav2::QuantizerChoice;
+using nyav2::RateModelKind;
 using nyav2::RdCost;
 using nyav2::Reproducibility;
 using nyav2::Sample;
@@ -424,13 +428,13 @@ void a_wider_partition_set_never_costs_more() {
 
 // |a - b| <= share_q8 / 256 of `of`, plus `bits`.
 [[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
-    // `bits` in q16, times 256.
-    return std::abs(a - b) * 256 <= (of * share_q8) + (bits * 65536 * 256);
+    // `bits` in 1/512 bit, times 256.
+    return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
 }
 
 // Three rates per superblock: what the search estimated with the entropy state the superblock
 // started from, what the final pass committed symbol by symbol with the adapting state, and what
-// the tile writer wrote (in-loop filters are off, so it writes nothing more). The rate model
+// the tile writer wrote (in-loop filters are off, so it writes nothing more). The final pass
 // codes each query into a fresh range coder, whose start-up rounding the continuous writer does
 // not pay, so the committed rate runs about 0.7% above the written one. The bounds, measured on
 // these pictures at presets 4, 8 and 13 with margin:
@@ -449,12 +453,12 @@ void the_rates_agree_with_the_writer() {
             int64_t written = 0;
             int outliers = 0;
             for (SuperblockRates const& superblock : picture.superblocks) {
-                int64_t const c = superblock.committed.q16;
-                estimated += superblock.estimated.q16;
+                int64_t const c = superblock.committed.value;
+                estimated += superblock.estimated.value;
                 committed += c;
-                written += superblock.written.q16;
-                bool const close = within(superblock.written.q16, c, c, 10, 8)
-                                   && within(superblock.estimated.q16, c, c, 41, 8);
+                written += superblock.written.value;
+                bool const close = within(superblock.written.value, c, c, 10, 8)
+                                   && within(superblock.estimated.value, c, c, 41, 8);
                 outliers += close ? 0 : 1;
             }
             CHECK(!picture.superblocks.empty());
@@ -462,6 +466,202 @@ void the_rates_agree_with_the_writer() {
             CHECK(within(written, committed, committed, 4, 0));
             CHECK(within(estimated, committed, committed, 8, 0));
         }
+    }
+}
+
+// The estimator against the exact model, both on the entropy state the superblock started
+// from, over the chosen tree. Measured on these pictures at presets 4, 8 and 13 and QPs 60, 120
+// and 200: within 0.13% per picture and 1.2% (or 2 bits) per superblock. Bounds, checked at
+// presets 8 and 13 and QPs 60 and 200: 0.3% per picture; 2% + 2 bits per superblock. With the
+// exact model the two are the same number.
+void the_estimator_agrees_with_the_exact_model() {
+    struct Point {
+        RateModelKind model;
+        int preset;
+        int qp;
+    };
+
+    constexpr std::array points{
+        Point{.model = RateModelKind::Estimated, .preset = 8, .qp = 60},
+        Point{.model = RateModelKind::Estimated, .preset = 8, .qp = 200},
+        Point{.model = RateModelKind::Estimated, .preset = 13, .qp = 60},
+        Point{.model = RateModelKind::Estimated, .preset = 13, .qp = 200},
+        Point{.model = RateModelKind::Exact, .preset = 13, .qp = 120},
+    };
+    for (Point const& point : points) {
+        EncoderConfig config = all_intra(328, 200);
+        config.preset = point.preset;
+        config.qp = point.qp;
+        config.thread_count = 3;
+        config.decisions.rate_model = point.model;
+        Run const run = encode(config, 2);
+        CHECK(run.decisions.size() == 2);
+        for (PictureDecisions const& picture : run.decisions) {
+            int64_t estimated = 0;
+            int64_t exact = 0;
+            int outliers = 0;
+            for (SuperblockRates const& superblock : picture.superblocks) {
+                int64_t const e = superblock.exact.value;
+                estimated += superblock.estimated.value;
+                exact += e;
+                bool const close = point.model == RateModelKind::Exact
+                                       ? superblock.estimated.value == e
+                                       : within(superblock.estimated.value, e, e, 5, 2);
+                outliers += close ? 0 : 1;
+            }
+            CHECK(!picture.superblocks.empty());
+            CHECK(outliers == 0);
+            CHECK(std::abs(estimated - exact) * 1000 <= exact * 3);
+        }
+    }
+}
+
+// ---- Quantizers.
+
+// PARTITION_NONE wherever it is legal, `luma` modes and DC_PRED chroma; the full policy's
+// transform partitions and types (the trellis on every type).
+class WholeSuperblockPolicy final : public CandidatePolicy {
+  public:
+    explicit WholeSuperblockPolicy(std::vector<LumaMode> luma)
+        : luma_(std::move(luma)) {}
+
+    [[nodiscard]] Reproducibility reproducibility() const override {
+        return Reproducibility::Reproducible;
+    }
+
+    [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override {
+        return full_.superblock(features);
+    }
+
+    [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override {
+        if (!features.legal.contains(PartitionType::None)) {
+            return full_.partitions(features);
+        }
+        PartitionCandidates out;
+        out.items.push_back(PartitionType::None);
+        return out;
+    }
+
+    [[nodiscard]] LumaModeCandidates
+    luma_modes(LumaModeFeatures const& /*features*/) const override {
+        LumaModeCandidates out;
+        std::ranges::copy(luma_, std::back_inserter(out.items));
+        return out;
+    }
+
+    [[nodiscard]] ChromaModeCandidates chroma_modes(
+        ChromaModeFeatures const& /*features*/
+    ) const override {
+        ChromaModeCandidates out;
+        out.items.push_back(UvPredictionMode::Dc);
+        return out;
+    }
+
+    [[nodiscard]] TxPartitionCandidates tx_partitions(
+        TxPartitionFeatures const& features
+    ) const override {
+        return full_.tx_partitions(features);
+    }
+
+    [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
+        return full_.tx_types(features);
+    }
+
+  private:
+    FullPolicy full_;
+    std::vector<LumaMode> luma_;
+};
+
+// A 16x16 picture: its one block, coded whole. The first transform block of each transform
+// partition sees the same entropy state, neighbours and prediction whatever the quantizer.
+// There every transform type costs no more with the trellis than with plain rounding alone,
+// on the exact rate model and with each coefficient tool: the search keeps the cheaper of the
+// two quantizations. The trellis must also win often. The type costs in the log are those the
+// search noted, and the chosen type is the cheapest of them; the cost of PARTITION_NONE of the
+// transform partition decision (one 16x16 transform block, tried first, so never cut short)
+// is what the block search kept over every type, and it must not be higher either. One luma
+// mode per run, so no other mode's cost bounds the block.
+void the_trellis_never_costs_more_than_rounding() {
+    // The records of the first transform blocks and of the transform partitions.
+    auto const first_blocks = [](Run const& run) {
+        std::map<nyav2::DecisionKey, DecisionRecord const*> out;
+        for (DecisionRecord const& record : run.decisions.front().log) {
+            bool const first_tx =
+                record.key.kind == DecisionKind::TxType && record.features.tx_index == 0;
+            if ((first_tx || record.key.kind == DecisionKind::TxPartition) && record.key.mi_row == 0
+                && record.key.mi_col == 0) {
+                out.emplace(record.key, &record);
+            }
+        }
+        return out;
+    };
+    for (CoefficientTool const tool :
+         {CoefficientTool::None, CoefficientTool::ParityHiding, CoefficientTool::Tcq}) {
+        int compared = 0;
+        int cheaper = 0;
+        int dearer = 0;
+        int whole_blocks = 0;
+        int modes = 0;
+        for (int joint = 0; joint < nyav2::luma_joint_mode_count; joint += 6) {
+            WholeSuperblockPolicy const policy({nyav2::luma_mode_of_joint(joint)});
+            std::array<Run, 2> runs;
+            for (size_t i = 0; i < runs.size(); ++i) {
+                EncoderConfig config = all_intra(16, 16);
+                config.qp = 100;
+                config.decisions.custom_policy = &policy;
+                config.decisions.log = true;
+                config.decisions.rate_model = RateModelKind::Exact;
+                config.decisions.coefficient_tool = tool;
+                config.decisions.quantizer =
+                    i == 0 ? QuantizerChoice::Rounding : QuantizerChoice::Trellis;
+                runs[i] = encode(config, 1);
+                CHECK(runs[i].decisions.size() == 1);
+                if (runs[i].decisions.size() != 1) {
+                    return;
+                }
+            }
+            ++modes;
+            auto const rounded = first_blocks(runs[0]);
+            for (auto const& [key, record] : first_blocks(runs[1])) {
+                auto const found = rounded.find(key);
+                if (found == rounded.end()) {
+                    continue;
+                }
+                bool const partition = key.kind == DecisionKind::TxPartition;
+                if (!partition && record->chosen >= 0) {
+                    RdCost cheapest = infeasible_cost;
+                    for (nyav2::LoggedCandidate const& candidate : record->candidates) {
+                        if (candidate.cost >= 0) {
+                            cheapest = std::min(cheapest, candidate.cost);
+                        }
+                    }
+                    CHECK(record->candidates[static_cast<size_t>(record->chosen)].cost == cheapest);
+                }
+                for (nyav2::LoggedCandidate const& candidate : record->candidates) {
+                    if (partition
+                        && candidate.value != static_cast<uint8_t>(nyav2::TxPartition::None)) {
+                        continue;
+                    }
+                    auto const same = std::ranges::find(
+                        found->second->candidates,
+                        candidate.value,
+                        &nyav2::LoggedCandidate::value
+                    );
+                    if (same == found->second->candidates.end() || same->cost < 0
+                        || same->cost >= infeasible_cost) {
+                        continue;
+                    }
+                    whole_blocks += partition ? 1 : 0;
+                    ++compared;
+                    cheaper += candidate.cost < same->cost ? 1 : 0;
+                    dearer += candidate.cost > same->cost ? 1 : 0;
+                }
+            }
+        }
+        CHECK(compared > 200);
+        CHECK(whole_blocks == modes);
+        CHECK(dearer == 0);
+        CHECK(cheaper * 4 > compared);
     }
 }
 
@@ -839,6 +1039,8 @@ int main() {
     chroma_modes_cost_the_same_whatever_came_before();
     a_wider_partition_set_never_costs_more();
     the_rates_agree_with_the_writer();
+    the_estimator_agrees_with_the_exact_model();
+    the_trellis_never_costs_more_than_rounding();
     a_recorded_map_replays_the_same_stream();
     garbage_answers_still_code_a_stream();
     map_files_round_trip();

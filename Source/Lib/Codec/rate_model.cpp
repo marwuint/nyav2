@@ -15,29 +15,29 @@ void SymbolCounter::reset() {
     encoder_ = empty_;
 }
 
-ExactRate SymbolCounter::since_reset() const {
-    return {static_cast<int64_t>(encoder_.tell_frac()) - static_cast<int64_t>(empty_.tell_frac())};
+Rate SymbolCounter::since_reset() const {
+    return rate_of_tell_frac(encoder_.tell_frac() - empty_.tell_frac());
 }
 
-ExactRate SymbolCounter::partition(FrameContext& fc, PartitionSyntax const& syntax) {
+Rate SymbolCounter::partition(FrameContext& fc, PartitionSyntax const& syntax) {
     reset();
     write_partition(encoder_, fc, syntax);
     return since_reset();
 }
 
-ExactRate SymbolCounter::intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax) {
+Rate SymbolCounter::intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax) {
     reset();
     write_intra_frame_mode_info(encoder_, fc, syntax);
     return since_reset();
 }
 
-ExactRate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
+Rate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
     reset();
     write_block_tx_size(encoder_, fc, syntax);
     return since_reset();
 }
 
-ExactCoeffRate SymbolCounter::coefficients(
+TxBlockRate SymbolCounter::coefficients(
     FrameContext& fc,
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& tx_type
@@ -129,44 +129,101 @@ void restore_tx_size(FrameContext& to, FrameContext const& from) {
 ExactRateModel::ExactRateModel()
     : scratch_(std::make_unique<FrameContext>()) {}
 
-void ExactRateModel::set_context(FrameContext const& fc) {
+void ExactRateModel::set_context(FrameContext& fc) {
     source_ = &fc;
     *scratch_ = fc;
 }
 
-ExactRate ExactRateModel::partition(PartitionSyntax const& syntax) {
+Rate ExactRateModel::partition(PartitionSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
-    ExactRate const rate = counter_.partition(*scratch_, syntax);
+    Rate const rate = counter_.partition(*scratch_, syntax);
     restore_partition(*scratch_, *source_);
     return rate;
 }
 
-ExactRate ExactRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
+Rate ExactRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
-    ExactRate const rate = counter_.intra_mode_info(*scratch_, syntax);
+    Rate const rate = counter_.intra_mode_info(*scratch_, syntax);
     restore_mode_info(*scratch_, *source_);
     return rate;
 }
 
-ExactRate ExactRateModel::tx_size(BlockTxSyntax const& syntax) {
+Rate ExactRateModel::tx_size(BlockTxSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
-    ExactRate const rate = counter_.tx_size(*scratch_, syntax);
+    Rate const rate = counter_.tx_size(*scratch_, syntax);
     restore_tx_size(*scratch_, *source_);
     return rate;
 }
 
-ExactCoeffRate ExactRateModel::coefficients(
+TxBlockRate ExactRateModel::coefficients(
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& tx_type
 ) {
     NY_ASSERT(source_ != nullptr);
-    ExactCoeffRate const rate = counter_.coefficients(*scratch_, block, tx_type);
+    TxBlockRate const rate = counter_.coefficients(*scratch_, block, tx_type);
     auto const* const from = reinterpret_cast<std::byte const*>(source_);
     auto* const to = reinterpret_cast<std::byte*>(scratch_.get());
     for (ByteRange const range : coefficient_state) {
         std::memcpy(to + range.begin, from + range.begin, range.end - range.begin);
     }
     return rate;
+}
+
+uint8_t coefficient_context(CoeffBlock const& block) {
+    int sum = 0;
+    for (int32_t const coeff : block.coeffs) {
+        sum += coeff < 0 ? -coeff : coeff;
+        if (sum >= coeff_context_mask) {
+            sum = coeff_context_mask;
+            break;
+        }
+    }
+    int32_t const dc = block.coeffs.empty() ? 0 : block.coeffs[0];
+    return static_cast<uint8_t>(with_dc_sign(sum, dc));
+}
+
+void EstimatedRateModel::set_context(FrameContext& fc) {
+    fc_ = &fc;
+}
+
+Rate EstimatedRateModel::partition(PartitionSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return partition_rate(*fc_, syntax);
+}
+
+Rate EstimatedRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return intra_mode_info_rate(*fc_, syntax);
+}
+
+Rate EstimatedRateModel::tx_size(BlockTxSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return block_tx_size_rate(*fc_, syntax);
+}
+
+TxBlockRate EstimatedRateModel::coefficients(
+    CoeffBlock const& block,
+    std::optional<TxTypeSyntax> const& tx_type
+) {
+    return coefficients(block, tx_type, coeff_rate(*tables_, block), coded_eob(block));
+}
+
+TxBlockRate EstimatedRateModel::coefficients(
+    CoeffBlock const& block,
+    std::optional<TxTypeSyntax> const& tx_type,
+    CoeffRate const& rate,
+    int eob
+) {
+    NY_ASSERT(fc_ != nullptr);
+    TxBlockRate out{.rate = rate.total(), .context = 0};
+    if (eob == 0) {
+        return out;
+    }
+    if (tx_type) {
+        out.rate += transform_type_rate(*fc_, *tx_type, eob);
+    }
+    out.context = coefficient_context(block);
+    return out;
 }
 
 } // namespace nyav2
