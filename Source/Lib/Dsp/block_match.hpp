@@ -81,4 +81,18 @@ void sad_grid(
 
 } // namespace avx2
 
+// The AVX-512 variants (block_match_avx512.cpp): the same contracts and results.
+namespace avx512 {
+
+void downsample_2x2(ConstPlaneView src, PlaneView dst) NY_PRE(downsample_2x2_args_valid(src, dst));
+
+void sad_grid(
+    ConstPlaneView src,
+    ConstPlaneView ref,
+    int cell_rows,
+    std::span<uint32_t> sads
+) NY_PRE(sad_grid_args_valid(src, ref, cell_rows, sads));
+
+} // namespace avx512
+
 } // namespace nyav2

@@ -60,8 +60,9 @@ inline void report(char const* kernel, PassCase const& c) {
     );
 }
 
-// The cases of a pass: every width (or height) from 1 to 256 with a random other side, and
-// every filter and phase on a few shapes, each with a random fill.
+// The cases of a pass: every width (or height) from 1 to 128 with a random other side (the
+// vertical passes both ways), and every filter and phase on a few shapes, each with a random
+// fill.
 template<typename F>
 void for_each_pass_case(bool vertical, std::mt19937& rng, F const& f) {
     std::uniform_int_distribution<int> small(1, 20);
@@ -81,6 +82,19 @@ void for_each_pass_case(bool vertical, std::mt19937& rng, F const& f) {
                 .pad = pad(rng),
             };
             f(c);
+            if (vertical) {
+                // The vertical passes also run in strips along a row (the AVX-512 ones, 32
+                // columns wide): every width as well.
+                f(PassCase{
+                    .width = side,
+                    .height = small(rng),
+                    .filter = every_interp_filter[static_cast<size_t>(filter(rng))],
+                    .phase = phase(rng),
+                    .depth = depth,
+                    .fill = every_fill[static_cast<size_t>(fill(rng))],
+                    .pad = pad(rng),
+                });
+            }
         }
         for (InterpFilter const kind : every_interp_filter) {
             for (int p = 0; p < subpel_phases; ++p) {

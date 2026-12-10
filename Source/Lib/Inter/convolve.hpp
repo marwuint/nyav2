@@ -144,6 +144,32 @@ void convolve_vertical_compound(
 
 } // namespace avx2
 
+// The AVX-512 variants (convolve_avx512.cpp): the same contracts and output at every bit depth.
+namespace avx512 {
+
+void convolve_horizontal(
+    ConstPlaneView src,
+    SubpelKernel kernel,
+    InterIntermediateView dst,
+    BitDepth depth
+) NY_PRE(convolve_horizontal_args_valid(src, dst));
+
+void convolve_vertical(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    PlaneView dst,
+    BitDepth depth
+) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
+
+void convolve_vertical_compound(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    InterPredView dst,
+    BitDepth depth
+) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
+
+} // namespace avx512
+
 // Positions.
 
 // Units of the `Mv` given to `inter_position`: the spec's `prescaled` 0 (1/8 of a luma
