@@ -141,8 +141,8 @@ template<Cfl512Kind K>
         return _mm512_add_epi32(_mm512_madd_epi16(left, one_two), _mm512_srli_epi32(here, 16));
     } else if constexpr (K == Cfl512Kind::Colocated420) {
         __m512i const here = cfl512_load_partial(rows.centre + base, count);
-        __m512i const left =
-            first ? cfl512_shift_in_first(here) : cfl512_load_partial(rows.centre + base - 1, count);
+        __m512i const left = first ? cfl512_shift_in_first(here)
+                                   : cfl512_load_partial(rows.centre + base - 1, count);
         __m512i const vertical = _mm512_add_epi32(
             _mm512_and_si512(cfl512_load_partial(rows.above + base, count), low16),
             _mm512_and_si512(cfl512_load_partial(rows.below + base, count), low16)
@@ -156,8 +156,8 @@ template<Cfl512Kind K>
         return _mm512_slli_epi32(_mm512_madd_epi16(here, ones), 2);
     } else if constexpr (K == Cfl512Kind::Filter121Of422) {
         __m512i const here = cfl512_load_partial(rows.centre + base, count);
-        __m512i const left =
-            first ? cfl512_shift_in_first(here) : cfl512_load_partial(rows.centre + base - 1, count);
+        __m512i const left = first ? cfl512_shift_in_first(here)
+                                   : cfl512_load_partial(rows.centre + base - 1, count);
         return _mm512_slli_epi32(
             _mm512_add_epi32(_mm512_madd_epi16(left, one_two), _mm512_srli_epi32(here, 16)),
             1
@@ -178,14 +178,15 @@ template<Cfl512Kind K>
     if (luma <= cfl512_chunk) {
         return cfl512_pack_outputs(low, low);
     }
-    __m512i const high = cfl512_filter_vector<K>(rows, i0 + cfl512_chunk, luma - cfl512_chunk, false);
+    __m512i const high =
+        cfl512_filter_vector<K>(rows, i0 + cfl512_chunk, luma - cfl512_chunk, false);
     return cfl512_pack_outputs(low, high);
 }
 
 template<Cfl512Kind K>
 void cfl512_subsample_420_or_422(ConstPlaneView luma, PlaneView out) {
-    constexpr bool is_420 =
-        K == Cfl512Kind::Default420 || K == Cfl512Kind::Filter121Of420 || K == Cfl512Kind::Colocated420;
+    constexpr bool is_420 = K == Cfl512Kind::Default420 || K == Cfl512Kind::Filter121Of420
+                            || K == Cfl512Kind::Colocated420;
     for (int y = 0; y < out.height; ++y) {
         int const j = is_420 ? 2 * y : y;
         Cfl512LumaRows rows{};

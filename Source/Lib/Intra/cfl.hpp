@@ -393,4 +393,32 @@ void predict_mhccp(MhccpReference const& reference, MhccpParameters const& param
     dst.width > 0 && dst.height > 0
 ) NY_PRE(reference.above + dst.height <= mhccp_reference_size) NY_PRE(reference.left + dst.width <= mhccp_reference_size);
 
+// The type of `predict_mhccp` and of its variants.
+using PredictMhccpFn = void (*)(
+    MhccpReference const& reference,
+    MhccpParameters const& parameters,
+    int direction,
+    PlaneView dst,
+    BitDepth depth
+);
+
+// The AVX2 variant (mhccp_avx2.cpp) and the AVX-512 one (mhccp_avx512.cpp; blocks narrower than
+// 16 samples run the AVX2 one): the same contract and output for a reference whose samples are at
+// most the bit depth's maximum, as the filtered luma of a picture is.
+namespace avx2 {
+
+void predict_mhccp(MhccpReference const& reference, MhccpParameters const& parameters, int direction, PlaneView dst, BitDepth depth) NY_PRE(direction >= 0 && direction < mhccp_directions) NY_PRE(
+    dst.width > 0 && dst.height > 0
+) NY_PRE(reference.above + dst.height <= mhccp_reference_size) NY_PRE(reference.left + dst.width <= mhccp_reference_size);
+
+} // namespace avx2
+
+namespace avx512 {
+
+void predict_mhccp(MhccpReference const& reference, MhccpParameters const& parameters, int direction, PlaneView dst, BitDepth depth) NY_PRE(direction >= 0 && direction < mhccp_directions) NY_PRE(
+    dst.width > 0 && dst.height > 0
+) NY_PRE(reference.above + dst.height <= mhccp_reference_size) NY_PRE(reference.left + dst.width <= mhccp_reference_size);
+
+} // namespace avx512
+
 } // namespace nyav2

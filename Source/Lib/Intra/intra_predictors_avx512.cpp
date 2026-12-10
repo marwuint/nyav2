@@ -96,17 +96,19 @@ void pred512_paeth_pred(PlaneView dst, Sample const* above, Sample const* left) 
 constexpr int pred512_smooth_scale_count = 3;
 constexpr int pred512_smooth_positions = 64;
 
-constexpr std::array<std::array<int16_t, pred512_smooth_positions>, pred512_smooth_scale_count> pred512_blend_weights = [] {
-    std::array<std::array<int16_t, pred512_smooth_positions>, pred512_smooth_scale_count> table{};
-    for (int scale = 0; scale < pred512_smooth_scale_count; ++scale) {
-        for (int pos = 0; pos < pred512_smooth_positions; ++pos) {
-            int const shift = std::min(6, (pos * 2) >> scale);
-            table[static_cast<size_t>(scale)][static_cast<size_t>(pos)] =
-                static_cast<int16_t>(32 >> shift);
+constexpr std::array<std::array<int16_t, pred512_smooth_positions>, pred512_smooth_scale_count>
+    pred512_blend_weights = [] {
+        std::array<std::array<int16_t, pred512_smooth_positions>, pred512_smooth_scale_count>
+            table{};
+        for (int scale = 0; scale < pred512_smooth_scale_count; ++scale) {
+            for (int pos = 0; pos < pred512_smooth_positions; ++pos) {
+                int const shift = std::min(6, (pos * 2) >> scale);
+                table[static_cast<size_t>(scale)][static_cast<size_t>(pos)] =
+                    static_cast<int16_t>(32 >> shift);
+            }
         }
-    }
-    return table;
-}();
+        return table;
+    }();
 
 constexpr std::array<int16_t, pred512_lanes> pred512_iota_columns = [] {
     std::array<int16_t, pred512_lanes> table{};
@@ -184,7 +186,11 @@ struct Pred512SmoothColumns {
 };
 
 template<Pred512SmoothKind K>
-[[nodiscard]] Pred512SmoothColumns pred512_smooth_columns(Pred512SmoothBlock const& b, Sample const* above, int c0) {
+[[nodiscard]] Pred512SmoothColumns pred512_smooth_columns(
+    Pred512SmoothBlock const& b,
+    Sample const* above,
+    int c0
+) {
     Pred512SmoothColumns cols{};
     cols.top = zz_loadu_512(above + c0);
     if constexpr (K != Pred512SmoothKind::Vertical) {
@@ -195,7 +201,8 @@ template<Pred512SmoothKind K>
         cols.ramp_h = pred512_mul_round(ramp, b.log_w);
         cols.weight_h = pred512_mul_round(
             zz_loadu_512(
-                pred512_blend_weights[static_cast<size_t>(b.scale)].data() + static_cast<ptrdiff_t>(c0)
+                pred512_blend_weights[static_cast<size_t>(b.scale)].data()
+                + static_cast<ptrdiff_t>(c0)
             ),
             6
         );
@@ -338,7 +345,11 @@ void predict_smooth_v(
         avx2::predict_smooth_v(dst, above, left, depth);
         return;
     }
-    pred512_smooth_pred<Pred512SmoothKind::Vertical>(dst, pred512_origin(above), pred512_origin(left));
+    pred512_smooth_pred<Pred512SmoothKind::Vertical>(
+        dst,
+        pred512_origin(above),
+        pred512_origin(left)
+    );
 }
 
 void predict_smooth_h(
@@ -351,7 +362,11 @@ void predict_smooth_h(
         avx2::predict_smooth_h(dst, above, left, depth);
         return;
     }
-    pred512_smooth_pred<Pred512SmoothKind::Horizontal>(dst, pred512_origin(above), pred512_origin(left));
+    pred512_smooth_pred<Pred512SmoothKind::Horizontal>(
+        dst,
+        pred512_origin(above),
+        pred512_origin(left)
+    );
 }
 
 } // namespace nyav2::avx512

@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <print>
 #include <random>
@@ -544,6 +545,32 @@ struct Bench {
                 return sums.sum_squares + sums.gradient_histogram[2];
             })
         );
+        // MHCCP: the luma reference of the picture's own samples, 2 neighbours above and left,
+        // with parameters of both the plain and general forms of the fixed-point product.
+        auto reference = std::make_unique<nyav2::MhccpReference>();
+        reference->above = 2;
+        reference->left = 2;
+        int const sample_limit = nyav2::max_sample(depth);
+        for (size_t y = 0; y < reference->luma.size(); ++y) {
+            for (size_t x = 0; x < reference->luma[y].size(); ++x) {
+                reference->luma[y][x] = static_cast<uint16_t>(
+                    data.a[(y * static_cast<size_t>(plane_size)) + x] % (sample_limit + 1)
+                );
+            }
+        }
+        for (auto const& [parameters, name] : {
+                 std::pair{nyav2::MhccpParameters{70000, -30000, 40000}, "plain"},
+                 std::pair{nyav2::MhccpParameters{1500000, -9000000, 40000}, "general"},
+             }) {
+            report(
+                std::format("predict_mhccp_{}_{}x{}", name, chroma, chroma),
+                measure(repeats, iterations, [&](int64_t i) {
+                    kernels
+                        .predict_mhccp(*reference, parameters, static_cast<int>(i % 3), q3, depth);
+                    return centre(q3);
+                })
+            );
+        }
     }
 
     // The forward and inverse transforms of one square size and type, named
@@ -664,33 +691,45 @@ struct Bench {
             Position const at = position(i);
             return ConstPlaneView(data.a.data() + offset(at), plane_size, source_side, source_side);
         };
-        report(std::format("convolve_compound_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
-                   kernels.convolve_horizontal(source(i), kernel, im_view, depth);
-                   kernels.convolve_vertical_compound(im_view, kernel, view0, depth);
-                   return static_cast<uint64_t>(
-                       static_cast<uint32_t>(pred0[static_cast<size_t>(i) % count])
-                   );
-               }));
+        report(
+            std::format("convolve_compound_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.convolve_horizontal(source(i), kernel, im_view, depth);
+                kernels.convolve_vertical_compound(im_view, kernel, view0, depth);
+                return static_cast<uint64_t>(
+                    static_cast<uint32_t>(pred0[static_cast<size_t>(i) % count])
+                );
+            })
+        );
         nyav2::WarpModel model;
         model.params = {32768, -16384, 66000, 300, -500, 65000};
         nyav2::InterRounding const rounding = nyav2::inter_rounding(depth, true);
         ConstPlaneView const ref(data.b.data(), plane_size, plane_size, plane_size);
-        report(std::format("warp_affine_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
-                   Position const at = position(i);
-                   nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
-                   kernels.warp_affine(ref, model, target, rounding);
-                   return static_cast<uint64_t>(
-                       static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
-                   );
-               }));
-        report(std::format("compound_average_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
-                   kernels.compound_average(view0, view1, 4 + static_cast<int>(i % 9), dst, depth);
-                   return static_cast<uint64_t>(dst.data[i % side]);
-               }));
-        report(std::format("blend_compound_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
-                   kernels.blend_compound(dst, view0, view1, mask_view, {}, depth);
-                   return static_cast<uint64_t>(dst.data[i % side]);
-               }));
+        report(
+            std::format("warp_affine_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
+                kernels.warp_affine(ref, model, target, rounding);
+                return static_cast<uint64_t>(
+                    static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
+                );
+            })
+        );
+        report(
+            std::format("compound_average_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.compound_average(view0, view1, 4 + static_cast<int>(i % 9), dst, depth);
+                return static_cast<uint64_t>(dst.data[i % side]);
+            })
+        );
+        report(
+            std::format("blend_compound_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.blend_compound(dst, view0, view1, mask_view, {}, depth);
+                return static_cast<uint64_t>(dst.data[i % side]);
+            })
+        );
         // A chroma block of a 4:2:0 stream: the mask covers twice the plane's samples.
         std::vector<nyav2::MaskWeight> luma_mask(count * 4);
         int const luma_side = side * 2;
@@ -708,10 +747,13 @@ struct Bench {
             })
         );
         ConstPlaneView const intra(data.b.data(), plane_size, side, side);
-        report(std::format("blend_inter_intra_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
-                   kernels.blend_inter_intra(dst, intra, mask_view, {});
-                   return static_cast<uint64_t>(dst.data[i % side]);
-               }));
+        report(
+            std::format("blend_inter_intra_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.blend_inter_intra(dst, intra, mask_view, {});
+                return static_cast<uint64_t>(dst.data[i % side]);
+            })
+        );
         // The extended filter: a block of 16x16 with four boxes, each the whole plane.
         std::vector<nyav2::WarpBox> const boxes(
             nyav2::warp_box_count(side, side),
@@ -722,14 +764,17 @@ struct Bench {
                 .last_y = plane_size - 1,
             }
         );
-        report(std::format("warp_extended_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
-                   Position const at = position(i);
-                   nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
-                   kernels.warp_extended(ref, model, target, {}, boxes, rounding);
-                   return static_cast<uint64_t>(
-                       static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
-                   );
-               }));
+        report(
+            std::format("warp_extended_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
+                kernels.warp_extended(ref, model, target, {}, boxes, rounding);
+                return static_cast<uint64_t>(
+                    static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
+                );
+            })
+        );
     }
 
     // The two sub-pixel passes of one `side` x `side` block, each on its own.

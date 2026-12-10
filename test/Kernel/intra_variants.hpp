@@ -13,6 +13,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <print>
 #include <random>
 #include <span>
@@ -578,6 +580,112 @@ inline void check_predict_cfl(KernelTable const& table, std::mt19937& rng) {
                                         alpha,
                                         bit_count(depth),
                                         static_cast<int>(how)
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Multi-hypothesis chroma prediction
+
+// Parameters of every size class of mul_fixed32_adapt: the plain form (at most 17 bits, where the
+// products need no dropped bits), the boundary, and the general form with bits dropped, in both
+// signs. Never INT32_MIN, which the function negates.
+[[nodiscard]] inline int32_t any_mhccp_parameter(std::mt19937& rng) {
+    constexpr std::array<int32_t, 12> fixed{
+        0,
+        1,
+        -1,
+        (1 << 16),
+        -(1 << 16),
+        (1 << 17) - 1,
+        -((1 << 17) - 1),
+        (1 << 17),
+        -(1 << 17),
+        std::numeric_limits<int32_t>::max(),
+        -std::numeric_limits<int32_t>::max(),
+        (1 << 29) + 12345,
+    };
+    std::uniform_int_distribution<int> kind(0, 3);
+    switch (kind(rng)) {
+    case 0:
+        return fixed[std::uniform_int_distribution<size_t>(0, fixed.size() - 1)(rng)];
+    case 1:
+        return std::uniform_int_distribution<int32_t>(-(1 << 17) + 1, (1 << 17) - 1)(rng);
+    case 2: {
+        int const bits = std::uniform_int_distribution<int>(1, 30)(rng);
+        int32_t const magnitude =
+            std::uniform_int_distribution<int32_t>(0, (int32_t{1} << bits) - 1)(rng);
+        return std::bernoulli_distribution()(rng) ? magnitude : -magnitude;
+    }
+    default:
+        return std::uniform_int_distribution<int32_t>(-(1 << 20), 1 << 20)(rng);
+    }
+}
+
+// The reference, with luma at most the bit depth's maximum as a picture's filtered luma is, in a
+// guarded buffer whose end is the end of the last row.
+inline void check_predict_mhccp(KernelTable const& table, std::mt19937& rng) {
+    constexpr std::array<int, 10> widths{1, 3, 4, 8, 15, 16, 17, 24, 31, 32};
+    constexpr std::array<int, 6> heights{1, 2, 4, 5, 16, 32};
+    std::uniform_int_distribution<int> pad(0, 9);
+    std::uniform_int_distribution<int> neighbours(0, 2);
+    for (BitDepth const depth : intra_depths) {
+        for (int const direction : {0, 1, 2}) {
+            for (int const w : widths) {
+                for (int const h : heights) {
+                    for (Flush const flush : {Flush::End, Flush::Start}) {
+                        for (int round = 0; round < 6; ++round) {
+                            Guarded<uint8_t> const
+                                holder(static_cast<int>(sizeof(MhccpReference)), 1, 0, flush, 0);
+                            // The bytes are a page's end or start, 4-aligned as the type is.
+                            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+                            auto* const place =
+                                reinterpret_cast<MhccpReference*>(holder.view().data);
+                            MhccpReference& r = *std::construct_at(place);
+                            r.above = round % 2 == 0 ? neighbours(rng) : 0;
+                            r.left = round % 3 == 0 ? neighbours(rng) : 0;
+                            std::uniform_int_distribution<int> value(0, max_sample(depth));
+                            std::bernoulli_distribution coin;
+                            for (auto& line : r.luma) {
+                                for (uint16_t& v : line) {
+                                    v = static_cast<uint16_t>(
+                                        round == 1   ? max_sample(depth)
+                                        : round == 2 ? (coin(rng) ? max_sample(depth) : 0)
+                                                     : value(rng)
+                                    );
+                                }
+                            }
+                            MhccpParameters parameters{};
+                            for (int32_t& p : parameters) {
+                                p = any_mhccp_parameter(rng);
+                            }
+                            Guarded<Sample> const want(w, h, 0, flush, 0);
+                            predict_mhccp(r, parameters, direction, want.view(), depth);
+                            for (Sample const guard : guard_values<Sample>) {
+                                Guarded<Sample> const got(w, h, pad(rng), flush, guard);
+                                table.predict_mhccp(r, parameters, direction, got.view(), depth);
+                                bool const ok = got.same_samples(want) && got.intact();
+                                CHECK(ok);
+                                if (!ok) {
+                                    std::println(
+                                        stderr,
+                                        "  predict_mhccp: {}x{}, direction {}, {} bits, "
+                                        "above {}, left {}, parameters {} {} {}",
+                                        w,
+                                        h,
+                                        direction,
+                                        bit_count(depth),
+                                        r.above,
+                                        r.left,
+                                        parameters[0],
+                                        parameters[1],
+                                        parameters[2]
                                     );
                                 }
                             }

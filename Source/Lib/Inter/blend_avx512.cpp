@@ -63,8 +63,10 @@ struct Blend512Pair {
         return {.lo = zz_loadu_512(p), .hi = zz_loadu_512(p + blend512_half)};
     }
     return {
-        .lo =
-            _mm512_maskz_loadu_epi32(lanes_mask_32(static_cast<size_t>(std::min(count, blend512_half))), p),
+        .lo = _mm512_maskz_loadu_epi32(
+            lanes_mask_32(static_cast<size_t>(std::min(count, blend512_half))),
+            p
+        ),
         .hi = _mm512_maskz_loadu_epi32(
             lanes_mask_32(static_cast<size_t>(std::max(count - blend512_half, 0))),
             p + blend512_half
@@ -145,8 +147,22 @@ void compound_average(
             blend512_store_clip(
                 out + c,
                 {
-                    .lo = blend512_weighted_16(a.lo, b.lo, weight_16, cwp_weight_bits, round_16, shift),
-                    .hi = blend512_weighted_16(a.hi, b.hi, weight_16, cwp_weight_bits, round_16, shift),
+                    .lo = blend512_weighted_16(
+                        a.lo,
+                        b.lo,
+                        weight_16,
+                        cwp_weight_bits,
+                        round_16,
+                        shift
+                    ),
+                    .hi = blend512_weighted_16(
+                        a.hi,
+                        b.hi,
+                        weight_16,
+                        cwp_weight_bits,
+                        round_16,
+                        shift
+                    ),
                 },
                 max_value,
                 count

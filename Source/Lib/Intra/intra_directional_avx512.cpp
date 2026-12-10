@@ -70,7 +70,10 @@ constexpr std::array<Dir512TapPairs, 32> dir512_tap_pairs = [] {
     std::array<Dir512TapPairs, 32> table{};
     for (size_t i = 0; i < table.size(); ++i) {
         DrInterpTaps const& t = dr_interp_filter[i];
-        table[i] = {.first_second = dir512_pair_of(t[0], t[1]), .third_fourth = dir512_pair_of(t[2], t[3])};
+        table[i] = {
+            .first_second = dir512_pair_of(t[0], t[1]),
+            .third_fourth = dir512_pair_of(t[2], t[3])
+        };
     }
     return table;
 }();
@@ -183,7 +186,10 @@ void dir512_z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, 
         int const count = max_base_x - base + 1;
         Sample* const row = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
         for (int c = 0; c < width; c += dir512_lanes) {
-            zz_storeu_512(row + c, dir512_idif_32_to(edge + base + c, count - c, taps, max_value, last));
+            zz_storeu_512(
+                row + c,
+                dir512_idif_32_to(edge + base + c, count - c, taps, max_value, last)
+            );
         }
     }
 }
@@ -285,7 +291,12 @@ void dir512_z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, B
 
 // The IDIF filter of the 32 lanes from `start` of an edge, the first `skip` of which are not
 // read: they lie before the first sample of the edge and the other prediction replaces them.
-[[nodiscard]] __m512i dir512_idif_32_from(Sample const* p, int skip, Dir512Taps const& taps, __m512i max_value) {
+[[nodiscard]] __m512i dir512_idif_32_from(
+    Sample const* p,
+    int skip,
+    Dir512Taps const& taps,
+    __m512i max_value
+) {
     if (skip <= 0) {
         return dir512_idif_32<false>(p, ~__mmask32{0}, taps, max_value);
     }
@@ -351,8 +362,10 @@ void dir512_z2_idif(
     [[gnu::uninitialized]] __m512i from_left[dir512_lanes];
     for (int r0 = 0; r0 < height; r0 += dir512_lanes) {
         for (int c0 = 0; c0 < width; c0 += dir512_lanes) {
-            bool const need_above = dir512_z2_first_above_column(r0, step.dx, mrl_index) < c0 + dir512_lanes;
-            bool const need_left = dir512_z2_first_above_column(r0 + dir512_lanes - 1, step.dx, mrl_index) > c0;
+            bool const need_above =
+                dir512_z2_first_above_column(r0, step.dx, mrl_index) < c0 + dir512_lanes;
+            bool const need_left =
+                dir512_z2_first_above_column(r0 + dir512_lanes - 1, step.dx, mrl_index) > c0;
             if (need_left) {
                 dir512_z2_left_tile(left_edge, c0, r0, step, mrl_index, max_value, from_left);
             }
@@ -360,10 +373,13 @@ void dir512_z2_idif(
                 int const r = r0 + i;
                 // The lanes below `left_lanes` come from the left edge.
                 int const left_lanes =
-                    !need_left ? 0
-                    : !need_above
-                        ? dir512_lanes
-                        : std::clamp(dir512_z2_first_above_column(r, step.dx, mrl_index) - c0, 0, dir512_lanes);
+                    !need_left    ? 0
+                    : !need_above ? dir512_lanes
+                                  : std::clamp(
+                                        dir512_z2_first_above_column(r, step.dx, mrl_index) - c0,
+                                        0,
+                                        dir512_lanes
+                                    );
                 __m512i out;
                 if (left_lanes == dir512_lanes) {
                     out = from_left[i];
@@ -431,7 +447,12 @@ constexpr std::array<std::array<int16_t, dir512_lanes>, 3> dir512_band_of_lane =
 }
 
 template<bool Z3>
-void dir512_ibp_blend(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) {
+void dir512_ibp_blend(
+    IbpWeights const& weights,
+    int mode_index,
+    PlaneView dst,
+    ConstPlaneView second
+) {
     int const width = dst.width;
     int const height = dst.height;
     auto const mode = static_cast<size_t>(mode_index);
