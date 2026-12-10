@@ -254,41 +254,33 @@ void with_kernel(Kernel1d const kernel, int const size, F const& f) {
             return;
         }
     case Kernel1d::Adst:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Adst>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Adst>{});
-            return;
         }
+        return;
     case Kernel1d::Fdst:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Fdst>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Fdst>{});
-            return;
         }
+        return;
     case Kernel1d::Ddtx:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Ddtx>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Ddtx>{});
-            return;
         }
+        return;
     case Kernel1d::Fddt:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Fddt>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Fddt>{});
-            return;
         }
+        return;
     }
 }
 

@@ -236,41 +236,33 @@ void with_kernel(Kernel1d const kernel, int const size, F const& f) {
             return;
         }
     case Kernel1d::Adst:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Adst>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Adst>{});
-            return;
         }
+        return;
     case Kernel1d::Fdst:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Fdst>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Fdst>{});
-            return;
         }
+        return;
     case Kernel1d::Ddtx:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Ddtx>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Ddtx>{});
-            return;
         }
+        return;
     case Kernel1d::Fddt:
-        switch (size) {
-        case 8:
+        if (size == 8) {
             f(MatrixKernel<8, Kernel1d::Fddt>{});
-            return;
-        default:
+        } else {
             f(MatrixKernel<16, Kernel1d::Fddt>{});
-            return;
         }
+        return;
     }
 }
 
@@ -395,7 +387,12 @@ inline void add_clamped(
 }
 
 // The eight lanes of a 256-bit pass are a block 8 wide, which repeats nothing.
-inline void add_clamped(Sample* const dst, __m128i const res, int const, __m512i const max_value) {
+inline void add_clamped(
+    Sample* const dst,
+    __m128i const res,
+    [[maybe_unused]] int const repeat,
+    __m512i const max_value
+) {
     __m128i sum = _mm_add_epi16(xx_loadu_128(dst), res);
     sum = _mm_max_epi16(sum, _mm_setzero_si128());
     sum = _mm_min_epi16(sum, _mm512_castsi512_si128(max_value));
