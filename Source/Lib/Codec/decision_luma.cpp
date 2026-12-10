@@ -12,7 +12,8 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
     LumaMode luma,
     TxPartition partition,
     std::array<TxType, max_tx_partition_blocks> const* fixed,
-    RdCost bound
+    RdCost bound,
+    bool rounding_only
 ) {
     LumaOutcome out{.cost = 0};
     bool feasible = true;
@@ -30,8 +31,12 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             TxOutcome result;
             if (fixed != nullptr) {
                 std::array<TxType, 1> const type{(*fixed)[index]};
-                result =
-                    finish_tx_block(block, place, luma, {.types = type, .bound = bound - out.cost});
+                result = finish_tx_block(
+                    block,
+                    place,
+                    luma,
+                    {.types = type, .trellis = !rounding_only, .bound = bound - out.cost}
+                );
             } else {
                 TxTypeContext const type_context = tx_type_context(place.size, luma);
                 TxTypeFeatures const type_features{
@@ -98,6 +103,8 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                     {
                         .types = types,
                         .early_exit = answer.early_exit,
+                        .trellis = !rounding_only,
+                        .trellis_count = answer.refine_count,
                         .bound = bound - out.cost,
                         .note = noted,
                     }
@@ -284,7 +291,8 @@ void SuperblockSearch::plain_stage(
             list.modes[i],
             TxPartition::None,
             &plain,
-            infeasible_cost
+            infeasible_cost,
+            true
         );
         costs[i] = cost(list.rates[i] + plain_size, 0) + outcome.cost;
         note.plain_cost(static_cast<uint8_t>(joint_index(list.modes[i])), costs[i]);

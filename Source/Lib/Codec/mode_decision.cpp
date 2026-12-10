@@ -74,6 +74,7 @@ void keep_superblock_rates(SequenceControl const& sequence, PictureControl& pict
         picture.superblock_rates.push_back({
             .cost = superblock.cost,
             .estimated = superblock.estimated_rate,
+            .exact = superblock.exact_rate,
             .committed = superblock.committed_rate,
             .written = superblock.written_rate,
         });

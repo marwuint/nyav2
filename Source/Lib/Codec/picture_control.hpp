@@ -82,10 +82,12 @@ struct SuperblockState {
     // What mode decision measured: the cost of the chosen tree, its rate as the search
     // estimated it (with the entropy state the superblock started from), and its rate with the
     // entropy state adapting symbol by symbol, as the tile writer codes it, filter syntax
-    // left out. The tile writer adds what it wrote, filter syntax included.
+    // left out, and (when reported) its rate with the exact rate model. The tile writer adds
+    // what it wrote, filter syntax included.
     RdCost cost = 0;
     Rate estimated_rate;
     Rate committed_rate;
+    Rate exact_rate;
     Rate written_rate;
     // Skeleton only: a hash of what each stage did to this superblock.
     uint64_t digest = 0;

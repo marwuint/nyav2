@@ -129,7 +129,7 @@ void restore_tx_size(FrameContext& to, FrameContext const& from) {
 ExactRateModel::ExactRateModel()
     : scratch_(std::make_unique<FrameContext>()) {}
 
-void ExactRateModel::set_context(FrameContext const& fc) {
+void ExactRateModel::set_context(FrameContext& fc) {
     source_ = &fc;
     *scratch_ = fc;
 }
@@ -167,6 +167,63 @@ TxBlockRate ExactRateModel::coefficients(
         std::memcpy(to + range.begin, from + range.begin, range.end - range.begin);
     }
     return rate;
+}
+
+uint8_t coefficient_context(CoeffBlock const& block) {
+    int sum = 0;
+    for (int32_t const coeff : block.coeffs) {
+        sum += coeff < 0 ? -coeff : coeff;
+        if (sum >= coeff_context_mask) {
+            sum = coeff_context_mask;
+            break;
+        }
+    }
+    int32_t const dc = block.coeffs.empty() ? 0 : block.coeffs[0];
+    return static_cast<uint8_t>(with_dc_sign(sum, dc));
+}
+
+void EstimatedRateModel::set_context(FrameContext& fc) {
+    fc_ = &fc;
+}
+
+Rate EstimatedRateModel::partition(PartitionSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return partition_rate(*fc_, syntax);
+}
+
+Rate EstimatedRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return intra_mode_info_rate(*fc_, syntax);
+}
+
+Rate EstimatedRateModel::tx_size(BlockTxSyntax const& syntax) {
+    NY_ASSERT(fc_ != nullptr);
+    return block_tx_size_rate(*fc_, syntax);
+}
+
+TxBlockRate EstimatedRateModel::coefficients(
+    CoeffBlock const& block,
+    std::optional<TxTypeSyntax> const& tx_type
+) {
+    return coefficients(block, tx_type, coeff_rate(*tables_, block), coded_eob(block));
+}
+
+TxBlockRate EstimatedRateModel::coefficients(
+    CoeffBlock const& block,
+    std::optional<TxTypeSyntax> const& tx_type,
+    CoeffRate const& rate,
+    int eob
+) {
+    NY_ASSERT(fc_ != nullptr);
+    TxBlockRate out{.rate = rate.total(), .context = 0};
+    if (eob == 0) {
+        return out;
+    }
+    if (tx_type) {
+        out.rate += transform_type_rate(*fc_, *tx_type, eob);
+    }
+    out.context = coefficient_context(block);
+    return out;
 }
 
 } // namespace nyav2

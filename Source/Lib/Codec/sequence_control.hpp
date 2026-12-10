@@ -9,6 +9,7 @@
 #include "Common/restoration_type.hpp"
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
+#include "Entropy/coeff_writer.hpp"
 #include "Filter/cdef_frame.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
@@ -76,9 +77,53 @@ enum class PolicyKind : uint8_t {
     Map,
 };
 
+// The rate model mode decision costs syntax with (see Codec/rate_model.hpp).
+enum class RateModelKind : uint8_t {
+    // The estimator: cost tables and the CDFs the superblock starts from.
+    Estimated,
+    // The real writers into a range coder: the reference, slow.
+    Exact,
+};
+
+// The coefficient coding tool every frame turns on. The syntax allows one at most.
+enum class CoefficientTool : uint8_t {
+    None,
+    // allow_parity_hiding: luma blocks with enough levels code the parity of the first one in
+    // the sum of the others.
+    ParityHiding,
+    // allow_tcq: luma 2D transforms code trellis-coded quantization indices. Plain rounding
+    // does badly with it: it needs the trellis.
+    Tcq,
+};
+
+// The coefficient coding flags of the transform blocks of an intra frame.
+[[nodiscard]] constexpr CoeffCodingFlags intra_coefficient_flags(CoefficientTool tool) {
+    return {
+        .allow_tcq = tool == CoefficientTool::Tcq,
+        .allow_parity_hiding = tool == CoefficientTool::ParityHiding,
+    };
+}
+
+// How mode decision chooses a transform block's levels (see Codec/rdoq.hpp).
+enum class QuantizerChoice : uint8_t {
+    // The preset's `PictureFeatures::quantizer_level`.
+    Preset,
+    // Plain rounding.
+    Rounding,
+    // The trellis with its fast options.
+    FastTrellis,
+    // The trellis with its full options.
+    Trellis,
+};
+
 // How mode decision chooses its candidates, and what it reports.
 struct DecisionConfig {
     PolicyKind policy = PolicyKind::Preset;
+    RateModelKind rate_model = RateModelKind::Estimated;
+    // TCQ by measurement (ticket 63): 2 to 5 points of BD-rate over no tool for 30% to 50%
+    // more time; parity hiding gains nothing over no tool.
+    CoefficientTool coefficient_tool = CoefficientTool::Tcq;
+    QuantizerChoice quantizer = QuantizerChoice::Preset;
     // Answers what a map leaves out. Full or Preset.
     PolicyKind map_fallback = PolicyKind::Preset;
     // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.

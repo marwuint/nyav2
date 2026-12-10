@@ -80,6 +80,12 @@ struct PictureFeatures {
     uint8_t tx_type_level = 1;
     // 1: stop trying transform types of a block once one codes no coefficient.
     uint8_t tx_type_early_exit = 1;
+    // Of the transform types tried, those (best first by their cost with plain rounding) that
+    // the trellis quantizes again; 255 for all.
+    uint8_t tx_type_trellis_count = 1;
+    // How the search chooses levels: 0 plain rounding, 1 the trellis with its fast options,
+    // 2 with its full options (Codec/rdoq.hpp).
+    uint8_t quantizer_level = 2;
     uint8_t motion_search_level = 1;
     uint8_t cdef_level = 1;
     uint8_t ccso_level = 1;

@@ -35,6 +35,8 @@ constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> tx_type_trellis_ladder{    255, 255, 255,   4,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> quantizer_ladder{            2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
 constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
@@ -77,6 +79,8 @@ PictureFeatures derive_picture_features(Preset preset, PictureTraits traits) {
         .tx_partition_level = tx_partition_ladder[p],
         .tx_type_level = tx_type_ladder[p],
         .tx_type_early_exit = tx_type_exit_ladder[p],
+        .tx_type_trellis_count = tx_type_trellis_ladder[p],
+        .quantizer_level = quantizer_ladder[p],
         .motion_search_level = motion_search_ladder[p],
         .cdef_level = cdef_ladder[p],
         .ccso_level = ccso_ladder[p],

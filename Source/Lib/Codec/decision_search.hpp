@@ -8,6 +8,7 @@
 #include "Codec/mode_decision.hpp"
 #include "Codec/rate_model.hpp"
 #include "Codec/rd_cost.hpp"
+#include "Codec/rdoq.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
@@ -51,8 +52,10 @@
 // Then chroma: the policy's chroma modes for the chosen luma mode, ranked and evaluated the same
 // way (one transform type: the sequence codes chroma with DCT_DCT only).
 //
-// Rates. Every rate is the real writers' bit count with the entropy state the superblock
-// starts from (`ExactRateModel`), frozen for the whole search. Once the superblock is decided,
+// Rates. Every rate is the rate model's (`EstimatedRateModel`, or the real writers' bit count
+// with `ExactRateModel`) with the entropy state the superblock starts from, frozen for the whole
+// search; the estimator's coefficient tables are refreshed from that state, so they too depend
+// only on the superblock's position, not on the threads. Once the superblock is decided,
 // a final pass codes the chosen tree again with the real writers on the state of the superblock
 // row, which adapts symbol by symbol as the tile writer's does, and that state is what the
 // next superblock of the row starts from. A row starts from the state its row above had after
@@ -81,6 +84,9 @@ inline constexpr size_t grid_cells = size_t{grid_stride} * grid_stride;
 inline constexpr size_t max_tx_samples = size_t{64} * 64;
 // Coded coefficients of the largest transform: a 64 sample side codes 32.
 inline constexpr size_t max_coded_coeffs = size_t{32} * 32;
+// The dead zone of plain rounding, in 1/256 of a quantizer step (`RoundingOffsets`): a level is
+// rounded up from 256 - offset 256ths of the way to it.
+inline constexpr uint8_t plain_rounding_offset = 96;
 inline constexpr size_t cache_cells = size_t{max_sb_mi} * max_sb_mi * block_size_count;
 
 inline FullPolicy const full_policy{};
@@ -225,10 +231,14 @@ struct ModeDecisionScratch::Buffers {
     };
 
     Buffers()
-        : frozen(std::make_unique<FrameContext>())
+        : tables(std::make_unique<CoeffRateTables>())
+        , estimated(*tables)
+        , frozen(std::make_unique<FrameContext>())
         , cache_slot(decision::cache_cells)
         , cache_stamp(decision::cache_cells)
-        , sums(size_t{decision::max_sb_mi} * decision::max_sb_mi) {
+        , sums(size_t{decision::max_sb_mi} * decision::max_sb_mi)
+        , type_coeffs(tx_type_count * decision::max_coded_coeffs)
+        , rdoq(std::make_unique<RdoqWorkspace>()) {
         // Enough for the deepest partition path without growing: every level saves at most
         // the superblock's area of each plane, and the stack holds a few levels per depth.
         for (StateStack* stack : {&saved, &best}) {
@@ -238,7 +248,15 @@ struct ModeDecisionScratch::Buffers {
         nodes.reserve(4096);
     }
 
-    ExactRateModel rates;
+    [[nodiscard]] RateModel& rates(RateModelKind kind) {
+        return kind == RateModelKind::Exact ? static_cast<RateModel&>(exact) : estimated;
+    }
+
+    // What the estimator (and the trellis quantizers) cost coefficients with, refreshed from
+    // `frozen` when a superblock starts.
+    std::unique_ptr<CoeffRateTables> tables;
+    EstimatedRateModel estimated;
+    ExactRateModel exact;
     RateMemo memo;
     SymbolCounter counter;
     // The entropy state the superblock's search reads.
@@ -261,7 +279,9 @@ struct ModeDecisionScratch::Buffers {
     std::array<Sample, decision::max_tx_samples> reconstruction{};
     std::array<Sample, decision::max_tx_samples> best_reconstruction{};
     std::array<Residual, decision::max_tx_samples> residual{};
-    std::array<Coeff, decision::max_coded_coeffs> coeffs{};
+    // The residual transformed with each type, a slot of `max_coded_coeffs` per type.
+    std::vector<Coeff> type_coeffs;
+    std::unique_ptr<RdoqWorkspace> rdoq;
     std::array<Coeff, decision::max_coded_coeffs> qcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
@@ -493,6 +513,17 @@ class SuperblockSearch {
         std::optional<TxTypeSyntax> const& type
     );
 
+    // The final pass's account of one query: the search's rate, the rate the row's state
+    // committed, and the exact model's rate when the rates are reported.
+    template<class ExactRate>
+    void account(Rate estimate, Rate committed, ExactRate const& exact) {
+        estimated_ += estimate;
+        committed_ += committed;
+        if (report_exact_) {
+            exact_ += sequence_.decisions.rate_model == RateModelKind::Exact ? estimate : exact();
+        }
+    }
+
     [[nodiscard]] RdCost cost(Rate rate, int64_t sse) const;
 
     // ---- Syntax.
@@ -547,6 +578,10 @@ class SuperblockSearch {
         std::span<TxType const> types;
         // Stop after a type that codes nothing.
         EarlyExit early_exit = EarlyExit::None;
+        // Whether the trellis quantizes the best `trellis_count` types again after plain
+        // rounding ranked them (when the search runs one: `quantizer_level_`).
+        bool trellis = true;
+        uint8_t trellis_count = all_candidates;
         // V: whether U coded a coefficient, a context of V's coefficient syntax.
         bool eob_u_nonzero = false;
         // A cost from which the block is not worth coding.
@@ -562,12 +597,50 @@ class SuperblockSearch {
 
     [[nodiscard]] CoefficientContexts coefficient_contexts(TxBlockPlace const& place);
 
-    // Transforms the residual buffer with `type` and quantizes it into `qcoeff` and `dqcoeff`;
-    // returns the end of block.
-    int quantize(TxBlockPlace const& place, TxType type);
+    // Transforms the residual buffer with `type` into the type's slot of `type_coeffs`.
+    std::span<Coeff const> transform(TxBlockPlace const& place, TxType type);
 
-    // Adds the dequantized `qcoeff` of `type` to the prediction in the reconstruction buffer;
-    // returns its SSE against the source.
+    // The coefficient syntax of the transform block quantized with `type`; its levels are
+    // `qcoeff`.
+    [[nodiscard]] CoeffBlock coeff_block(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxType type,
+        TxTypeSearch const& search,
+        CoefficientContexts const& neighbours
+    ) const;
+
+    // Quantizes `coeffs`, the residual transformed with `syntax.tx_type`, into `qcoeff` and
+    // `dqcoeff` (the decoder's values): plain rounding, or the trellis.
+    RdoqResult quantize(
+        TxBlockPlace const& place,
+        std::span<Coeff const> coeffs,
+        CoeffBlock const& syntax,
+        CoeffRateContext const& rate_context,
+        bool trellis
+    );
+
+    // What one quantization of a transform block costs.
+    struct TxCandidate {
+        RdCost cost = infeasible_cost;
+        int eob = 0;
+        uint8_t context = 0;
+    };
+
+    // Costs the levels `levels` left in `qcoeff` and `dqcoeff` as the block's coefficients of
+    // `type` (`syntax` their syntax): the rate of the coefficient and transform type syntax and
+    // the SSE of the reconstruction. Infeasible when the transform type syntax cannot carry
+    // them.
+    TxCandidate evaluate_levels(
+        TxBlockPlace const& place,
+        CoeffBlock syntax,
+        TxTypeContext const& type_context,
+        RdoqResult const& levels,
+        TxType type
+    );
+
+    // Adds `dqcoeff`, inverse transformed with `type`, to the prediction in the reconstruction
+    // buffer; returns its SSE against the source.
     int64_t reconstruct(TxBlockPlace const& place, TxType type, int eob);
 
     // Keeps the levels and reconstruction of the transform block just coded as the best.
@@ -579,9 +652,11 @@ class SuperblockSearch {
 
     // Transforms, quantizes and reconstructs the predicted transform block with each type of
     // `search.types` (luma) or DCT_DCT (chroma), keeps the cheapest, and writes its
-    // reconstruction and context bytes. Stops after a type that codes nothing when
-    // `search.early_exit` says so, and at a cost of `search.bound` or more (then the block is
-    // not written).
+    // reconstruction and context bytes. Each type is quantized by plain rounding; the trellis
+    // then quantizes the best `search.trellis_count` again, and a type keeps the cheaper of its
+    // two results, so the trellis never costs more than rounding. Stops after a type that codes
+    // nothing when `search.early_exit` says so, and at a cost of `search.bound` or more (then
+    // the block is not written).
     TxOutcome finish_tx_block(
         PartitionBlock const& block,
         TxBlockPlace const& place,
@@ -605,7 +680,8 @@ class SuperblockSearch {
         LumaMode luma,
         TxPartition partition,
         std::array<TxType, max_tx_partition_blocks> const* fixed,
-        RdCost bound
+        RdCost bound,
+        bool rounding_only = false
     );
 
     // The legal transform partitions of a block, as bits.
@@ -789,16 +865,27 @@ class SuperblockSearch {
     int planes_;
     bool full_search_;
     CandidatePolicy const& policy_;
+    RateModel& rates_;
     DecisionPicture decision_picture_;
     IntraFrameTools tools_;
     int64_t rdmult_ = 1;
     int64_t satd_multiplier_ = 1;
+    // The trellis: 0 off, 1 fast, 2 full (`PictureFeatures::quantizer_level`), its options
+    // without and with TCQ, and its multiplier (`rdoq_multiplier`).
+    uint8_t quantizer_level_ = 0;
+    RdoqOptions rdoq_options_;
+    RdoqOptions tcq_options_;
+    int64_t trellis_rdmult_ = 1;
+    CoeffCodingFlags coeff_flags_;
     std::vector<DecisionRecord>* log_ = nullptr;
     std::vector<DecisionEntry>* answers_ = nullptr;
     // The final pass: code the chosen tree, record it and commit its symbols.
     bool final_ = false;
+    // Whether the final pass also measures the chosen tree with the exact model.
+    bool report_exact_ = false;
     Rate estimated_;
     Rate committed_;
+    Rate exact_;
 };
 
 } // namespace decision

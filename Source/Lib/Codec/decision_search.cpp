@@ -6,6 +6,45 @@
 
 namespace nyav2::decision {
 
+namespace {
+
+[[nodiscard]] uint8_t quantizer_level(QuantizerChoice choice, PictureFeatures const& features) {
+    switch (choice) {
+    case QuantizerChoice::Preset:
+        return features.quantizer_level;
+    case QuantizerChoice::Rounding:
+        return 0;
+    case QuantizerChoice::FastTrellis:
+        return 1;
+    case QuantizerChoice::Trellis:
+        break;
+    }
+    return 2;
+}
+
+// The trellis options of a quantizer level from 1, without and with TCQ. The fast ones follow
+// ticket 62's fast configuration where ticket 63 measured it worth its loss: RDOQ searches the
+// last 16 positions with two levels per coefficient, one parity change and no refinement; TCQ
+// searches every position (a position left out takes TCQ rounding, which costs far more) with
+// two points per state and the best state's contexts shared by all states.
+[[nodiscard]] RdoqOptions trellis_options(uint8_t level, bool tcq) {
+    if (level >= 2) {
+        return {};
+    }
+    if (tcq) {
+        return {.candidates = 2, .search_positions = 0, .exact_tcq_contexts = false};
+    }
+    return {
+        .candidates = 2,
+        .search_positions = 16,
+        .exact_tcq_contexts = false,
+        .parity_candidates = 1,
+        .refine_positions = 0,
+    };
+}
+
+} // namespace
+
 SuperblockSearch::SuperblockSearch(
     SequenceControl const& sequence,
     PictureControl& picture,
@@ -30,7 +69,13 @@ SuperblockSearch::SuperblockSearch(
     , root_(superblock_root(sequence, sb_row, sb_col))
     , planes_(plane_count(sequence.format))
     , full_search_(full_search_sampled(sequence.decisions, picture.display_order, sb_index_))
-    , policy_(full_search_ ? full_policy : *sequence.policy) {
+    , policy_(full_search_ ? full_policy : *sequence.policy)
+    , rates_(buffers.rates(sequence.decisions.rate_model))
+    , quantizer_level_(quantizer_level(sequence.decisions.quantizer, picture.features))
+    , rdoq_options_(trellis_options(quantizer_level_, false))
+    , tcq_options_(trellis_options(quantizer_level_, true))
+    , coeff_flags_(intra_coefficient_flags(sequence.decisions.coefficient_tool))
+    , report_exact_(sequence.decisions.sink != nullptr) {
     // The scratch buffers hold a superblock of at most `max_sb_mi`.
     NY_ASSERT(sequence.superblock_size_mi <= max_sb_mi);
     decision_picture_ = {
@@ -89,6 +134,7 @@ void SuperblockSearch::run() {
         prior.lambda_scale_q4 == 0 ? 16 : prior.lambda_scale_q4
     );
     satd_multiplier_ = satd_multiplier_q8(rdmult_);
+    trellis_rdmult_ = rdoq_multiplier(rdmult_);
 
     // The whole superblock, so the final pass starts from the state the search started
     // from.
@@ -108,6 +154,7 @@ void SuperblockSearch::run() {
     superblock_.cost = applied;
     superblock_.estimated_rate = estimated_;
     superblock_.committed_rate = committed_;
+    superblock_.exact_rate = exact_;
     store_context();
     store_entropy();
 }
@@ -135,7 +182,11 @@ void SuperblockSearch::load_entropy() {
         }
     }
     *buffers_.frozen = running();
-    buffers_.rates.set_context(*buffers_.frozen);
+    buffers_.tables->refresh(*buffers_.frozen);
+    rates_.set_context(*buffers_.frozen);
+    if (report_exact_ && sequence_.decisions.rate_model != RateModelKind::Exact) {
+        buffers_.exact.set_context(*buffers_.frozen);
+    }
     buffers_.memo.clear();
 }
 
@@ -433,10 +484,11 @@ void SuperblockSearch::cache(PartitionBlock const& block, CacheNode const& node)
 }
 
 Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
-    Rate const estimate = buffers_.rates.partition(syntax);
+    Rate const estimate = rates_.partition(syntax);
     if (final_) {
-        estimated_ += estimate;
-        committed_ += buffers_.counter.partition(running(), syntax);
+        account(estimate, buffers_.counter.partition(running(), syntax), [&] {
+            return buffers_.exact.partition(syntax);
+        });
     }
     return estimate;
 }
@@ -452,7 +504,7 @@ Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
     if (Rate const* const known = buffers_.memo.find(key)) {
         return *known;
     }
-    Rate const rate = buffers_.rates.intra_mode_info(syntax);
+    Rate const rate = rates_.intra_mode_info(syntax);
     buffers_.memo.insert(key, rate);
     return rate;
 }
@@ -460,8 +512,9 @@ Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
 Rate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
     Rate const estimate = mode_info_estimate(syntax);
     if (final_) {
-        estimated_ += estimate;
-        committed_ += buffers_.counter.intra_mode_info(running(), syntax);
+        account(estimate, buffers_.counter.intra_mode_info(running(), syntax), [&] {
+            return buffers_.exact.intra_mode_info(syntax);
+        });
     }
     return estimate;
 }
@@ -471,13 +524,14 @@ Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
                          | (static_cast<uint64_t>(to_index(syntax.block_size)) << 8U)
                          | static_cast<uint64_t>(to_index(syntax.partition));
     Rate const* const known = buffers_.memo.find(key);
-    Rate const estimate = known != nullptr ? *known : buffers_.rates.tx_size(syntax);
+    Rate const estimate = known != nullptr ? *known : rates_.tx_size(syntax);
     if (known == nullptr) {
         buffers_.memo.insert(key, estimate);
     }
     if (final_) {
-        estimated_ += estimate;
-        committed_ += buffers_.counter.tx_size(running(), syntax);
+        account(estimate, buffers_.counter.tx_size(running(), syntax), [&] {
+            return buffers_.exact.tx_size(syntax);
+        });
     }
     return estimate;
 }
@@ -486,10 +540,11 @@ TxBlockRate SuperblockSearch::coefficient_rate(
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& type
 ) {
-    TxBlockRate const estimate = buffers_.rates.coefficients(block, type);
+    TxBlockRate const estimate = rates_.coefficients(block, type);
     if (final_) {
-        estimated_ += estimate.rate;
-        committed_ += buffers_.counter.coefficients(running(), block, type).rate;
+        account(estimate.rate, buffers_.counter.coefficients(running(), block, type).rate, [&] {
+            return buffers_.exact.coefficients(block, type).rate;
+        });
     }
     return estimate;
 }

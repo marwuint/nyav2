@@ -1,11 +1,18 @@
 #include "Codec/block_walk.hpp"
 #include "Codec/rate_model.hpp"
 #include "Codec/sequence_control.hpp"
+#include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/intra_mode_writer.hpp"
+#include "Entropy/partition_writer.hpp"
+#include "Entropy/rate_estimator.hpp"
+#include "Entropy/tx_writer.hpp"
 #include "check.hpp"
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <random>
@@ -16,7 +23,10 @@ namespace {
 using nyav2::BlockSize;
 using nyav2::BlockTxSyntax;
 using nyav2::CoeffBlock;
+using nyav2::CoeffRateTables;
+using nyav2::CostCounter;
 using nyav2::EncoderConfig;
+using nyav2::EstimatedRateModel;
 using nyav2::ExactRateModel;
 using nyav2::FrameContext;
 using nyav2::IntraBlockSyntax;
@@ -26,6 +36,7 @@ using nyav2::PartitionPicture;
 using nyav2::PartitionSyntax;
 using nyav2::PartitionType;
 using nyav2::PredictionMode;
+using nyav2::Rate;
 using nyav2::SequenceControl;
 using nyav2::SymbolCounter;
 using nyav2::TxBlockRate;
@@ -242,13 +253,9 @@ class Queries {
     return std::move(*sequence);
 }
 
-// Every query of the exact model equals what the writers cost on a fresh copy of the state,
-// whatever kind of query came before: the model puts back everything a query adapts. The
-// state is adapted first, so no CDF is at its default.
-void exact_model_equals_fresh_writers() {
-    SequenceControl const sequence = test_sequence();
-    Queries queries(sequence);
-    auto const state = std::make_unique<FrameContext>();
+// A state adapted by `queries`' syntax, so no CDF is at its default.
+[[nodiscard]] std::unique_ptr<FrameContext> adapted_state(Queries& queries) {
+    auto state = std::make_unique<FrameContext>();
     nyav2::init_default(*state, 120, false);
     SymbolCounter counter;
     for (int i = 0; i < 400; ++i) {
@@ -263,7 +270,110 @@ void exact_model_equals_fresh_writers() {
             static_cast<void>(counter.coefficients(*state, block->first, block->second));
         }
     }
+    return state;
+}
 
+// Every query of the estimator equals the writers costed symbol by symbol with the CDFs of the
+// state (`CostCounter`), the transform type syntax included where the coefficients writer asks
+// for it; its context byte is the writer's; no query changes the state. Summed over the
+// queries of each kind it stays close to the exact model: within 0.5% for the block syntax and
+// 4% for the coefficients (2.8% measured), where the exact model adapts the CDFs within the
+// block (random levels repeat symbols more than real ones; mode_decision_test bounds real
+// superblocks).
+void estimated_model_equals_frozen_writers() {
+    SequenceControl const sequence = test_sequence();
+    Queries queries(sequence);
+    std::unique_ptr<FrameContext> const state = adapted_state(queries);
+    auto const before = std::make_unique<FrameContext>(*state);
+    auto const tables = std::make_unique<CoeffRateTables>();
+    CHECK(tables->refresh(*state) > 0);
+    EstimatedRateModel model(*tables);
+    model.set_context(*state);
+    ExactRateModel exact;
+    exact.set_context(*state);
+    auto const fresh = std::make_unique<FrameContext>();
+    std::mt19937 order(9); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+
+    // Per kind of query: how many, the estimator's total and the exact model's.
+    struct Totals {
+        int count = 0;
+        int64_t estimated = 0;
+        int64_t exact = 0;
+    };
+
+    std::array<Totals, 4> totals{};
+    int coded_blocks = 0;
+    for (int i = 0; i < 6000; ++i) {
+        *fresh = *state;
+        CostCounter counter;
+        size_t const kind = order() % totals.size();
+        auto const add = [&](Rate estimate, Rate reference) {
+            totals[kind].estimated += estimate.value;
+            totals[kind].exact += reference.value;
+            ++totals[kind].count;
+        };
+        switch (kind) {
+        case 0:
+            if (auto const syntax = queries.partition()) {
+                nyav2::write_partition(counter, *fresh, *syntax);
+                Rate const estimate = model.partition(*syntax);
+                CHECK(estimate == counter.rate());
+                add(estimate, exact.partition(*syntax));
+            }
+            break;
+        case 1: {
+            IntraBlockSyntax const syntax = queries.mode_info();
+            nyav2::write_intra_frame_mode_info(counter, *fresh, syntax);
+            Rate const estimate = model.intra_mode_info(syntax);
+            CHECK(estimate == counter.rate());
+            add(estimate, exact.intra_mode_info(syntax));
+            break;
+        }
+        case 2:
+            if (auto const syntax = queries.tx_size()) {
+                nyav2::write_block_tx_size(counter, *fresh, *syntax);
+                Rate const estimate = model.tx_size(*syntax);
+                CHECK(estimate == counter.rate());
+                add(estimate, exact.tx_size(*syntax));
+            }
+            break;
+        default:
+            if (auto const block = queries.coefficients()) {
+                auto const& [coeffs, type] = *block;
+                uint8_t const context =
+                    nyav2::write_coefficients(counter, *fresh, coeffs, [&](int eob) {
+                        if (type) {
+                            nyav2::write_transform_type(counter, *fresh, *type, eob);
+                        }
+                    });
+                TxBlockRate const estimate = model.coefficients(coeffs, type);
+                CHECK(estimate.rate == counter.rate());
+                CHECK(estimate.context == context);
+                queries.saw_context(context);
+                coded_blocks += nyav2::coded_eob(coeffs) > 0 ? 1 : 0;
+                add(estimate.rate, exact.coefficients(coeffs, type).rate);
+            }
+            break;
+        }
+    }
+    CHECK(coded_blocks > 500);
+    CHECK(std::memcmp(state.get(), before.get(), sizeof(FrameContext)) == 0);
+    for (size_t kind = 0; kind < totals.size(); ++kind) {
+        Totals const& total = totals[kind];
+        CHECK(total.count > 1000);
+        int64_t const per_thousand = kind == 3 ? 40 : 5;
+        CHECK(std::abs(total.estimated - total.exact) * 1000 <= total.exact * per_thousand);
+    }
+}
+
+// Every query of the exact model equals what the writers cost on a fresh copy of the state,
+// whatever kind of query came before: the model puts back everything a query adapts. The
+// state is adapted first, so no CDF is at its default.
+void exact_model_equals_fresh_writers() {
+    SequenceControl const sequence = test_sequence();
+    Queries queries(sequence);
+    std::unique_ptr<FrameContext> const state = adapted_state(queries);
+    SymbolCounter counter;
     ExactRateModel model;
     model.set_context(*state);
     auto const fresh = std::make_unique<FrameContext>();
@@ -310,5 +420,6 @@ void exact_model_equals_fresh_writers() {
 
 int main() {
     exact_model_equals_fresh_writers();
+    estimated_model_equals_frozen_writers();
     return check_result();
 }

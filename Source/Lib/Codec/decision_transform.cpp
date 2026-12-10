@@ -119,11 +119,12 @@ SuperblockSearch::CoefficientContexts SuperblockSearch::coefficient_contexts(
     };
 }
 
-int SuperblockSearch::quantize(TxBlockPlace const& place, TxType type) {
+std::span<Coeff const> SuperblockSearch::transform(TxBlockPlace const& place, TxType type) {
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     size_t const coded = coded_coefficients(place.size);
-    std::span<Coeff> const coeffs = std::span{buffers_.coeffs}.first(coded);
+    std::span<Coeff> const coeffs =
+        std::span{buffers_.type_coeffs}.subspan(to_index(type) * max_coded_coeffs, coded);
     sequence_.kernels->forward_transform_2d(
         ConstResidualView(buffers_.residual.data(), width, width, height),
         coeffs,
@@ -135,19 +136,94 @@ int SuperblockSearch::quantize(TxBlockPlace const& place, TxType type) {
             .use_ddt = false,
         }
     );
-    return quantize_b(
-        coeffs,
-        {
-            .quantizer = picture_.quantizer.planes[static_cast<size_t>(place.plane)],
-            .log_scale = tx_scale(place.size),
-            .matrices = {},
-        },
-        scan_order(place.size, type).scan,
-        {
-            .qcoeff = std::span{buffers_.qcoeff}.first(coded),
-            .dqcoeff = std::span{buffers_.dqcoeff}.first(coded),
-        }
-    );
+    return coeffs;
+}
+
+CoeffBlock SuperblockSearch::coeff_block(
+    PartitionBlock const& block,
+    TxBlockPlace const& place,
+    TxType type,
+    TxTypeSearch const& search,
+    CoefficientContexts const& neighbours
+) const {
+    int const plane = place.plane;
+    return {
+        .coeffs = std::span{buffers_.qcoeff}.first(coded_coefficients(place.size)),
+        .tx_size = place.size,
+        .tx_type = type,
+        .plane = plane,
+        .plane_bsize = subsampled_size(block.size, ss_x(plane), ss_y(plane)),
+        .neighbours = {.above = neighbours.above, .left = neighbours.left},
+        .eob_u_nonzero = plane == 2 && search.eob_u_nonzero,
+        .flags = coeff_flags_,
+    };
+}
+
+RdoqResult SuperblockSearch::quantize(
+    TxBlockPlace const& place,
+    std::span<Coeff const> coeffs,
+    CoeffBlock const& syntax,
+    CoeffRateContext const& rate_context,
+    bool trellis
+) {
+    size_t const coded = coeffs.size();
+    RdoqBlock const block{
+        .coeff = coeffs,
+        .quant =
+            {
+                .quantizer = picture_.quantizer.planes[static_cast<size_t>(place.plane)],
+                .log_scale = tx_scale(place.size),
+                .matrices = {},
+            },
+        .depth = sequence_.bit_depth,
+        .syntax = syntax,
+        .rate = &rate_context,
+        .rdmult = trellis_rdmult_,
+        .rounding = {.per_position = {}, .uniform = plain_rounding_offset},
+    };
+    QuantOutput const out{
+        .qcoeff = std::span{buffers_.qcoeff}.first(coded),
+        .dqcoeff = std::span{buffers_.dqcoeff}.first(coded),
+    };
+    if (!trellis) {
+        return round_levels(block, out);
+    }
+    if (rate_context.use_tcq) {
+        return tcq_quantize(block, tcq_options_, *buffers_.rdoq, out);
+    }
+    return rdoq_quantize(block, rdoq_options_, *buffers_.rdoq, out);
+}
+
+SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
+    TxBlockPlace const& place,
+    CoeffBlock syntax,
+    TxTypeContext const& type_context,
+    RdoqResult const& levels,
+    TxType type
+) {
+    int const eob = levels.eob;
+    // The syntax cannot carry this type with this many coefficients (an intra block with one
+    // coefficient is DCT_DCT).
+    if (place.plane == 0 && eob > 0
+        && (allowed_tx_types(type_context, eob) & (1U << to_index(type))) == 0) {
+        return {};
+    }
+    TxType const coded_type = eob == 0 ? TxType::DctDct : type;
+    syntax.tx_type = coded_type;
+    std::optional<TxTypeSyntax> type_syntax;
+    if (place.plane == 0) {
+        type_syntax = TxTypeSyntax{.context = type_context, .tx_type = coded_type};
+    }
+    // The quantizer costed the levels with the estimator's tables already.
+    TxBlockRate const rate =
+        sequence_.decisions.rate_model == RateModelKind::Estimated
+            ? buffers_.estimated.coefficients(syntax, type_syntax, levels.rate, eob)
+            : rates_.coefficients(syntax, type_syntax);
+    return {
+        .cost = cost(rate.rate, reconstruct(place, coded_type, eob)),
+        .eob = eob,
+        .context = rate.context,
+    };
 }
 
 int64_t SuperblockSearch::reconstruct(TxBlockPlace const& place, TxType type, int eob) {
@@ -162,17 +238,8 @@ int64_t SuperblockSearch::reconstruct(TxBlockPlace const& place, TxType type, in
     );
     if (eob > 0) {
         BitDepth const depth = sequence_.bit_depth;
-        std::span<Coeff> const dqcoeff = std::span{buffers_.dqcoeff}.first(coded);
-        dequantize_block(
-            std::span{buffers_.qcoeff}.first(coded),
-            picture_.quantizer.planes[static_cast<size_t>(place.plane)].dequant,
-            {},
-            tx_scale(place.size),
-            depth,
-            dqcoeff
-        );
         sequence_.kernels->inverse_transform_2d_add(
-            dqcoeff,
+            std::span{buffers_.dqcoeff}.first(coded),
             reconstruction,
             {
                 .tx_size = place.size,
@@ -235,8 +302,6 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     LumaMode luma,
     TxTypeSearch const& search
 ) {
-    int const plane = place.plane;
-    size_t const coded = coded_coefficients(place.size);
     TxTypeContext const type_context = tx_type_context(place.size, luma);
     CoefficientContexts const neighbours = coefficient_contexts(place);
     DecisionNote* const note = search.note;
@@ -244,64 +309,76 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     TxOutcome best;
     uint8_t best_context = 0;
     bool tried_empty = false;
-    bool codable = false;
     bool tried_dct = false;
-    // Codes `type`; true to stop trying types.
-    auto const try_type = [&](TxType const type) {
-        tried_dct = tried_dct || type == TxType::DctDct;
-        int const eob = quantize(place, type);
-        if (eob == 0 && tried_empty) {
-            return false;
+    // The cost of each type that rounding could code, in the order tried.
+    std::inplace_vector<std::pair<RdCost, TxType>, tx_type_count> rounded;
+    // Quantizes `type` (with the trellis or by rounding), costs the levels and keeps them when
+    // cheapest. Empty when there is nothing new to cost: the levels code nothing and the empty
+    // block was tried already (it costs the same whatever the type), or the trellis kept the
+    // rounded levels. An infeasible cost when the syntax cannot carry them.
+    auto const try_levels = [&](TxType const type,
+                                bool const trellis) -> std::optional<TxCandidate> {
+        std::span<Coeff const> const coeffs =
+            trellis ? std::span<Coeff const>{buffers_.type_coeffs}.subspan(
+                          to_index(type) * max_coded_coeffs,
+                          coded_coefficients(place.size)
+                      )
+                    : transform(place, type);
+        CoeffBlock const syntax = coeff_block(block, place, type, search, neighbours);
+        CoeffRateContext const rate_context = coeff_rate_context(*buffers_.tables, syntax);
+        RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis);
+        if ((trellis && levels.choice == RdoqChoice::Rounding)
+            || (levels.eob == 0 && tried_empty)) {
+            return std::nullopt;
         }
-        // The syntax cannot carry this type with this many coefficients (an intra block
-        // with one coefficient is DCT_DCT).
-        if (plane == 0 && eob > 0
-            && (allowed_tx_types(type_context, eob) & (1U << to_index(type))) == 0) {
-            if (note != nullptr) {
-                note->cost(static_cast<uint8_t>(type), infeasible_cost);
-            }
-            return false;
+        TxCandidate const candidate = evaluate_levels(place, syntax, type_context, levels, type);
+        if (candidate.cost >= infeasible_cost) {
+            return candidate;
         }
-        codable = true;
-        TxType const coded_type = eob == 0 ? TxType::DctDct : type;
-        tried_empty = tried_empty || eob == 0;
-        CoeffBlock const coeff_block{
-            .coeffs = std::span{buffers_.qcoeff}.first(coded),
-            .tx_size = place.size,
-            .tx_type = coded_type,
-            .plane = plane,
-            .plane_bsize = subsampled_size(block.size, ss_x(plane), ss_y(plane)),
-            .neighbours = {.above = neighbours.above, .left = neighbours.left},
-            .eob_u_nonzero = plane == 2 && search.eob_u_nonzero,
-            .flags = {},
-        };
-        std::optional<TxTypeSyntax> type_syntax;
-        if (plane == 0) {
-            type_syntax = TxTypeSyntax{.context = type_context, .tx_type = coded_type};
-        }
-        // In the final pass only the chosen type is coded, once, and its rate committed.
-        TxBlockRate const rate = final_ ? coefficient_rate(coeff_block, type_syntax)
-                                        : buffers_.rates.coefficients(coeff_block, type_syntax);
-        RdCost const total = cost(rate.rate, reconstruct(place, coded_type, eob));
-        if (note != nullptr && !final_) {
-            note->cost(static_cast<uint8_t>(type), total);
-        }
-        if (final_ || total < best.cost) {
-            best = {.cost = total, .type = type, .eob = eob};
-            best_context = rate.context;
+        tried_empty = tried_empty || levels.eob == 0;
+        if (candidate.cost < best.cost) {
+            best = {.cost = candidate.cost, .type = type, .eob = candidate.eob};
+            best_context = candidate.context;
             keep_best_tx(place);
         }
-        return final_ || (search.early_exit == EarlyExit::OnZeroResidual && eob == 0);
+        return candidate;
+    };
+    // Rounds `type`; true to stop trying types.
+    auto const round_type = [&](TxType const type) {
+        tried_dct = tried_dct || type == TxType::DctDct;
+        std::optional<TxCandidate> const candidate = try_levels(type, false);
+        if (!candidate) {
+            return false;
+        }
+        if (note != nullptr) {
+            note->cost(static_cast<uint8_t>(type), candidate->cost);
+        }
+        if (candidate->cost >= infeasible_cost) {
+            return false;
+        }
+        rounded.push_back({candidate->cost, type});
+        return search.early_exit == EarlyExit::OnZeroResidual && candidate->eob == 0;
     };
     for (TxType const type : search.types) {
-        if (try_type(type)) {
+        if (round_type(type)) {
             break;
         }
     }
     // Every type left only the first coefficient, which the syntax reads as DCT_DCT. A
     // decision made next to other neighbours meets this when it is coded again.
-    if (!codable && !tried_dct) {
-        static_cast<void>(try_type(TxType::DctDct));
+    if (rounded.empty() && !tried_dct) {
+        static_cast<void>(round_type(TxType::DctDct));
+    }
+    if (quantizer_level_ > 0 && search.trellis) {
+        std::ranges::stable_sort(rounded, {}, &std::pair<RdCost, TxType>::first);
+        size_t const survivors = stage_size(search.trellis_count, rounded.size());
+        for (size_t i = 0; i < survivors; ++i) {
+            auto const [rounded_cost, type] = rounded[i];
+            std::optional<TxCandidate> const candidate = try_levels(type, true);
+            if (note != nullptr && candidate && candidate->cost < rounded_cost) {
+                note->cost(static_cast<uint8_t>(type), candidate->cost);
+            }
+        }
     }
     if (best.cost >= search.bound) {
         best.cost = infeasible_cost;
@@ -309,6 +386,17 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     }
     if (note != nullptr) {
         note->chosen(static_cast<uint8_t>(best.type));
+    }
+    if (final_) {
+        // Commit the chosen levels' rate to the row's state.
+        CoeffBlock syntax = coeff_block(block, place, best.type, search, neighbours);
+        syntax.coeffs = std::span{buffers_.best_qcoeff}.first(coded_coefficients(place.size));
+        syntax.tx_type = best.eob == 0 ? TxType::DctDct : best.type;
+        std::optional<TxTypeSyntax> type_syntax;
+        if (place.plane == 0) {
+            type_syntax = TxTypeSyntax{.context = type_context, .tx_type = syntax.tx_type};
+        }
+        static_cast<void>(coefficient_rate(syntax, type_syntax));
     }
     write_tx_block(place, best, best_context);
     return best;

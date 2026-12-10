@@ -58,7 +58,9 @@ enum class EarlyExit : uint8_t {
 // stage by prediction cost where the decision has one) and evaluates the first `exact_count`
 // exactly. A luma mode is evaluated exactly with the plain transform first (one transform of
 // the largest size, DCT_DCT); the best `refine_count` of those then search their transform
-// partitions and types. The other kinds ignore `refine_count`. A count of 0 counts as 1.
+// partitions and types. Every transform type is quantized by plain rounding first; the best
+// `refine_count` of those are quantized again by the trellis when the search runs one. The other
+// kinds ignore `refine_count`. A count of 0 counts as 1.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;

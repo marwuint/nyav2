@@ -19,7 +19,8 @@ that flag.
 
 Mode decision gets cases too: the full policy, a slow preset that tries every partition kind,
 the fastest preset, and superblocks sampled for a full search (the decision log must mark some
-and not others). A preset run records its decision map; replaying the map must give the same
+and not others). Plain rounding, the fast trellis on the exact rate model, TCQ and parity
+hiding get a case each, the two tools also in the full search. A preset run records its decision map; replaying the map must give the same
 stream, even with a full fallback that would change it if the map missed a decision. The same
 map is also replayed at another qp (a stale map) and at another picture size (ignored), and
 garbled: every answer replaced by random bytes and a random coarse layer added. Decoders judge
@@ -151,6 +152,18 @@ def decision_cases(first: int) -> list[Case]:
         Case((202, 118), 10, QPS[1], ["--decision-map-in", "{map_in}"], map_from=record),
         Case((176, 144), 10, QPS[0], ["--decision-map-in", "{map_in}"], map_from=record),
         Case((202, 118), 10, QPS[0], ["--decision-map-in", "{map_in}"], map_from=record, garble=True),
+        # The quantizers and coefficient tools: plain rounding, the fast trellis with parity
+        # hiding on the exact rate model, TCQ at a preset and in the full search, and parity
+        # hiding in the full search.
+        Case((176, 144), 10, QPS[0], ["--quantizer", "rounding"]),
+        Case(
+            (202, 118), 8, FILTER_QP,
+            ["--quantizer", "fast-trellis", "--coefficient-tool", "parity-hiding", "--rate-model", "exact"],
+        ),
+        Case((202, 118), 10, QPS[0], ["--coefficient-tool", "tcq"]),
+        Case((176, 144), 8, FILTER_QP, ["--coefficient-tool", "tcq", "--quantizer", "rounding"]),
+        Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", "--coefficient-tool", "tcq", *one]),
+        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--coefficient-tool", "parity-hiding", *one]),
     ]
 
 

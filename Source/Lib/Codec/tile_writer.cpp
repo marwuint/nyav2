@@ -372,7 +372,7 @@ class TileWriter {
             .plane_bsize = subsampled_size(block.size, ss_x, ss_y),
             .neighbours = {.above = above, .left = left},
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
-            .flags = {},
+            .flags = intra_coefficient_flags(sequence_.decisions.coefficient_tool),
         };
         uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, [&](int eob) {
             if (place.plane == 0) {

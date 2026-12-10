@@ -477,6 +477,7 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
     if (speed.tx_type_early_exit != 0) {
         out.early_exit = EarlyExit::OnZeroResidual;
     }
+    out.refine_count = speed.tx_type_trellis_count;
     if (out.items.empty()) {
         // DCT_DCT is in every set, so this happens only for a context the syntax rejects.
         out.items.push_back(TxType::DctDct);

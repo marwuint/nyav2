@@ -6,12 +6,14 @@
 #include "Entropy/intra_mode_writer.hpp"
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/rate_estimator.hpp"
 #include "Entropy/tx_writer.hpp"
+#include "Entropy/txb_context.hpp"
 
 #include <memory>
 #include <optional>
 
-// The cost in bits of syntax that mode decision considers coding.
+// The cost in bits of syntax that mode decision considers coding, as a `Rate` (1/512 bit).
 //
 // A rate model answers "what would these symbols cost now": `set_context` names the entropy
 // state (`FrameContext`) the symbols would be coded with, and each query takes the same syntax
@@ -19,11 +21,16 @@
 // decision: then the real writers code it (see `SymbolCounter`), and the next superblock's
 // search names the new state.
 //
-// `ExactRateModel` is the reference: it runs the real writers on a copy of the state into a
-// range coder and reads the coder's bit count, so CDF adaptation within the queried syntax and
-// the coder's own rounding are included. A table-driven estimator (ticket 52,
-// `Entropy/rate_estimator`) plugs in as another implementation, builds its tables in
-// `set_context`, and is tested against this one.
+// Two models:
+//  - `EstimatedRateModel`, the default: ticket 52's estimator (`Entropy/rate_estimator`). The
+//    writers run with a `CostCounter`, which costs each symbol under the CDFs as the state holds
+//    them, and the coefficients are costed with table look-ups (`coeff_rate`). It leaves out the
+//    adaptation of the CDFs within one query and the range coder's rounding.
+//  - `ExactRateModel`, the reference: it runs the real writers on a copy of the state into a
+//    range coder and reads the coder's bit count, so CDF adaptation within the queried syntax
+//    and the coder's own rounding are included. Exact and slow.
+//
+// mode_decision_test bounds the difference of the two over a superblock.
 
 namespace nyav2 {
 
@@ -45,8 +52,8 @@ class RateModel {
     virtual ~RateModel() = default;
 
     // The state the queries read until the next call. `fc` must outlive them and not change
-    // meanwhile.
-    virtual void set_context(FrameContext const& fc) = 0;
+    // meanwhile. A query may adapt `fc` while it runs and puts it back before it returns.
+    virtual void set_context(FrameContext& fc) = 0;
     // The partition symbols of a block (none when the partition is inferred).
     [[nodiscard]] virtual Rate partition(PartitionSyntax const& syntax) = 0;
     // The mode info of a block of an intra frame.
@@ -93,7 +100,7 @@ class ExactRateModel final : public RateModel {
   public:
     ExactRateModel();
 
-    void set_context(FrameContext const& fc) override;
+    void set_context(FrameContext& fc) override;
     [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
     [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
     [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
@@ -107,6 +114,42 @@ class ExactRateModel final : public RateModel {
     std::unique_ptr<FrameContext> scratch_;
     FrameContext const* source_ = nullptr;
     SymbolCounter counter_;
+};
+
+// The context byte `write_coefficients` returns for `block`: the sum of its levels (at most
+// 7) and the sign of its first coefficient (`with_dc_sign`).
+[[nodiscard]] uint8_t coefficient_context(CoeffBlock const& block);
+
+// The estimator. Coefficients are costed with `tables`, which its owner refreshes
+// (`CoeffRateTables::refresh`) from the state `set_context` names before it queries
+// coefficients, so the same tables can serve a trellis quantizer (Codec/rdoq.hpp). Every other
+// query reads the CDFs of that state directly. Cheap to construct; queries allocate nothing.
+class EstimatedRateModel final : public RateModel {
+  public:
+    explicit EstimatedRateModel(CoeffRateTables const& tables)
+        : tables_(&tables) {}
+
+    void set_context(FrameContext& fc) override;
+    [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
+    [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
+    [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
+    [[nodiscard]] TxBlockRate coefficients(
+        CoeffBlock const& block,
+        std::optional<TxTypeSyntax> const& tx_type
+    ) override;
+
+    // The same for a block whose coefficient rate is known, as a quantizer returns it with
+    // the levels: `rate` must be `coeff_rate(tables, block)` and `eob` `coded_eob(block)`.
+    [[nodiscard]] TxBlockRate coefficients(
+        CoeffBlock const& block,
+        std::optional<TxTypeSyntax> const& tx_type,
+        CoeffRate const& rate,
+        int eob
+    );
+
+  private:
+    CoeffRateTables const* tables_;
+    FrameContext* fc_ = nullptr;
 };
 
 } // namespace nyav2
