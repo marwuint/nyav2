@@ -75,6 +75,9 @@ GPU_JOBS = int(os.environ.get("AV2_GPU_JOBS", "4"))
 GPU_LOCK_DIRECTORY = Path(
     os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir()), f"nyav2-gpu-{os.getuid()}"
 )
+# One device probe may take this long, and is tried this often, before the backend is skipped.
+GPU_PROBE_SECONDS = 60
+GPU_PROBE_ATTEMPTS = 3
 
 # The viewing condition of an SDR display, in nits; libjxl's butteraugli uses the same.
 BUTTERAUGLI_INTENSITY = 80.0
@@ -477,13 +480,31 @@ class VshipBackend(Backend):
         missing = tool_problem(VSHIP_LIBRARY, "make build BACKEND=Vulkan in the vship directory")
         if missing:
             return missing
-        try:
-            library = VshipLibrary(VSHIP_LIBRARY)
-            with gpu_slot():
-                library.pick_device()
-        except (OSError, RuntimeError) as error:
-            return f"vship cannot start: {error}"
-        return None
+        if self.gpu is not None:
+            return None
+        # The probe runs in a child with a time limit: a Vulkan driver that stalls in its
+        # setup (seen once, ticket 67) then costs a retry instead of hanging the caller. The
+        # device it picks is kept, so scoring does not probe again.
+        probe = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import metrics; "
+            "print(metrics.VshipLibrary(metrics.VSHIP_LIBRARY).pick_device())"
+        )
+        command = [sys.executable, "-c", probe, str(Path(__file__).resolve().parent)]
+        error = "no attempt"
+        with gpu_slot():
+            for _ in range(GPU_PROBE_ATTEMPTS):
+                try:
+                    done = subprocess.run(
+                        command, capture_output=True, text=True, timeout=GPU_PROBE_SECONDS
+                    )
+                except subprocess.TimeoutExpired:
+                    error = f"the device probe did not return in {GPU_PROBE_SECONDS} s"
+                    continue
+                if done.returncode == 0 and done.stdout.strip().isdigit():
+                    self.gpu = int(done.stdout.strip())
+                    return None
+                error = (done.stderr.strip().splitlines() or ["the device probe failed"])[-1]
+        return f"vship cannot start: {error}"
 
     def run(self, source: Path, decoded: Path, frames: int) -> Result:
         reference, distorted = read_y4m(source), read_y4m(decoded)
