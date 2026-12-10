@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <numeric>
+#include <optional>
 #include <print>
 #include <random>
 #include <span>
@@ -27,17 +28,19 @@ namespace {
 using nyav2::BitDepth;
 using nyav2::ConstPlaneView;
 using nyav2::ConstResidualView;
+using nyav2::CpuArch;
+using nyav2::CpuDescription;
+using nyav2::CpuFeature;
 using nyav2::CpuLevel;
+using nyav2::CpuLevelInfo;
+using nyav2::CpuVendor;
+using nyav2::KernelChoice;
+using nyav2::KernelRequest;
 using nyav2::KernelTable;
+using nyav2::KernelTuning;
 using nyav2::PlaneView;
 using nyav2::Residual;
 using nyav2::Sample;
-
-constexpr std::array<CpuLevel, nyav2::cpu_level_count> levels{
-    CpuLevel::Scalar,
-    CpuLevel::Avx2,
-    CpuLevel::Avx512,
-};
 
 constexpr int size = 16;
 constexpr BitDepth depth = BitDepth::Ten;
@@ -306,8 +309,12 @@ using VariantCheck = void (*)(KernelTable const& table, std::mt19937& rng);
 struct Entry {
     std::string_view name;
     size_t bytes = 0;
-    bool (*is_scalar)(KernelTable const& table) = nullptr;
+    bool (*same)(KernelTable const& a, KernelTable const& b) = nullptr;
     VariantCheck check = nullptr;
+
+    [[nodiscard]] bool is_scalar(KernelTable const& table) const {
+        return same(table, nyav2::kernel_table(CpuLevel::Scalar));
+    }
 };
 
 template<auto Member>
@@ -315,9 +322,9 @@ constexpr Entry entry(std::string_view name, VariantCheck check = nullptr) {
     return {
         .name = name,
         .bytes = sizeof(std::declval<KernelTable&>().*Member),
-        .is_scalar =
-            [](KernelTable const& table) {
-                return table.*Member == nyav2::kernel_table(CpuLevel::Scalar).*Member;
+        .same =
+            [](KernelTable const& a, KernelTable const& b) {
+                return a.*Member == b.*Member;
             },
         .check = check,
     };
@@ -341,6 +348,8 @@ constexpr std::array entries{
         "scale_coefficients",
         nyav2::test::check_scale_coefficients
     ),
+    entry<&KernelTable::tcq_search>("tcq_search", nyav2::test::check_tcq_search),
+    entry<&KernelTable::coeff_error>("coeff_error", nyav2::test::check_coeff_error),
     entry<&KernelTable::predict_intra>("predict_intra", nyav2::test::check_predict_intra),
     entry<&KernelTable::predict_directional_z1_idif>(
         "predict_directional_z1_idif",
@@ -458,11 +467,15 @@ static_assert(
     "every KernelTable entry must be listed in `entries`, with its variant test"
 );
 
-// Runs the variant test of every entry a level replaces, and fails on a replaced entry that
-// has none. A level this machine cannot run is only checked for missing tests.
-void variants_are_tested(CpuLevel level, std::mt19937& rng) {
-    KernelTable const& table = nyav2::kernel_table(level);
-    bool const runs = level <= nyav2::detect_cpu_level();
+// Runs the variant test of every entry `table` (a level's or a tuning's, named `label`)
+// replaces, and fails on a replaced entry that has none. A table this machine cannot run is only
+// checked for missing tests.
+void variants_are_tested(
+    KernelTable const& table,
+    std::string_view label,
+    bool runs,
+    std::mt19937& rng
+) {
     for (Entry const& e : entries) {
         if (e.is_scalar(table)) {
             continue;
@@ -471,60 +484,215 @@ void variants_are_tested(CpuLevel level, std::mt19937& rng) {
             std::println(
                 stderr,
                 "{}: entry {} is not the scalar kernel and has no variant test",
-                nyav2::cpu_level_name(level),
+                label,
                 e.name
             );
             CHECK(e.check != nullptr);
             continue;
         }
         if (!runs) {
-            std::println(
-                stderr,
-                "{}: {} not run, this machine lacks the level",
-                nyav2::cpu_level_name(level),
-                e.name
-            );
+            std::println(stderr, "{}: {} not run, this machine lacks the level", label, e.name);
             continue;
         }
         e.check(table, rng);
     }
 }
 
-// The cap the environment sets, and that a misspelt value turns every variant off.
-void the_environment_caps_the_level() {
+// The levels meson builds libraries for (`simd_levels` in Source/Lib/meson.build) are the levels
+// of `cpu_levels`, of the same architectures; and the architecture meson compiled the detection
+// of is the one `detect_cpu` reports.
+void meson_agrees() {
+    std::vector<std::string> listed;
+    std::string_view rest = NYAV2_MESON_LEVELS;
+    while (!rest.empty()) {
+        size_t const end = std::min(rest.find(' '), rest.size());
+        listed.emplace_back(rest.substr(0, end));
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+    }
+    std::vector<std::string> described;
+    for (CpuLevelInfo const& info : nyav2::cpu_levels) {
+        if (info.level != CpuLevel::Scalar) {
+            described.push_back(
+                std::string(nyav2::cpu_arch_name(info.arch)) + ":" + std::string(info.name)
+            );
+        }
+    }
+    std::ranges::sort(listed);
+    std::ranges::sort(described);
+    if (listed != described) {
+        std::println(
+            stderr,
+            "meson's levels \"{}\" are not cpu_levels' (Kernel/cpu_features.hpp)",
+            NYAV2_MESON_LEVELS
+        );
+    }
+    CHECK(listed == described);
+    CHECK(nyav2::cpu_arch_name(nyav2::detect_cpu().arch) == NYAV2_MESON_SIMD_ARCH);
+}
+
+// A level of an architecture the build has no levels for has the scalar table, and so does
+// every level of a build without SIMD: nothing of another ISA is linked in.
+void other_architectures_are_scalar() {
+    CpuArch const built = nyav2::detect_cpu().arch;
+    for (CpuLevelInfo const& info : nyav2::cpu_levels) {
+        if (info.arch != built) {
+            CHECK(&nyav2::kernel_table(info.level) == &nyav2::kernel_table(CpuLevel::Scalar));
+        }
+    }
+}
+
+// The level choice on made-up CPUs: the deepest level the CPU runs, under the cap.
+void the_level_follows_the_cpu() {
+    CpuDescription const v3{.arch = CpuArch::X86, .features = {CpuFeature::X86V3}};
+    CpuDescription const v4{
+        .arch = CpuArch::X86,
+        .features = {CpuFeature::X86V3, CpuFeature::X86V4},
+    };
+    CpuDescription const sve2{
+        .arch = CpuArch::Aarch64,
+        .features = {CpuFeature::Neon, CpuFeature::Sve2},
+    };
+    auto const level = [](CpuDescription const& cpu, std::optional<CpuLevel> cap) {
+        return nyav2::choose_kernels(cpu, {.cap = cap, .tuning = "none"}).level;
+    };
+    CHECK(level({}, std::nullopt) == CpuLevel::Scalar);
+    CHECK(level(v3, std::nullopt) == CpuLevel::Avx2);
+    CHECK(level(v4, std::nullopt) == CpuLevel::Avx512);
+    CHECK(level(v4, CpuLevel::Avx2) == CpuLevel::Avx2);
+    CHECK(level(v4, CpuLevel::Scalar) == CpuLevel::Scalar);
+    CHECK(level(v4, CpuLevel::Neon) == CpuLevel::Scalar);
+    CHECK(level(sve2, std::nullopt) == CpuLevel::Sve2);
+    CHECK(level(sve2, CpuLevel::Neon) == CpuLevel::Neon);
+    CHECK(level(sve2, CpuLevel::Avx512) == CpuLevel::Scalar);
+    // A level needs its base: SVE2 without Advanced SIMD runs neither.
+    CHECK(
+        level({.arch = CpuArch::Aarch64, .features = {CpuFeature::Sve2}}, std::nullopt)
+        == CpuLevel::Scalar
+    );
+    // Features of another architecture count for nothing.
+    CHECK(
+        level({.arch = CpuArch::Riscv64, .features = v4.features}, std::nullopt) == CpuLevel::Scalar
+    );
+    for (CpuLevelInfo const& info : nyav2::cpu_levels) {
+        KernelChoice const choice =
+            nyav2::choose_kernels(v4, {.cap = info.level, .tuning = "none"});
+        CHECK(choice.table == &nyav2::kernel_table(choice.level));
+        CHECK(choice.tuning == nullptr);
+    }
+}
+
+// The caps the environment and the encoder set, and that a misspelt level turns every variant
+// off.
+void the_caps_combine() {
     CHECK(!nyav2::cpu_level_cap(nullptr).has_value());
     CHECK(!nyav2::cpu_level_cap("").has_value());
     CHECK(nyav2::cpu_level_cap("scalar") == CpuLevel::Scalar);
     CHECK(nyav2::cpu_level_cap("avx2") == CpuLevel::Avx2);
     CHECK(nyav2::cpu_level_cap("avx512") == CpuLevel::Avx512);
+    CHECK(nyav2::cpu_level_cap("sve2") == CpuLevel::Sve2);
     CHECK(nyav2::cpu_level_cap("avx") == CpuLevel::Scalar);
-    for (size_t i = 0; i < nyav2::cpu_level_count; ++i) {
-        auto const level = static_cast<CpuLevel>(i);
-        CHECK(nyav2::cpu_level_from_name(nyav2::cpu_level_name(level)) == level);
+    for (CpuLevelInfo const& info : nyav2::cpu_levels) {
+        CHECK(nyav2::cpu_level_from_name(info.name) == info.level);
+        CHECK(nyav2::cpu_level_includes(info.level, CpuLevel::Scalar));
+        CHECK(nyav2::cpu_level_meet(info.level, info.level) == info.level);
     }
 
-    char const* const saved =
+    KernelRequest const none = nyav2::kernel_request(std::nullopt, nullptr, nullptr);
+    CHECK(!none.cap.has_value());
+    CHECK(!none.tuning.has_value());
+    CHECK(!nyav2::kernel_request(std::nullopt, "", "").tuning.has_value());
+    CHECK(nyav2::kernel_request(CpuLevel::Avx512, "avx2", nullptr).cap == CpuLevel::Avx2);
+    CHECK(nyav2::kernel_request(CpuLevel::Avx2, "avx512", nullptr).cap == CpuLevel::Avx2);
+    CHECK(nyav2::kernel_request(CpuLevel::Avx2, nullptr, nullptr).cap == CpuLevel::Avx2);
+    CHECK(nyav2::kernel_request(CpuLevel::Sve2, "avx512", nullptr).cap == CpuLevel::Scalar);
+    CHECK(nyav2::kernel_request(std::nullopt, "sve2", "zen5").tuning == "zen5");
+
+    // What the process selects is the choice for this machine and its environment.
+    char const* const level =
         std::getenv(nyav2::cpu_level_variable); // NOLINT(concurrency-mt-unsafe)
-    CpuLevel const detected = nyav2::detect_cpu_level();
-    CpuLevel const expected = std::min(detected, nyav2::cpu_level_cap(saved).value_or(detected));
-    CHECK(nyav2::selected_cpu_level() == expected);
-    CHECK(&nyav2::select_kernel_table() == &nyav2::kernel_table(expected));
-    // The cap wins over what the machine can run, and the lower of the two caps wins.
+    char const* const tuning =
+        std::getenv(nyav2::cpu_tuning_variable); // NOLINT(concurrency-mt-unsafe)
+    KernelChoice const expected = nyav2::choose_kernels(
+        nyav2::detect_cpu(),
+        nyav2::kernel_request(std::nullopt, level, tuning)
+    );
+    KernelChoice const selected = nyav2::select_kernels();
+    CHECK(selected.level == expected.level);
+    CHECK(selected.table == expected.table);
+    CHECK(&nyav2::select_kernel_table() == expected.table);
     CHECK(
         &nyav2::select_kernel_table(CpuLevel::Scalar) == &nyav2::kernel_table(CpuLevel::Scalar)
     );
-    CHECK(setenv(nyav2::cpu_level_variable, "scalar", 1) == 0); // NOLINT(concurrency-mt-unsafe)
-    CHECK(nyav2::selected_cpu_level() == CpuLevel::Scalar);
-    CHECK(setenv(nyav2::cpu_level_variable, "avx512", 1) == 0); // NOLINT(concurrency-mt-unsafe)
-    CHECK(nyav2::selected_cpu_level(CpuLevel::Scalar) == CpuLevel::Scalar);
-    CHECK(nyav2::selected_cpu_level() == detected);
-    if (saved != nullptr) {
-        std::string const value = saved;
-        int const restored =
-            setenv(nyav2::cpu_level_variable, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        CHECK(restored == 0);
-    } else {
-        CHECK(unsetenv(nyav2::cpu_level_variable) == 0); // NOLINT(concurrency-mt-unsafe)
+}
+
+// A tuning replaces its level's table on the CPUs it matches, or when the request names it, and
+// nowhere else. The tuning here is the test's own; the build's tunings are checked in `main`.
+void tunings_apply_to_their_level() {
+    KernelTable const& scalar = nyav2::kernel_table(CpuLevel::Scalar);
+    std::array const tunings{
+        KernelTuning{
+            .name = "test-zen5",
+            .level = CpuLevel::Avx512,
+            .vendor = CpuVendor::Amd,
+            .family = 0x1a,
+            .first_model = 0x00,
+            .last_model = 0x4f,
+            .table = &scalar,
+        },
+    };
+    CpuDescription zen5{
+        .arch = CpuArch::X86,
+        .features = {CpuFeature::X86V3, CpuFeature::X86V4},
+        .vendor = CpuVendor::Amd,
+        .family = 0x1a,
+        .model = 0x44,
+    };
+    auto const choose = [&](CpuDescription const& cpu, KernelRequest const& request) {
+        return nyav2::choose_kernels(cpu, request, tunings);
+    };
+    KernelChoice const matched = choose(zen5, {});
+    CHECK(matched.level == CpuLevel::Avx512);
+    CHECK(matched.tuning == tunings.data());
+    CHECK(matched.table == &scalar);
+    // Off by name, by an unknown name, and when the cap leaves another level.
+    CHECK(choose(zen5, {.tuning = "none"}).tuning == nullptr);
+    CHECK(choose(zen5, {.tuning = "zen6"}).tuning == nullptr);
+    CHECK(choose(zen5, {.cap = CpuLevel::Avx2}).tuning == nullptr);
+    CHECK(choose(zen5, {.cap = CpuLevel::Avx2}).table == &nyav2::kernel_table(CpuLevel::Avx2));
+    // Another model, family or vendor does not match; naming the tuning forces it.
+    CpuDescription other = zen5;
+    other.model = 0x50;
+    CHECK(choose(other, {}).tuning == nullptr);
+    other = zen5;
+    other.family = 0x19;
+    CHECK(choose(other, {}).tuning == nullptr);
+    other.vendor = CpuVendor::Intel;
+    CHECK(choose(other, {}).tuning == nullptr);
+    CHECK(choose(other, {.tuning = "test-zen5"}).tuning == tunings.data());
+    // Forcing never raises the level: a CPU without AVX-512 keeps its AVX2 table.
+    other.features = {CpuFeature::X86V3};
+    CHECK(choose(other, {.tuning = "test-zen5"}).tuning == nullptr);
+    CHECK(choose(other, {.tuning = "test-zen5"}).level == CpuLevel::Avx2);
+}
+
+// Each tuning of the build is of a level of its architecture, has a unique name that is not a
+// way to turn tuning off, changes at least one entry of its level's table, and every entry it
+// changes has a variant test, which runs here when this machine runs the level.
+void build_tunings_are_tested(std::mt19937& rng) {
+    CpuDescription const cpu = nyav2::detect_cpu();
+    std::vector<std::string_view> names;
+    for (KernelTuning const& tuning : nyav2::kernel_tunings()) {
+        CHECK(nyav2::cpu_level_info(tuning.level).arch == cpu.arch);
+        CHECK(tuning.table != nullptr);
+        CHECK(!tuning.name.empty());
+        CHECK(tuning.name != "none");
+        CHECK(std::ranges::find(names, tuning.name) == names.end());
+        names.push_back(tuning.name);
+        KernelTable const& level = nyav2::kernel_table(tuning.level);
+        CHECK(std::ranges::any_of(entries, [&](Entry const& e) {
+            return !e.same(*tuning.table, level);
+        }));
+        variants_are_tested(*tuning.table, tuning.name, nyav2::cpu_runs(cpu, tuning.level), rng);
     }
 }
 
@@ -533,20 +701,27 @@ void the_environment_caps_the_level() {
 int main() {
     // A fixed seed keeps a failure reproducible.
     std::mt19937 rng(2026); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-    for (CpuLevel const level : levels) {
-        KernelTable const& table = nyav2::kernel_table(level);
+    CpuDescription const cpu = nyav2::detect_cpu();
+    for (CpuLevelInfo const& info : nyav2::cpu_levels) {
+        KernelTable const& table = nyav2::kernel_table(info.level);
         every_entry_is_set(table);
-        CHECK(!nyav2::cpu_level_name(level).empty());
-        if (level <= nyav2::detect_cpu_level()) {
+        CHECK(!info.name.empty());
+        bool const runs = nyav2::cpu_runs(cpu, info.level);
+        if (runs) {
             for (int i = 0; i < 20; ++i) {
                 matches_scalar(table, rng);
                 inter_matches_scalar(table, rng);
             }
         }
-        if (level != CpuLevel::Scalar) {
-            variants_are_tested(level, rng);
+        if (info.level != CpuLevel::Scalar) {
+            variants_are_tested(table, info.name, runs, rng);
         }
     }
-    the_environment_caps_the_level();
+    build_tunings_are_tested(rng);
+    meson_agrees();
+    other_architectures_are_scalar();
+    the_level_follows_the_cpu();
+    the_caps_combine();
+    tunings_apply_to_their_level();
     return check_result();
 }

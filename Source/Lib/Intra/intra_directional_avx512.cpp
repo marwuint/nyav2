@@ -72,7 +72,7 @@ constexpr std::array<Dir512TapPairs, 32> dir512_tap_pairs = [] {
         DrInterpTaps const& t = dr_interp_filter[i];
         table[i] = {
             .first_second = dir512_pair_of(t[0], t[1]),
-            .third_fourth = dir512_pair_of(t[2], t[3])
+            .third_fourth = dir512_pair_of(t[2], t[3]),
         };
     }
     return table;
@@ -306,33 +306,41 @@ void dir512_z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, B
     return dir512_idif_32<true>(p, ~lanes_mask_16(static_cast<size_t>(skip)), taps, max_value);
 }
 
-// The prediction from the left edge of the tile at (c0, r0), row by row in `rows[32]`: the 32
-// columns, each 32 rows from `r0`, in four groups of eight transposed with 8x8 transposes,
-// and the groups side by side with the 128-bit lane shuffles of a 4x4 transpose.
-void dir512_z2_left_tile(
-    Sample const* left_edge,
-    int c0,
-    int r0,
-    DirectionalStep step,
-    int mrl_index,
-    __m512i max_value,
-    __m512i* rows
-) {
+// The tile at (c0, r0) of zone 2 and what its left prediction reads.
+struct Dir512LeftTile {
+    Sample const* left_edge = nullptr;
+    int c0 = 0;
+    int r0 = 0;
+    DirectionalStep step;
+    int mrl_index = 0;
+    __m512i max_value{};
+};
+
+// Group `g` of the left prediction of the tile: the 8 columns 8g to 8g + 7, each 32 rows from
+// `r0`, transposed so that lane k of `group[i]` holds row 8k + i.
+void dir512_z2_left_group(Dir512LeftTile const& tile, int g, __m512i* group) {
+    __m512i column[8];
+    for (int j = 0; j < 8; ++j) {
+        int const y = -(tile.c0 + (8 * g) + j + 1 + tile.mrl_index) * tile.step.dy;
+        int const start = (y >> dir512_frac_bits) + tile.r0;
+        column[j] = dir512_idif_32_from(
+            tile.left_edge + start,
+            -1 - tile.mrl_index - start,
+            dir512_taps_of(dir512_phase_of(y)),
+            tile.max_value
+        );
+    }
+    dir512_transpose_8x8(column, group);
+}
+
+// The prediction from the left edge of the tile, row by row in `rows[32]`: the 32 columns, each
+// 32 rows from `r0`, in four groups of eight transposed with 8x8 transposes, and the groups side
+// by side with the 128-bit lane shuffles of a 4x4 transpose.
+void dir512_z2_left_tile(Dir512LeftTile const& tile, __m512i* rows) {
     // Group g, row i of its transpose: lane k holds row 8k + i of columns 8g to 8g + 7.
     __m512i group[4][8];
     for (int g = 0; g < 4; ++g) {
-        __m512i column[8];
-        for (int j = 0; j < 8; ++j) {
-            int const y = -(c0 + (8 * g) + j + 1 + mrl_index) * step.dy;
-            int const start = (y >> dir512_frac_bits) + r0;
-            column[j] = dir512_idif_32_from(
-                left_edge + start,
-                -1 - mrl_index - start,
-                dir512_taps_of(dir512_phase_of(y)),
-                max_value
-            );
-        }
-        dir512_transpose_8x8(column, group[g]);
+        dir512_z2_left_group(tile, g, group[g]);
     }
     for (int i = 0; i < 8; ++i) {
         __m512i const low0 = _mm512_shuffle_i64x2(group[0][i], group[1][i], 0x44);
@@ -344,6 +352,25 @@ void dir512_z2_left_tile(
         rows[16 + i] = _mm512_shuffle_i64x2(high0, high1, 0x88);
         rows[24 + i] = _mm512_shuffle_i64x2(high0, high1, 0xDD);
     }
+}
+
+// The lanes of row `r` in the tile at column `c0` that the left edge predicts, the lanes below
+// the first column of the row the above edge predicts.
+[[nodiscard]] int dir512_z2_left_lanes(
+    bool need_left,
+    bool need_above,
+    int r,
+    int c0,
+    int dx,
+    int mrl_index
+) {
+    if (!need_left) {
+        return 0;
+    }
+    if (!need_above) {
+        return dir512_lanes;
+    }
+    return std::clamp(dir512_z2_first_above_column(r, dx, mrl_index) - c0, 0, dir512_lanes);
 }
 
 void dir512_z2_idif(
@@ -367,19 +394,23 @@ void dir512_z2_idif(
             bool const need_left =
                 dir512_z2_first_above_column(r0 + dir512_lanes - 1, step.dx, mrl_index) > c0;
             if (need_left) {
-                dir512_z2_left_tile(left_edge, c0, r0, step, mrl_index, max_value, from_left);
+                dir512_z2_left_tile(
+                    Dir512LeftTile{
+                        .left_edge = left_edge,
+                        .c0 = c0,
+                        .r0 = r0,
+                        .step = step,
+                        .mrl_index = mrl_index,
+                        .max_value = max_value,
+                    },
+                    from_left
+                );
             }
             for (int i = 0; i < dir512_lanes; ++i) {
                 int const r = r0 + i;
                 // The lanes below `left_lanes` come from the left edge.
                 int const left_lanes =
-                    !need_left    ? 0
-                    : !need_above ? dir512_lanes
-                                  : std::clamp(
-                                        dir512_z2_first_above_column(r, step.dx, mrl_index) - c0,
-                                        0,
-                                        dir512_lanes
-                                    );
+                    dir512_z2_left_lanes(need_left, need_above, r, c0, step.dx, mrl_index);
                 __m512i out;
                 if (left_lanes == dir512_lanes) {
                     out = from_left[i];

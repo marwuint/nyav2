@@ -282,6 +282,10 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     };
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
+    // Every hardware thread, SMT siblings included. A second thread on each core shortened a
+    // 1080p encode by 7% on 12 cores and by 21% on 3, for 1.5 times the CPU time: the
+    // siblings run the same instructions at lower speed. Past 8 threads a thread adds only its
+    // own workspaces (about 5 MB), not a coding state.
     int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
     seq.thread_count = config.thread_count != 0 ? config.thread_count : hardware;
 

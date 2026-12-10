@@ -922,11 +922,12 @@ void check_determinism_and_allocation() {
     // leaves a level behind changes a later block's contexts in `dirty` only.
     auto dirty = std::make_unique<RdoqWorkspace>();
     std::ranges::fill(std::as_writable_bytes(std::span{dirty.get(), 1}), std::byte{0xA5});
-    for (auto& generation : dirty->views) {
+    for (auto& generation : dirty->tcq.views) {
         for (auto& view : generation) {
             view.fill(0);
         }
     }
+    dirty->tcq.zero_view.fill(0);
     dirty->zero_view.fill(0);
     dirty->levels.fill(0);
     auto const options = option_sets();

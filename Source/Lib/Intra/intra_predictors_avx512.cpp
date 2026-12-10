@@ -75,16 +75,13 @@ template<int W>
 void pred512_paeth_pred(PlaneView dst, Sample const* above, Sample const* left) {
     __m512i const tl = _mm512_set1_epi16(static_cast<int16_t>(above[-1]));
     __m512i const t0 = zz_loadu_512(above);
-    __m512i t1 = t0;
-    if constexpr (W == 64) {
-        t1 = zz_loadu_512(above + pred512_lanes);
-    }
+    __m512i const top_high = W == 64 ? zz_loadu_512(above + pred512_lanes) : t0;
     for (int r = 0; r < dst.height; ++r) {
         __m512i const l = _mm512_set1_epi16(static_cast<int16_t>(left[r]));
         Sample* const row = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
         zz_storeu_512(row, pred512_paeth_row_avx512(t0, l, tl));
         if constexpr (W == 64) {
-            zz_storeu_512(row + pred512_lanes, pred512_paeth_row_avx512(t1, l, tl));
+            zz_storeu_512(row + pred512_lanes, pred512_paeth_row_avx512(top_high, l, tl));
         }
     }
 }

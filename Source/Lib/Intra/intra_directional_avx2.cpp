@@ -82,12 +82,12 @@ constexpr std::array<TapPairs, 32> tap_pairs = [] {
     return table;
 }();
 
-struct Taps {
+struct IdifTaps {
     __m256i first_second;
     __m256i third_fourth;
 };
 
-[[nodiscard]] Taps taps_of(int phase) {
+[[nodiscard]] IdifTaps taps_of(int phase) {
     TapPairs const& t = tap_pairs[static_cast<size_t>(phase)];
     return {
         .first_second = _mm256_set1_epi32(t.first_second),
@@ -103,7 +103,7 @@ struct Taps {
 // The IDIF filter of 16 samples: lane i is the filter of edge[p[i - 1]] to edge[p[i + 2]],
 // rounded by 7 bits and clamped to [0, max]. AVM: the multiply, add and clamp of
 // highbd_dr_prediction_z1_16xN_internal_idif_avx2 and highbd_dr_row8_32bit_idif_avx2.
-[[nodiscard]] __m256i idif_16(Sample const* p, Taps const& taps, __m256i max_value) {
+[[nodiscard]] __m256i idif_16(Sample const* p, IdifTaps const& taps, __m256i max_value) {
     __m256i const a0 = yy_loadu_256(p - 1);
     __m256i const a1 = yy_loadu_256(p);
     __m256i const a2 = yy_loadu_256(p + 1);
@@ -201,7 +201,7 @@ void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDept
             }
             return;
         }
-        Taps const taps = taps_of(phase_of(x));
+        IdifTaps const taps = taps_of(phase_of(x));
         // The lanes from `count` on are past the last base.
         int const count = max_base_x - base + 1;
         for (int c = 0; c < width; c += 16) {
@@ -219,7 +219,7 @@ void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDept
 // ---- Zone 3
 
 // AVM: highbd_transpose8x8_sse2 (lpf_common_sse2.h).
-void transpose_8x8(__m128i const* x, __m128i* d) {
+void transpose_8x8_words(__m128i const* x, __m128i* d) {
     __m128i const a0 = _mm_unpacklo_epi16(x[0], x[1]);
     __m128i const a1 = _mm_unpacklo_epi16(x[2], x[3]);
     __m128i const a2 = _mm_unpacklo_epi16(x[4], x[5]);
@@ -296,7 +296,7 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
             for (int j = 0; j < 8; ++j) {
                 low[j] = _mm256_castsi256_si128(column[j]);
             }
-            transpose_8x8(low, low_out);
+            transpose_8x8_words(low, low_out);
             int const rows = std::min(16, height - r0);
             for (int i = 0; i < std::min(rows, 8); ++i) {
                 store_row_samples(dst.data + ((r0 + i) * dst.stride) + c0, low_out[i], columns);
@@ -307,7 +307,7 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
                 for (int j = 0; j < 8; ++j) {
                     high[j] = _mm256_extracti128_si256(column[j], 1);
                 }
-                transpose_8x8(high, high_out);
+                transpose_8x8_words(high, high_out);
                 for (int i = 8; i < rows; ++i) {
                     store_row_samples(
                         dst.data + ((r0 + i) * dst.stride) + c0,
@@ -395,25 +395,25 @@ void z2_idif(
                     if (half * 8 >= rows) {
                         break;
                     }
-                    for (int side = 0; side < 2; ++side) {
-                        if (side * 8 >= columns) {
+                    for (int half_column = 0; half_column < 2; ++half_column) {
+                        if (half_column * 8 >= columns) {
                             break;
                         }
                         for (int j = 0; j < 8; ++j) {
-                            __m256i const col = column[(side * 8) + j];
+                            __m256i const col = column[(half_column * 8) + j];
                             part[j] = half == 0 ? _mm256_castsi256_si128(col)
                                                 : _mm256_extracti128_si256(col, 1);
                         }
-                        transpose_8x8(part, part_out);
+                        transpose_8x8_words(part, part_out);
                         for (int i = 0; i < 8; ++i) {
-                            if (side == 0) {
+                            if (half_column == 0) {
                                 first_half[i] = part_out[i];
                             } else {
                                 from_left[(half * 8) + i] =
                                     yy_set_m128i(part_out[i], first_half[i]);
                             }
                         }
-                        if (side == 0) {
+                        if (half_column == 0) {
                             for (int i = 0; i < 8; ++i) {
                                 from_left[(half * 8) + i] = _mm256_zextsi128_si256(first_half[i]);
                             }
@@ -493,7 +493,7 @@ void z2_idif(
     return _mm256_packus_epi32(lo, hi);
 }
 
-[[nodiscard]] __m256i load_lanes(Sample const* src, int lanes) {
+[[nodiscard]] __m256i load_blend_lanes(Sample const* src, int lanes) {
     if (lanes == 4) {
         return _mm256_zextsi128_si256(xx_loadl_64(src));
     }
@@ -530,7 +530,11 @@ void ibp_blend(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPl
             __m256i const weight = expand_weights(bands + (c >> shift), shift, lanes);
             store_lanes(
                 out + c,
-                blend_16(load_lanes(out + c, lanes), load_lanes(other + c, lanes), weight),
+                blend_16(
+                    load_blend_lanes(out + c, lanes),
+                    load_blend_lanes(other + c, lanes),
+                    weight
+                ),
                 lanes
             );
         }

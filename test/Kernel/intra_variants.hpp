@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/bit_math.hpp"
 #include "Intra/cfl.hpp"
 #include "Intra/intra_directional.hpp"
 #include "Intra/intra_edge.hpp"
@@ -601,30 +602,29 @@ inline void check_predict_cfl(KernelTable const& table, std::mt19937& rng) {
         0,
         1,
         -1,
-        (1 << 16),
-        -(1 << 16),
-        (1 << 17) - 1,
-        -((1 << 17) - 1),
-        (1 << 17),
-        -(1 << 17),
+        pow2(16),
+        -pow2(16),
+        pow2(17) - 1,
+        -(pow2(17) - 1),
+        pow2(17),
+        -pow2(17),
         std::numeric_limits<int32_t>::max(),
         -std::numeric_limits<int32_t>::max(),
-        (1 << 29) + 12345,
+        pow2(29) + 12345,
     };
     std::uniform_int_distribution<int> kind(0, 3);
     switch (kind(rng)) {
     case 0:
         return fixed[std::uniform_int_distribution<size_t>(0, fixed.size() - 1)(rng)];
     case 1:
-        return std::uniform_int_distribution<int32_t>(-(1 << 17) + 1, (1 << 17) - 1)(rng);
+        return std::uniform_int_distribution<int32_t>(-pow2(17) + 1, pow2(17) - 1)(rng);
     case 2: {
         int const bits = std::uniform_int_distribution<int>(1, 30)(rng);
-        int32_t const magnitude =
-            std::uniform_int_distribution<int32_t>(0, (int32_t{1} << bits) - 1)(rng);
+        int32_t const magnitude = std::uniform_int_distribution<int32_t>(0, pow2(bits) - 1)(rng);
         return std::bernoulli_distribution()(rng) ? magnitude : -magnitude;
     }
     default:
-        return std::uniform_int_distribution<int32_t>(-(1 << 20), 1 << 20)(rng);
+        return std::uniform_int_distribution<int32_t>(-pow2(20), pow2(20))(rng);
     }
 }
 
@@ -652,13 +652,19 @@ inline void check_predict_mhccp(KernelTable const& table, std::mt19937& rng) {
                             r.left = round % 3 == 0 ? neighbours(rng) : 0;
                             std::uniform_int_distribution<int> value(0, max_sample(depth));
                             std::bernoulli_distribution coin;
+                            // Every sample the maximum, 0 or the maximum, or any.
+                            auto const luma_sample = [&](int pattern) -> int {
+                                if (pattern == 1) {
+                                    return max_sample(depth);
+                                }
+                                if (pattern == 2) {
+                                    return coin(rng) ? max_sample(depth) : 0;
+                                }
+                                return value(rng);
+                            };
                             for (auto& line : r.luma) {
                                 for (uint16_t& v : line) {
-                                    v = static_cast<uint16_t>(
-                                        round == 1   ? max_sample(depth)
-                                        : round == 2 ? (coin(rng) ? max_sample(depth) : 0)
-                                                     : value(rng)
-                                    );
+                                    v = static_cast<uint16_t>(luma_sample(round));
                                 }
                             }
                             MhccpParameters parameters{};

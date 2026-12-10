@@ -42,10 +42,13 @@ class ModeDecisionScratch {
 };
 
 // Per-picture setup: the quantizer and lambda of `picture.qindex`, the picture's decision map,
-// and room for the decisions the configuration collects.
-void prepare_mode_decision(SequenceControl const& sequence, PictureControl& picture) NY_PRE(
-    picture.qindex > 0
-);
+// room for the decisions the configuration collects and, in an inter picture, the projected
+// motion field in the coding state, worked out in `scratch`.
+void prepare_mode_decision(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    MotionFieldScratch& scratch
+) NY_PRE(picture.qindex > 0);
 
 // Searches superblock (sb_row, sb_col) and codes what it finds: reconstructs it into
 // `picture.reconstruction`, records its partitions, coefficients and transform types in its

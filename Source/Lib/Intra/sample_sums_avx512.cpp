@@ -74,10 +74,7 @@ void sums512_flush(Sums512Accumulators& small, Sums512Accumulators& wide) {
 // The first `count` (1 to 16) samples at `p` widened to 32-bit lanes, the rest zero; nothing
 // past them is read.
 [[nodiscard]] __m512i sums512_load_widened(Sample const* p, int count) {
-    __m256i const raw = _mm256_maskz_loadu_epi16(
-        static_cast<__mmask16>(lanes_mask_32(static_cast<size_t>(count))),
-        p
-    );
+    __m256i const raw = _mm256_maskz_loadu_epi16(lanes_mask_32(static_cast<size_t>(count)), p);
     return _mm512_cvtepu16_epi32(raw);
 }
 

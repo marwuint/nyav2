@@ -208,17 +208,39 @@ namespace {
 
 // --- blend_compound ------------------------------------------------------------------------
 
+// The 32 16-bit weights of a step as two registers of 16 32-bit ones.
+[[nodiscard]] Blend512Pair blend512_widen_weights(__m512i w) {
+    return {
+        .lo = _mm512_cvtepu16_epi32(_mm512_castsi512_si256(w)),
+        .hi = _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(w, 1)),
+    };
+}
+
+// The blend of a step's 32 predictions under 32 mask weights.
+[[nodiscard]] Blend512Pair blend512_weighted_pair(
+    Blend512Pair a,
+    Blend512Pair b,
+    Blend512Pair w,
+    __m512i round_16,
+    int shift
+) {
+    return {
+        .lo = blend512_weighted_16(a.lo, b.lo, w.lo, mask_weight_bits, round_16, shift),
+        .hi = blend512_weighted_16(a.hi, b.hi, w.hi, mask_weight_bits, round_16, shift),
+    };
+}
+
 void blend512_blend_compound_rows(
     PlaneView dst,
     ConstInterPredView pred0,
     ConstInterPredView pred1,
     ConstMaskView mask,
     PlaneSubsampling sub,
-    int shift,
-    int max_value
+    BitDepth depth
 ) {
+    int const shift = mask_weight_bits + inter_rounding(depth, true).post_round;
     __m512i const round_16 = _mm512_set1_epi32(1 << (shift - 1));
-    __m512i const max_16 = _mm512_set1_epi16(static_cast<int16_t>(max_value));
+    __m512i const max_16 = _mm512_set1_epi16(static_cast<int16_t>(max_sample(depth)));
     for (int r = 0; r < dst.height; ++r) {
         InterPred const* const p0 = pred0.data + (static_cast<ptrdiff_t>(r) * pred0.stride);
         InterPred const* const p1 = pred1.data + (static_cast<ptrdiff_t>(r) * pred1.stride);
@@ -230,24 +252,7 @@ void blend512_blend_compound_rows(
             Blend512Pair const b = blend512_load_pred(p1 + c, count);
             blend512_store_clip(
                 out + c,
-                {
-                    .lo = blend512_weighted_16(
-                        a.lo,
-                        b.lo,
-                        _mm512_cvtepu16_epi32(_mm512_castsi512_si256(w)),
-                        mask_weight_bits,
-                        round_16,
-                        shift
-                    ),
-                    .hi = blend512_weighted_16(
-                        a.hi,
-                        b.hi,
-                        _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(w, 1)),
-                        mask_weight_bits,
-                        round_16,
-                        shift
-                    ),
-                },
+                blend512_weighted_pair(a, b, blend512_widen_weights(w), round_16, shift),
                 max_16,
                 count
             );
@@ -308,15 +313,7 @@ void blend_compound(
         avx2::blend_compound(dst, pred0, pred1, mask, mask_subsampling, depth);
         return;
     }
-    blend512_blend_compound_rows(
-        dst,
-        pred0,
-        pred1,
-        mask,
-        mask_subsampling,
-        mask_weight_bits + inter_rounding(depth, true).post_round,
-        max_sample(depth)
-    );
+    blend512_blend_compound_rows(dst, pred0, pred1, mask, mask_subsampling, depth);
 }
 
 void blend_inter_intra(

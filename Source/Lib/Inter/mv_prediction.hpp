@@ -205,6 +205,12 @@ struct MotionField {
     mi_rows > 0 && mi_cols > 0
 );
 
+// Makes `field` the empty field of the frame's size, keeping its buffers when they are large
+// enough, so a field kept from frame to frame allocates once.
+void reset_motion_field(MotionField& field, int mi_rows, int mi_cols) NY_PRE(
+    mi_rows > 0 && mi_cols > 0
+);
+
 [[nodiscard]] constexpr bool motion_field_valid(
     MotionField const& field,
     MvPredFrame const& frame

@@ -32,7 +32,7 @@ namespace nyav2::avx2 {
 
 namespace {
 
-constexpr int step = 8;
+constexpr int sums_step = 8;
 
 // A 32-bit lane accumulator is widened after this many steps: 64 squares of 12-bit samples,
 // 64 * 4095^2 < 2^31, and the weights 64 * 8190 are far below.
@@ -78,13 +78,13 @@ void flush(Accumulators& small, Accumulators& wide) {
 
 // The `count` (1 to 8) samples at `p` widened to 32-bit lanes, the rest zero.
 [[nodiscard]] __m256i load_widened(Sample const* p, int count) {
-    if (count == step) {
+    if (count == sums_step) {
         return _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<__m128i const*>(p)));
     }
     if (count == 4) {
         return _mm256_cvtepu16_epi32(_mm_loadl_epi64(reinterpret_cast<__m128i const*>(p)));
     }
-    alignas(16) Sample temp[step] = {};
+    alignas(16) Sample temp[sums_step] = {};
     std::memcpy(temp, p, static_cast<size_t>(count) * sizeof(Sample));
     return _mm256_cvtepu16_epi32(_mm_load_si128(reinterpret_cast<__m128i const*>(temp)));
 }
@@ -95,7 +95,7 @@ void flush(Accumulators& small, Accumulators& wide) {
     if (!at_edge) {
         return load_widened(p + 1, count);
     }
-    alignas(16) Sample temp[step] = {};
+    alignas(16) Sample temp[sums_step] = {};
     std::memcpy(temp, p + 1, static_cast<size_t>(count - 1) * sizeof(Sample));
     temp[count - 1] = p[count - 1];
     return _mm256_cvtepu16_epi32(_mm_load_si128(reinterpret_cast<__m128i const*>(temp)));
@@ -146,8 +146,8 @@ SampleSums sample_sums(ConstPlaneView plane, int x, int y, int width, int height
         Sample const* const line = plane.data + (row * plane.stride);
         Sample const* const below =
             plane.data + (std::min(row + 1, plane.height - 1) * plane.stride);
-        for (int col = x; col < x + width; col += step) {
-            int const count = std::min(step, x + width - col);
+        for (int col = x; col < x + width; col += sums_step) {
+            int const count = std::min(sums_step, x + width - col);
             bool const at_edge = col + count == plane.width;
             __m256i const value = load_widened(line + col, count);
             __m256i const right = load_right(line + col, count, at_edge);

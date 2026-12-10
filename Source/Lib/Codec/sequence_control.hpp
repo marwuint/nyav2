@@ -21,6 +21,7 @@
 #include <expected>
 #include <inplace_vector>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -213,8 +214,8 @@ struct EncoderConfig {
     int superblock_size = 0;
     int tile_columns = 1;
     int tile_rows = 1;
-    // Highest instruction set the kernels may use.
-    CpuLevel max_cpu_level = CpuLevel::Avx512;
+    // Highest instruction set the kernels may use: a level it includes. None: any the CPU runs.
+    std::optional<CpuLevel> max_cpu_level = std::nullopt;
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
     IntraToolConfig intra_tools{};

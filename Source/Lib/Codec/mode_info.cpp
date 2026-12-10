@@ -1,18 +1,37 @@
 #include "Codec/mode_info.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <memory>
+#include <optional>
 
 namespace nyav2 {
+
+namespace {
+
+ZeroedPages allocate_pages(size_t bytes) {
+    std::optional<ZeroedPages> pages = ZeroedPages::allocate(bytes);
+    if (!pages) {
+        // As a failed vector allocation would.
+        std::abort();
+    }
+    return *std::move(pages);
+}
+
+} // namespace
 
 ModeInfoGrid::ModeInfoGrid(int mi_rows, int mi_cols)
     : mi_rows_(mi_rows)
     , mi_cols_(mi_cols) {
     size_t const cells = static_cast<size_t>(mi_rows) * static_cast<size_t>(mi_cols);
+    record_pages_ = allocate_pages(plane_group_count * cells * sizeof(BlockModeInfo));
     for (size_t group = 0; group < plane_group_count; ++group) {
-        records_[group].resize(cells);
+        std::byte* const first = record_pages_.data() + (group * cells * sizeof(BlockModeInfo));
+        records_[group] = {std::start_lifetime_as_array<BlockModeInfo>(first, cells), cells};
         owner_[group].assign(cells, unset);
     }
-    motion_.resize(cells);
+    motion_pages_ = allocate_pages(cells * sizeof(MvRefBlock));
+    motion_ = {std::start_lifetime_as_array<MvRefBlock>(motion_pages_.data(), cells), cells};
     motion_units_.resize(cells);
 }
 

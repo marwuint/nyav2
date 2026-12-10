@@ -67,14 +67,23 @@ def tidy_database() -> pathlib.Path:
     return out
 
 
+def compiled_files() -> set[str]:
+    """The files this build compiles. Another architecture's files (`*_aarch64.cpp`, the
+    variants of its levels) are not among them, and neither are the SIMD levels' in a build
+    with `-Dsimd=false`."""
+    database = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
+    return {os.path.normpath(os.path.join(e["directory"], e["file"])) for e in database}
+
+
 def checked_sources() -> list[str]:
-    """The files clang tools read. Oracle tests include AVM's C headers, which are not clean.
-    Generated table files are thousands of literals; the tools spend minutes on them and have
-    nothing to say."""
+    """The files clang tools read: those the build compiles. Oracle tests include AVM's C
+    headers, which are not clean. Generated table files are thousands of literals; the tools
+    spend minutes on them and have nothing to say."""
+    compiled = compiled_files()
     return [
         f
         for f in sources(("*.cpp",))
-        if not f.endswith("_oracle.cpp") and not is_generated(f)
+        if os.path.normpath(f) in compiled and not f.endswith("_oracle.cpp") and not is_generated(f)
     ]
 
 
@@ -258,9 +267,10 @@ def compile_flags(entry: dict[str, str]) -> list[str]:
 
 
 def jumbo() -> int:
-    """Compile every library file as one translation unit, as a unity build would. A name that
-    two files each define in an anonymous namespace, or a file-local name that shadows a
-    public one, stops compiling there: one definition belongs in a shared header."""
+    """Compile every library file the build compiles as one translation unit, as a unity build
+    would. A name that two files each define in an anonymous namespace, or a file-local name
+    that shadows a public one, stops compiling there: one definition belongs in a shared
+    header."""
     lib = ROOT / "Source" / "Lib"
     database = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
     entry = next(e for e in database if e["file"].endswith("Globals/version.cpp"))
@@ -288,7 +298,11 @@ def jumbo() -> int:
     out.mkdir(exist_ok=True)
     unit = out / "jumbo.cpp"
     unit.write_text(
-        "".join(include(p) for p in sorted(str(p) for p in lib.rglob("*.cpp"))),
+        "".join(
+            include(p)
+            for p in sorted(str(p) for p in lib.rglob("*.cpp"))
+            if os.path.normpath(p) in targets
+        ),
         encoding="utf-8",
     )
     done = subprocess.run(
@@ -310,7 +324,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "Bitstream": ("Globals", "Common"),
     "Entropy": ("Globals", "Common"),
     "Transform": ("Globals", "Common", "Dsp"),
-    "Quant": ("Globals", "Common", "Dsp"),
+    "Quant": ("Globals", "Common", "Dsp", "Entropy"),
     "Intra": ("Globals", "Common", "Dsp"),
     "Filter": ("Globals", "Common", "Dsp", "Quant"),
     "Inter": ("Globals", "Common", "Dsp"),
@@ -383,6 +397,96 @@ def presets() -> int:
     return 1 if failures else 0
 
 
+def simd_levels() -> dict[str, list[str]]:
+    """The levels of each architecture, read from `simd_levels` in Source/Lib/meson.build."""
+    text = (ROOT / "Source" / "Lib" / "meson.build").read_text(encoding="utf-8")
+    block = text[text.index("simd_levels = {") : text.index("\n}\n", text.index("simd_levels = {"))]
+    levels: dict[str, list[str]] = {}
+    for line in block.splitlines():
+        arch = re.match(r"^  '(\w+)': \{", line)
+        if arch:
+            levels[arch.group(1)] = []
+        level = re.match(r"^    '(\w+)':", line)
+        if level:
+            levels[list(levels)[-1]].append(level.group(1))
+    return levels
+
+
+# The ISA headers of each architecture's levels.
+ISA_HEADERS = {
+    "x86_64": re.compile(r"^\w*intrin\.h$"),
+    "aarch64": re.compile(r"^arm_\w+\.h$"),
+    "riscv64": re.compile(r"^riscv_\w+\.h$"),
+}
+SYSTEM_INCLUDE = re.compile(r"^\s*#\s*include\s*<([\w/]+\.h)>", re.MULTILINE)
+# Predefined macros that tell the target or its ISA extensions apart. The build chooses the
+# architecture's files (Source/Lib/Kernel/meson.build); no source asks the preprocessor.
+ARCH_MACRO = re.compile(
+    r"\b__(?:x86_64|i386|amd64|aarch64|arm|riscv\w*|AVX\w*|SSE\w*|ARM_\w+|FMA|BMI2?|LZCNT)(?:__)?\b"
+)
+# CPU detection belongs to `Kernel/cpu_features_<arch>.cpp`.
+DETECTION = re.compile(
+    r"__builtin_cpu_(supports|is|init)|<cpuid\.h>|<sys/auxv\.h>|getauxval|hwprobe"
+)
+# Target flags come only from a level's library (Source/Lib/meson.build).
+TARGET_ATTRIBUTE = re.compile(r"\btarget\s*\(\s*\"|#\s*pragma\s+GCC\s+target")
+
+
+def portability() -> int:
+    """Keep every ISA behind its level (Docs/architecture.md, "Kernel dispatch"): an ISA header
+    only in a file of one of its architecture's levels (`<name>_<level>.cpp` or `.hpp`), no
+    target macro tests and no target attributes anywhere, CPU detection only in
+    `Kernel/cpu_features_<arch>.cpp`, and the two files of each architecture present."""
+    levels = simd_levels()
+    if not levels or not all(levels.values()):
+        print("tools/lint.py: no levels read from Source/Lib/meson.build", file=sys.stderr)
+        return 1
+    failures = 0
+    kernel = ROOT / "Source" / "Lib" / "Kernel"
+    for arch in [*levels, "none"]:
+        for stem in ("cpu_features_", "kernel_table_"):
+            if not (kernel / f"{stem}{arch}.cpp").exists():
+                print(f"{kernel}/{stem}{arch}.cpp: missing for architecture {arch}", file=sys.stderr)
+                failures += 1
+    detection_files = {f"cpu_features_{arch}.cpp" for arch in levels}
+    for name in sources(("*.cpp", "*.hpp", "*.h")):
+        path = pathlib.Path(name)
+        text = path.read_text(encoding="utf-8")
+        stem = path.stem
+        for header in SYSTEM_INCLUDE.findall(text):
+            for arch, pattern in ISA_HEADERS.items():
+                if pattern.match(header) and not any(stem.endswith(f"_{level}") for level in levels.get(arch, [])):
+                    print(
+                        f"{name}: <{header}> belongs in a file of an {arch} level "
+                        f"(<name>_<level>.cpp for a level of {levels.get(arch, [])})",
+                        file=sys.stderr,
+                    )
+                    failures += 1
+        for number, line in enumerate(text.splitlines(), 1):
+            code = line.split("//")[0]
+            if ARCH_MACRO.search(code):
+                print(
+                    f"{name}:{number}: tests the target with a macro; put the code in a level file "
+                    "or a Kernel/*_<arch>.cpp file that the build picks",
+                    file=sys.stderr,
+                )
+                failures += 1
+            if TARGET_ATTRIBUTE.search(code):
+                print(
+                    f"{name}:{number}: target attribute; a level's flags come from its library "
+                    "(simd_levels in Source/Lib/meson.build)",
+                    file=sys.stderr,
+                )
+                failures += 1
+            if DETECTION.search(code) and path.name not in detection_files:
+                print(
+                    f"{name}:{number}: CPU detection outside Kernel/cpu_features_<arch>.cpp",
+                    file=sys.stderr,
+                )
+                failures += 1
+    return 1 if failures else 0
+
+
 LICENSE_MARKERS = ("BSD 3-Clause Clear License", "BSD 2 Clause License")
 
 
@@ -413,6 +517,8 @@ def main() -> int:
         return provenance()
     if mode == "presets":
         return presets()
+    if mode == "portability":
+        return portability()
     if mode == "jumbo":
         return jumbo()
     if mode == "analyze":
@@ -423,6 +529,7 @@ def main() -> int:
         layers()
         or provenance()
         or presets()
+        or portability()
         or format_files(write=False)
         or jumbo()
         or tidy()

@@ -1,19 +1,25 @@
 // Times calls of kernels through the dispatch table. `tools/bench_contracts.py` builds this
 // program once per contract semantic and compares the results; see Docs/architecture.md.
 //
-//     nyav2-kernel-bench [--repeats N] [--scale PERCENT] [--level NAME]
+//     nyav2-kernel-bench [--repeats N] [--scale PERCENT] [--level NAME | --tuning NAME]
 //     nyav2-kernel-bench --compare [--repeats N] [--scale PERCENT]
 //
 // Output: one line per case, "<name>\t<nanoseconds per call, median of the repeats>\t<lowest>\t
-// <highest>\t<checksum>", for the table of `--level` (default scalar). The checksum folds every
-// result, so a build that skipped the work or computed something else shows up as a different
-// checksum. `--compare` times every level this machine runs and prints, per case, "<name>\t
-// <scalar ns>" and then "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT"
-// for the checksums: a variant that computes something else than the scalar kernel says so.
+// <highest>\t<checksum>", for the table of `--level` (default scalar) or of the tuning that
+// `--tuning` names (Kernel/kernel_table.hpp). The checksum folds every result, so a build that
+// skipped the work or computed something else shows up as a different checksum. `--compare`
+// times every level this machine runs and prints, per case, "<name>\t<scalar ns>" and then
+// "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT" for the checksums: a
+// variant that computes something else than the scalar kernel says so.
 
 #include "Common/tx_size.hpp"
+#include "Entropy/coeff_writer.hpp"
+#include "Entropy/frame_context.hpp"
+#include "Entropy/rate_estimator.hpp"
+#include "Entropy/txb_context.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/tcq_search.hpp"
 #include "Transform/secondary.hpp"
 
 #include <algorithm>
@@ -853,8 +859,9 @@ struct Bench {
                }));
     }
 
-    // The dequantizer and the scaling the trellis quantizers start from, for one transform of
-    // `count` coefficients (the TCQ shifts of a 32x32 transform).
+    // The dequantizer, the scaling the trellis quantizers start from and the reconstruction
+    // error they are judged by, for one transform of `count` coefficients (the TCQ shifts of a
+    // 32x32 transform).
     void quant(int count, int64_t iterations) const {
         auto const n = static_cast<size_t>(count);
         auto const block = [n](int64_t i) {
@@ -891,6 +898,92 @@ struct Bench {
                 return static_cast<uint64_t>(out[n / 2]);
             })
         );
+        report(std::format("coeff_error_{}", count), measure(repeats, iterations, [&](int64_t i) {
+                   size_t const at = block(i);
+                   nyav2::CoeffError const e = kernels.coeff_error(
+                       std::span{data.transformed}.subspan(at, n),
+                       std::span{data.dequantized}.subspan(at, n)
+                   );
+                   return static_cast<uint64_t>(e.error) + static_cast<uint64_t>(e.energy);
+               }));
+    }
+
+    // The TCQ search over the first `count` scan positions of a 32x32 luma transform, on
+    // synthetic coefficients: levels that fall off along the scan, both quantizers' points
+    // around each and zero, and a start (a last coefficient) at every non-zero position.
+    void trellis(int count, int64_t iterations) const {
+        auto const fc = std::make_unique<nyav2::FrameContext>();
+        nyav2::init_default(*fc, 120, false);
+        auto const tables = std::make_unique<nyav2::CoeffRateTables>();
+        static_cast<void>(tables->refresh(*fc));
+        auto const trellis = std::make_unique<nyav2::TcqTrellis>();
+        auto const scratch = std::make_unique<nyav2::TcqScratch>();
+        std::vector<nyav2::Coeff> const zeros(size_t{32} * 32);
+        std::array<uint8_t, 16> const neighbours{};
+        nyav2::CoeffBlock const syntax{
+            .coeffs = zeros,
+            .tx_size = nyav2::TxSize::Tx32x32,
+            .tx_type = nyav2::TxType::DctDct,
+            .plane = 0,
+            .plane_bsize = nyav2::BlockSize::Block64x64,
+            .neighbours =
+                {.above = std::span{neighbours}.first(8), .left = std::span{neighbours}.first(8)},
+            .flags = {.allow_tcq = true},
+        };
+        nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, syntax);
+        std::vector<nyav2::TcqCoefficient> coeffs(static_cast<size_t>(count));
+        // A fixed seed: every build must time the same inputs.
+        std::mt19937 rng(29); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        constexpr int64_t delta_range = 4'194'304; // 2^22
+        auto const in = [&](int64_t const low, int64_t const high) {
+            return std::uniform_int_distribution<int64_t>(low, high)(rng);
+        };
+        for (int c = 0; c < count; ++c) {
+            auto& k = coeffs[static_cast<size_t>(c)];
+            int const pos = ctx.scan.scan[static_cast<size_t>(c)];
+            auto const width = static_cast<int>(1U << static_cast<unsigned>(ctx.bwl));
+            int const max_level = nyav2::coeff_max_level(
+                nyav2::lf_limits(pos / width, pos % width, ctx.cls, 0),
+                0
+            );
+            int32_t const base =
+                static_cast<int32_t>(in(0, std::max<int64_t>(1, 12 - ((12 * c) / count))));
+            k.pos = static_cast<int16_t>(pos);
+            k.sign = 512;
+            for (size_t q = 0; q < 2; ++q) {
+                std::array<int32_t, 3> const levels{0, base + 1, base + 2};
+                k.count[q] = 3;
+                for (size_t i = 0; i < 3; ++i) {
+                    nyav2::SplitLevel const split =
+                        nyav2::split_level(levels[i], max_level, true);
+                    k.level[i][q] = levels[i];
+                    k.coded[i][q] = static_cast<uint8_t>(split.coded);
+                    k.escape[i][q] = levels[i] != 0 ? split.escape : -1;
+                    k.delta[i][q] = levels[i] == 0 ? 0 : -in(0, delta_range);
+                }
+            }
+            k.start_count = 2;
+            for (size_t i = 0; i < 2; ++i) {
+                int32_t const level = base + 1 + static_cast<int32_t>(i);
+                k.start_level[i] = level;
+                k.start_coded[i] =
+                    static_cast<uint8_t>(nyav2::split_level(level, max_level, true).coded);
+                k.start_rate[i] = static_cast<int32_t>(in(2048, 6144));
+                k.start_hr[i] = 0;
+                k.start_cost[i] = in(-delta_range, delta_range);
+            }
+            k.start_bound = std::min(k.start_cost[0], k.start_cost[1]) - 1;
+        }
+        nyav2::TcqSearchArgs const args{
+            .rate = &ctx,
+            .coeffs = coeffs,
+            .rdmult = 3000,
+            .exact_contexts = true,
+        };
+        report(std::format("tcq_search_{}", count), measure(repeats, iterations, [&](int64_t) {
+                   nyav2::TcqSearchResult const r = kernels.tcq_search(args, *trellis, *scratch);
+                   return static_cast<uint64_t>(r.best_state) + static_cast<uint64_t>(r.rate);
+               }));
     }
 
     void others(int64_t iterations) {
@@ -1172,11 +1265,11 @@ struct Bench {
     }
 };
 
-// Every case, on the table of `level`.
-Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale) {
+// Every case, on `kernels`.
+Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, int64_t scale) {
     Results results;
     Bench bench{
-        .kernels = nyav2::kernel_table(level),
+        .kernels = kernels,
         .data = data,
         .repeats = repeats,
         .results = results,
@@ -1239,6 +1332,9 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     for (int const count : {16, 64, 256, 1024}) {
         bench.quant(count, std::max<int64_t>((base * scale * 4) / count, 1000));
     }
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.trellis(count, std::max<int64_t>((base * scale / 32) / count, 100));
+    }
     return results;
 }
 
@@ -1248,8 +1344,8 @@ void compare(Data& data, int repeats, int64_t scale) {
     std::vector<nyav2::CpuLevel> names;
     for (size_t i = 0; i < nyav2::cpu_level_count; ++i) {
         auto const level = static_cast<nyav2::CpuLevel>(i);
-        if (level <= nyav2::detect_cpu_level()) {
-            levels.push_back(run_cases(level, data, repeats, scale));
+        if (nyav2::cpu_runs(nyav2::detect_cpu(), level)) {
+            levels.push_back(run_cases(nyav2::kernel_table(level), data, repeats, scale));
             names.push_back(level);
         }
     }
@@ -1277,7 +1373,7 @@ int main(int argc, char** argv) {
     int repeats = 7;
     int64_t scale = 100;
     bool comparing = false;
-    nyav2::CpuLevel level = nyav2::CpuLevel::Scalar;
+    nyav2::KernelTable const* kernels = &nyav2::kernel_table(nyav2::CpuLevel::Scalar);
     std::span<char const* const> const arguments(argv + 1, static_cast<size_t>(argc - 1));
     for (size_t i = 0; i < arguments.size(); ++i) {
         std::string_view const name = arguments[i];
@@ -1296,11 +1392,20 @@ int main(int argc, char** argv) {
             std::from_chars(value.data(), value.data() + value.size(), scale);
         } else if (name == "--level") {
             std::optional<nyav2::CpuLevel> const named = nyav2::cpu_level_from_name(value);
-            if (!named.has_value() || *named > nyav2::detect_cpu_level()) {
+            if (!named.has_value() || !nyav2::cpu_runs(nyav2::detect_cpu(), *named)) {
                 std::println(stderr, "level {} is unknown or not supported here", value);
                 return EXIT_FAILURE;
             }
-            level = *named;
+            kernels = &nyav2::kernel_table(*named);
+        } else if (name == "--tuning") {
+            // A tuning's table, on a CPU that runs its level whatever the tuning matches.
+            auto const tunings = nyav2::kernel_tunings();
+            auto const found = std::ranges::find(tunings, value, &nyav2::KernelTuning::name);
+            if (found == tunings.end() || !nyav2::cpu_runs(nyav2::detect_cpu(), found->level)) {
+                std::println(stderr, "tuning {} is unknown or its level not supported here", value);
+                return EXIT_FAILURE;
+            }
+            kernels = found->table;
         }
     }
     repeats = std::max(repeats, 1);
@@ -1309,7 +1414,7 @@ int main(int argc, char** argv) {
         compare(data, repeats, scale);
         return EXIT_SUCCESS;
     }
-    for (auto const& [name, timing] : run_cases(level, data, repeats, scale)) {
+    for (auto const& [name, timing] : run_cases(*kernels, data, repeats, scale)) {
         print_timing(name, timing);
     }
     return EXIT_SUCCESS;
