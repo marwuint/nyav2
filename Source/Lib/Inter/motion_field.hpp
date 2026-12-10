@@ -117,10 +117,24 @@ struct MotionFieldTrace {
     int gap_fills = 0; // fill_traj_mv
 };
 
-// The field and the references 7.9 leaves in ClosestPast and ClosestFuture: the TIP pair, or
-// None when the frame cannot use TIP.
+// MfTrajPos and TrajPosValid at one position.
+struct MfTrajPos {
+    bool valid = false;
+    int y8 = 0;
+    int x8 = 0;
+};
+
+inline constexpr int mf_phases = 3;
+
+// The positions the trajectory search of 7.9 works in, per phase and reference. Kept from
+// frame to frame, so the projection allocates them once.
+struct MotionFieldScratch {
+    std::array<std::array<std::vector<MfTrajPos>, refs_per_frame>, mf_phases> traj_pos;
+};
+
+// The references 7.9 leaves in ClosestPast and ClosestFuture: the TIP pair, or None when the
+// frame cannot use TIP.
 struct ProjectedMotionField {
-    MotionField field;
     RefFrame closest_past = RefFrame::None;
     RefFrame closest_future = RefFrame::None;
     MotionFieldTrace trace;
@@ -133,11 +147,15 @@ struct ProjectedMotionField {
 
 // AV2 spec 7.9. `refs[ i ]` is the saved field of reference i of the current frame
 // (ref_frame_idx[ i ]); `frame` supplies MiRows, MiCols, SbSize, OrderHint, OrderHints,
-// NumPastRefs, NumFutureRefs, OrigClosestPast, OrigClosestFuture and enable_mv_traj.
+// NumPastRefs, NumFutureRefs, OrigClosestPast, OrigClosestFuture and enable_mv_traj. The
+// projected field is written to `field`, whatever it held, reusing its buffers and those of
+// `scratch`.
 [[nodiscard]] ProjectedMotionField project_motion_field(
     MvPredFrame const& frame,
     MotionFieldParams const& params,
-    std::span<SavedMotionField const* const> refs
+    std::span<SavedMotionField const* const> refs,
+    MotionFieldScratch& scratch,
+    MotionField& field
 ) NY_PRE(motion_field_params_valid(frame, params)) NY_PRE(std::cmp_equal(refs.size(), params.num_total_refs));
 
 } // namespace nyav2

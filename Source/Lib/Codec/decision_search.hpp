@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdlib>
 #include <numeric>
 #include <optional>
@@ -77,8 +78,10 @@
 // State. Coding a block changes the reconstruction, the partition and coefficient contexts at
 // its edges, the mode of each 4x4 unit (read by the luma mode contexts and the edge filter)
 // and which 4x4 units are decoded (read by the intra edge availability). All of it lives in a
-// superblock-sized `BlockContext` plus the reconstruction; a checkpoint copies the context and
-// the reconstruction of the block's area, and restoring it puts both back byte for byte.
+// superblock-sized `BlockContext` plus the reconstruction. Coding inside a block changes
+// only the context runs over the block's columns, rows and cells, so a checkpoint copies those
+// runs (`for_each_context_run`) and the reconstruction of the block's area, and restoring it
+// puts both back byte for byte.
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -241,6 +244,8 @@ struct ModeDecisionScratch::Buffers {
     // scratch stack.
     struct Checkpoint {
         size_t samples = 0;
+        // Where the block's runs of the context start in `StateStack::context`.
+        size_t context = 0;
         // In inter pictures, where the rectangle's motion units and records start.
         size_t units = 0;
         size_t motion = 0;
@@ -253,14 +258,14 @@ struct ModeDecisionScratch::Buffers {
     struct StateStack {
         std::vector<Checkpoint> checkpoints;
         std::vector<Sample> samples;
-        std::vector<BlockContext> contexts;
+        std::vector<std::byte> context;
         std::vector<MvRefUnit> units;
         std::vector<SavedMotion> motion;
 
         void clear() {
             checkpoints.clear();
             samples.clear();
-            contexts.clear();
+            context.clear();
             units.clear();
             motion.clear();
         }
@@ -341,7 +346,7 @@ struct ModeDecisionScratch::Buffers {
         // the superblock's area of each plane, and the stack holds a few levels per depth.
         for (StateStack* stack : {&saved, &best}) {
             stack->samples.reserve(size_t{16} * 128 * 128 * 3);
-            stack->contexts.reserve(64);
+            stack->context.reserve(64 * sizeof(BlockContext));
             stack->units.reserve(size_t{16} * decision::max_sb_mi * decision::max_sb_mi);
             stack->motion.reserve(4096);
         }
@@ -625,6 +630,12 @@ class SuperblockSearch {
     void restore_state(StateStack const& stack);
 
     static void pop_state(StateStack& stack);
+
+    // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
+    // as writable bytes, always in the same order: the partition and coefficient contexts over
+    // its columns and rows (chroma rounded out to whole units) and its cells of the mode grids.
+    template<typename Visit>
+    void for_each_context_run(BlockRect const& rect, Visit const& visit);
 
     void push_checkpoint(PartitionBlock const& block, int planes_begin, int planes_end);
 

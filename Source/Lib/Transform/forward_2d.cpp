@@ -85,7 +85,13 @@ void forward_transform_2d(
     int const skip_width = std::max(tx_width(params.tx_size) - max_coded_side, 0);
     int const skip_height = std::max(tx_height(params.tx_size) - max_coded_side, 0);
 
-    std::array<int, max_tx_area> block{};
+    // Each pass writes every value the next one reads (forward_1d.hpp), so no buffer is
+    // zeroed: 48 KB of stores per call would flush the L1 cache.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<int, max_tx_area> block;
+    [[gnu::uninitialized]] std::array<int, max_tx_area> columns;
+    [[gnu::uninitialized]] std::array<int, max_tx_area> rows;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     for (int y = 0; y < residual.height; ++y) {
         auto const row = residual.row(y);
         std::ranges::copy(
@@ -96,7 +102,6 @@ void forward_transform_2d(
 
     size_t const size_index = to_index(params.tx_size);
 
-    std::array<int, max_tx_area> columns{};
     forward_transform_1d(
         col_kernel,
         tx_height(params.tx_size),
@@ -109,7 +114,6 @@ void forward_transform_2d(
             .zero_line = skip_height,
         }
     );
-    std::array<int, max_tx_area> rows{};
     forward_transform_1d(
         row_kernel,
         tx_width(params.tx_size),

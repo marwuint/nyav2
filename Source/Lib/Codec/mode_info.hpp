@@ -4,6 +4,7 @@
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
 #include "Common/tx_size.hpp"
+#include "Common/zeroed_pages.hpp"
 #include "Entropy/intra_mode_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/mv_prediction.hpp"
@@ -11,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace nyav2 {
@@ -149,8 +151,11 @@ inline constexpr size_t plane_group_count = 2;
 //
 // A block's record lives at the grid position of its top left corner, so the storage has one
 // record per 4x4 position and needs no allocator. A second array of 32-bit indexes maps every
-// position to the record of its block. Superblocks that are coded at the same time write
-// different positions. A lookup may read any position whose superblock is already coded.
+// position to the record of its block. A record is read only through that map, after its block
+// placed it, so the records (and the motion records beside them) live in pages that read as
+// zero until written: a page that no block starts in is never faulted in. Superblocks that are
+// coded at the same time write different positions. A lookup may read any position whose superblock
+// is already coded.
 class ModeInfoGrid {
   public:
     ModeInfoGrid(int mi_rows, int mi_cols) NY_PRE(mi_rows > 0 && mi_cols > 0);
@@ -221,10 +226,12 @@ class ModeInfoGrid {
 
     int mi_rows_;
     int mi_cols_;
-    std::array<std::vector<BlockModeInfo>, plane_group_count> records_;
+    ZeroedPages record_pages_;
+    std::array<std::span<BlockModeInfo>, plane_group_count> records_;
     std::array<std::vector<uint32_t>, plane_group_count> owner_;
     // Luma only, by the same positions as the records.
-    std::vector<MvRefBlock> motion_;
+    ZeroedPages motion_pages_;
+    std::span<MvRefBlock> motion_;
     std::vector<MvRefUnit> motion_units_;
 };
 

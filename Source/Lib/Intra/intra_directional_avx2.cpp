@@ -219,7 +219,7 @@ void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDept
 // ---- Zone 3
 
 // AVM: highbd_transpose8x8_sse2 (lpf_common_sse2.h).
-void transpose_8x8_epi16(__m128i const* x, __m128i* d) {
+void transpose_8x8_words(__m128i const* x, __m128i* d) {
     __m128i const a0 = _mm_unpacklo_epi16(x[0], x[1]);
     __m128i const a1 = _mm_unpacklo_epi16(x[2], x[3]);
     __m128i const a2 = _mm_unpacklo_epi16(x[4], x[5]);
@@ -296,7 +296,7 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
             for (int j = 0; j < 8; ++j) {
                 low[j] = _mm256_castsi256_si128(column[j]);
             }
-            transpose_8x8_epi16(low, low_out);
+            transpose_8x8_words(low, low_out);
             int const rows = std::min(16, height - r0);
             for (int i = 0; i < std::min(rows, 8); ++i) {
                 store_row_samples(dst.data + ((r0 + i) * dst.stride) + c0, low_out[i], columns);
@@ -307,7 +307,7 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
                 for (int j = 0; j < 8; ++j) {
                     high[j] = _mm256_extracti128_si256(column[j], 1);
                 }
-                transpose_8x8_epi16(high, high_out);
+                transpose_8x8_words(high, high_out);
                 for (int i = 8; i < rows; ++i) {
                     store_row_samples(
                         dst.data + ((r0 + i) * dst.stride) + c0,
@@ -404,7 +404,7 @@ void z2_idif(
                             part[j] = half == 0 ? _mm256_castsi256_si128(col)
                                                 : _mm256_extracti128_si256(col, 1);
                         }
-                        transpose_8x8_epi16(part, part_out);
+                        transpose_8x8_words(part, part_out);
                         for (int i = 0; i < 8; ++i) {
                             if (half_column == 0) {
                                 first_half[i] = part_out[i];
