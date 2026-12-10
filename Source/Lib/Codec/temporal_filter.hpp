@@ -37,6 +37,7 @@
 
 namespace nyav2 {
 
+struct KernelTable;
 struct PictureControl;
 class SequenceControl;
 
@@ -49,8 +50,9 @@ inline constexpr int filter_strip_side = motion_area_side;
 // 32 for its own and 32 for each neighbour, and its total to that times the largest sample.
 class FilterAccumulator {
   public:
-    // Starts the area over with its own samples, `own`.
-    void start(ConstPlaneView own);
+    // Starts the area over with its own samples, `own`. `add` and `finish` run the kernels of
+    // `kernels`.
+    void start(ConstPlaneView own, KernelTable const& kernels);
 
     // Adds `predicted`, the moved block of a neighbour at (x, y) of the area, with libvpx's
     // per-sample weights against `centre`.
@@ -80,6 +82,7 @@ class FilterAccumulator {
     std::array<uint32_t, area_samples> total_{};
     int width_ = 0;
     int height_ = 0;
+    KernelTable const* kernels_ = nullptr;
 };
 
 // What one worker of the filter reuses from strip to strip: 72 KB of sums and the motion

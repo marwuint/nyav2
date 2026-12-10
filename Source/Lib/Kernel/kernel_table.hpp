@@ -6,6 +6,7 @@
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
 #include "Filter/restoration_kernels.hpp"
+#include "Filter/temporal_kernels.hpp"
 #include "Inter/blend.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
@@ -105,6 +106,16 @@ struct KernelTable {
         int set_index,
         BitDepth depth
     );
+
+    void (*filter_add)(
+        ConstPlaneView centre,
+        ConstPlaneView predicted,
+        FilterCountView count,
+        FilterTotalView total,
+        int block_weight,
+        int strength
+    );
+    void (*filter_finish)(ConstFilterCountView count, ConstFilterTotalView total, PlaneView target);
 
     // Transform
     void (*forward_transform_2d)(

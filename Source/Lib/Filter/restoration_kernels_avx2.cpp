@@ -140,7 +140,7 @@ void store_lanes(Sample* row0, Sample* row1, int width, __m128i value) {
             xx_storeh_64(row1, value);
         }
     } else {
-        alignas(16) std::array<Sample, 8> lanes;
+        alignas(16) std::array<Sample, 8> lanes; // NOLINT(cppcoreguidelines-pro-type-member-init)
         xx_storeu_128(lanes.data(), value);
         std::memcpy(row0, lanes.data(), static_cast<size_t>(width) * sizeof(Sample));
     }
@@ -392,7 +392,8 @@ uint8_t classify_block(
     PcWienerQvalLut const& lut,
     int depth_shift
 ) {
-    auto const skip = static_cast<size_t>(skip_count * normalizer[pc_wiener_num_features]);
+    auto const skip =
+        static_cast<size_t>(skip_count) * static_cast<size_t>(normalizer[pc_wiener_num_features]);
     uint32_t lut_input = 0;
     for (size_t i = 0; i < pc_wiener_num_features; ++i) {
         int32_t const feature = round2(sum[i] * normalizer[i], depth_shift);
@@ -454,7 +455,7 @@ void pc_wiener_classify(
             for (size_t k = 0; k < 3; ++k) {
                 int32_t value = 0;
                 for (int j = 0; j < 6; ++j) {
-                    value += total[k][static_cast<size_t>((4 * bx) + j)];
+                    value += total[k][(4 * static_cast<size_t>(bx)) + static_cast<size_t>(j)];
                 }
                 sum[k + 1] = value;
             }

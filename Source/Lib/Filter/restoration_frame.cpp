@@ -594,8 +594,7 @@ void loop_restore_sb_rows(
     LrStripeBoundaries const& boundaries,
     LrFrameParams const& params,
     LrBlockInfo const& blocks,
-    LrSbRows rows,
-    RestorationKernels const& kernels
+    LrSbRows rows
 ) {
     int const sb_size = rows.sb_size;
     int const sb_row_begin = rows.begin;
@@ -622,7 +621,7 @@ void loop_restore_sb_rows(
         .luma_cdef = luma_cdef,
         .lut = lut,
         .set_index = pc_wiener_filter_set_index(params.base_q_idx),
-        .kernels = kernels,
+        .kernels = rows.kernels,
     };
     RestorationScratch scratch;
     for (int index = 0; index < cdef.plane_count(); ++index) {

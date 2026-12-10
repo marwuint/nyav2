@@ -28,6 +28,8 @@ constexpr KernelTable scalar_table{
     .convolve_nonsep_dual = convolve_nonsep_dual,
     .pc_wiener_classify = pc_wiener_classify,
     .pc_wiener_filter = pc_wiener_filter,
+    .filter_add = filter_add,
+    .filter_finish = filter_finish,
     .forward_transform_2d = forward_transform_2d,
     .inverse_transform_2d_add = inverse_transform_2d_add,
     .convolve_horizontal = convolve_horizontal,
@@ -63,6 +65,8 @@ constexpr KernelTable avx2_table = [] {
     table.convolve_nonsep_dual = avx2::convolve_nonsep_dual;
     table.pc_wiener_classify = avx2::pc_wiener_classify;
     table.pc_wiener_filter = avx2::pc_wiener_filter;
+    table.filter_add = avx2::filter_add;
+    table.filter_finish = avx2::filter_finish;
 #endif
     return table;
 }();

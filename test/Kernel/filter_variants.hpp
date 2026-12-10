@@ -3,6 +3,7 @@
 #include "Common/sample.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/restoration_kernels.hpp"
+#include "Filter/temporal_kernels.hpp"
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
@@ -503,7 +504,7 @@ inline void check_pc_wiener_filter(KernelTable const& table, std::mt19937& rng) 
 inline void check_pc_wiener_classify(KernelTable const& table, std::mt19937& rng) {
     constexpr NonsepReach reach{.rows = pc_wiener_border, .cols = pc_wiener_border};
     std::uniform_int_distribution<int> pad(0, 9);
-    std::uniform_int_distribution<int> qstep(1, 1 << 16);
+    std::uniform_int_distribution<int> qstep(1, 65536);
     for (BitDepth const depth : every_depth) {
         for (int w = 4; w <= pc_wiener_max_width; w += 4) {
             for (int const h : {4, 8, 12, 16, 28}) {
@@ -549,6 +550,144 @@ inline void check_pc_wiener_classify(KernelTable const& table, std::mt19937& rng
                                 bit_count(depth),
                                 static_cast<int>(how)
                             );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+inline void check_filter_add(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (BitDepth const depth : every_depth) {
+        for (int h = 1; h <= filter_block_max_side; ++h) {
+            for (int w = 1; w <= filter_block_max_side; ++w) {
+                Fill const how = every_fill[static_cast<size_t>(rng() % every_fill.size())];
+                Fill const moved_how = every_fill[static_cast<size_t>(rng() % every_fill.size())];
+                int const block_weight = static_cast<int>(rng() % 3U);
+                // Strengths of the filter at this depth: 0 to 6, and twice the depth less 8.
+                int const strength =
+                    (rng() % 4U) == 0 ? static_cast<int>(rng() % (filter_max_strength + 1U))
+                                      : static_cast<int>(rng() % 7U) + (2 * (bit_count(depth) - 8));
+                int const block_pad = pad(rng);
+                for (Flush const flush : {Flush::End, Flush::Start}) {
+                    Guarded<Sample> const centre(w, h, block_pad, flush, 0);
+                    Guarded<Sample> const moved(w, h, block_pad, flush, 0);
+                    fill(centre, how, 0, max_sample(depth), rng);
+                    fill(moved, moved_how, 0, max_sample(depth), rng);
+                    // A moved block near the centre as well: the weights depend on the error.
+                    if (rng() % 2 == 0) {
+                        for (size_t i = 0; i < moved.size(); ++i) {
+                            int const noise = static_cast<int>(rng() % 9U) - 4;
+                            moved[i] = static_cast<Sample>(
+                                std::clamp<int>(centre[i] + noise, 0, max_sample(depth))
+                            );
+                        }
+                    }
+                    Guarded<uint16_t> const count(w, h, block_pad, flush, 0);
+                    Guarded<uint32_t> const total(w, h, block_pad, flush, 0);
+                    for (size_t i = 0; i < count.size(); ++i) {
+                        count[i] = static_cast<uint16_t>(
+                            rng() % 3U == 0 ? 0xFFF0U + (rng() % 16U) : rng() % 256U
+                        );
+                        total[i] = rng() % 5U == 0
+                                       ? 0xFFFFFFF0U + static_cast<uint32_t>(rng() % 16U)
+                                       : static_cast<uint32_t>(rng() % 1000000U);
+                    }
+                    Guarded<uint16_t> const want_count(w, h, block_pad, flush, 0);
+                    Guarded<uint32_t> const want_total(w, h, block_pad, flush, 0);
+                    want_count.copy_from(count);
+                    want_total.copy_from(total);
+                    filter_add(
+                        centre.cview(),
+                        moved.cview(),
+                        want_count.view(),
+                        want_total.view(),
+                        block_weight,
+                        strength
+                    );
+                    for (uint16_t const guard : guard_values<uint16_t>) {
+                        Guarded<Sample> const in_centre(w, h, block_pad, flush, guard);
+                        Guarded<Sample> const in_moved(w, h, block_pad, flush, guard);
+                        in_centre.copy_from(centre);
+                        in_moved.copy_from(moved);
+                        Guarded<uint16_t> const got_count(w, h, block_pad, flush, guard);
+                        Guarded<uint32_t> const got_total(w, h, block_pad, flush, guard);
+                        got_count.copy_from(count);
+                        got_total.copy_from(total);
+                        table.filter_add(
+                            in_centre.cview(),
+                            in_moved.cview(),
+                            got_count.view(),
+                            got_total.view(),
+                            block_weight,
+                            strength
+                        );
+                        bool const ok = got_count.same_samples(want_count)
+                                        && got_total.same_samples(want_total) && got_count.intact()
+                                        && got_total.intact();
+                        CHECK(ok);
+                        if (!ok) {
+                            std::println(
+                                stderr,
+                                "  filter_add: {}x{}, {} bits, weight {}, strength {}, fill {} {}",
+                                w,
+                                h,
+                                bit_count(depth),
+                                block_weight,
+                                strength,
+                                static_cast<int>(how),
+                                static_cast<int>(moved_how)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+inline void check_filter_finish(KernelTable const& table, std::mt19937& rng) {
+    auto const below = [&](uint32_t n) {
+        return static_cast<uint32_t>(rng() % n);
+    };
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (int const w : {1, 2, 5, 7, 8, 9, 15, 16, 17, 24, 33, 64}) {
+        for (int const h : {1, 2, 3, 16}) {
+            for (int round = 0; round < 6; ++round) {
+                int const block_pad = pad(rng);
+                for (Flush const flush : {Flush::End, Flush::Start}) {
+                    Guarded<uint16_t> const count(w, h, block_pad, flush, 1);
+                    Guarded<uint32_t> const total(w, h, block_pad, flush, 0);
+                    for (size_t i = 0; i < count.size(); ++i) {
+                        auto const n = static_cast<uint32_t>(1 + (rng() % 255U));
+                        uint32_t const value = round == 0 ? 255U : n;
+                        count[i] = static_cast<uint16_t>(round == 1 ? 1U : value);
+                        // The most a total can hold: the count times the largest sample.
+                        uint32_t const most = static_cast<uint32_t>(count[i]) * 4095U;
+                        uint32_t t = below(most + 1U);
+                        if (round >= 3) {
+                            // A weighted mean of samples, near a rounding boundary.
+                            t = (static_cast<uint32_t>(count[i]) * below(4096U))
+                                + below(count[i] + 1U);
+                            t = std::min(t, most);
+                        }
+                        total[i] = round == 2 ? most : t;
+                    }
+                    Guarded<Sample> const want(w, h, block_pad, flush, 0);
+                    filter_finish(count.cview(), total.cview(), want.view());
+                    for (Sample const guard : guard_values<Sample>) {
+                        Guarded<uint16_t> const in_count(w, h, block_pad, flush, 1);
+                        Guarded<uint32_t> const in_total(w, h, block_pad, flush, guard);
+                        in_count.copy_from(count);
+                        in_total.copy_from(total);
+                        Guarded<Sample> const got(w, h, block_pad, flush, guard);
+                        table.filter_finish(in_count.cview(), in_total.cview(), got.view());
+                        bool const ok = got.same_samples(want) && got.intact();
+                        CHECK(ok);
+                        if (!ok) {
+                            std::println(stderr, "  filter_finish: {}x{}, round {}", w, h, round);
                         }
                     }
                 }
