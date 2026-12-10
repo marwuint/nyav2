@@ -77,10 +77,36 @@ void for_each_block(int side, std::mt19937& rng, F const& f) {
     }
 }
 
+// Blocks with both sides a multiple of 4, the shapes that the SIMD paths of `sad`, `sse` and
+// `variance` take: every width path (4, 8, 16, 32, 64, 128, multiples of 8, and 4 more than
+// those) with heights short and tall, up to the 256 rows whose sums fill a 32-bit lane.
+template<typename F>
+void for_each_block_of_4s(std::mt19937& rng, F const& f) {
+    constexpr std::array<int, 17>
+        widths{4, 8, 12, 16, 20, 24, 28, 32, 36, 48, 60, 64, 100, 128, 132, 252, 256};
+    constexpr std::array<int, 9> heights{4, 8, 12, 16, 20, 64, 128, 252, 256};
+    std::uniform_int_distribution<int> pad(0, 9);
+    for (BitDepth const depth : sample_depths) {
+        for (int const width : widths) {
+            for (int const height : heights) {
+                for (Fill const how : {Fill::Random, Fill::Max}) {
+                    f(BlockCase{
+                        .width = width,
+                        .height = height,
+                        .depth = depth,
+                        .fill = how,
+                        .pad = pad(rng),
+                    });
+                }
+            }
+        }
+    }
+}
+
 // A kernel of two blocks with a result, against the scalar one.
 template<typename Result, typename Scalar, typename Variant>
 void check_block_pair(char const* name, Scalar scalar, Variant variant, std::mt19937& rng) {
-    for_each_block(max_distortion_side, rng, [&](BlockCase const& c) {
+    auto const check_block = [&](BlockCase const& c) {
         for (Flush const flush : {Flush::End, Flush::Start}) {
             Guarded<Sample> const a(c.width, c.height, c.pad, flush, 0x5A5A);
             Guarded<Sample> const b(c.width, c.height, c.pad + 1, flush, 0x5A5A);
@@ -100,7 +126,9 @@ void check_block_pair(char const* name, Scalar scalar, Variant variant, std::mt1
                 }
             }
         }
-    });
+    };
+    for_each_block(max_distortion_side, rng, check_block);
+    for_each_block_of_4s(rng, check_block);
 }
 
 inline void check_sad(KernelTable const& table, std::mt19937& rng) {
