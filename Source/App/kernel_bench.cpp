@@ -302,6 +302,190 @@ struct Bench {
         );
     }
 
+    // The intra predictors, the directional zones and the IBP blends of a `size` x `size` block,
+    // the edge filter and the CfL and statistics kernels of ticket 72.
+    // A sample inside the block: what the checksum folds.
+    [[nodiscard]] static uint64_t centre(PlaneView block) {
+        return block
+            .data[(static_cast<ptrdiff_t>(block.height / 2) * block.stride) + (block.width / 2)];
+    }
+
+    void intra_wave(int size, int64_t iterations) const {
+        PlaneView const dst(data.out.data(), plane_size, size, size);
+        auto const edge_at = [&](std::vector<Sample> const& from, int offset_in, int lead) {
+            return nyav2::ConstIntraEdge(
+                std::span<Sample const>(from.data() + offset_in, static_cast<size_t>(3 * size) + 8),
+                lead
+            );
+        };
+        constexpr std::array<std::pair<nyav2::IntraPredictor, char const*>, 9> predictors{
+            {
+                {nyav2::IntraPredictor::DcTop, "dc_top"},
+                {nyav2::IntraPredictor::DcLeft, "dc_left"},
+                {nyav2::IntraPredictor::V, "v"},
+                {nyav2::IntraPredictor::H, "h"},
+                {nyav2::IntraPredictor::Paeth, "paeth"},
+                {nyav2::IntraPredictor::Smooth, "smooth"},
+                {nyav2::IntraPredictor::SmoothV, "smooth_v"},
+                {nyav2::IntraPredictor::SmoothH, "smooth_h"},
+                {nyav2::IntraPredictor::Dc128, "dc_128"},
+            },
+        };
+        for (auto const& [predictor, name] : predictors) {
+            report(
+                std::format("predict_{}_{}x{}", name, size, size),
+                measure(repeats, iterations, [&](int64_t i) {
+                    Position const at = position(i);
+                    kernels.intra_predictor(predictor)(
+                        dst,
+                        edge_at(data.a, at.x, 1),
+                        edge_at(data.b, at.y, 1),
+                        depth
+                    );
+                    return centre(dst);
+                })
+            );
+        }
+        report(
+            std::format("predict_z1_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                kernels.predict_directional_z1_idif(
+                    dst,
+                    edge_at(data.a, at.x, 1),
+                    nyav2::directional_dx(40),
+                    0,
+                    depth
+                );
+                return centre(dst);
+            })
+        );
+        report(
+            std::format("predict_z2_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                kernels.predict_directional_z2_idif(
+                    dst,
+                    edge_at(data.a, at.x, 2),
+                    edge_at(data.b, at.y, 2),
+                    {.dx = nyav2::directional_dx(120), .dy = nyav2::directional_dy(120)},
+                    0,
+                    depth
+                );
+                return centre(dst);
+            })
+        );
+        report(
+            std::format("predict_z3_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                kernels.predict_directional_z3_idif(
+                    dst,
+                    edge_at(data.b, at.y, 1),
+                    nyav2::directional_dy(230),
+                    0,
+                    depth
+                );
+                return centre(dst);
+            })
+        );
+        report(
+            std::format("blend_ibp_z1_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.blend_ibp_z1(nyav2::ibp_weights(), 3, dst, block_b(i, size));
+                return centre(dst);
+            })
+        );
+        report(
+            std::format("blend_ibp_z3_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.blend_ibp_z3(nyav2::ibp_weights(), 3, dst, block_b(i, size));
+                return centre(dst);
+            })
+        );
+    }
+
+    void edge_filter(int64_t iterations) const {
+        std::vector<Sample> edge(nyav2::intra_edge_max_samples);
+        for (int const length : {17, 65, 129}) {
+            for (int const strength : {1, 3}) {
+                report(
+                    std::format("filter_intra_edge_{}_strength{}", length, strength),
+                    measure(repeats, iterations, [&](int64_t i) {
+                        Position const at = position(i);
+                        std::ranges::copy_n(data.a.data() + at.x, length, edge.begin());
+                        kernels.filter_intra_edge(
+                            std::span<Sample>(edge).first(static_cast<size_t>(length)),
+                            strength
+                        );
+                        return static_cast<uint64_t>(edge[static_cast<size_t>(length) / 2]);
+                    })
+                );
+            }
+        }
+    }
+
+    // CfL for a `chroma` x `chroma` block of 4:2:0, and the statistics of a `size` block.
+    void cfl_and_sums(int chroma, int64_t iterations) {
+        int const luma_size = 2 * chroma;
+        std::vector<int16_t> ac(static_cast<size_t>(chroma) * static_cast<size_t>(chroma));
+        nyav2::CflAcView const ac_view(ac.data(), chroma, chroma, chroma);
+        PlaneView const q3(data.out.data(), plane_size, chroma, chroma);
+        for (auto const& [filter, name] : {
+                 std::pair{nyav2::CflFilter::Default, "default"},
+                 std::pair{nyav2::CflFilter::Filter121, "121"},
+                 std::pair{nyav2::CflFilter::Colocated, "colocated"},
+             }) {
+            report(
+                std::format("subsample_luma_420_{}_{}x{}", name, chroma, chroma),
+                measure(repeats, iterations, [&](int64_t i) {
+                    kernels.subsample_luma(
+                        block_a(i, luma_size),
+                        q3,
+                        nyav2::ChromaFormat::Yuv420,
+                        filter
+                    );
+                    return centre(q3);
+                })
+            );
+        }
+        report(
+            std::format("subtract_luma_average_{0}x{0}", chroma),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.subtract_luma_average(block_a(i, chroma), ac_view, 1000);
+                return static_cast<uint64_t>(static_cast<uint16_t>(ac[ac.size() / 2]));
+            })
+        );
+        std::ranges::generate(ac, [n = 0] mutable {
+            return static_cast<int16_t>(((n++ * 37) % 2001) - 1000);
+        });
+        // `predict_cfl` adds to the block: every level starts from the same one.
+        for (int y = 0; y < chroma; ++y) {
+            std::ranges::copy_n(
+                data.b.data() + (static_cast<ptrdiff_t>(y) * plane_size),
+                chroma,
+                q3.data + (static_cast<ptrdiff_t>(y) * plane_size)
+            );
+        }
+        report(
+            std::format("predict_cfl_{0}x{0}", chroma),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.predict_cfl(ac_view, q3, static_cast<int>(i % 41) - 20, depth);
+                return centre(q3);
+            })
+        );
+        report(
+            std::format("sample_sums_{0}x{0}", chroma),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                ConstPlaneView const plane(data.a.data(), plane_size, plane_size, plane_size);
+                nyav2::SampleSums const sums =
+                    kernels.sample_sums(plane, at.x, at.y, chroma, chroma);
+                return sums.sum_squares + sums.gradient_histogram[2];
+            })
+        );
+    }
+
     // The forward and inverse transforms of one square size and type, named
     // `<direction>_transform[_<type>]_<size>x<size>`.
     void transform(nyav2::TxSize tx_size, nyav2::TxType type, int size, int64_t iterations) {
@@ -621,6 +805,13 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     }
     bench.intra(8, base * scale);
     bench.intra(16, base * scale / 2);
+    bench.intra_wave(8, base * scale / 4);
+    bench.intra_wave(16, base * scale / 8);
+    bench.intra_wave(32, base * scale / 32);
+    bench.edge_filter(base * scale);
+    bench.cfl_and_sums(8, base * scale / 4);
+    bench.cfl_and_sums(16, base * scale / 8);
+    bench.cfl_and_sums(32, base * scale / 32);
     for (auto const [tx_size, size] : {
              std::pair{nyav2::TxSize::Tx4x4, 4},
              std::pair{nyav2::TxSize::Tx8x8, 8},

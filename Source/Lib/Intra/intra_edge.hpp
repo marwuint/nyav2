@@ -37,6 +37,18 @@ void filter_intra_edge(std::span<Sample> edge, int strength) NY_PRE(
     edge.size() <= intra_edge_max_samples
 ) NY_PRE(strength >= 0 && strength <= 3);
 
+// The type of `filter_intra_edge` and of its variants.
+using FilterIntraEdgeFn = void (*)(std::span<Sample> edge, int strength);
+
+// The AVX2 variant (intra_edge_avx2.cpp): the same contract and output.
+namespace avx2 {
+
+void filter_intra_edge(std::span<Sample> edge, int strength) NY_PRE(
+    edge.size() <= intra_edge_max_samples
+) NY_PRE(strength >= 0 && strength <= 3);
+
+} // namespace avx2
+
 // AVM: filter_intra_edge_corner_high. The filtered above-left sample from the unfiltered
 // above-left sample and its neighbours on the above and left edges. The caller stores the
 // result as the above-left sample of both edges.

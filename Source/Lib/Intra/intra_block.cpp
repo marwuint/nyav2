@@ -318,7 +318,13 @@ void build_edges(EdgeBuffers& edges, ReferenceLine const& line, EdgeSpec const& 
 
 // AV2 spec 7.13.2.7 step 1, the edge filtering of reference line 0. AVM: the
 // `!disable_edge_filter` block of the builders.
-void filter_edges(EdgeBuffers& edges, EdgeSpec const& s, int angle, bool apply_ibp) {
+void filter_edges(
+    EdgeBuffers& edges,
+    EdgeSpec const& s,
+    int angle,
+    bool apply_ibp,
+    FilterIntraEdgeFn filter_edge
+) {
     if (angle == 90 || angle == 180) {
         return;
     }
@@ -344,7 +350,7 @@ void filter_edges(EdgeBuffers& edges, EdgeSpec const& s, int angle, bool apply_i
     if (s.needs.above && n.above > 0) {
         int const strength = intra_edge_filter_strength(s.width, s.height, angle_above, type_above);
         int const count = n.above + corner + (s.needs.above_right ? s.height : 0);
-        filter_intra_edge(
+        filter_edge(
             std::span(edges.above_data)
                 .subspan(static_cast<size_t>(edge_lead - corner), static_cast<size_t>(count)),
             strength
@@ -353,7 +359,7 @@ void filter_edges(EdgeBuffers& edges, EdgeSpec const& s, int angle, bool apply_i
     if (s.needs.left && n.left > 0) {
         int const strength = intra_edge_filter_strength(s.height, s.width, angle_left, type_left);
         int const count = n.left + corner + (s.needs.below_left ? s.width : 0);
-        filter_intra_edge(
+        filter_edge(
             std::span(edges.left_data)
                 .subspan(static_cast<size_t>(edge_lead - corner), static_cast<size_t>(count)),
             strength
@@ -363,7 +369,7 @@ void filter_edges(EdgeBuffers& edges, EdgeSpec const& s, int angle, bool apply_i
 
 // A prediction buffer of the largest transform size.
 struct BlockBuffer {
-    std::array<Sample, static_cast<size_t>(64 * 64)> data{};
+    std::array<Sample, static_cast<size_t>(64 * 64)> data;
 
     [[nodiscard]] PlaneView view(int width, int height) {
         return {data.data(), width, width, height};
@@ -375,29 +381,53 @@ void predict_line(
     EdgeBuffers& edges,
     int angle,
     int mrl_index,
-    IntraPredictionParams const& p
+    IntraPredictionParams const& p,
+    DirectionalKernels const& kernels
 ) {
     if (p.plane == 0) {
-        predict_directional_idif(dst, edges.above(), edges.left(), angle, mrl_index, p.depth);
+        predict_directional_idif(
+            dst,
+            edges.above(),
+            edges.left(),
+            angle,
+            mrl_index,
+            p.depth,
+            kernels
+        );
     } else {
         predict_directional(dst, edges.above(), edges.left(), angle, mrl_index, p.depth);
     }
 }
 
 // AV2 spec 7.13.2.7, the blend with a second prediction from the opposite edge.
-void blend_ibp(PlaneView dst, EdgeBuffers& edges, int angle, BitDepth depth) {
+void blend_ibp(
+    PlaneView dst,
+    EdgeBuffers& edges,
+    int angle,
+    BitDepth depth,
+    IntraKernels const& kernels
+) {
     bool const zone1 = angle < 90;
     int const mode_index = ibp_mode_index(zone1 ? angle : 270 - angle);
     if (!ibp_mode_is_enabled(mode_index)) {
         return;
     }
-    BlockBuffer second;
+    // Written before it is read: a prediction fills the view it is given.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] BlockBuffer second;
     PlaneView const second_view = second.view(dst.width, dst.height);
-    predict_ibp_second_idif(second_view, edges.above(), edges.left(), angle, depth);
+    predict_ibp_second_idif(
+        second_view,
+        edges.above(),
+        edges.left(),
+        angle,
+        depth,
+        kernels.directional
+    );
     if (zone1) {
-        blend_ibp_z1(ibp_weights(), mode_index, dst, second_view);
+        kernels.blend_ibp_z1(ibp_weights(), mode_index, dst, second_view);
     } else {
-        blend_ibp_z3(ibp_weights(), mode_index, dst, second_view);
+        kernels.blend_ibp_z3(ibp_weights(), mode_index, dst, second_view);
     }
 }
 
@@ -407,14 +437,16 @@ void predict_directional_block(
     EdgeBuffers& edges,
     EdgeBuffers& line0_edges,
     int angle,
-    IntraPredictionParams const& p
+    IntraPredictionParams const& p,
+    IntraKernels const& kernels
 ) {
-    predict_line(dst, edges, angle, p.mrl_index, p);
+    predict_line(dst, edges, angle, p.mrl_index, p, kernels.directional);
     bool const is_4x4 = dst.width == 4 && dst.height == 4;
     if (p.mrl_second_line && !is_4x4) {
-        BlockBuffer line0;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+        [[gnu::uninitialized]] BlockBuffer line0;
         PlaneView const line0_view = line0.view(dst.width, dst.height);
-        predict_line(line0_view, line0_edges, angle, 0, p);
+        predict_line(line0_view, line0_edges, angle, 0, p, kernels.directional);
         for (int r = 0; r < dst.height; ++r) {
             std::span<Sample> const out = dst.row(r);
             std::span<Sample const> const other = line0_view.row(r);
@@ -426,7 +458,7 @@ void predict_directional_block(
     bool const apply_ibp = p.enable_ibp && !is_4x4;
     bool const ibp_zone = angle < 90 || angle > 180;
     if (apply_ibp && p.mrl_index == 0 && p.angle_delta % 2 == 0 && p.plane == 0 && ibp_zone) {
-        blend_ibp(dst, edges, angle, p.depth);
+        blend_ibp(dst, edges, angle, p.depth, kernels);
     }
 }
 
@@ -534,22 +566,26 @@ void predict_non_directional(
     PlaneView dst,
     EdgeBuffers& edges,
     IntraPredictionParams const& p,
-    IntraNeighbours const& n
+    IntraNeighbours const& n,
+    IntraKernels const& kernels
 ) {
     ConstIntraEdge const above = edges.above();
     ConstIntraEdge const left = edges.left();
+    auto const predict = [&](IntraPredictor kind) {
+        kernels.predict[static_cast<size_t>(kind)](dst, above, left, p.depth);
+    };
     switch (p.mode) {
     case PredictionMode::Smooth:
-        predict_smooth(dst, above, left, p.depth);
+        predict(IntraPredictor::Smooth);
         return;
     case PredictionMode::SmoothV:
-        predict_smooth_v(dst, above, left, p.depth);
+        predict(IntraPredictor::SmoothV);
         return;
     case PredictionMode::SmoothH:
-        predict_smooth_h(dst, above, left, p.depth);
+        predict(IntraPredictor::SmoothH);
         return;
     case PredictionMode::Paeth:
-        predict_paeth(dst, above, left, p.depth);
+        predict(IntraPredictor::Paeth);
         return;
     default:
         break;
@@ -561,13 +597,13 @@ void predict_non_directional(
         return;
     }
     if (have_above && have_left) {
-        predict_dc(dst, above, left, p.depth);
+        predict(IntraPredictor::Dc);
     } else if (have_above) {
-        predict_dc_top(dst, above, left, p.depth);
+        predict(IntraPredictor::DcTop);
     } else if (have_left) {
-        predict_dc_left(dst, above, left, p.depth);
+        predict(IntraPredictor::DcLeft);
     } else {
-        predict_dc_128(dst, above, left, p.depth);
+        predict(IntraPredictor::Dc128);
     }
     bool const is_4x4 = dst.width == 4 && dst.height == 4;
     if (p.enable_ibp && !is_4x4 && !p.cfl_dc) {
@@ -716,13 +752,15 @@ IntraNeighbours intra_neighbours(
     return n;
 }
 
+// NOLINTNEXTLINE(readability-function-size): the kernels are the seventh, defaulted argument.
 void predict_intra_block(
     PlaneView dst,
     ConstPlaneView recon,
     int x,
     int y,
     IntraPredictionParams const& p,
-    IntraNeighbours const& n
+    IntraNeighbours const& n,
+    IntraKernels const& kernels
 ) {
     int const w = dst.width;
     int const h = dst.height;
@@ -753,7 +791,7 @@ void predict_intra_block(
     EdgeBuffers edges;
     build_edges(edges, line, spec);
     if (!directional) {
-        predict_non_directional(dst, edges, p, n);
+        predict_non_directional(dst, edges, p, n, kernels);
         return;
     }
     EdgeBuffers line0_edges;
@@ -763,9 +801,9 @@ void predict_intra_block(
         build_edges(line0_edges, line0, spec);
     }
     if (p.enable_edge_filter && p.mrl_index == 0) {
-        filter_edges(edges, spec, angle, apply_ibp);
+        filter_edges(edges, spec, angle, apply_ibp, kernels.filter_edge);
     }
-    predict_directional_block(dst, edges, line0_edges, angle, p);
+    predict_directional_block(dst, edges, line0_edges, angle, p, kernels);
 }
 
 } // namespace nyav2
