@@ -109,7 +109,8 @@ int64_t SuperblockSearch::predict(
             .enable_edge_filter = true,
             .depth = sequence_.bit_depth,
         },
-        neighbours
+        neighbours,
+        intra_kernels(*sequence_.kernels)
     );
     return residual_sse(place, prediction);
 }

@@ -15,6 +15,7 @@
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/tx_writer.hpp"
 #include "Globals/contracts.hpp"
+#include "Intra/sample_sums.hpp"
 
 #include <array>
 #include <cstddef>
@@ -187,10 +188,6 @@ struct DecisionPicture {
     int mi_rows = 0;
     int mi_cols = 0;
 };
-
-// Bins of the gradient direction histogram: the edge orientations 0, 22.5, ..., 157.5 degrees
-// in the angle convention of the intra modes (90 vertical, 180 = 0 horizontal).
-inline constexpr size_t gradient_bins = 8;
 
 // The bin of the edge orientation a directional mode predicts along.
 [[nodiscard]] size_t gradient_bin(LumaMode luma) NY_PRE(is_directional_mode(luma.mode));
@@ -468,23 +465,7 @@ class PresetPolicy final : public CandidatePolicy {
 // directional mode with deltas 0, -1, 1, -2, 2, -3, 3.
 [[nodiscard]] LumaModeCandidates all_luma_modes();
 
-// Per-sample terms of `SourceStatistics`: each sample's differences to its right and lower
-// neighbours, held to the plane at its right and bottom edge.
-struct SampleSums {
-    uint64_t sum = 0;
-    uint64_t sum_squares = 0;
-    uint64_t gradient_x = 0;
-    uint64_t gradient_y = 0;
-    std::array<uint64_t, gradient_bins> gradient_histogram{};
-
-    SampleSums& operator+=(SampleSums const& other);
-};
-
-// The sums over the `width` x `height` samples at (x, y) of `plane`.
-[[nodiscard]] SampleSums
-sample_sums(ConstPlaneView plane, int x, int y, int width, int height) NY_PRE(
-    x >= 0 && y >= 0 && width > 0 && height > 0
-) NY_PRE(x + width <= plane.width && y + height <= plane.height);
+// `SampleSums` and `sample_sums` are in Intra/sample_sums.hpp.
 
 // The statistics of `count` samples from their sums.
 [[nodiscard]] SourceStatistics source_statistics(SampleSums const& sums, int count) NY_PRE(

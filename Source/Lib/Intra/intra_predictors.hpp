@@ -224,6 +224,64 @@ void predict_smooth_h(
     BitDepth depth
 ) NY_PRE(intra_predictor_args_valid(IntraPredictor::SmoothH, dst, above, left));
 
+// The AVX2 variants (intra_predictors_avx2.cpp): the same contracts and output at every bit
+// depth and block size.
+namespace avx2 {
+
+void predict_dc(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
+    intra_predictor_args_valid(IntraPredictor::Dc, dst, above, left)
+);
+void predict_dc_top(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::DcTop, dst, above, left));
+void predict_dc_left(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::DcLeft, dst, above, left));
+void predict_dc_128(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::Dc128, dst, above, left));
+void predict_v(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
+    intra_predictor_args_valid(IntraPredictor::V, dst, above, left)
+);
+void predict_h(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
+    intra_predictor_args_valid(IntraPredictor::H, dst, above, left)
+);
+void predict_paeth(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left));
+void predict_smooth(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::Smooth, dst, above, left));
+void predict_smooth_v(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::SmoothV, dst, above, left));
+void predict_smooth_h(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::SmoothH, dst, above, left));
+
+} // namespace avx2
+
 // The scalar predictors, indexed by `IntraPredictor`. A SIMD level replaces entries of its
 // own copy of this table.
 inline constexpr std::array<IntraPredictFn, intra_predictor_count> scalar_intra_predictors{

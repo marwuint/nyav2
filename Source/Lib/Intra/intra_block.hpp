@@ -5,6 +5,7 @@
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
 #include "Intra/intra_directional.hpp"
+#include "Intra/intra_edge.hpp"
 
 #include <array>
 #include <cstdint>
@@ -184,6 +185,17 @@ struct IntraPredictionParams {
            && params.plane <= 2;
 }
 
+// The kernels `predict_intra_block` runs: the scalar ones by default, the dispatch table's when
+// the encoder passes them (`intra_kernels` in Kernel/kernel_table.hpp; Intra cannot include
+// Kernel).
+struct IntraKernels {
+    std::array<IntraPredictFn, intra_predictor_count> predict = scalar_intra_predictors;
+    DirectionalKernels directional;
+    IbpBlendFn blend_ibp_z1 = nyav2::blend_ibp_z1;
+    IbpBlendFn blend_ibp_z3 = nyav2::blend_ibp_z3;
+    FilterIntraEdgeFn filter_edge = filter_intra_edge;
+};
+
 // AV2 spec 7.13.2.1 to 7.13.2.18 without palette and DIP; for chroma from luma the DC base only
 // (7.13.5 adds the luma part, Intra/cfl.hpp). AVM:
 // av2_predict_intra_block after the availability, with av2_build_intra_predictors_high
@@ -193,7 +205,7 @@ struct IntraPredictionParams {
 // has the transform's size. `recon` holds the reconstructed plane; only the neighbours
 // `neighbours` lists are read: rows from y - 1 - mrl_index (y - 1 at a superblock top) and
 // columns from x - 1 - mrl_index. `dst` may be the block's own area of `recon`.
-void predict_intra_block(PlaneView dst, ConstPlaneView recon, int x, int y, IntraPredictionParams const& params, IntraNeighbours const& neighbours) NY_PRE(
+void predict_intra_block(PlaneView dst, ConstPlaneView recon, int x, int y, IntraPredictionParams const& params, IntraNeighbours const& neighbours, IntraKernels const& kernels = {}) NY_PRE(
     is_intra_block_size(dst.width, dst.height)
 ) NY_PRE(is_valid(params)) NY_PRE(neighbours.above >= 0 && neighbours.above <= dst.width) NY_PRE(neighbours.left >= 0 && neighbours.left <= dst.height) NY_PRE(neighbours.above_right >= 0 && neighbours.above_right <= dst.width) NY_PRE(neighbours.below_left >= 0 && neighbours.below_left <= dst.height) NY_PRE(
     neighbours.above_right == 0 || neighbours.above == dst.width

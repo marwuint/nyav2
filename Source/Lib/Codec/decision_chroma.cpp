@@ -97,14 +97,14 @@ void SuperblockSearch::prepare_cfl_alphas(PartitionBlock const& block) {
     int const h = cfl.place.height;
     // The block's luma on the chroma grid, then L - lumaAvg (spec 7.13.5).
     PlaneView const luma_q3(buffers_.reconstruction.data(), w, w, h);
-    subsample_luma(
+    sequence_.kernels->subsample_luma(
         recon.coded_plane(0).subview(u.x << ss_x(1), u.y << ss_y(1), w << ss_x(1), h << ss_y(1)),
         luma_q3,
         sequence_.format,
         cfl.place.filter
     );
     CflAcView const ac(cfl.ac.data(), w, w, h);
-    subtract_luma_average(luma_q3, ac, cfl.neighbours.luma_average_q3);
+    sequence_.kernels->subtract_luma_average(luma_q3, ac, cfl.neighbours.luma_average_q3);
     for (size_t p = 0; std::cmp_less(p, planes_ - 1); ++p) {
         static_cast<void>(predict(block, cfl.places[p], PredictionMode::Dc, 0, true));
         std::copy_n(buffers_.prediction.begin(), w * h, cfl.dc[p].begin());
@@ -162,7 +162,7 @@ int64_t SuperblockSearch::predict_cfl(TxBlockPlace const& place, CflChoice choic
     int const alpha = choice.type == CflType::DerivedAlpha
                           ? cfl.derived_alpha[p]
                           : (p == 0 ? choice.alpha_u : choice.alpha_v) * (1 << cfl_add_bits_alpha);
-    nyav2::predict_cfl(
+    sequence_.kernels->predict_cfl(
         ConstCflAcView(cfl.ac.data(), w, w, h),
         prediction,
         alpha,

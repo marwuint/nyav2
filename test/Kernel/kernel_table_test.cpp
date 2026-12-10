@@ -1,6 +1,7 @@
 #include "Dsp/hadamard.hpp"
 #include "Kernel/dsp_variants.hpp"
 #include "Kernel/inter_variants.hpp"
+#include "Kernel/intra_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/quant_variants.hpp"
 #include "check.hpp"
@@ -57,6 +58,16 @@ void every_entry_is_set(KernelTable const& table) {
     for (nyav2::IntraPredictFn const predictor : table.predict_intra) {
         CHECK(predictor != nullptr);
     }
+    CHECK(table.predict_directional_z1_idif != nullptr);
+    CHECK(table.predict_directional_z2_idif != nullptr);
+    CHECK(table.predict_directional_z3_idif != nullptr);
+    CHECK(table.blend_ibp_z1 != nullptr);
+    CHECK(table.blend_ibp_z3 != nullptr);
+    CHECK(table.filter_intra_edge != nullptr);
+    CHECK(table.subsample_luma != nullptr);
+    CHECK(table.subtract_luma_average != nullptr);
+    CHECK(table.predict_cfl != nullptr);
+    CHECK(table.sample_sums != nullptr);
     CHECK(table.cdef_find_dir != nullptr);
     CHECK(table.cdef_filter_block != nullptr);
     CHECK(table.deblock_edge != nullptr);
@@ -318,7 +329,32 @@ constexpr std::array entries{
         "scale_coefficients",
         nyav2::test::check_scale_coefficients
     ),
-    entry<&KernelTable::predict_intra>("predict_intra"),
+    entry<&KernelTable::predict_intra>("predict_intra", nyav2::test::check_predict_intra),
+    entry<&KernelTable::predict_directional_z1_idif>(
+        "predict_directional_z1_idif",
+        nyav2::test::check_predict_directional_z1_idif
+    ),
+    entry<&KernelTable::predict_directional_z2_idif>(
+        "predict_directional_z2_idif",
+        nyav2::test::check_predict_directional_z2_idif
+    ),
+    entry<&KernelTable::predict_directional_z3_idif>(
+        "predict_directional_z3_idif",
+        nyav2::test::check_predict_directional_z3_idif
+    ),
+    entry<&KernelTable::blend_ibp_z1>("blend_ibp_z1", nyav2::test::check_blend_ibp_z1),
+    entry<&KernelTable::blend_ibp_z3>("blend_ibp_z3", nyav2::test::check_blend_ibp_z3),
+    entry<&KernelTable::filter_intra_edge>(
+        "filter_intra_edge",
+        nyav2::test::check_filter_intra_edge
+    ),
+    entry<&KernelTable::subsample_luma>("subsample_luma", nyav2::test::check_subsample_luma),
+    entry<&KernelTable::subtract_luma_average>(
+        "subtract_luma_average",
+        nyav2::test::check_subtract_luma_average
+    ),
+    entry<&KernelTable::predict_cfl>("predict_cfl", nyav2::test::check_predict_cfl),
+    entry<&KernelTable::sample_sums>("sample_sums", nyav2::test::check_sample_sums),
     entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
     entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),
     entry<&KernelTable::deblock_edge>("deblock_edge"),

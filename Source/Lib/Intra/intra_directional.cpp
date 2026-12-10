@@ -283,13 +283,15 @@ void predict_directional(
     }
 }
 
+// NOLINTNEXTLINE(readability-function-size): the kernels are the seventh, defaulted argument.
 void predict_directional_idif(
     PlaneView dst,
     IntraEdge above,
     IntraEdge left,
     int angle,
     int mrl_index,
-    BitDepth depth
+    BitDepth depth,
+    DirectionalKernels const& kernels
 ) {
     int const dx = directional_dx(angle);
     int const dy = directional_dy(angle);
@@ -298,7 +300,7 @@ void predict_directional_idif(
     if (angle < 90) {
         above[max_base + 1] = above[max_base];
         above[max_base + 2] = above[max_base];
-        predict_directional_z1_idif(dst, above, dx, mrl_index, depth);
+        kernels.z1_idif(dst, above, dx, mrl_index, depth);
     } else if (angle > 90 && angle < 180) {
         above[min_base_z2 - 1] = above[min_base_z2];
         left[min_base_z2 - 1] = left[min_base_z2];
@@ -306,11 +308,11 @@ void predict_directional_idif(
             above[dst.width] = above[dst.width - 1];
             left[dst.height] = left[dst.height - 1];
         }
-        predict_directional_z2_idif(dst, above, left, {.dx = dx, .dy = dy}, mrl_index, depth);
+        kernels.z2_idif(dst, above, left, {.dx = dx, .dy = dy}, mrl_index, depth);
     } else if (angle > 180) {
         left[max_base + 1] = left[max_base];
         left[max_base + 2] = left[max_base];
-        predict_directional_z3_idif(dst, left, dy, mrl_index, depth);
+        kernels.z3_idif(dst, left, dy, mrl_index, depth);
     } else if (angle == 90) {
         predict_v(dst, above, left, depth);
     } else {
@@ -343,17 +345,18 @@ void predict_ibp_second_idif(
     IntraEdge above,
     IntraEdge left,
     int angle,
-    BitDepth depth
+    BitDepth depth,
+    DirectionalKernels const& kernels
 ) {
     int const max_base = directional_max_base(dst.width, dst.height, 0);
     if (angle < 90) {
         left[max_base + 1] = left[max_base];
         left[max_base + 2] = left[max_base];
-        predict_directional_z3_idif(dst, left, derivative(90 - angle), 0, depth);
+        kernels.z3_idif(dst, left, derivative(90 - angle), 0, depth);
     } else {
         above[max_base + 1] = above[max_base];
         above[max_base + 2] = above[max_base];
-        predict_directional_z1_idif(dst, above, derivative(angle - 180), 0, depth);
+        kernels.z1_idif(dst, above, derivative(angle - 180), 0, depth);
     }
 }
 

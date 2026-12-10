@@ -11,7 +11,12 @@
 #include "Inter/interp_filters.hpp"
 #include "Inter/masks.hpp"
 #include "Inter/warp.hpp"
+#include "Intra/cfl.hpp"
+#include "Intra/intra_block.hpp"
+#include "Intra/intra_directional.hpp"
+#include "Intra/intra_edge.hpp"
 #include "Intra/intra_predictors.hpp"
+#include "Intra/sample_sums.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantize.hpp"
@@ -65,6 +70,20 @@ struct KernelTable {
 
     // Intra: indexed by `IntraPredictor`.
     std::array<IntraPredictFn, intra_predictor_count> predict_intra;
+    // The IDIF directional zones and what `predict_intra_block` runs around them: the IBP
+    // blends and the smoothing of the reference edges.
+    DirectionalZ1IdifFn predict_directional_z1_idif;
+    DirectionalZ2IdifFn predict_directional_z2_idif;
+    DirectionalZ3IdifFn predict_directional_z3_idif;
+    IbpBlendFn blend_ibp_z1;
+    IbpBlendFn blend_ibp_z3;
+    FilterIntraEdgeFn filter_intra_edge;
+    // Chroma from luma: the luma downsampling, its average removal and the alpha multiply.
+    SubsampleLumaFn subsample_luma;
+    SubtractLumaAverageFn subtract_luma_average;
+    PredictCflFn predict_cfl;
+    // The source statistics terms of the candidate policy.
+    SampleSumsFn sample_sums;
 
     // Filter
     CdefDirection (*cdef_find_dir)(ConstPlaneView block, BitDepth depth);
@@ -149,6 +168,22 @@ struct KernelTable {
         return predict_intra[static_cast<size_t>(predictor)];
     }
 };
+
+// The kernels of `table` that `predict_intra_block` runs.
+[[nodiscard]] inline IntraKernels intra_kernels(KernelTable const& table) {
+    return {
+        .predict = table.predict_intra,
+        .directional =
+            {
+                .z1_idif = table.predict_directional_z1_idif,
+                .z2_idif = table.predict_directional_z2_idif,
+                .z3_idif = table.predict_directional_z3_idif,
+            },
+        .blend_ibp_z1 = table.blend_ibp_z1,
+        .blend_ibp_z3 = table.blend_ibp_z3,
+        .filter_edge = table.filter_intra_edge,
+    };
+}
 
 // The sub-pixel passes of `table`, for `predict_inter` and `predict_inter_compound`, working
 // in the caller's `workspace` when it has one.

@@ -318,7 +318,7 @@ void SuperblockSearch::compute_sums() {
             SampleSums& sums =
                 buffers_.sums[(static_cast<size_t>(r) * max_sb_mi) + static_cast<size_t>(c)];
             sums = mi_row < sequence_.mi_rows && mi_col < sequence_.mi_cols
-                       ? sample_sums(luma, mi_col * 4, mi_row * 4, 4, 4)
+                       ? sequence_.kernels->sample_sums(luma, mi_col * 4, mi_row * 4, 4, 4)
                        : SampleSums{};
         }
     }
