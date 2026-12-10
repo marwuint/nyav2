@@ -115,12 +115,18 @@ struct TcqSearchResult {
 }
 
 // The search of `args`; writes the rows of scan indices below `args.coeffs.size()`.
-TcqSearchResult tcq_search(TcqSearchArgs const& args, TcqTrellis& trellis, TcqScratch& scratch)
-    NY_PRE(tcq_search_args_valid(args));
+TcqSearchResult tcq_search(
+    TcqSearchArgs const& args,
+    TcqTrellis& trellis,
+    TcqScratch& scratch
+) NY_PRE(tcq_search_args_valid(args));
 
 namespace avx2 {
-TcqSearchResult tcq_search(TcqSearchArgs const& args, TcqTrellis& trellis, TcqScratch& scratch)
-    NY_PRE(tcq_search_args_valid(args));
+TcqSearchResult tcq_search(
+    TcqSearchArgs const& args,
+    TcqTrellis& trellis,
+    TcqScratch& scratch
+) NY_PRE(tcq_search_args_valid(args));
 } // namespace avx2
 
 } // namespace nyav2

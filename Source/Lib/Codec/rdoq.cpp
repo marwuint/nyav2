@@ -49,8 +49,7 @@ static_assert([] {
 // its level is `l0` in quantizer 0 (states 0, 1, 4 and 5) and `l1` in quantizer 1. A chain of
 // states then takes three operations a step, and what a state picks stays off the chain.
 [[nodiscard]] constexpr uint32_t tcq_transitions(int32_t const l0, int32_t const l1) {
-    return 0x37265140U ^ ((l0 & 1) != 0 ? 0x00440044U : 0U)
-           ^ ((l1 & 1) != 0 ? 0x44004400U : 0U);
+    return 0x37265140U ^ ((l0 & 1) != 0 ? 0x00440044U : 0U) ^ ((l1 & 1) != 0 ? 0x44004400U : 0U);
 }
 
 [[nodiscard]] constexpr int tcq_step(uint32_t const transitions, int const state) {
@@ -1091,11 +1090,7 @@ class Greedy {
     }
 
     // Continuing the path through scan index c.
-    [[nodiscard]] Pick continue_at(
-        int const c,
-        ScanCoeff const& p,
-        Candidates const& cands
-    ) const {
+    [[nodiscard]] Pick continue_at(int const c, ScanCoeff const& p, Candidates const& cands) const {
         if (!alive_) {
             return {};
         }
@@ -1346,12 +1341,8 @@ RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
     [[gnu::uninitialized]] std::array<uint8_t, rdoq_max_coeffs> states;
     // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     bool const tcq = block.rate->use_tcq;
-    int const eob = plain_rounding(
-        block,
-        compute_facts(block, tcq, steps, scaled),
-        out.qcoeff,
-        states
-    );
+    int const eob =
+        plain_rounding(block, compute_facts(block, tcq, steps, scaled), out.qcoeff, states);
     Evaluated e = evaluate(
         block,
         out.qcoeff,
@@ -1517,10 +1508,12 @@ RdoqResult tcq_quantize(
         coeffs
     );
     TcqSearchResult const found = block.kernels->tcq_search(
-        {.rate = &ctx,
-         .coeffs = coeffs,
-         .rdmult = block.rdmult,
-         .exact_contexts = options.exact_tcq_contexts},
+        {
+            .rate = &ctx,
+            .coeffs = coeffs,
+            .rdmult = block.rdmult,
+            .exact_contexts = options.exact_tcq_contexts,
+        },
         work.trellis,
         work.tcq
     );

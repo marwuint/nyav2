@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <utility>
 
 // The intrinsics are the point of an AVX2 file: x86 SIMD by design. Shifts and masks work on
 // non-negative values.
@@ -168,30 +169,41 @@ struct TcqRows {
     __m256i br;
 };
 
-// Extends the survivors `from` (the lanes in `live`) by one candidate.
+// The survivors of one quantizer (even or odd states) a step extends.
+struct TcqSide {
+    __m256i live; // the lanes with a survivor
+    __m256i origin; // `from`'s state numbers in the from byte, and its views
+    TcqLanes const& from;
+    TcqRows const& rows;
+};
+
+// What a step adds to every survivor: the region's rows and the multiplier.
+struct TcqStep {
+    bool lf;
+    bool need_br;
+    __m256i rdmult;
+};
+
+// Extends the survivors of `side` by one candidate, into `low` or (`to_high`) `high`.
 [[gnu::always_inline]] inline void tcq_extend(
-    TcqLanes const& from,
-    __m256i const live,
-    __m256i const origin, // `from`'s state numbers in the from byte, and its views
-    TcqRows const& rows,
+    TcqSide const& side,
     TcqCandidate const& cand,
-    bool const lf,
-    bool const need_br,
-    __m256i const rdmult,
+    TcqStep const& step,
     __m256i const to_high,
     TcqLanes& low,
     TcqLanes& high
 ) {
+    TcqLanes const& from = side.from;
     __m256i const u16 = _mm256_set1_epi64x(0xFFFF);
-    __m256i base = _mm256_srlv_epi64(rows.base, cand.base_shift);
-    if (lf) {
-        base = _mm256_or_si256(base, _mm256_srlv_epi64(rows.base_2, cand.base_shift_2));
+    __m256i base = _mm256_srlv_epi64(side.rows.base, cand.base_shift);
+    if (step.lf) {
+        base = _mm256_or_si256(base, _mm256_srlv_epi64(side.rows.base_2, cand.base_shift_2));
     }
     __m256i rate = _mm256_add_epi64(_mm256_and_si256(base, u16), cand.sign);
-    if (need_br) {
+    if (step.need_br) {
         rate = _mm256_add_epi64(
             rate,
-            _mm256_and_si256(_mm256_srlv_epi64(rows.br, cand.br_shift), u16)
+            _mm256_and_si256(_mm256_srlv_epi64(side.rows.br, cand.br_shift), u16)
         );
     }
     __m256i rate_hr = _mm256_add_epi64(from.rate_hr, rate);
@@ -207,7 +219,7 @@ struct TcqRows {
     }
     __m256i const rate_cost = _mm256_srli_epi64(
         _mm256_add_epi64(
-            _mm256_mul_epu32(rate, rdmult),
+            _mm256_mul_epu32(rate, step.rdmult),
             _mm256_set1_epi64x(int64_t{1} << (rate_shift - 1))
         ),
         rate_shift
@@ -215,9 +227,9 @@ struct TcqRows {
     TcqLanes const c{
         .cost = _mm256_add_epi64(from.cost, _mm256_add_epi64(cand.delta, rate_cost)),
         .rate_hr = rate_hr,
-        .info = _mm256_or_si256(cand.info, origin),
+        .info = _mm256_or_si256(cand.info, side.origin),
     };
-    __m256i const ok = _mm256_and_si256(live, cand.valid);
+    __m256i const ok = _mm256_and_si256(side.live, cand.valid);
     tcq_keep(
         low,
         _mm256_andnot_si256(to_high, _mm256_and_si256(ok, _mm256_cmpgt_epi64(low.cost, c.cost))),
@@ -244,21 +256,83 @@ struct TcqRows {
 // The views of `even` and `odd` as bytes 0 to 7 (`even` first), and 0x80 in bytes 8 to 15.
 [[nodiscard, gnu::always_inline]] inline __m128i tcq_view_bytes(__m256i even, __m256i odd) {
     __m256i const pick_even = _mm256_setr_epi8(
-        6, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        6, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+        6,
+        14,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        6,
+        14,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
     );
     __m256i const pick_odd = _mm256_setr_epi8(
-        -1, -1, 6, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        -1, -1, 6, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+        -1,
+        -1,
+        6,
+        14,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        6,
+        14,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
     );
-    __m256i const v = _mm256_or_si256(
-        _mm256_shuffle_epi8(even, pick_even),
-        _mm256_shuffle_epi8(odd, pick_odd)
-    );
+    __m256i const v =
+        _mm256_or_si256(_mm256_shuffle_epi8(even, pick_even), _mm256_shuffle_epi8(odd, pick_odd));
     __m128i const bytes =
         _mm_unpacklo_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
     return _mm_or_si128(bytes, _mm_set_epi64x(static_cast<int64_t>(0x8080808080808080ULL), 0));
 }
+
+// The low-frequency region's coeff_base contexts by diagonal: the largest and the first.
+constexpr std::array<int, 4> tcq_lf_kmax{8, 6, 4, 4};
+constexpr std::array<int, 4> tcq_lf_offset{0, 9, 16, 16};
 
 [[nodiscard]] TcqRegion tcq_region(CoeffRateTables const& t, int const txs, int const diagonal) {
     auto const as_bytes = [](auto const& rows) {
@@ -272,7 +346,7 @@ struct TcqRows {
             .base_cap = num_base_levels + 1,
             .near_cap = 3,
             .kmax = 4,
-            .offset = diagonal < 6 ? 0 : (diagonal < 8 ? 5 : 10),
+            .offset = 5 * (static_cast<int>(diagonal >= 6) + static_cast<int>(diagonal >= 8)),
             .br_offset = 0,
             .lf = false,
         };
@@ -282,8 +356,8 @@ struct TcqRows {
         .br = as_bytes(t.br_lf),
         .base_cap = lf_num_base_levels + 1,
         .near_cap = 5,
-        .kmax = diagonal == 0 ? 8 : (diagonal == 1 ? 6 : 4),
-        .offset = diagonal == 0 ? 0 : (diagonal == 1 ? 9 : 16),
+        .kmax = tcq_lf_kmax[static_cast<size_t>(diagonal)],
+        .offset = tcq_lf_offset[static_cast<size_t>(diagonal)],
         .br_offset = diagonal == 0 ? 0 : 7,
         .lf = true,
     };
@@ -292,13 +366,13 @@ struct TcqRows {
 class TcqVectorSearch {
   public:
     TcqVectorSearch(TcqSearchArgs const& args, TcqTrellis& trellis, TcqScratch& scratch)
-        : args_(args)
+        : rdmult_(_mm256_set1_epi64x(args.rdmult))
+        , args_(args)
         , ctx_(*args.rate)
         , trellis_(trellis)
         , scratch_(scratch)
         , width_(1 << ctx_.bwl)
-        , columns_((width_ + 2 + 3) & ~3)
-        , rdmult_(_mm256_set1_epi64x(args.rdmult)) {}
+        , columns_((width_ + 2 + 3) & ~3) {}
 
     TcqSearchResult run() {
         int const end = static_cast<int>(args_.coeffs.size());
@@ -482,21 +556,21 @@ class TcqVectorSearch {
         TcqLanes low{.cost = no_cost, .rate_hr = even_.rate_hr, .info = even_.info};
         TcqLanes high = low;
         __m256i const view_mask = _mm256_set1_epi64x(int64_t{0xFF} << tcq_view_shift);
-        __m256i const live_even = _mm256_xor_si256(
-            _mm256_cmpeq_epi64(even_.cost, no_cost),
-            _mm256_set1_epi64x(-1)
-        );
+        __m256i const live_even =
+            _mm256_xor_si256(_mm256_cmpeq_epi64(even_.cost, no_cost), _mm256_set1_epi64x(-1));
         __m256i const live_odd =
             _mm256_xor_si256(_mm256_cmpeq_epi64(odd_.cost, no_cost), _mm256_set1_epi64x(-1));
-        if (_mm256_testz_si256(_mm256_or_si256(live_even, live_odd), _mm256_set1_epi64x(-1))
-            == 0) {
+        if (_mm256_testz_si256(_mm256_or_si256(live_even, live_odd), _mm256_set1_epi64x(-1)) == 0) {
             int const col = k.pos & (width_ - 1);
             size_t const count = std::max(k.count[0], k.count[1]);
             // coeff_br rows only when a candidate reaches them.
             bool need_br = false;
             for (size_t i = 0; i < count; ++i) {
-                need_br = need_br || (i < k.count[0] && k.coded[i][0] >= region.base_cap)
-                          || (i < k.count[1] && k.coded[i][1] >= region.base_cap);
+                need_br = need_br
+                          || (std::cmp_less(i, k.count[0])
+                              && std::cmp_greater_equal(k.coded[i][0], region.base_cap))
+                          || (std::cmp_less(i, k.count[1])
+                              && std::cmp_greater_equal(k.coded[i][1], region.base_cap));
             }
             gather_rows(col, region, need_br);
             __m256i const counts = tcq_pair_u8(k.count.data());
@@ -504,7 +578,12 @@ class TcqVectorSearch {
             // State numbers in the from byte, views kept.
             __m256i const origin_even = _mm256_or_si256(
                 _mm256_and_si256(even_.info, view_mask),
-                _mm256_setr_epi64x(0, 2LL << tcq_from_shift, 4LL << tcq_from_shift, 6LL << tcq_from_shift)
+                _mm256_setr_epi64x(
+                    0,
+                    2LL << tcq_from_shift,
+                    4LL << tcq_from_shift,
+                    6LL << tcq_from_shift
+                )
             );
             __m256i const origin_odd = _mm256_or_si256(
                 _mm256_and_si256(odd_.info, view_mask),
@@ -520,37 +599,25 @@ class TcqVectorSearch {
             for (size_t i = 0; i < count; ++i) {
                 cands[i] = candidate(k, i, counts, sign, region);
             }
+            TcqSide const even_side{
+                .live = live_even,
+                .origin = origin_even,
+                .from = even_,
+                .rows = even_rows_,
+            };
+            TcqSide const odd_side{
+                .live = live_odd,
+                .origin = origin_odd,
+                .from = odd_,
+                .rows = odd_rows_,
+            };
+            TcqStep const step{.lf = region.lf, .need_br = need_br, .rdmult = rdmult_};
             for (size_t i = 0; i < count; ++i) {
-                tcq_extend(
-                    even_,
-                    live_even,
-                    origin_even,
-                    even_rows_,
-                    cands[i],
-                    region.lf,
-                    need_br,
-                    rdmult_,
-                    cands[i].flip,
-                    low,
-                    high
-                );
+                tcq_extend(even_side, cands[i], step, cands[i].flip, low, high);
             }
             for (size_t i = 0; i < count; ++i) {
-                __m256i const to_high =
-                    _mm256_xor_si256(cands[i].flip, _mm256_set1_epi64x(-1));
-                tcq_extend(
-                    odd_,
-                    live_odd,
-                    origin_odd,
-                    odd_rows_,
-                    cands[i],
-                    region.lf,
-                    need_br,
-                    rdmult_,
-                    to_high,
-                    low,
-                    high
-                );
+                __m256i const to_high = _mm256_xor_si256(cands[i].flip, _mm256_set1_epi64x(-1));
+                tcq_extend(odd_side, cands[i], step, to_high, low, high);
             }
         }
         start_paths(c, k, low, high);
@@ -603,10 +670,8 @@ class TcqVectorSearch {
         auto const at = static_cast<size_t>(c);
         __m256 const lo = _mm256_castsi256_ps(low.info);
         __m256 const hi = _mm256_castsi256_ps(high.info);
-        __m256i const levels = _mm256_permute4x64_epi64(
-            _mm256_castps_si256(_mm256_shuffle_ps(lo, hi, 0x88)),
-            0xD8
-        );
+        __m256i const levels =
+            _mm256_permute4x64_epi64(_mm256_castps_si256(_mm256_shuffle_ps(lo, hi, 0x88)), 0xD8);
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(trellis_.level[at].data()), levels);
         // Upper halves per 128-bit lane: states 0, 1, 4, 5 and 2, 3, 6, 7; byte 0 the state
         // it came from, byte 1 the coded level.
@@ -614,8 +679,38 @@ class TcqVectorSearch {
         __m256i const split = _mm256_shuffle_epi8(
             upper,
             _mm256_setr_epi8(
-                0, 4, 8, 12, 1, 5, 9, 13, -1, -1, -1, -1, -1, -1, -1, -1,
-                0, 4, 8, 12, 1, 5, 9, 13, -1, -1, -1, -1, -1, -1, -1, -1
+                0,
+                4,
+                8,
+                12,
+                1,
+                5,
+                9,
+                13,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                0,
+                4,
+                8,
+                12,
+                1,
+                5,
+                9,
+                13,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1
             )
         );
         __m128i const rows =
@@ -642,19 +737,26 @@ class TcqVectorSearch {
         Column* const new_near = near_columns(fresh);
         for (int col = 0; col < columns_; col += 4) {
             auto const at = static_cast<size_t>(col);
-            __m256i const v = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(old_near[at].data()));
+            __m256i const v =
+                _mm256_loadu_si256(reinterpret_cast<__m256i const*>(old_near[at].data()));
             _mm256_storeu_si256(
                 reinterpret_cast<__m256i*>(new_far[at].data()),
                 _mm256_shuffle_epi8(v, shuffle)
             );
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(new_near[at].data()), _mm256_setzero_si256());
+            _mm256_storeu_si256(
+                reinterpret_cast<__m256i*>(new_near[at].data()),
+                _mm256_setzero_si256()
+            );
         }
         __m128i chain = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1);
         __m128i const ended = _mm_set1_epi8(static_cast<char>(0x80));
         for (int k = first; k <= last; ++k) {
             auto const at = static_cast<size_t>(k);
             auto const col = static_cast<size_t>(args_.coeffs[at].pos & (width_ - 1));
-            tcq_store8(new_near[col].data(), _mm_shuffle_epi8(tcq_load8(scratch_.coded[at].data()), chain));
+            tcq_store8(
+                new_near[col].data(),
+                _mm_shuffle_epi8(tcq_load8(scratch_.coded[at].data()), chain)
+            );
             chain = _mm_or_si128(
                 _mm_shuffle_epi8(tcq_load8(trellis_.from[at].data()), chain),
                 _mm_and_si128(chain, ended)
@@ -664,7 +766,12 @@ class TcqVectorSearch {
         if (args_.exact_contexts) {
             even_.info = _mm256_or_si256(
                 _mm256_andnot_si256(view_mask, even_.info),
-                _mm256_setr_epi64x(0, 2LL << tcq_view_shift, 4LL << tcq_view_shift, 6LL << tcq_view_shift)
+                _mm256_setr_epi64x(
+                    0,
+                    2LL << tcq_view_shift,
+                    4LL << tcq_view_shift,
+                    6LL << tcq_view_shift
+                )
             );
             odd_.info = _mm256_or_si256(
                 _mm256_andnot_si256(view_mask, odd_.info),
@@ -697,18 +804,19 @@ class TcqVectorSearch {
         generation_ = fresh;
     }
 
+    // Vectors first: no padding between them.
+    __m256i rdmult_;
+    TcqLanes even_{};
+    TcqLanes odd_{};
+    TcqRows even_rows_{};
+    TcqRows odd_rows_{};
+    __m128i views_{};
     TcqSearchArgs const& args_;
     CoeffRateContext const& ctx_;
     TcqTrellis& trellis_;
     TcqScratch& scratch_;
     int width_;
     int columns_; // columns the contexts read: the block, two more, rounded up to four
-    __m256i rdmult_;
-    TcqLanes even_{};
-    TcqLanes odd_{};
-    __m128i views_{};
-    TcqRows even_rows_{};
-    TcqRows odd_rows_{};
     int generation_ = 0;
 };
 

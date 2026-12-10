@@ -63,7 +63,11 @@ struct KernelTable {
         int bits,
         std::span<int64_t> out
     );
-    TcqSearchResult (*tcq_search)(TcqSearchArgs const& args, TcqTrellis& trellis, TcqScratch& scratch);
+    TcqSearchResult (*tcq_search)(
+        TcqSearchArgs const& args,
+        TcqTrellis& trellis,
+        TcqScratch& scratch
+    );
     CoeffError (*coeff_error)(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff);
 
     // Intra: indexed by `IntraPredictor`.

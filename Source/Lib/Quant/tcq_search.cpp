@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <utility>
 
 // Shifts and masks below work on non-negative values: positions, levels, rates and bit counts.
 // NOLINTBEGIN(bugprone-signed-bitwise)
@@ -82,7 +83,7 @@ void fill_view_rates(
     int const q,
     int64_t const rdmult
 ) {
-    for (int i = 0; i < k.count[slot(q)]; ++i) {
+    for (int i = 0; std::cmp_less(i, k.count[slot(q)]); ++i) {
         int32_t rate = lr.coded_rate(k.coded[slot(i)][slot(q)], q).value;
         if (k.level[slot(i)][slot(q)] != 0) {
             rate += k.sign;
@@ -183,8 +184,8 @@ class Search {
         // does with locals, would cost more than the step.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
         [[gnu::uninitialized]] std::array<LevelRates, tcq_search_states + 1> rows;
-        [[gnu::uninitialized]] std::array<ViewRates, static_cast<size_t>(2 * (tcq_search_states + 1))>
-            rates;
+        [[gnu::uninitialized]] std::
+            array<ViewRates, static_cast<size_t>(2 * (tcq_search_states + 1))> rates;
         // NOLINTEND(cppcoreguidelines-pro-type-member-init)
         uint32_t have_rows = 0;
         uint32_t have_rates = 0;
@@ -199,13 +200,18 @@ class Search {
             if ((have_rates & (1U << key)) == 0) {
                 LevelRates& lr = rows[node.view];
                 if ((have_rows & (1U << node.view)) == 0) {
-                    lr = level_rates(ctx_, view(node.view), {.scan_idx = c, .is_last = false}, k.pos);
+                    lr = level_rates(
+                        ctx_,
+                        view(node.view),
+                        {.scan_idx = c, .is_last = false},
+                        k.pos
+                    );
                     have_rows |= 1U << node.view;
                 }
                 fill_view_rates(vr, lr, k, q, rdmult);
                 have_rates |= 1U << key;
             }
-            for (int i = 0; i < k.count[slot(q)]; ++i) {
+            for (int i = 0; std::cmp_less(i, k.count[slot(q)]); ++i) {
                 int32_t const level = k.level[slot(i)][slot(q)];
                 int32_t rate = vr.rate[slot(i)];
                 int64_t added = vr.cost[slot(i)];
@@ -238,7 +244,7 @@ class Search {
                 return;
             }
         }
-        for (int i = 0; i < k.start_count; ++i) {
+        for (int i = 0; std::cmp_less(i, k.start_count); ++i) {
             int32_t const level = k.start_level[slot(i)];
             Node const candidate{
                 .cost = k.start_cost[slot(i)],

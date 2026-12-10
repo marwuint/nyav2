@@ -374,7 +374,6 @@ Rate eob_rate(CoeffRateContext const& ctx, int const eob) {
     return r;
 }
 
-
 CoeffRate coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block) {
     return coeff_rate(ctx, block, non_zero_range(block.coeffs, ctx.scan.scan));
 }

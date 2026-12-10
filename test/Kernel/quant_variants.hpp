@@ -19,6 +19,7 @@
 #include <print>
 #include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 // Variant tests of the Quant kernels: every length up to that of a 32x32 transform and a few
@@ -151,11 +152,23 @@ inline void check_coeff_error(KernelTable const& table, std::mt19937& rng) {
         for (int const trial : {0, 1}) {
             Flush const flush = trial == 0 ? Flush::End : Flush::Start;
             auto const n = static_cast<size_t>(length);
-            int32_t const top = length <= 16 ? max_error_value : (1 << 24) - 1;
+            int32_t const top = length <= 16 ? max_error_value : 0xFFFFFF; // 2^24 - 1
             Guarded<Coeff> const coeff(length, 1, 0, flush, 0x5A5A5A5A);
             Guarded<Coeff> const dqcoeff(length, 1, 0, flush, 0x5A5A5A5A);
-            fill(coeff, every_fill[static_cast<size_t>(length + trial) % every_fill.size()], -top, top, rng);
-            fill(dqcoeff, every_fill[static_cast<size_t>(length) % every_fill.size()], -top, top, rng);
+            fill(
+                coeff,
+                every_fill[static_cast<size_t>(length + trial) % every_fill.size()],
+                -top,
+                top,
+                rng
+            );
+            fill(
+                dqcoeff,
+                every_fill[static_cast<size_t>(length) % every_fill.size()],
+                -top,
+                top,
+                rng
+            );
             if (length % 3 == 0) {
                 // Reconstructions near the values, as a quantizer makes them.
                 std::uniform_int_distribution<int32_t> off(-300, 300);
@@ -179,6 +192,11 @@ inline void check_coeff_error(KernelTable const& table, std::mt19937& rng) {
 // What a random TCQ search draws from: ties (a few small distortions and rates, often a zero
 // multiplier), typical values, and extremes (escapes up to the largest index, large
 // distortions and multipliers).
+// 2^n.
+[[nodiscard]] constexpr int64_t tcq_pow2(int const n) {
+    return static_cast<int64_t>(uint64_t{1} << static_cast<unsigned>(n));
+}
+
 enum class TcqRegime : uint8_t {
     Ties,
     Typical,
@@ -204,7 +222,7 @@ struct TcqDraw {
         case TcqRegime::Typical:
             return static_cast<int32_t>(percent(80) ? in(0, 6) : in(0, 40));
         case TcqRegime::Extreme:
-            return static_cast<int32_t>(percent(50) ? in(0, 12) : in(0, (1 << 19) - 1));
+            return static_cast<int32_t>(percent(50) ? in(0, 12) : in(0, tcq_pow2(19) - 1));
         }
         return 0;
     }
@@ -214,9 +232,9 @@ struct TcqDraw {
         case TcqRegime::Ties:
             return 256 * in(-2, 2);
         case TcqRegime::Typical:
-            return in(-(int64_t{1} << 22), int64_t{1} << 22);
+            return in(-tcq_pow2(22), tcq_pow2(22));
         case TcqRegime::Extreme:
-            return in(-(int64_t{1} << 40), int64_t{1} << 40);
+            return in(-tcq_pow2(40), tcq_pow2(40));
         }
         return 0;
     }
@@ -226,9 +244,9 @@ struct TcqDraw {
         case TcqRegime::Ties:
             return percent(50) ? 0 : 512 * in(0, 2);
         case TcqRegime::Typical:
-            return in(0, int64_t{1} << 20);
+            return in(0, tcq_pow2(20));
         case TcqRegime::Extreme:
-            return percent(30) ? (int64_t{1} << 32) - 1 : in(0, (int64_t{1} << 32) - 1);
+            return percent(30) ? tcq_pow2(32) - 1 : in(0, tcq_pow2(32) - 1);
         }
         return 0;
     }
@@ -246,8 +264,8 @@ inline TcqCoefficient random_tcq_coefficient(
     std::ranges::generate(std::as_writable_bytes(std::span{&k, 1}), [&] {
         return static_cast<std::byte>(draw.in(0, 255));
     });
-    int const row = pos >> ctx.bwl;
-    int const max_level = coeff_max_level(lf_limits(row, pos - (row << ctx.bwl), ctx.cls, 0), 0);
+    auto const width = static_cast<int>(tcq_pow2(ctx.bwl));
+    int const max_level = coeff_max_level(lf_limits(pos / width, pos % width, ctx.cls, 0), 0);
     auto const distinct = [&](auto const& levels, int const n, bool const nonzero) {
         for (;;) {
             int32_t const level = std::max(draw.level(), nonzero ? 1 : 0);
@@ -286,8 +304,8 @@ inline TcqCoefficient random_tcq_coefficient(
             k.start_coded[at] = static_cast<uint8_t>(split_level(level, max_level, true).coded);
             k.start_rate[at] = draw.regime == TcqRegime::Ties
                                    ? 512 * static_cast<int32_t>(draw.in(1, 3))
-                                   : static_cast<int32_t>(draw.in(0, 1 << 16));
-            k.start_hr[at] = static_cast<int32_t>(draw.in(0, draw.percent(50) ? 3 : 1 << 12));
+                                   : static_cast<int32_t>(draw.in(0, tcq_pow2(16)));
+            k.start_hr[at] = static_cast<int32_t>(draw.in(0, draw.percent(50) ? 3 : tcq_pow2(12)));
             k.start_cost[at] = draw.cost();
             lowest = std::min(lowest, k.start_cost[at]);
         }
@@ -347,9 +365,10 @@ inline void check_tcq_search(KernelTable const& table, std::mt19937& rng) {
                 randomize(tables->br_lf);
             }
             int const seg_eob = ctx.seg_eob;
-            int const end = static_cast<int>(
-                draw.percent(30) ? seg_eob : (draw.percent(30) ? draw.in(0, 3) : draw.in(0, seg_eob))
-            );
+            int end = seg_eob;
+            if (!draw.percent(30)) {
+                end = static_cast<int>(draw.percent(30) ? draw.in(0, 3) : draw.in(0, seg_eob));
+            }
             for (int c = 0; c < end; ++c) {
                 coeffs[static_cast<size_t>(c)] =
                     random_tcq_coefficient(draw, ctx, c, ctx.scan.scan[static_cast<size_t>(c)]);
@@ -358,24 +377,24 @@ inline void check_tcq_search(KernelTable const& table, std::mt19937& rng) {
             Flush const flush = trial % 4 < 2 ? Flush::End : Flush::Start;
             Guarded<uint8_t> const guarded(bytes, 1, 0, flush, 0x5A);
             std::memcpy(guarded.view().data, coeffs.data(), static_cast<size_t>(bytes));
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): copied in above
+            auto const* const copied = reinterpret_cast<TcqCoefficient const*>(guarded.view().data);
             TcqSearchArgs const args{
                 .rate = &ctx,
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): copied in above
-                .coeffs = {reinterpret_cast<TcqCoefficient const*>(guarded.view().data),
-                           static_cast<size_t>(end)},
+                .coeffs = std::span(copied, static_cast<size_t>(end)),
                 .rdmult = draw.rdmult(),
                 .exact_contexts = trial % 5 != 4,
             };
             TcqSearchResult const want = tcq_search(args, *want_trellis, *want_scratch);
             TcqSearchResult const got = table.tcq_search(args, *got_trellis, *got_scratch);
-            bool ok = want.best_state == got.best_state && want.rate == got.rate
-                      && want.cost == got.cost;
-            for (size_t first = 0; first < tcq_search_states && ok; ++first) {
+            bool ok =
+                want.best_state == got.best_state && want.rate == got.rate && want.cost == got.cost;
+            for (size_t first = 0; std::cmp_less(first, tcq_search_states) && ok; ++first) {
                 if (want.cost[first] == tcq_search_no_cost) {
                     continue;
                 }
                 size_t state = first;
-                for (size_t c = 0; c < static_cast<size_t>(end) && ok; ++c) {
+                for (size_t c = 0; std::cmp_less(c, end) && ok; ++c) {
                     uint8_t const from = want_trellis->from[c][state];
                     ok = want_trellis->level[c][state] == got_trellis->level[c][state]
                          && from == got_trellis->from[c][state];

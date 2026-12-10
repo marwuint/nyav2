@@ -508,23 +508,24 @@ struct Bench {
             .tx_type = nyav2::TxType::DctDct,
             .plane = 0,
             .plane_bsize = nyav2::BlockSize::Block64x64,
-            .neighbours = {.above = std::span{neighbours}.first(8),
-                           .left = std::span{neighbours}.first(8)},
+            .neighbours =
+                {.above = std::span{neighbours}.first(8), .left = std::span{neighbours}.first(8)},
             .flags = {.allow_tcq = true},
         };
         nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, syntax);
         std::vector<nyav2::TcqCoefficient> coeffs(static_cast<size_t>(count));
         // A fixed seed: every build must time the same inputs.
         std::mt19937 rng(29); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        constexpr int64_t delta_range = 4'194'304; // 2^22
         auto const in = [&](int64_t const low, int64_t const high) {
             return std::uniform_int_distribution<int64_t>(low, high)(rng);
         };
         for (int c = 0; c < count; ++c) {
             auto& k = coeffs[static_cast<size_t>(c)];
             int const pos = ctx.scan.scan[static_cast<size_t>(c)];
-            int const row = pos >> ctx.bwl;
+            auto const width = static_cast<int>(1U << static_cast<unsigned>(ctx.bwl));
             int const max_level = nyav2::coeff_max_level(
-                nyav2::lf_limits(row, pos - (row << ctx.bwl), ctx.cls, 0),
+                nyav2::lf_limits(pos / width, pos % width, ctx.cls, 0),
                 0
             );
             int32_t const base =
@@ -535,11 +536,12 @@ struct Bench {
                 std::array<int32_t, 3> const levels{0, base + 1, base + 2};
                 k.count[q] = 3;
                 for (size_t i = 0; i < 3; ++i) {
-                    nyav2::SplitLevel const split = nyav2::split_level(levels[i], max_level, true);
+                    nyav2::SplitLevel const split =
+                        nyav2::split_level(levels[i], max_level, true);
                     k.level[i][q] = levels[i];
                     k.coded[i][q] = static_cast<uint8_t>(split.coded);
                     k.escape[i][q] = levels[i] != 0 ? split.escape : -1;
-                    k.delta[i][q] = levels[i] == 0 ? 0 : -in(0, int64_t{1} << 22);
+                    k.delta[i][q] = levels[i] == 0 ? 0 : -in(0, delta_range);
                 }
             }
             k.start_count = 2;
@@ -550,7 +552,7 @@ struct Bench {
                     static_cast<uint8_t>(nyav2::split_level(level, max_level, true).coded);
                 k.start_rate[i] = static_cast<int32_t>(in(2048, 6144));
                 k.start_hr[i] = 0;
-                k.start_cost[i] = in(-(int64_t{1} << 22), int64_t{1} << 22);
+                k.start_cost[i] = in(-delta_range, delta_range);
             }
             k.start_bound = std::min(k.start_cost[0], k.start_cost[1]) - 1;
         }

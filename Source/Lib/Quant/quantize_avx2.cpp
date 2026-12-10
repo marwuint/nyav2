@@ -1,5 +1,5 @@
-// AVX2 variants of the dequantizer, the coefficient scaling and the reconstruction error in
-// quantize.cpp, which are their specification.
+// AVX2 variants of the dequantizer and the coefficient scaling in quantize.cpp, which are their
+// specification.
 //
 // Dequantizing keeps 24 bits of |level| * step, which the low 32 bits of the product hold, so
 // one 32-bit multiply per lane is exact. Scaling divides |coeff| << bits (below 2^52) by the
@@ -7,13 +7,6 @@
 // below 2^52 by a smaller positive integer never reaches the next integer up, so its floor is
 // the integer quotient. The last run of a span shorter than a vector is loaded and stored
 // under a mask, so nothing outside the spans is touched.
-//
-// The reconstruction error is AVM's av2_highbd_block_error_avx2
-// (av2/encoder/x86/highbd_block_error_intrin_avx2.c): differences in 32 bits, squared into 64
-// bits by the signed even-lane multiply on the even lanes and on the odd ones shifted down.
-// Here the sums stay in registers to the end instead of passing through memory every sixteen
-// coefficients, eight coefficients make a step with a masked last one instead of requiring a
-// multiple of sixteen, and there is no bit-depth rounding (the caller scales).
 
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
@@ -145,37 +138,6 @@ void scale_coefficients(
         auto* const target = reinterpret_cast<long long*>(out.data() + i);
         _mm256_maskstore_epi64(target, wide_mask, run(values, steps));
     }
-}
-
-CoeffError coeff_error(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff) {
-    size_t const n = coeff.size();
-    __m256i error = _mm256_setzero_si256();
-    __m256i energy = _mm256_setzero_si256();
-    // The squares of eight 32-bit values summed into four 64-bit lanes: the even values, and the
-    // odd ones moved down to the low halves the multiply reads.
-    auto const squares = [](__m256i const v) {
-        __m256i const odd = _mm256_srli_epi64(v, 32);
-        return _mm256_add_epi64(_mm256_mul_epi32(v, v), _mm256_mul_epi32(odd, odd));
-    };
-    auto const add = [&](__m256i const values, __m256i const reconstructed) {
-        error = _mm256_add_epi64(error, squares(_mm256_sub_epi32(values, reconstructed)));
-        energy = _mm256_add_epi64(energy, squares(values));
-    };
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        add(yy_loadu_256(coeff.data() + i), yy_loadu_256(dqcoeff.data() + i));
-    }
-    if (i < n) {
-        // Zero in the lanes past the end: they add nothing.
-        __m256i const mask = lanes_32(n - i);
-        add(_mm256_maskload_epi32(coeff.data() + i, mask),
-            _mm256_maskload_epi32(dqcoeff.data() + i, mask));
-    }
-    auto const total = [](__m256i const v) {
-        __m128i const pair = _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
-        return static_cast<int64_t>(_mm_cvtsi128_si64(_mm_add_epi64(pair, _mm_unpackhi_epi64(pair, pair))));
-    };
-    return {.error = total(error), .energy = total(energy)};
 }
 
 } // namespace nyav2::avx2

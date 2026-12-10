@@ -231,7 +231,7 @@ void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> s
 
 // The largest magnitude of a value `coeff_error` takes: the difference of two then fits 32
 // bits.
-inline constexpr int32_t max_error_value = (1 << 30) - 1;
+inline constexpr int32_t max_error_value = 0x3FFFFFFF;
 
 // The squared error of a transform's reconstruction, `sum (coeff - dqcoeff)^2`, and the energy
 // of its coefficients, `sum coeff^2` (the error of reconstructing zero).
@@ -243,8 +243,10 @@ struct CoeffError {
 // Each value must lie in [-max_error_value, max_error_value], which the scalar kernel checks
 // per coefficient, and the sums must fit 63 bits, as they do for the coefficients of a coded
 // transform (below 2^24 in magnitude, at most 4096 of them).
-[[nodiscard]] CoeffError coeff_error(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff)
-    NY_PRE(dqcoeff.size() == coeff.size());
+[[nodiscard]] CoeffError coeff_error(
+    std::span<Coeff const> coeff,
+    std::span<Coeff const> dqcoeff
+) NY_PRE(dqcoeff.size() == coeff.size());
 
 // The AVX2 variants (quantize_avx2.cpp): the same contracts and results.
 namespace avx2 {
@@ -262,8 +264,10 @@ void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> s
     bits >= 0 && bits <= max_scale_bits
 ) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
 
-[[nodiscard]] CoeffError coeff_error(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff)
-    NY_PRE(dqcoeff.size() == coeff.size());
+[[nodiscard]] CoeffError coeff_error(
+    std::span<Coeff const> coeff,
+    std::span<Coeff const> dqcoeff
+) NY_PRE(dqcoeff.size() == coeff.size());
 
 } // namespace avx2
 

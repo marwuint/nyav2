@@ -629,8 +629,11 @@ struct LevelContexts {
 }
 
 // What a levels buffer holds for `level` at raster position `pos`: its coded part.
-[[nodiscard]] inline uint8_t coded_level(int32_t const level, int const pos, CoeffRateContext const& ctx)
-    NY_PRE(level >= 0) {
+[[nodiscard]] inline uint8_t coded_level(
+    int32_t const level,
+    int const pos,
+    CoeffRateContext const& ctx
+) NY_PRE(level >= 0) {
     int const row = pos >> ctx.bwl;
     bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
     return static_cast<uint8_t>(
