@@ -30,32 +30,32 @@ namespace nyav2::avx512 {
 
 namespace {
 
-constexpr int step = 16;
+constexpr int sums512_step = 16;
 
 // A 32-bit lane accumulator is widened after this many steps: 64 squares of 12-bit samples,
 // 64 * 4095^2 < 2^31, and the weights 64 * 8190 are far below.
-constexpr int flush_steps = 64;
+constexpr int sums512_flush_steps = 64;
 
-enum Slot : uint8_t {
-    SumSlot = 0,
-    SquaresSlot = 1,
-    GradientXSlot = 2,
-    GradientYSlot = 3,
-    HistogramSlot = 4, // gradient_bins slots
-    SlotCount = HistogramSlot + gradient_bins,
+enum Sums512Slot : uint8_t {
+    Sums512SumSlot = 0,
+    Sums512SquaresSlot = 1,
+    Sums512GradientXSlot = 2,
+    Sums512GradientYSlot = 3,
+    Sums512HistogramSlot = 4, // gradient_bins slots
+    Sums512SlotCount = Sums512HistogramSlot + gradient_bins,
 };
 
-using Accumulators = __m512i[SlotCount];
+using Sums512Accumulators = __m512i[Sums512SlotCount];
 
-void zero(Accumulators& a) {
+void sums512_zero(Sums512Accumulators& a) {
     for (__m512i& v : a) {
         v = _mm512_setzero_si512();
     }
 }
 
 // Adds the 32-bit lanes of `small` to the 64-bit lanes of `wide` and clears `small`.
-void flush(Accumulators& small, Accumulators& wide) {
-    for (size_t i = 0; i < SlotCount; ++i) {
+void sums512_flush(Sums512Accumulators& small, Sums512Accumulators& wide) {
+    for (size_t i = 0; i < Sums512SlotCount; ++i) {
         wide[i] = _mm512_add_epi64(
             wide[i],
             _mm512_add_epi64(
@@ -67,13 +67,13 @@ void flush(Accumulators& small, Accumulators& wide) {
     }
 }
 
-[[nodiscard]] uint64_t total(__m512i v) {
+[[nodiscard]] uint64_t sums512_total(__m512i v) {
     return static_cast<uint64_t>(_mm512_reduce_add_epi64(v));
 }
 
 // The first `count` (1 to 16) samples at `p` widened to 32-bit lanes, the rest zero; nothing
 // past them is read.
-[[nodiscard]] __m512i load_widened(Sample const* p, int count) {
+[[nodiscard]] __m512i sums512_load_widened(Sample const* p, int count) {
     __m256i const raw = _mm256_maskz_loadu_epi16(
         static_cast<__mmask16>(lanes_mask_32(static_cast<size_t>(count))),
         p
@@ -83,16 +83,16 @@ void flush(Accumulators& small, Accumulators& wide) {
 
 // The right neighbours of the `count` samples at `p`, `value` themselves; with `at_edge` the
 // last has none and repeats itself.
-[[nodiscard]] __m512i load_right(Sample const* p, int count, bool at_edge, __m512i value) {
+[[nodiscard]] __m512i sums512_load_right(Sample const* p, int count, bool at_edge, __m512i value) {
     if (!at_edge) {
-        return load_widened(p + 1, count);
+        return sums512_load_widened(p + 1, count);
     }
-    __m512i const right = load_widened(p + 1, count - 1);
+    __m512i const right = sums512_load_widened(p + 1, count - 1);
     return _mm512_mask_mov_epi32(right, static_cast<__mmask16>(1U << (count - 1)), value);
 }
 
 // The histogram bin of each lane's gradient, as the scalar `edge_bin`.
-[[nodiscard]] __m512i edge_bins(__m512i gx, __m512i gy_down) {
+[[nodiscard]] __m512i sums512_edge_bins(__m512i gx, __m512i gy_down) {
     __m512i const zero_v = _mm512_setzero_si512();
     __m512i const y = _mm512_sub_epi32(zero_v, gy_down);
     // The orientation in [0, 180): the gradient is turned over when y < 0 or y == 0 and x < 0.
@@ -126,60 +126,60 @@ void flush(Accumulators& small, Accumulators& wide) {
 } // namespace
 
 SampleSums sample_sums(ConstPlaneView plane, int x, int y, int width, int height) {
-    if (width < step) {
+    if (width < sums512_step) {
         return avx2::sample_sums(plane, x, y, width, height);
     }
-    Accumulators small;
-    Accumulators wide;
-    zero(small);
-    zero(wide);
+    Sums512Accumulators small;
+    Sums512Accumulators wide;
+    sums512_zero(small);
+    sums512_zero(wide);
     int steps = 0;
     for (int row = y; row < y + height; ++row) {
         Sample const* const line = plane.data + (static_cast<ptrdiff_t>(row) * plane.stride);
         Sample const* const below =
             plane.data
             + (static_cast<ptrdiff_t>(std::min(row + 1, plane.height - 1)) * plane.stride);
-        for (int col = x; col < x + width; col += step) {
-            int const count = std::min(step, x + width - col);
+        for (int col = x; col < x + width; col += sums512_step) {
+            int const count = std::min(sums512_step, x + width - col);
             bool const at_edge = col + count == plane.width;
-            __m512i const value = load_widened(line + col, count);
-            __m512i const right = load_right(line + col, count, at_edge, value);
-            __m512i const lower = load_widened(below + col, count);
+            __m512i const value = sums512_load_widened(line + col, count);
+            __m512i const right = sums512_load_right(line + col, count, at_edge, value);
+            __m512i const lower = sums512_load_widened(below + col, count);
             __m512i const gx = _mm512_sub_epi32(right, value);
             __m512i const gy = _mm512_sub_epi32(lower, value);
             __m512i const ax = _mm512_abs_epi32(gx);
             __m512i const ay = _mm512_abs_epi32(gy);
             __m512i const weight = _mm512_add_epi32(ax, ay);
-            small[SumSlot] = _mm512_add_epi32(small[SumSlot], value);
-            small[SquaresSlot] =
-                _mm512_add_epi32(small[SquaresSlot], _mm512_madd_epi16(value, value));
-            small[GradientXSlot] = _mm512_add_epi32(small[GradientXSlot], ax);
-            small[GradientYSlot] = _mm512_add_epi32(small[GradientYSlot], ay);
-            __m512i const bins = edge_bins(gx, gy);
+            small[Sums512SumSlot] = _mm512_add_epi32(small[Sums512SumSlot], value);
+            small[Sums512SquaresSlot] =
+                _mm512_add_epi32(small[Sums512SquaresSlot], _mm512_madd_epi16(value, value));
+            small[Sums512GradientXSlot] = _mm512_add_epi32(small[Sums512GradientXSlot], ax);
+            small[Sums512GradientYSlot] = _mm512_add_epi32(small[Sums512GradientYSlot], ay);
+            __m512i const bins = sums512_edge_bins(gx, gy);
             for (size_t b = 0; b < gradient_bins; ++b) {
                 __mmask16 const hit =
                     _mm512_cmpeq_epi32_mask(bins, _mm512_set1_epi32(static_cast<int>(b)));
-                small[HistogramSlot + b] = _mm512_mask_add_epi32(
-                    small[HistogramSlot + b],
+                small[Sums512HistogramSlot + b] = _mm512_mask_add_epi32(
+                    small[Sums512HistogramSlot + b],
                     hit,
-                    small[HistogramSlot + b],
+                    small[Sums512HistogramSlot + b],
                     weight
                 );
             }
-            if (++steps == flush_steps) {
-                flush(small, wide);
+            if (++steps == sums512_flush_steps) {
+                sums512_flush(small, wide);
                 steps = 0;
             }
         }
     }
-    flush(small, wide);
+    sums512_flush(small, wide);
     SampleSums sums;
-    sums.sum = total(wide[SumSlot]);
-    sums.sum_squares = total(wide[SquaresSlot]);
-    sums.gradient_x = total(wide[GradientXSlot]);
-    sums.gradient_y = total(wide[GradientYSlot]);
+    sums.sum = sums512_total(wide[Sums512SumSlot]);
+    sums.sum_squares = sums512_total(wide[Sums512SquaresSlot]);
+    sums.gradient_x = sums512_total(wide[Sums512GradientXSlot]);
+    sums.gradient_y = sums512_total(wide[Sums512GradientYSlot]);
     for (size_t b = 0; b < gradient_bins; ++b) {
-        sums.gradient_histogram[b] = total(wide[HistogramSlot + b]);
+        sums.gradient_histogram[b] = sums512_total(wide[Sums512HistogramSlot + b]);
     }
     return sums;
 }

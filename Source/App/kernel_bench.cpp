@@ -629,12 +629,20 @@ struct Bench {
         );
     }
 
-    // A 16x16 compound block: both sub-pixel passes, a warp, then the two combinations.
-    void inter(int64_t iterations) {
-        constexpr int side = 16;
-        constexpr int source_side = side + nyav2::subpel_taps - 1;
-        constexpr auto count = static_cast<size_t>(side) * side;
-        std::vector<nyav2::InterIntermediate> im(static_cast<size_t>(side) * source_side);
+    // Weights 0 to 64 in a fixed pattern.
+    static void fill_mask(std::vector<nyav2::MaskWeight>& mask) {
+        for (size_t i = 0; i < mask.size(); ++i) {
+            mask[i] = static_cast<nyav2::MaskWeight>((i * 5) % 65);
+        }
+    }
+
+    // A `side` x `side` compound block: both sub-pixel passes, a warp, then the two combinations.
+    void inter(int side, int64_t iterations) {
+        int const source_side = side + nyav2::subpel_taps - 1;
+        auto const count = static_cast<size_t>(side) * static_cast<size_t>(side);
+        std::vector<nyav2::InterIntermediate> im(
+            static_cast<size_t>(side) * static_cast<size_t>(source_side)
+        );
         std::vector<nyav2::InterPred> pred0(count);
         std::vector<nyav2::InterPred> pred1(count);
         std::vector<nyav2::MaskWeight> mask(count);
@@ -642,7 +650,13 @@ struct Bench {
         nyav2::InterPredView const view0(pred0.data(), side, side, side);
         nyav2::InterPredView const view1(pred1.data(), side, side, side);
         nyav2::MaskView const mask_view(mask.data(), side, side, side);
-        nyav2::wedge_mask(nyav2::BlockSize::Block16x16, 5, 0, mask_view);
+        // Wedge masks exist for 16x16 and the smaller blocks; the wider ones get a pattern that
+        // has every weight.
+        if (side == 16) {
+            nyav2::wedge_mask(nyav2::BlockSize::Block16x16, 5, 0, mask_view);
+        } else {
+            fill_mask(mask);
+        }
         PlaneView const dst(data.out.data(), plane_size, side, side);
         nyav2::SubpelKernel const kernel =
             nyav2::subpel_kernel(nyav2::InterpFilter::EightTap, side, 5);
@@ -650,7 +664,7 @@ struct Bench {
             Position const at = position(i);
             return ConstPlaneView(data.a.data() + offset(at), plane_size, source_side, source_side);
         };
-        report("convolve_compound_16x16", measure(repeats, iterations, [&](int64_t i) {
+        report(std::format("convolve_compound_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
                    kernels.convolve_horizontal(source(i), kernel, im_view, depth);
                    kernels.convolve_vertical_compound(im_view, kernel, view0, depth);
                    return static_cast<uint64_t>(
@@ -661,7 +675,7 @@ struct Bench {
         model.params = {32768, -16384, 66000, 300, -500, 65000};
         nyav2::InterRounding const rounding = nyav2::inter_rounding(depth, true);
         ConstPlaneView const ref(data.b.data(), plane_size, plane_size, plane_size);
-        report("warp_affine_16x16", measure(repeats, iterations, [&](int64_t i) {
+        report(std::format("warp_affine_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
                    Position const at = position(i);
                    nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
                    kernels.warp_affine(ref, model, target, rounding);
@@ -669,28 +683,32 @@ struct Bench {
                        static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
                    );
                }));
-        report("compound_average_16x16", measure(repeats, iterations, [&](int64_t i) {
+        report(std::format("compound_average_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
                    kernels.compound_average(view0, view1, 4 + static_cast<int>(i % 9), dst, depth);
                    return static_cast<uint64_t>(dst.data[i % side]);
                }));
-        report("blend_compound_16x16", measure(repeats, iterations, [&](int64_t i) {
+        report(std::format("blend_compound_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
                    kernels.blend_compound(dst, view0, view1, mask_view, {}, depth);
                    return static_cast<uint64_t>(dst.data[i % side]);
                }));
         // A chroma block of a 4:2:0 stream: the mask covers twice the plane's samples.
         std::vector<nyav2::MaskWeight> luma_mask(count * 4);
-        constexpr int luma_side = side * 2;
+        int const luma_side = side * 2;
         nyav2::MaskView const luma_mask_view(luma_mask.data(), luma_side, luma_side, luma_side);
-        nyav2::wedge_mask(nyav2::BlockSize::Block32x32, 5, 0, luma_mask_view);
+        if (side == 16) {
+            nyav2::wedge_mask(nyav2::BlockSize::Block32x32, 5, 0, luma_mask_view);
+        } else {
+            fill_mask(luma_mask);
+        }
         report(
-            "blend_compound_16x16_420",
+            std::format("blend_compound_{0}x{0}_420", side),
             measure(repeats, iterations, [&](int64_t i) {
                 kernels.blend_compound(dst, view0, view1, luma_mask_view, {.x = 1, .y = 1}, depth);
                 return static_cast<uint64_t>(dst.data[i % side]);
             })
         );
         ConstPlaneView const intra(data.b.data(), plane_size, side, side);
-        report("blend_inter_intra_16x16", measure(repeats, iterations, [&](int64_t i) {
+        report(std::format("blend_inter_intra_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
                    kernels.blend_inter_intra(dst, intra, mask_view, {});
                    return static_cast<uint64_t>(dst.data[i % side]);
                }));
@@ -704,7 +722,7 @@ struct Bench {
                 .last_y = plane_size - 1,
             }
         );
-        report("warp_extended_16x16", measure(repeats, iterations, [&](int64_t i) {
+        report(std::format("warp_extended_{0}x{0}", side), measure(repeats, iterations, [&](int64_t i) {
                    Position const at = position(i);
                    nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
                    kernels.warp_extended(ref, model, target, {}, boxes, rounding);
@@ -1158,7 +1176,9 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
         bench.secondary(size_class, base * scale / 8);
     }
     bench.others(base * scale / 4);
-    bench.inter(base * scale / 16);
+    for (int const side : {16, 32, 64}) {
+        bench.inter(side, base * scale * 16 / (static_cast<int64_t>(side) * side));
+    }
     bench.filters(base * scale / 4);
     bench.deblocking(base * scale / 4);
     bench.ccso(base * scale / 4);

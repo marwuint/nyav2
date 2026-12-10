@@ -45,41 +45,41 @@ namespace nyav2::avx512 {
 namespace {
 
 // Samples a step, and the 32-bit values of a register.
-constexpr int step = 32;
-constexpr int half = 16;
+constexpr int blend512_step = 32;
+constexpr int blend512_half = 16;
 
 // The narrowest block of these variants.
-constexpr int min_width = 16;
+constexpr int blend512_min_width = 32;
 
 // The first `count` (0 to 32) 32-bit predictions at `p` in the two registers of a step, 16
 // values each, the others zero and not read.
-struct Pair {
+struct Blend512Pair {
     __m512i lo;
     __m512i hi;
 };
 
-[[nodiscard]] Pair load_pred(InterPred const* p, int count) {
-    if (count >= step) {
-        return {.lo = zz_loadu_512(p), .hi = zz_loadu_512(p + half)};
+[[nodiscard]] Blend512Pair blend512_load_pred(InterPred const* p, int count) {
+    if (count >= blend512_step) {
+        return {.lo = zz_loadu_512(p), .hi = zz_loadu_512(p + blend512_half)};
     }
     return {
         .lo =
-            _mm512_maskz_loadu_epi32(lanes_mask_32(static_cast<size_t>(std::min(count, half))), p),
+            _mm512_maskz_loadu_epi32(lanes_mask_32(static_cast<size_t>(std::min(count, blend512_half))), p),
         .hi = _mm512_maskz_loadu_epi32(
-            lanes_mask_32(static_cast<size_t>(std::max(count - half, 0))),
-            p + half
+            lanes_mask_32(static_cast<size_t>(std::max(count - blend512_half, 0))),
+            p + blend512_half
         ),
     };
 }
 
 // 32 results in two registers of 16 32-bit values: clamp to [0, max] and store `count` samples.
-void store_clip(Sample* dst, Pair v, __m512i max_value, int count) {
+void blend512_store_clip(Sample* dst, Blend512Pair v, __m512i max_value, int count) {
     // The pack works per 128-bit lane, [lo0..3 hi0..3] in each; 0 2 4 6 1 3 5 7 restores the
     // order of the quadwords.
     __m512i const order = _mm512_setr_epi64(0, 2, 4, 6, 1, 3, 5, 7);
     __m512i const packed = _mm512_permutexvar_epi64(order, _mm512_packus_epi32(v.lo, v.hi));
     __m512i const clipped = _mm512_min_epu16(packed, max_value);
-    if (count >= step) {
+    if (count >= blend512_step) {
         zz_storeu_512(dst, clipped);
     } else {
         zz_storeu_mask_16(dst, clipped, static_cast<size_t>(count));
@@ -88,7 +88,7 @@ void store_clip(Sample* dst, Pair v, __m512i max_value, int count) {
 
 // Round2(weight * p0 + (total - weight) * p1, shift) with `total` 1 << `total_bits`, on 16
 // values of 32 bits: m * (p0 - p1) + (p1 << total_bits), as AVX2.
-[[nodiscard]] __m512i weighted_16(
+[[nodiscard]] __m512i blend512_weighted_16(
     __m512i p0,
     __m512i p1,
     __m512i weight,
@@ -106,10 +106,10 @@ void store_clip(Sample* dst, Pair v, __m512i max_value, int count) {
 
 // The loop of every blend over the rows' steps: full steps, then the last partial one.
 template<typename Step>
-void for_each_step(int width, Step const& f) {
+void blend512_for_each_step(int width, Step const& f) {
     int c = 0;
-    for (; c + step <= width; c += step) {
-        f(c, step);
+    for (; c + blend512_step <= width; c += blend512_step) {
+        f(c, blend512_step);
     }
     if (c < width) {
         f(c, width - c);
@@ -127,7 +127,7 @@ void compound_average(
     PlaneView dst,
     BitDepth depth
 ) {
-    if (dst.width < min_width) {
+    if (dst.width < blend512_min_width) {
         avx2::compound_average(pred0, pred1, weight, dst, depth);
         return;
     }
@@ -139,14 +139,14 @@ void compound_average(
         InterPred const* const p0 = pred0.data + (static_cast<ptrdiff_t>(r) * pred0.stride);
         InterPred const* const p1 = pred1.data + (static_cast<ptrdiff_t>(r) * pred1.stride);
         Sample* const out = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
-        for_each_step(dst.width, [&](int c, int count) {
-            Pair const a = load_pred(p0 + c, count);
-            Pair const b = load_pred(p1 + c, count);
-            store_clip(
+        blend512_for_each_step(dst.width, [&](int c, int count) {
+            Blend512Pair const a = blend512_load_pred(p0 + c, count);
+            Blend512Pair const b = blend512_load_pred(p1 + c, count);
+            blend512_store_clip(
                 out + c,
                 {
-                    .lo = weighted_16(a.lo, b.lo, weight_16, cwp_weight_bits, round_16, shift),
-                    .hi = weighted_16(a.hi, b.hi, weight_16, cwp_weight_bits, round_16, shift),
+                    .lo = blend512_weighted_16(a.lo, b.lo, weight_16, cwp_weight_bits, round_16, shift),
+                    .hi = blend512_weighted_16(a.hi, b.hi, weight_16, cwp_weight_bits, round_16, shift),
                 },
                 max_value,
                 count
@@ -163,7 +163,7 @@ namespace {
 // row `m` is the first of the rows that cover the plane row; the call reads exactly the
 // `count << sub.x` bytes the columns cover in each of its sub.y + 1 rows. A sample takes the
 // rounded mean of the weights it covers.
-[[nodiscard]] __m512i mask_weights(
+[[nodiscard]] __m512i blend512_mask_weights(
     MaskWeight const* m,
     ptrdiff_t stride,
     PlaneSubsampling sub,
@@ -192,7 +192,7 @@ namespace {
 
 // --- blend_compound ------------------------------------------------------------------------
 
-void blend_compound_rows(
+void blend512_blend_compound_rows(
     PlaneView dst,
     ConstInterPredView pred0,
     ConstInterPredView pred1,
@@ -208,14 +208,14 @@ void blend_compound_rows(
         InterPred const* const p1 = pred1.data + (static_cast<ptrdiff_t>(r) * pred1.stride);
         Sample* const out = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
         MaskWeight const* const m = mask.data + (static_cast<ptrdiff_t>(r << sub.y) * mask.stride);
-        for_each_step(dst.width, [&](int c, int count) {
-            __m512i const w = mask_weights(m + (c << sub.x), mask.stride, sub, count);
-            Pair const a = load_pred(p0 + c, count);
-            Pair const b = load_pred(p1 + c, count);
-            store_clip(
+        blend512_for_each_step(dst.width, [&](int c, int count) {
+            __m512i const w = blend512_mask_weights(m + (c << sub.x), mask.stride, sub, count);
+            Blend512Pair const a = blend512_load_pred(p0 + c, count);
+            Blend512Pair const b = blend512_load_pred(p1 + c, count);
+            blend512_store_clip(
                 out + c,
                 {
-                    .lo = weighted_16(
+                    .lo = blend512_weighted_16(
                         a.lo,
                         b.lo,
                         _mm512_cvtepu16_epi32(_mm512_castsi512_si256(w)),
@@ -223,7 +223,7 @@ void blend_compound_rows(
                         round_16,
                         shift
                     ),
-                    .hi = weighted_16(
+                    .hi = blend512_weighted_16(
                         a.hi,
                         b.hi,
                         _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(w, 1)),
@@ -243,7 +243,7 @@ void blend_compound_rows(
 
 // 16-bit samples in [0, 4095] and weights in [0, 64] let a `madd` form m * intra + (64 - m) *
 // inter on pairs of samples, as the high bit depth mask blend of AVM's SSE4.1 file does.
-[[nodiscard]] __m512i blend_intra_32(__m512i inter, __m512i intra, __m512i weight) {
+[[nodiscard]] __m512i blend512_blend_intra_32(__m512i inter, __m512i intra, __m512i weight) {
     __m512i const rest = _mm512_sub_epi16(_mm512_set1_epi16(mask_weight_max), weight);
     // The unpacks and the pack work per 128-bit lane and cancel each other out.
     __m512i const lo =
@@ -257,7 +257,7 @@ void blend_compound_rows(
     );
 }
 
-void blend_inter_intra_rows(
+void blend512_blend_inter_intra_rows(
     PlaneView dst,
     ConstPlaneView intra,
     ConstMaskView mask,
@@ -267,11 +267,11 @@ void blend_inter_intra_rows(
         Sample* const inter = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
         Sample const* const in = intra.data + (static_cast<ptrdiff_t>(r) * intra.stride);
         MaskWeight const* const m = mask.data + (static_cast<ptrdiff_t>(r << sub.y) * mask.stride);
-        for_each_step(dst.width, [&](int c, int count) {
-            __m512i const blended = blend_intra_32(
+        blend512_for_each_step(dst.width, [&](int c, int count) {
+            __m512i const blended = blend512_blend_intra_32(
                 zz_loadu_mask_16(inter + c, static_cast<size_t>(count)),
                 zz_loadu_mask_16(in + c, static_cast<size_t>(count)),
-                mask_weights(m + (c << sub.x), mask.stride, sub, count)
+                blend512_mask_weights(m + (c << sub.x), mask.stride, sub, count)
             );
             zz_storeu_mask_16(inter + c, blended, static_cast<size_t>(count));
         });
@@ -288,11 +288,11 @@ void blend_compound(
     PlaneSubsampling mask_subsampling,
     BitDepth depth
 ) {
-    if (dst.width < min_width) {
+    if (dst.width < blend512_min_width) {
         avx2::blend_compound(dst, pred0, pred1, mask, mask_subsampling, depth);
         return;
     }
-    blend_compound_rows(
+    blend512_blend_compound_rows(
         dst,
         pred0,
         pred1,
@@ -309,11 +309,11 @@ void blend_inter_intra(
     ConstMaskView mask,
     PlaneSubsampling subsampling
 ) {
-    if (dst.width < min_width) {
+    if (dst.width < blend512_min_width) {
         avx2::blend_inter_intra(dst, intra, mask, subsampling);
         return;
     }
-    blend_inter_intra_rows(dst, intra, mask, subsampling);
+    blend512_blend_inter_intra_rows(dst, intra, mask, subsampling);
 }
 
 } // namespace nyav2::avx512

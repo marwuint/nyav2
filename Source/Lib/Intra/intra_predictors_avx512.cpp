@@ -45,15 +45,15 @@ namespace nyav2::avx512 {
 namespace {
 
 // The widest register: 32 samples.
-constexpr int lanes = 32;
+constexpr int pred512_lanes = 32;
 
 // A block this wide or wider is the AVX-512 variants' to do.
-[[nodiscard]] bool is_wide(PlaneView dst) {
-    return dst.width >= lanes;
+[[nodiscard]] bool pred512_is_wide(PlaneView dst) {
+    return dst.width >= pred512_lanes;
 }
 
 // The first sample of an edge: index 0, as AVM's `above` and `left` pointers.
-[[nodiscard]] Sample const* origin(ConstIntraEdge edge) {
+[[nodiscard]] Sample const* pred512_origin(ConstIntraEdge edge) {
     return edge.data + edge.lead;
 }
 
@@ -61,7 +61,7 @@ constexpr int lanes = 32;
 
 // Upstream's paeth_row_sse4_1 on 32 samples. The base and the three distances fit signed 16
 // bits for a sample of at most 12 bits. Ties prefer left, then top.
-[[nodiscard]] __m512i paeth_row_avx512(__m512i t, __m512i l, __m512i tl) {
+[[nodiscard]] __m512i pred512_paeth_row_avx512(__m512i t, __m512i l, __m512i tl) {
     __m512i const base = _mm512_sub_epi16(_mm512_add_epi16(t, l), tl);
     __m512i const pl = _mm512_abs_epi16(_mm512_sub_epi16(base, l));
     __m512i const pt = _mm512_abs_epi16(_mm512_sub_epi16(base, t));
@@ -72,19 +72,19 @@ constexpr int lanes = 32;
 }
 
 template<int W>
-void paeth_pred(PlaneView dst, Sample const* above, Sample const* left) {
+void pred512_paeth_pred(PlaneView dst, Sample const* above, Sample const* left) {
     __m512i const tl = _mm512_set1_epi16(static_cast<int16_t>(above[-1]));
     __m512i const t0 = zz_loadu_512(above);
     __m512i t1 = t0;
     if constexpr (W == 64) {
-        t1 = zz_loadu_512(above + lanes);
+        t1 = zz_loadu_512(above + pred512_lanes);
     }
     for (int r = 0; r < dst.height; ++r) {
         __m512i const l = _mm512_set1_epi16(static_cast<int16_t>(left[r]));
         Sample* const row = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
-        zz_storeu_512(row, paeth_row_avx512(t0, l, tl));
+        zz_storeu_512(row, pred512_paeth_row_avx512(t0, l, tl));
         if constexpr (W == 64) {
-            zz_storeu_512(row + lanes, paeth_row_avx512(t1, l, tl));
+            zz_storeu_512(row + pred512_lanes, pred512_paeth_row_avx512(t1, l, tl));
         }
     }
 }
@@ -93,13 +93,13 @@ void paeth_pred(PlaneView dst, Sample const* above, Sample const* left) {
 
 // AVM: BLEND_WEIGHT_MAX >> min(6, (pos << 1) >> scale), for the three scales of AV2's block
 // sizes and the 64 positions of the widest edge.
-constexpr int smooth_scale_count = 3;
-constexpr int smooth_positions = 64;
+constexpr int pred512_smooth_scale_count = 3;
+constexpr int pred512_smooth_positions = 64;
 
-constexpr std::array<std::array<int16_t, smooth_positions>, smooth_scale_count> blend_weights = [] {
-    std::array<std::array<int16_t, smooth_positions>, smooth_scale_count> table{};
-    for (int scale = 0; scale < smooth_scale_count; ++scale) {
-        for (int pos = 0; pos < smooth_positions; ++pos) {
+constexpr std::array<std::array<int16_t, pred512_smooth_positions>, pred512_smooth_scale_count> pred512_blend_weights = [] {
+    std::array<std::array<int16_t, pred512_smooth_positions>, pred512_smooth_scale_count> table{};
+    for (int scale = 0; scale < pred512_smooth_scale_count; ++scale) {
+        for (int pos = 0; pos < pred512_smooth_positions; ++pos) {
             int const shift = std::min(6, (pos * 2) >> scale);
             table[static_cast<size_t>(scale)][static_cast<size_t>(pos)] =
                 static_cast<int16_t>(32 >> shift);
@@ -108,8 +108,8 @@ constexpr std::array<std::array<int16_t, smooth_positions>, smooth_scale_count> 
     return table;
 }();
 
-constexpr std::array<int16_t, lanes> iota_columns = [] {
-    std::array<int16_t, lanes> table{};
+constexpr std::array<int16_t, pred512_lanes> pred512_iota_columns = [] {
+    std::array<int16_t, pred512_lanes> table{};
     for (size_t i = 0; i < table.size(); ++i) {
         table[i] = static_cast<int16_t>(i);
     }
@@ -117,7 +117,7 @@ constexpr std::array<int16_t, lanes> iota_columns = [] {
 }();
 
 // AVM: divide_round(log2(bh) - 2 + log2(bw) - 2, 2).
-[[nodiscard]] int smooth_scale(int bw, int bh) {
+[[nodiscard]] int pred512_smooth_scale(int bw, int bh) {
     int const log_w = std::countr_zero(static_cast<unsigned>(bw));
     int const log_h = std::countr_zero(static_cast<unsigned>(bh));
     return (log_h - 2 + log_w - 2 + 2) >> 2;
@@ -126,7 +126,7 @@ constexpr std::array<int16_t, lanes> iota_columns = [] {
 // (d * m + rounding) >> bits in 16-bit lanes, for 32 lanes of d in [-4095, 4095]. `m_round_lo` and
 // `m_round_hi` are the pairs (m, rounding) of the lanes of the low and high half of each
 // 128-bit lane; the result is in lane order.
-[[nodiscard]] __m512i madd_round_shift(
+[[nodiscard]] __m512i pred512_madd_round_shift(
     __m512i d,
     __m512i m_round_lo,
     __m512i m_round_hi,
@@ -140,12 +140,12 @@ constexpr std::array<int16_t, lanes> iota_columns = [] {
 }
 
 // The lane pairs (m, rounding) of a vector m, in the two orders `madd_round_shift` takes.
-struct MulRound {
+struct Pred512MulRound {
     __m512i lo;
     __m512i hi;
 };
 
-[[nodiscard]] MulRound mul_round(__m512i m, int bits) {
+[[nodiscard]] Pred512MulRound pred512_mul_round(__m512i m, int bits) {
     __m512i const round = _mm512_set1_epi16(static_cast<int16_t>(1 << (bits - 1)));
     return {
         .lo = _mm512_unpacklo_epi16(m, round),
@@ -154,18 +154,18 @@ struct MulRound {
 }
 
 // The same for one m in every lane.
-[[nodiscard]] MulRound mul_round(int m, int bits) {
+[[nodiscard]] Pred512MulRound pred512_mul_round(int m, int bits) {
     __m512i const pair = _mm512_set1_epi32(m | ((1 << (bits - 1)) << 16));
     return {.lo = pair, .hi = pair};
 }
 
-enum class SmoothKind : uint8_t {
+enum class Pred512SmoothKind : uint8_t {
     Both,
     Vertical,
     Horizontal,
 };
 
-struct SmoothBlock {
+struct Pred512SmoothBlock {
     int bw = 0;
     int bh = 0;
     int log_w = 0;
@@ -177,25 +177,25 @@ struct SmoothBlock {
 
 // What a vector of 32 columns shares by its rows: `top` holds above[c0 + i], and the column
 // factors of the horizontal stage.
-struct SmoothColumns {
+struct Pred512SmoothColumns {
     __m512i top;
-    MulRound ramp_h; // bw - 1 - c, rounded by log2(bw)
-    MulRound weight_h; // the blend weight of the column, rounded by 6
+    Pred512MulRound ramp_h; // bw - 1 - c, rounded by log2(bw)
+    Pred512MulRound weight_h; // the blend weight of the column, rounded by 6
 };
 
-template<SmoothKind K>
-[[nodiscard]] SmoothColumns smooth_columns(SmoothBlock const& b, Sample const* above, int c0) {
-    SmoothColumns cols{};
+template<Pred512SmoothKind K>
+[[nodiscard]] Pred512SmoothColumns pred512_smooth_columns(Pred512SmoothBlock const& b, Sample const* above, int c0) {
+    Pred512SmoothColumns cols{};
     cols.top = zz_loadu_512(above + c0);
-    if constexpr (K != SmoothKind::Vertical) {
+    if constexpr (K != Pred512SmoothKind::Vertical) {
         __m512i const ramp = _mm512_sub_epi16(
             _mm512_set1_epi16(static_cast<int16_t>(b.bw - 1 - c0)),
-            zz_loadu_512(iota_columns.data())
+            zz_loadu_512(pred512_iota_columns.data())
         );
-        cols.ramp_h = mul_round(ramp, b.log_w);
-        cols.weight_h = mul_round(
+        cols.ramp_h = pred512_mul_round(ramp, b.log_w);
+        cols.weight_h = pred512_mul_round(
             zz_loadu_512(
-                blend_weights[static_cast<size_t>(b.scale)].data() + static_cast<ptrdiff_t>(c0)
+                pred512_blend_weights[static_cast<size_t>(b.scale)].data() + static_cast<ptrdiff_t>(c0)
             ),
             6
         );
@@ -205,56 +205,56 @@ template<SmoothKind K>
 
 // The vertical prediction of 32 columns: the two blends of the `top` samples with the
 // bottom-left sample.
-[[nodiscard]] __m512i smooth_vertical(
-    SmoothBlock const& b,
+[[nodiscard]] __m512i pred512_smooth_vertical(
+    Pred512SmoothBlock const& b,
     __m512i top,
-    MulRound const& ramp_v,
-    MulRound const& weight_v
+    Pred512MulRound const& ramp_v,
+    Pred512MulRound const& weight_v
 ) {
     __m512i const first = _mm512_add_epi16(
         b.bl,
-        madd_round_shift(_mm512_sub_epi16(top, b.bl), ramp_v.lo, ramp_v.hi, b.log_h)
+        pred512_madd_round_shift(_mm512_sub_epi16(top, b.bl), ramp_v.lo, ramp_v.hi, b.log_h)
     );
     return _mm512_add_epi16(
         first,
-        madd_round_shift(_mm512_sub_epi16(top, first), weight_v.lo, weight_v.hi, 6)
+        pred512_madd_round_shift(_mm512_sub_epi16(top, first), weight_v.lo, weight_v.hi, 6)
     );
 }
 
 // The horizontal prediction of 32 columns of one row, whose left sample is `left_r`.
-[[nodiscard]] __m512i smooth_horizontal(
-    SmoothBlock const& b,
-    SmoothColumns const& cols,
+[[nodiscard]] __m512i pred512_smooth_horizontal(
+    Pred512SmoothBlock const& b,
+    Pred512SmoothColumns const& cols,
     int left_r
 ) {
     __m512i const l = _mm512_set1_epi16(static_cast<int16_t>(left_r));
     __m512i const first = _mm512_add_epi16(
         b.tr,
-        madd_round_shift(_mm512_sub_epi16(l, b.tr), cols.ramp_h.lo, cols.ramp_h.hi, b.log_w)
+        pred512_madd_round_shift(_mm512_sub_epi16(l, b.tr), cols.ramp_h.lo, cols.ramp_h.hi, b.log_w)
     );
     return _mm512_add_epi16(
         first,
-        madd_round_shift(_mm512_sub_epi16(l, first), cols.weight_h.lo, cols.weight_h.hi, 6)
+        pred512_madd_round_shift(_mm512_sub_epi16(l, first), cols.weight_h.lo, cols.weight_h.hi, 6)
     );
 }
 
-template<SmoothKind K>
-[[nodiscard]] __m512i smooth_row(
-    SmoothBlock const& b,
-    SmoothColumns const& cols,
+template<Pred512SmoothKind K>
+[[nodiscard]] __m512i pred512_smooth_row(
+    Pred512SmoothBlock const& b,
+    Pred512SmoothColumns const& cols,
     int left_r,
-    MulRound const& ramp_v,
-    MulRound const& weight_v
+    Pred512MulRound const& ramp_v,
+    Pred512MulRound const& weight_v
 ) {
-    if constexpr (K == SmoothKind::Vertical) {
-        return smooth_vertical(b, cols.top, ramp_v, weight_v);
-    } else if constexpr (K == SmoothKind::Horizontal) {
-        return smooth_horizontal(b, cols, left_r);
+    if constexpr (K == Pred512SmoothKind::Vertical) {
+        return pred512_smooth_vertical(b, cols.top, ramp_v, weight_v);
+    } else if constexpr (K == Pred512SmoothKind::Horizontal) {
+        return pred512_smooth_horizontal(b, cols, left_r);
     } else {
         __m512i const sum = _mm512_add_epi16(
             _mm512_add_epi16(
-                smooth_vertical(b, cols.top, ramp_v, weight_v),
-                smooth_horizontal(b, cols, left_r)
+                pred512_smooth_vertical(b, cols.top, ramp_v, weight_v),
+                pred512_smooth_horizontal(b, cols, left_r)
             ),
             _mm512_set1_epi16(1)
         );
@@ -263,36 +263,36 @@ template<SmoothKind K>
 }
 
 // The blend weight of a row, as (weight, rounding) for `madd_round_shift`.
-[[nodiscard]] MulRound row_weight(int scale, int r) {
-    return mul_round(
-        static_cast<int>(blend_weights[static_cast<size_t>(scale)][static_cast<size_t>(r)]),
+[[nodiscard]] Pred512MulRound pred512_row_weight(int scale, int r) {
+    return pred512_mul_round(
+        static_cast<int>(pred512_blend_weights[static_cast<size_t>(scale)][static_cast<size_t>(r)]),
         6
     );
 }
 
-template<SmoothKind K>
-void smooth_pred(PlaneView dst, Sample const* above, Sample const* left) {
-    SmoothBlock b;
+template<Pred512SmoothKind K>
+void pred512_smooth_pred(PlaneView dst, Sample const* above, Sample const* left) {
+    Pred512SmoothBlock b;
     b.bw = dst.width;
     b.bh = dst.height;
     b.log_w = std::countr_zero(static_cast<unsigned>(b.bw));
     b.log_h = std::countr_zero(static_cast<unsigned>(b.bh));
-    b.scale = smooth_scale(b.bw, b.bh);
+    b.scale = pred512_smooth_scale(b.bw, b.bh);
     // Each kind reads only the corner sample of the edges it uses.
-    if constexpr (K != SmoothKind::Horizontal) {
+    if constexpr (K != Pred512SmoothKind::Horizontal) {
         b.bl = _mm512_set1_epi16(static_cast<int16_t>(left[b.bh]));
     }
-    if constexpr (K != SmoothKind::Vertical) {
+    if constexpr (K != Pred512SmoothKind::Vertical) {
         b.tr = _mm512_set1_epi16(static_cast<int16_t>(above[b.bw]));
     }
-    for (int c0 = 0; c0 < b.bw; c0 += lanes) {
-        SmoothColumns const cols = smooth_columns<K>(b, above, c0);
+    for (int c0 = 0; c0 < b.bw; c0 += pred512_lanes) {
+        Pred512SmoothColumns const cols = pred512_smooth_columns<K>(b, above, c0);
         for (int r = 0; r < b.bh; ++r) {
-            MulRound const ramp_v = mul_round(b.bh - 1 - r, b.log_h);
-            MulRound const weight_v = row_weight(b.scale, r);
+            Pred512MulRound const ramp_v = pred512_mul_round(b.bh - 1 - r, b.log_h);
+            Pred512MulRound const weight_v = pred512_row_weight(b.scale, r);
             zz_storeu_512(
                 dst.data + (static_cast<ptrdiff_t>(r) * dst.stride) + c0,
-                smooth_row<K>(b, cols, left[r], ramp_v, weight_v)
+                pred512_smooth_row<K>(b, cols, left[r], ramp_v, weight_v)
             );
         }
     }
@@ -306,12 +306,12 @@ void predict_paeth(
     ConstIntraEdge const left,
     BitDepth depth
 ) {
-    if (!is_wide(dst)) {
+    if (!pred512_is_wide(dst)) {
         avx2::predict_paeth(dst, above, left, depth);
-    } else if (dst.width == lanes) {
-        paeth_pred<32>(dst, origin(above), origin(left));
+    } else if (dst.width == pred512_lanes) {
+        pred512_paeth_pred<32>(dst, pred512_origin(above), pred512_origin(left));
     } else {
-        paeth_pred<64>(dst, origin(above), origin(left));
+        pred512_paeth_pred<64>(dst, pred512_origin(above), pred512_origin(left));
     }
 }
 
@@ -321,11 +321,11 @@ void predict_smooth(
     ConstIntraEdge const left,
     BitDepth depth
 ) {
-    if (!is_wide(dst)) {
+    if (!pred512_is_wide(dst)) {
         avx2::predict_smooth(dst, above, left, depth);
         return;
     }
-    smooth_pred<SmoothKind::Both>(dst, origin(above), origin(left));
+    pred512_smooth_pred<Pred512SmoothKind::Both>(dst, pred512_origin(above), pred512_origin(left));
 }
 
 void predict_smooth_v(
@@ -334,11 +334,11 @@ void predict_smooth_v(
     ConstIntraEdge const left,
     BitDepth depth
 ) {
-    if (!is_wide(dst)) {
+    if (!pred512_is_wide(dst)) {
         avx2::predict_smooth_v(dst, above, left, depth);
         return;
     }
-    smooth_pred<SmoothKind::Vertical>(dst, origin(above), origin(left));
+    pred512_smooth_pred<Pred512SmoothKind::Vertical>(dst, pred512_origin(above), pred512_origin(left));
 }
 
 void predict_smooth_h(
@@ -347,11 +347,11 @@ void predict_smooth_h(
     ConstIntraEdge const left,
     BitDepth depth
 ) {
-    if (!is_wide(dst)) {
+    if (!pred512_is_wide(dst)) {
         avx2::predict_smooth_h(dst, above, left, depth);
         return;
     }
-    smooth_pred<SmoothKind::Horizontal>(dst, origin(above), origin(left));
+    pred512_smooth_pred<Pred512SmoothKind::Horizontal>(dst, pred512_origin(above), pred512_origin(left));
 }
 
 } // namespace nyav2::avx512

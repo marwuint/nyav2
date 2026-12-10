@@ -139,7 +139,6 @@ constexpr KernelTable avx512_table = [] {
     table.predict_directional_z3_idif = avx512::predict_directional_z3_idif;
     table.blend_ibp_z1 = avx512::blend_ibp_z1;
     table.blend_ibp_z3 = avx512::blend_ibp_z3;
-    table.filter_intra_edge = avx512::filter_intra_edge;
     table.subsample_luma = avx512::subsample_luma;
     table.subtract_luma_average = avx512::subtract_luma_average;
     table.predict_cfl = avx512::predict_cfl;

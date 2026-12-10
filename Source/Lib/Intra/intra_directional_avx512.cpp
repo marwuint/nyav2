@@ -47,41 +47,41 @@ namespace nyav2::avx512 {
 
 namespace {
 
-constexpr int frac_bits = 6;
+constexpr int dir512_frac_bits = 6;
 
 // The samples of a vector.
-constexpr int lanes = 32;
+constexpr int dir512_lanes = 32;
 
 // The IDIF taps of a phase as the two sample-pair multipliers of `madd_epi16`: the taps of the
 // first and second sample in one 32-bit lane, and those of the third and fourth.
-struct TapPairs {
+struct Dir512TapPairs {
     int32_t first_second = 0;
     int32_t third_fourth = 0;
 };
 
-[[nodiscard]] constexpr int32_t pair_of(int16_t low, int16_t high) {
+[[nodiscard]] constexpr int32_t dir512_pair_of(int16_t low, int16_t high) {
     return std::bit_cast<int32_t>(
         static_cast<uint32_t>(static_cast<uint16_t>(low))
         | (static_cast<uint32_t>(static_cast<uint16_t>(high)) << 16U)
     );
 }
 
-constexpr std::array<TapPairs, 32> tap_pairs = [] {
-    std::array<TapPairs, 32> table{};
+constexpr std::array<Dir512TapPairs, 32> dir512_tap_pairs = [] {
+    std::array<Dir512TapPairs, 32> table{};
     for (size_t i = 0; i < table.size(); ++i) {
         DrInterpTaps const& t = dr_interp_filter[i];
-        table[i] = {.first_second = pair_of(t[0], t[1]), .third_fourth = pair_of(t[2], t[3])};
+        table[i] = {.first_second = dir512_pair_of(t[0], t[1]), .third_fourth = dir512_pair_of(t[2], t[3])};
     }
     return table;
 }();
 
-struct Taps {
+struct Dir512Taps {
     __m512i first_second;
     __m512i third_fourth;
 };
 
-[[nodiscard]] Taps taps_of(int phase) {
-    TapPairs const& t = tap_pairs[static_cast<size_t>(phase)];
+[[nodiscard]] Dir512Taps dir512_taps_of(int phase) {
+    Dir512TapPairs const& t = dir512_tap_pairs[static_cast<size_t>(phase)];
     return {
         .first_second = _mm512_set1_epi32(t.first_second),
         .third_fourth = _mm512_set1_epi32(t.third_fourth),
@@ -89,13 +89,13 @@ struct Taps {
 }
 
 // AVM: `(position & 0x3F) >> 1`, the 1/32 sample phase of a position.
-[[nodiscard]] int phase_of(int position) {
-    return (position & ((1 << frac_bits) - 1)) >> 1;
+[[nodiscard]] int dir512_phase_of(int position) {
+    return (position & ((1 << dir512_frac_bits) - 1)) >> 1;
 }
 
 // A load of 32 samples; with `Masked` the lanes of `mask` only, the others zero and not read.
 template<bool Masked>
-[[nodiscard]] __m512i load_lanes(Sample const* p, __mmask32 mask) {
+[[nodiscard]] __m512i dir512_load_lanes(Sample const* p, __mmask32 mask) {
     if constexpr (Masked) {
         return _mm512_maskz_loadu_epi16(mask, p);
     } else {
@@ -108,16 +108,16 @@ template<bool Masked>
 // highbd_dr_prediction_z1_32xN_internal_idif_avx2, on the 16-bit lanes of AVX-512. A masked
 // load reads the four samples of the lanes of `mask` only.
 template<bool Masked>
-[[nodiscard]] __m512i idif_32(
+[[nodiscard]] __m512i dir512_idif_32(
     Sample const* p,
     __mmask32 mask,
-    Taps const& taps,
+    Dir512Taps const& taps,
     __m512i max_value
 ) {
-    __m512i const a0 = load_lanes<Masked>(p - 1, mask);
-    __m512i const a1 = load_lanes<Masked>(p, mask);
-    __m512i const a2 = load_lanes<Masked>(p + 1, mask);
-    __m512i const a3 = load_lanes<Masked>(p + 2, mask);
+    __m512i const a0 = dir512_load_lanes<Masked>(p - 1, mask);
+    __m512i const a1 = dir512_load_lanes<Masked>(p, mask);
+    __m512i const a2 = dir512_load_lanes<Masked>(p + 1, mask);
+    __m512i const a3 = dir512_load_lanes<Masked>(p + 2, mask);
     __m512i const rounding = _mm512_set1_epi32(1 << 6);
     __m512i lo = _mm512_add_epi32(
         _mm512_madd_epi16(_mm512_unpacklo_epi16(a0, a1), taps.first_second),
@@ -134,25 +134,25 @@ template<bool Masked>
 
 // The IDIF filter of the first `valid` (up to 32) lanes at `p`, the other lanes `fill`: the
 // lanes past the last base of a zone 1 or zone 3 prediction.
-[[nodiscard]] __m512i idif_32_to(
+[[nodiscard]] __m512i dir512_idif_32_to(
     Sample const* p,
     int valid,
-    Taps const& taps,
+    Dir512Taps const& taps,
     __m512i max_value,
     __m512i fill
 ) {
-    if (valid >= lanes) {
-        return idif_32<false>(p, ~__mmask32{0}, taps, max_value);
+    if (valid >= dir512_lanes) {
+        return dir512_idif_32<false>(p, ~__mmask32{0}, taps, max_value);
     }
     if (valid <= 0) {
         return fill;
     }
     __mmask32 const mask = lanes_mask_16(static_cast<size_t>(valid));
-    return _mm512_mask_blend_epi16(mask, fill, idif_32<true>(p, mask, taps, max_value));
+    return _mm512_mask_blend_epi16(mask, fill, dir512_idif_32<true>(p, mask, taps, max_value));
 }
 
 // The index 0 of an edge.
-[[nodiscard]] Sample const* origin(ConstIntraEdge edge) {
+[[nodiscard]] Sample const* dir512_origin(ConstIntraEdge edge) {
     return edge.data + edge.lead;
 }
 
@@ -160,30 +160,30 @@ template<bool Masked>
 
 // AVM: highbd_dr_prediction_z1_*xN_idif_avx2. `above[max_base_x]` repeated from the first row
 // whose base is past it, and in every lane past it before that.
-void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDepth depth) {
+void dir512_z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDepth depth) {
     int const width = dst.width;
     int const height = dst.height;
     int const max_base_x = directional_max_base(width, height, mrl_index);
-    Sample const* const edge = origin(above);
+    Sample const* const edge = dir512_origin(above);
     __m512i const max_value = _mm512_set1_epi16(static_cast<int16_t>(max_sample(depth)));
     __m512i const last = _mm512_set1_epi16(static_cast<int16_t>(edge[max_base_x]));
     int x = dx * (1 + mrl_index);
     for (int r = 0; r < height; ++r, x += dx) {
-        int const base = x >> frac_bits;
+        int const base = x >> dir512_frac_bits;
         if (base > max_base_x) {
             for (int i = r; i < height; ++i) {
-                for (int c = 0; c < width; c += lanes) {
+                for (int c = 0; c < width; c += dir512_lanes) {
                     zz_storeu_512(dst.data + (static_cast<ptrdiff_t>(i) * dst.stride) + c, last);
                 }
             }
             return;
         }
-        Taps const taps = taps_of(phase_of(x));
+        Dir512Taps const taps = dir512_taps_of(dir512_phase_of(x));
         // The lanes from `count` on are past the last base.
         int const count = max_base_x - base + 1;
         Sample* const row = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
-        for (int c = 0; c < width; c += lanes) {
-            zz_storeu_512(row + c, idif_32_to(edge + base + c, count - c, taps, max_value, last));
+        for (int c = 0; c < width; c += dir512_lanes) {
+            zz_storeu_512(row + c, dir512_idif_32_to(edge + base + c, count - c, taps, max_value, last));
         }
     }
 }
@@ -191,7 +191,7 @@ void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDept
 // ---- Zone 3
 
 // AVM: highbd_transpose8x8_sse2 (lpf_common_sse2.h), on each 128-bit lane of the registers.
-void transpose_8x8(__m512i const* x, __m512i* d) {
+void dir512_transpose_8x8(__m512i const* x, __m512i* d) {
     __m512i const a0 = _mm512_unpacklo_epi16(x[0], x[1]);
     __m512i const a1 = _mm512_unpacklo_epi16(x[2], x[3]);
     __m512i const a2 = _mm512_unpacklo_epi16(x[4], x[5]);
@@ -220,7 +220,7 @@ void transpose_8x8(__m512i const* x, __m512i* d) {
 
 // `count` samples (8 or 4, a 4-wide block's tile) of one 128-bit lane of `v`.
 template<int Lane>
-void store_tile_row(Sample* dst, __m512i v, int count) {
+void dir512_store_tile_row(Sample* dst, __m512i v, int count) {
     __m128i const part = _mm512_extracti32x4_epi32(v, Lane);
     if (count == 8) {
         xx_storeu_128(dst, part);
@@ -231,16 +231,16 @@ void store_tile_row(Sample* dst, __m512i v, int count) {
 
 // AVM: highbd_dr_prediction_z3_*_idif_avx2, the zone 1 prediction of the transposed block, in
 // tiles of 32 rows by 8 columns (4 for a block of that width).
-void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth depth) {
+void dir512_z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth depth) {
     int const width = dst.width;
     int const height = dst.height;
     int const max_base_y = directional_max_base(width, height, mrl_index);
-    Sample const* const edge = origin(left);
+    Sample const* const edge = dir512_origin(left);
     __m512i const max_value = _mm512_set1_epi16(static_cast<int16_t>(max_sample(depth)));
     __m512i const last = _mm512_set1_epi16(static_cast<int16_t>(edge[max_base_y]));
     for (int c0 = 0; c0 < width; c0 += 8) {
         int const columns = std::min(8, width - c0);
-        for (int r0 = 0; r0 < height; r0 += lanes) {
+        for (int r0 = 0; r0 < height; r0 += dir512_lanes) {
             // A column of 32 rows for each of the 8 columns of the tile.
             __m512i column[8];
             for (int j = 0; j < 8; ++j) {
@@ -250,25 +250,25 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
                 }
                 int const y = dy * (1 + mrl_index + c0 + j);
                 // A base past the last one fills the whole column.
-                int const base = std::min(y >> frac_bits, max_base_y + 1);
-                column[j] = idif_32_to(
+                int const base = std::min(y >> dir512_frac_bits, max_base_y + 1);
+                column[j] = dir512_idif_32_to(
                     edge + base + r0,
                     max_base_y - base - r0 + 1,
-                    taps_of(phase_of(y)),
+                    dir512_taps_of(dir512_phase_of(y)),
                     max_value,
                     last
                 );
             }
             // Row 8k + i of the tile is lane k of tile[i].
             __m512i tile[8];
-            transpose_8x8(column, tile);
+            dir512_transpose_8x8(column, tile);
             for (int i = 0; i < 8; ++i) {
                 Sample* const out = dst.data + (static_cast<ptrdiff_t>(r0 + i) * dst.stride) + c0;
                 ptrdiff_t const eight_rows = ptrdiff_t{8} * dst.stride;
-                store_tile_row<0>(out, tile[i], columns);
-                store_tile_row<1>(out + eight_rows, tile[i], columns);
-                store_tile_row<2>(out + (2 * eight_rows), tile[i], columns);
-                store_tile_row<3>(out + (3 * eight_rows), tile[i], columns);
+                dir512_store_tile_row<0>(out, tile[i], columns);
+                dir512_store_tile_row<1>(out + eight_rows, tile[i], columns);
+                dir512_store_tile_row<2>(out + (2 * eight_rows), tile[i], columns);
+                dir512_store_tile_row<3>(out + (3 * eight_rows), tile[i], columns);
             }
         }
     }
@@ -278,27 +278,27 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
 
 // The first column of row r that the above edge predicts. AVM: `base_min_diff` (the lanes below
 // it come from the left).
-[[nodiscard]] int z2_first_above_column(int row, int dx, int mrl_index) {
-    int const base0 = (-(row + 1 + mrl_index) * dx) >> frac_bits;
+[[nodiscard]] int dir512_z2_first_above_column(int row, int dx, int mrl_index) {
+    int const base0 = (-(row + 1 + mrl_index) * dx) >> dir512_frac_bits;
     return std::max(0, -1 - mrl_index - base0);
 }
 
 // The IDIF filter of the 32 lanes from `start` of an edge, the first `skip` of which are not
 // read: they lie before the first sample of the edge and the other prediction replaces them.
-[[nodiscard]] __m512i idif_32_from(Sample const* p, int skip, Taps const& taps, __m512i max_value) {
+[[nodiscard]] __m512i dir512_idif_32_from(Sample const* p, int skip, Dir512Taps const& taps, __m512i max_value) {
     if (skip <= 0) {
-        return idif_32<false>(p, ~__mmask32{0}, taps, max_value);
+        return dir512_idif_32<false>(p, ~__mmask32{0}, taps, max_value);
     }
-    if (skip >= lanes) {
+    if (skip >= dir512_lanes) {
         return _mm512_setzero_si512();
     }
-    return idif_32<true>(p, ~lanes_mask_16(static_cast<size_t>(skip)), taps, max_value);
+    return dir512_idif_32<true>(p, ~lanes_mask_16(static_cast<size_t>(skip)), taps, max_value);
 }
 
 // The prediction from the left edge of the tile at (c0, r0), row by row in `rows[32]`: the 32
 // columns, each 32 rows from `r0`, in four groups of eight transposed with 8x8 transposes,
 // and the groups side by side with the 128-bit lane shuffles of a 4x4 transpose.
-void z2_left_tile(
+void dir512_z2_left_tile(
     Sample const* left_edge,
     int c0,
     int r0,
@@ -313,15 +313,15 @@ void z2_left_tile(
         __m512i column[8];
         for (int j = 0; j < 8; ++j) {
             int const y = -(c0 + (8 * g) + j + 1 + mrl_index) * step.dy;
-            int const start = (y >> frac_bits) + r0;
-            column[j] = idif_32_from(
+            int const start = (y >> dir512_frac_bits) + r0;
+            column[j] = dir512_idif_32_from(
                 left_edge + start,
                 -1 - mrl_index - start,
-                taps_of(phase_of(y)),
+                dir512_taps_of(dir512_phase_of(y)),
                 max_value
             );
         }
-        transpose_8x8(column, group[g]);
+        dir512_transpose_8x8(column, group[g]);
     }
     for (int i = 0; i < 8; ++i) {
         __m512i const low0 = _mm512_shuffle_i64x2(group[0][i], group[1][i], 0x44);
@@ -335,7 +335,7 @@ void z2_left_tile(
     }
 }
 
-void z2_idif(
+void dir512_z2_idif(
     PlaneView dst,
     ConstIntraEdge above,
     ConstIntraEdge left,
@@ -345,35 +345,35 @@ void z2_idif(
 ) {
     int const width = dst.width;
     int const height = dst.height;
-    Sample const* const above_edge = origin(above);
-    Sample const* const left_edge = origin(left);
+    Sample const* const above_edge = dir512_origin(above);
+    Sample const* const left_edge = dir512_origin(left);
     __m512i const max_value = _mm512_set1_epi16(static_cast<int16_t>(max_sample(depth)));
-    [[gnu::uninitialized]] __m512i from_left[lanes];
-    for (int r0 = 0; r0 < height; r0 += lanes) {
-        for (int c0 = 0; c0 < width; c0 += lanes) {
-            bool const need_above = z2_first_above_column(r0, step.dx, mrl_index) < c0 + lanes;
-            bool const need_left = z2_first_above_column(r0 + lanes - 1, step.dx, mrl_index) > c0;
+    [[gnu::uninitialized]] __m512i from_left[dir512_lanes];
+    for (int r0 = 0; r0 < height; r0 += dir512_lanes) {
+        for (int c0 = 0; c0 < width; c0 += dir512_lanes) {
+            bool const need_above = dir512_z2_first_above_column(r0, step.dx, mrl_index) < c0 + dir512_lanes;
+            bool const need_left = dir512_z2_first_above_column(r0 + dir512_lanes - 1, step.dx, mrl_index) > c0;
             if (need_left) {
-                z2_left_tile(left_edge, c0, r0, step, mrl_index, max_value, from_left);
+                dir512_z2_left_tile(left_edge, c0, r0, step, mrl_index, max_value, from_left);
             }
-            for (int i = 0; i < lanes; ++i) {
+            for (int i = 0; i < dir512_lanes; ++i) {
                 int const r = r0 + i;
                 // The lanes below `left_lanes` come from the left edge.
                 int const left_lanes =
                     !need_left ? 0
                     : !need_above
-                        ? lanes
-                        : std::clamp(z2_first_above_column(r, step.dx, mrl_index) - c0, 0, lanes);
+                        ? dir512_lanes
+                        : std::clamp(dir512_z2_first_above_column(r, step.dx, mrl_index) - c0, 0, dir512_lanes);
                 __m512i out;
-                if (left_lanes == lanes) {
+                if (left_lanes == dir512_lanes) {
                     out = from_left[i];
                 } else {
                     int const x = -(r + 1 + mrl_index) * step.dx;
-                    int const start = (x >> frac_bits) + c0;
-                    __m512i const from_above = idif_32_from(
+                    int const start = (x >> dir512_frac_bits) + c0;
+                    __m512i const from_above = dir512_idif_32_from(
                         above_edge + start,
                         left_lanes,
-                        taps_of(phase_of(x)),
+                        dir512_taps_of(dir512_phase_of(x)),
                         max_value
                     );
                     out = left_lanes == 0 ? from_above
@@ -393,19 +393,19 @@ void z2_idif(
 
 // AVM: the band of a row or column in the IBP weight table (intra_directional.cpp's ibp_band):
 // samples are grouped by 1, 2 or 4 for sizes up to 16, 32 and 64.
-[[nodiscard]] constexpr int band_shift(int size) {
+[[nodiscard]] constexpr int dir512_band_shift(int size) {
     return size / 32;
 }
 
-[[nodiscard]] constexpr int band_count(int size) {
-    return size >> band_shift(size);
+[[nodiscard]] constexpr int dir512_band_count(int size) {
+    return size >> dir512_band_shift(size);
 }
 
 // The band of each of the 32 columns of a vector, for the band shifts 1 (32 columns) and 2 (64).
-constexpr std::array<std::array<int16_t, lanes>, 3> band_of_lane = [] {
-    std::array<std::array<int16_t, lanes>, 3> table{};
+constexpr std::array<std::array<int16_t, dir512_lanes>, 3> dir512_band_of_lane = [] {
+    std::array<std::array<int16_t, dir512_lanes>, 3> table{};
     for (size_t shift = 1; shift < table.size(); ++shift) {
-        for (size_t i = 0; i < lanes; ++i) {
+        for (size_t i = 0; i < dir512_lanes; ++i) {
             table[shift][i] = static_cast<int16_t>(i >> shift);
         }
     }
@@ -413,7 +413,7 @@ constexpr std::array<std::array<int16_t, lanes>, 3> band_of_lane = [] {
 }();
 
 // dst = round((dst * w + second * (128 - w)) / 128) of 32 lanes.
-[[nodiscard]] __m512i blend_32(__m512i first, __m512i second, __m512i weight) {
+[[nodiscard]] __m512i dir512_blend_32(__m512i first, __m512i second, __m512i weight) {
     __m512i const other =
         _mm512_sub_epi16(_mm512_set1_epi16(static_cast<int16_t>(ibp_weight_max)), weight);
     __m512i const rounding = _mm512_set1_epi32(1 << (ibp_weight_shift - 1));
@@ -431,12 +431,12 @@ constexpr std::array<std::array<int16_t, lanes>, 3> band_of_lane = [] {
 }
 
 template<bool Z3>
-void ibp_blend(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) {
+void dir512_ibp_blend(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) {
     int const width = dst.width;
     int const height = dst.height;
     auto const mode = static_cast<size_t>(mode_index);
-    int const row_bands = band_count(height);
-    int const column_bands = band_count(width);
+    int const row_bands = dir512_band_count(height);
+    int const column_bands = dir512_band_count(width);
     // The weights of the row bands by the column bands, for this mode.
     [[gnu::uninitialized]] Sample slice[ibp_weight_size][ibp_weight_size];
     for (int rb = 0; rb < row_bands; ++rb) {
@@ -447,23 +447,23 @@ void ibp_blend(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPl
             slice[rb][cb] = static_cast<uint8_t>(entry[mode]);
         }
     }
-    int const shift = band_shift(width);
+    int const shift = dir512_band_shift(width);
     // The bands of a vector, and the permutation that repeats each by the band's width.
-    int const vector_bands = lanes >> shift;
+    int const vector_bands = dir512_lanes >> shift;
     __mmask32 const band_mask = lanes_mask_16(static_cast<size_t>(vector_bands));
-    __m512i const band_of = zz_loadu_512(band_of_lane[static_cast<size_t>(shift)].data());
+    __m512i const band_of = zz_loadu_512(dir512_band_of_lane[static_cast<size_t>(shift)].data());
     for (int r = 0; r < height; ++r) {
         Sample* const out = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
         Sample const* const other = second.data + (static_cast<ptrdiff_t>(r) * second.stride);
-        Sample const* const bands = slice[r >> band_shift(height)];
-        for (int c = 0; c < width; c += lanes) {
+        Sample const* const bands = slice[r >> dir512_band_shift(height)];
+        for (int c = 0; c < width; c += dir512_lanes) {
             __m512i const weight = _mm512_permutexvar_epi16(
                 band_of,
                 _mm512_maskz_loadu_epi16(band_mask, bands + (c >> shift))
             );
             zz_storeu_512(
                 out + c,
-                blend_32(zz_loadu_512(out + c), zz_loadu_512(other + c), weight)
+                dir512_blend_32(zz_loadu_512(out + c), zz_loadu_512(other + c), weight)
             );
         }
     }
@@ -478,11 +478,11 @@ void predict_directional_z1_idif(
     int mrl_index,
     BitDepth depth
 ) {
-    if (dst.width < lanes) {
+    if (dst.width < dir512_lanes) {
         avx2::predict_directional_z1_idif(dst, above, dx, mrl_index, depth);
         return;
     }
-    z1_idif(dst, above, dx, mrl_index, depth);
+    dir512_z1_idif(dst, above, dx, mrl_index, depth);
 }
 
 void predict_directional_z2_idif(
@@ -493,11 +493,11 @@ void predict_directional_z2_idif(
     int mrl_index,
     BitDepth depth
 ) {
-    if (dst.width < lanes || dst.height < lanes) {
+    if (dst.width < dir512_lanes || dst.height < dir512_lanes) {
         avx2::predict_directional_z2_idif(dst, above, left, step, mrl_index, depth);
         return;
     }
-    z2_idif(dst, above, left, step, mrl_index, depth);
+    dir512_z2_idif(dst, above, left, step, mrl_index, depth);
 }
 
 void predict_directional_z3_idif(
@@ -507,27 +507,27 @@ void predict_directional_z3_idif(
     int mrl_index,
     BitDepth depth
 ) {
-    if (dst.height < lanes) {
+    if (dst.height < dir512_lanes) {
         avx2::predict_directional_z3_idif(dst, left, dy, mrl_index, depth);
         return;
     }
-    z3_idif(dst, left, dy, mrl_index, depth);
+    dir512_z3_idif(dst, left, dy, mrl_index, depth);
 }
 
 void blend_ibp_z1(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) {
-    if (dst.width < lanes) {
+    if (dst.width < dir512_lanes) {
         avx2::blend_ibp_z1(weights, mode_index, dst, second);
         return;
     }
-    ibp_blend<false>(weights, mode_index, dst, second);
+    dir512_ibp_blend<false>(weights, mode_index, dst, second);
 }
 
 void blend_ibp_z3(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) {
-    if (dst.width < lanes) {
+    if (dst.width < dir512_lanes) {
         avx2::blend_ibp_z3(weights, mode_index, dst, second);
         return;
     }
-    ibp_blend<true>(weights, mode_index, dst, second);
+    dir512_ibp_blend<true>(weights, mode_index, dst, second);
 }
 
 } // namespace nyav2::avx512
