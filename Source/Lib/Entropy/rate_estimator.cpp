@@ -374,19 +374,6 @@ Rate eob_rate(CoeffRateContext const& ctx, int const eob) {
     return r;
 }
 
-// Mirrors write_reverse_signs.
-Rate sign_rate(CoeffRateContext const& ctx, int const pos, bool const negative, bool const hidden) {
-    int const row = pos >> ctx.bwl;
-    int const col = pos - (row << ctx.bwl);
-    bool const dc_horz_vert =
-        (ctx.cls == TxClass::Horiz && col == 0) || (ctx.cls == TxClass::Vert && row == 0);
-    if (ctx.plane != 0 || (pos != 0 && !dc_horz_vert)) {
-        return Rate::bits(1);
-    }
-    auto const& rows = ctx.tables->dc_sign[0][hidden ? 1 : 0];
-    auto const sign_ctx = static_cast<size_t>(pos == 0 ? ctx.dc_sign_ctx : 0);
-    return row_rate(rows[sign_ctx], negative ? 1 : 0);
-}
 
 CoeffRate coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block) {
     return coeff_rate(ctx, block, non_zero_range(block.coeffs, ctx.scan.scan));

@@ -422,6 +422,19 @@ struct CoeffRateContext {
     eob >= 1 && eob <= ctx.seg_eob
 );
 
+// The largest end of block from `eob` up whose `eob_rate` is that of `eob`: the rate depends
+// on the group (`eob_pos_token`) and the top one of its extra bits only.
+[[nodiscard]] constexpr int eob_rate_run_end(int const eob) NY_PRE(eob >= 1) {
+    auto const pt = static_cast<size_t>(eob_pos_token(eob));
+    int const offset_bits = eob_offset_bits[pt];
+    if (offset_bits == 0) {
+        return eob;
+    }
+    int const start = eob_group_start[pt];
+    int const half = 1 << (offset_bits - 1);
+    return start + (eob - start < half ? half : 2 * half) - 1;
+}
+
 // The rows a coefficient of the reverse scan codes its level with, picked by its contexts
 // from the levels coded before it (later in scan order): `coeff_base` (both TCQ states) or
 // `coeff_base_eob` when it is the last coefficient, and `coeff_br`.
@@ -569,7 +582,24 @@ struct LevelContexts {
 // The rate of the sign of a non-zero coefficient at raster position `pos` of the reverse scan:
 // `dc_sign` for the luma DC (and the first row or column of a 1D class), else one bypass bit.
 // `hidden` is the block's `isHidden`.
-[[nodiscard]] Rate sign_rate(CoeffRateContext const& ctx, int pos, bool negative, bool hidden);
+// Mirrors write_reverse_signs. Inline: a trellis asks per coefficient.
+[[nodiscard]] inline Rate sign_rate(
+    CoeffRateContext const& ctx,
+    int const pos,
+    bool const negative,
+    bool const hidden
+) {
+    int const row = pos >> ctx.bwl;
+    int const col = pos - (row << ctx.bwl);
+    bool const dc_horz_vert =
+        (ctx.cls == TxClass::Horiz && col == 0) || (ctx.cls == TxClass::Vert && row == 0);
+    if (ctx.plane != 0 || (pos != 0 && !dc_horz_vert)) {
+        return Rate::bits(1);
+    }
+    auto const& rows = ctx.tables->dc_sign[0][hidden ? 1 : 0];
+    auto const sign_ctx = static_cast<size_t>(pos == 0 ? ctx.dc_sign_ctx : 0);
+    return {.value = rows[sign_ctx][negative ? 1 : 0]};
+}
 
 // The rate of the Golomb escape `escape` predicted from `pred_level` (spec 5.20.7.28).
 [[nodiscard]] constexpr Rate escape_rate(int const escape, int const pred_level) NY_PRE(
