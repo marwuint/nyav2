@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Bitstream/sequence_header.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -113,6 +114,15 @@ struct EncoderConfig {
     int intra_period = 0;
     // Temporal layers, 1 to 6. 0: the preset decides.
     int hierarchical_levels = 0;
+    // Hierarchical mini-GOPs or low delay (see Codec/prediction_structure.hpp).
+    StructureKind prediction_structure = StructureKind::RandomAccess;
+    // Keys after the first are open loop keys. Random access only.
+    bool open_gop = false;
+    // References one picture names at most, 1 to 7.
+    int max_references = 4;
+    // How a frame's entropy state derives from its references' and its tiles' (the sequence
+    // header's enable_avg_cdf and avg_cdf_type).
+    CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
     // Worker threads. 0: one per hardware thread.
@@ -136,6 +146,7 @@ enum class ConfigError : uint8_t {
     Qp,
     IntraPeriod,
     HierarchicalLevels,
+    Structure,
     Lookahead,
     ThreadCount,
     SuperblockSize,
@@ -204,8 +215,9 @@ class SequenceControl {
     // Block grid. Sizes are in 4x4 mode-info units unless the name says otherwise.
     // The superblock size the sequence header signals.
     BlockSize sequence_superblock_size = BlockSize::Block128x128;
-    // The superblocks the frames are coded in (SbSize, AV2 spec 5.18.2): intra frames of a
-    // 256x256 sequence use 128x128 superblocks, and every frame is intra.
+    // The superblocks the frames are coded in (SbSize, AV2 spec 5.18.2). Intra frames of a
+    // 256x256 sequence use 128x128 superblocks and inter frames 256x256 ones; the encoder codes
+    // every frame with one size, so only an all-intra sequence signals 256x256.
     BlockSize superblock_size = BlockSize::Block128x128;
     int superblock_size_mi = 0;
     int mi_rows = 0;
@@ -229,9 +241,9 @@ class SequenceControl {
     // the class of the policy, and of the maps it reads.
     [[nodiscard]] Reproducibility reproducibility() const;
 
-    // Prediction structure and rate control.
-    PredictionStructure structure = PredictionStructure::hierarchical(1);
-    int intra_period = 0;
+    // Prediction structure, entropy state across frames and rate control.
+    StructureConfig structure;
+    CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     int lookahead = 0;
     RateControlConfig rate_control;
 
@@ -244,7 +256,11 @@ class SequenceControl {
     size_t picture_count = 0;
     // Pictures between the picture manager and entropy coding (child picture control sets).
     size_t coding_state_count = 0;
-    // Reconstructed pictures: the decoded picture buffer plus the pictures being coded.
+    // Pictures in flight between the picture manager and the end of entropy coding, from the
+    // earliest one not finished on, in decode order (see Pipeline/picture_manager.cpp).
+    size_t decode_window = 0;
+    // Reference entries and reconstructions. Each one alive belongs to a picture in the slots
+    // before the earliest picture in flight, or to a picture of the decode window.
     size_t reconstruction_count = 0;
     size_t reference_entry_count = 0;
 

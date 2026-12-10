@@ -25,6 +25,13 @@ map is also replayed at another qp (a stale map) and at another picture size (ig
 garbled: every answer replaced by random bytes and a random coarse layer added. Decoders judge
 every one of these streams.
 
+Inter frames get cases of their own, with every block intra: random access at 2 to 5 layers
+with closed and open GOPs and several key intervals, low delay, one and seven references, the
+three kinds of saved CDFs in 2x2 tiles, and every in-loop filter, at both bit depths and odd
+frame counts. Both decoders must output the reconstruction in display order.
+
+All the other cases code every picture as a key frame (--keyint 1).
+
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
 reconstructions, and any decision maps and logs must be byte-identical.
 
@@ -52,6 +59,9 @@ import conformance  # noqa: E402
 
 CLIP = "blue_sky_1080p25-48f-10b.y4m"
 FRAMES = 3
+# The most frames an inter case codes: a 16-picture mini-GOP and a short one after it.
+MAX_FRAMES = 21
+ALL_INTRA = ["--keyint", "1"]
 THREADS = (1, 2, 32)
 # qp 63 keeps most blocks coded; at qp 255 about 95% of the transform blocks are all-zero.
 QPS = (63, 255)
@@ -96,6 +106,7 @@ class Case:
     depth: int
     qp: int
     extra: list[str]
+    frames: int = FRAMES
     # The decoders that judge the stream.
     judges: tuple[str, ...] = BOTH
     # The case with every filter off on the same picture, whose reconstruction this one's must
@@ -112,45 +123,85 @@ class Case:
 
 def cases() -> list[Case]:
     """Every stream, in order; a filter case comes after its unfiltered case."""
-    matrix = [Case(size, depth, qp, []) for size in SIZES for depth in (8, 10) for qp in QPS]
-    matrix.append(Case((176, 144), 10, QPS[0], ["--sb-size", "64"]))
-    matrix.append(Case((176, 144), 8, QPS[0], ["--sb-size", "256", "--tile-rows", "2", "--tile-columns", "2"]))
+    matrix = [Case(size, depth, qp, ALL_INTRA) for size in SIZES for depth in (8, 10) for qp in QPS]
+    matrix.append(Case((176, 144), 10, QPS[0], [*ALL_INTRA, "--sb-size", "64"]))
+    matrix.append(Case((176, 144), 8, QPS[0], [*ALL_INTRA, "--sb-size", "256", "--tile-rows", "2", "--tile-columns", "2"]))
     for size, depth, tiles in FILTER_PICTURES:
         unfiltered = len(matrix)
         for name, options in FILTER_SETS.items():
             matrix.append(
-                Case(size, depth, FILTER_QP, [*tiles, *options], unfiltered=None if name == "off" else unfiltered)
+                Case(size, depth, FILTER_QP, [*ALL_INTRA, *tiles, *options], unfiltered=None if name == "off" else unfiltered)
             )
     size, depth, tiles = (202, 118), 8, TILINGS[1]
-    matrix.append(Case(size, depth, FILTER_QP, [*tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",)))
+    matrix.append(
+        Case(size, depth, FILTER_QP, [*ALL_INTRA, *tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",))
+    )
     matrix += decision_cases(len(matrix))
+    matrix += inter_cases()
     return matrix
+
+
+def inter_cases() -> list[Case]:
+    """Streams with inter frames. Each option list names the structure; the frame counts are odd
+    and leave a short mini-GOP or a short low delay period at the end."""
+    ra = ["--pred-structure", "ra"]
+    ld = ["--pred-structure", "ld"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+    return [
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "2", "--keyint", "0"], frames=9),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--keyint", "0"], frames=11),
+        Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "4", "--keyint", "8"], frames=21),
+        Case(odd, 8, QPS[0], [*ra, "--hierarchical-levels", "5", "--keyint", "0"], frames=21),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "5", "--keyint", "7"], frames=19),
+        # Open GOPs: the pictures before each later key are its leading pictures.
+        Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "4", "--keyint", "8", "--open-gop", "1"], frames=21),
+        Case(odd, 8, QPS[0], [*ra, "--hierarchical-levels", "3", "--keyint", "5", "--open-gop", "1"], frames=17),
+        Case(small, 10, QPS[1], [*ra, "--hierarchical-levels", "5", "--keyint", "16", "--open-gop", "1"], frames=21),
+        # References: the fewest and the most.
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "1"], frames=13),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "7"], frames=13),
+        # Low delay, with one layer and with three, and with key pictures.
+        Case(small, 10, QPS[0], [*ld, "--hierarchical-levels", "1", "--keyint", "0"], frames=9),
+        Case(odd, 8, QPS[0], [*ld, "--hierarchical-levels", "3", "--keyint", "0"], frames=13),
+        Case(small, 8, QPS[1], [*ld, "--hierarchical-levels", "2", "--keyint", "5", "--refs", "2"], frames=11),
+        # The saved CDFs: the first tile's, blended with a second reference's, and the average.
+        Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "off"], frames=9),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "frames"], frames=9),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", *tiles, "--cdf-averaging", "frames"], frames=9),
+        Case(odd, 8, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "tiles"], frames=9),
+        Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--sb-size", "64", "--tile-columns", "3",
+                                 "--cdf-averaging", "tiles"], frames=9),
+        # Every in-loop filter, GDF with the inter frames' networks.
+        Case(odd, 10, FILTER_QP, [*ra, "--hierarchical-levels", "3", *ALL_FILTERS], frames=9),
+        Case(small, 8, FILTER_QP, [*ld, "--hierarchical-levels", "2", *tiles, *ALL_FILTERS], frames=7),
+    ]
 
 
 def decision_cases(first: int) -> list[Case]:
     """The mode decision cases; `first` is the index of the first. `{map_out}`, `{map_in}` and
     `{log}` in the options name files of the case."""
-    one = ["--frames", "1"]
+    one = [*ALL_INTRA, "--frames", "1"]
     record = first + 4
     return [
         Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", *one]),
         # Extended and uneven 4-way partitions, angle deltas, every transform partition.
         Case((176, 144), 8, QPS[0], ["--preset", "3", *one]),
-        Case((202, 118), 10, FILTER_QP, ["--preset", "13"]),
+        Case((202, 118), 10, FILTER_QP, [*ALL_INTRA, "--preset", "13"]),
         Case(
             (72, 40), 10, QPS[0],
             ["--sb-size", "64", "--preset", "12", "--full-search-per-mille", "500",
              "--full-search-seed", SAMPLE_SEED, "--decision-log", "{log}", *one],
             sampled=True,
         ),
-        Case((202, 118), 10, QPS[0], ["--decision-map-out", "{map_out}", "--decision-log", "{log}"]),
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, "--decision-map-out", "{map_out}", "--decision-log", "{log}"]),
         Case(
-            (202, 118), 10, QPS[0], ["--decision-map-in", "{map_in}", "--map-fallback", "full"],
+            (202, 118), 10, QPS[0], [*ALL_INTRA, "--decision-map-in", "{map_in}", "--map-fallback", "full"],
             map_from=record, same_stream_as=record,
         ),
-        Case((202, 118), 10, QPS[1], ["--decision-map-in", "{map_in}"], map_from=record),
-        Case((176, 144), 10, QPS[0], ["--decision-map-in", "{map_in}"], map_from=record),
-        Case((202, 118), 10, QPS[0], ["--decision-map-in", "{map_in}"], map_from=record, garble=True),
+        Case((202, 118), 10, QPS[1], [*ALL_INTRA, "--decision-map-in", "{map_in}"], map_from=record),
+        Case((176, 144), 10, QPS[0], [*ALL_INTRA, "--decision-map-in", "{map_in}"], map_from=record),
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, "--decision-map-in", "{map_in}"], map_from=record, garble=True),
     ]
 
 
@@ -226,7 +277,7 @@ def check(args: argparse.Namespace) -> int:
     clip = conformance.sources_dir(args.sources) / CLIP
     if not clip.is_file():
         raise conformance.Skip(f"clip {clip} is missing; set NYAV2_TEST_SOURCES or pass --sources")
-    source_fmt, frames = conformance.read_y4m_frames(clip, FRAMES)
+    source_fmt, frames = conformance.read_y4m_frames(clip, MAX_FRAMES)
     decoders = {"avmdec": avmdec, "dav2d": dav2d}
 
     status = conformance.PASS
@@ -236,9 +287,9 @@ def check(args: argparse.Namespace) -> int:
         coded: dict[int, bytes] = {}
         for index, case in enumerate(cases()):
             size, depth, qp = case.size, case.depth, case.qp
-            label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {' '.join(case.extra)}".rstrip()
+            label = f"{size[0]}x{size[1]} {depth}-bit qp {qp} {case.frames} frames {' '.join(case.extra)}".rstrip()
             cut = scratch / f"clip{index}.y4m"
-            fmt = conformance.write_cut_clip(cut, source_fmt, frames, size, depth)
+            fmt = conformance.write_cut_clip(cut, source_fmt, frames[: case.frames], size, depth)
             map_in = scratch / f"map{case.map_from}-{THREADS[0]}.bin"
             if case.garble:
                 garbled = scratch / f"garbled{index}.bin"

@@ -2,6 +2,7 @@
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <utility>
@@ -73,90 +74,64 @@ class PictureAnalysis final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// Turns display order into decode order: picks each picture's type, temporal layer and
-// references, and releases a mini-GOP once all of its pictures have arrived.
+// Turns display order into decode order with the prediction structure: holds pictures until
+// the structure plans them, then releases each with its plan, frame type and temporal layer.
 class PictureDecision final : public OrderedStage {
   public:
     explicit PictureDecision(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        , planner_(sequence.structure) {}
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Display;
     }
 
     void process(PicturePtr picture, Emitter& out) override {
-        int64_t const display = picture->display_order;
-        bool const key =
-            display == 0 || (sequence_.intra_period > 0 && display % sequence_.intra_period == 0);
-        if (key) {
-            emit_chain(out);
-            base_parity_ = 0;
-            assign(*picture, FrameType::Key, 0, true);
-            last_base_display_ = display;
-            out.emit(std::move(picture));
-            return;
-        }
-        pending_.push_back(std::move(picture));
-        if (std::cmp_equal(pending_.size(), sequence_.structure.size())) {
-            emit_mini_gop(out);
-        }
+        int64_t const display_order = picture->display_order;
+        bool const force_key = picture->force_key;
+        held_.push_back(std::move(picture));
+        planner_.push(display_order, force_key, plans_);
+        release(out);
     }
 
     void flush(Emitter& out) override {
-        emit_chain(out);
+        planner_.finish(plans_);
+        release(out);
+        NY_ASSERT(held_.empty());
     }
 
   private:
-    void assign(PictureControl& picture, FrameType type, uint8_t layer, bool is_reference) {
-        picture.decode_order = next_decode_order_++;
-        picture.type = type;
-        picture.temporal_layer = layer;
-        picture.is_reference = is_reference;
-        picture.refresh_slot = -1;
-        if (is_reference) {
-            picture.refresh_slot = reference_slot(layer, base_parity_);
-            if (layer == 0) {
-                base_parity_ = 1 - base_parity_;
+    void release(Emitter& out) {
+        for (PicturePlan const& plan : plans_) {
+            auto const held = std::ranges::find(held_, plan.display_order, [](auto const& p) {
+                return p->display_order;
+            });
+            NY_ASSERT(held != held_.end());
+            PicturePtr picture = std::move(*held);
+            held_.erase(held);
+            // Not a contract: with contracts ignored the compiler would see a null dereference.
+            if (!picture) {
+                std::unreachable();
             }
-        }
-        picture.features = sequence_.picture_features({
-            .is_intra = type == FrameType::Key,
-            .is_reference = is_reference,
-            .temporal_layer = layer,
-        });
-    }
-
-    // A complete mini-GOP, in the decode order of the prediction structure.
-    void emit_mini_gop(Emitter& out) {
-        for (MiniGopEntry const& entry : sequence_.structure.entries()) {
-            PicturePtr picture = std::move(pending_[static_cast<size_t>(entry.offset - 1)]);
-            for (int const offset : entry.reference_offsets) {
-                picture->reference_display_orders.push_back(last_base_display_ + offset);
-            }
-            assign(*picture, FrameType::Inter, entry.temporal_layer, entry.is_reference);
+            picture->decode_order = plan.decode_order;
+            picture->plan = plan;
+            picture->type = plan.is_key() ? FrameType::Key : FrameType::Inter;
+            picture->temporal_layer = plan.temporal_layer;
+            picture->features = sequence_.picture_features({
+                .is_intra = plan.is_key(),
+                .is_reference = plan.is_reference,
+                .temporal_layer = plan.temporal_layer,
+            });
             out.emit(std::move(picture));
         }
-        last_base_display_ += sequence_.structure.size();
-        pending_.clear();
-    }
-
-    // Pictures that do not fill a mini-GOP, before a key picture or at the end of the stream:
-    // each one refers to the picture before it.
-    void emit_chain(Emitter& out) {
-        for (PicturePtr& picture : pending_) {
-            picture->reference_display_orders.push_back(last_base_display_);
-            assign(*picture, FrameType::Inter, 0, true);
-            last_base_display_ = picture->display_order;
-            out.emit(std::move(picture));
-        }
-        pending_.clear();
+        plans_.clear();
     }
 
     SequenceControl const& sequence_;
-    std::vector<PicturePtr> pending_;
-    int64_t next_decode_order_ = 0;
-    int64_t last_base_display_ = 0;
-    int base_parity_ = 0;
+    StructurePlanner planner_;
+    // Pictures the structure has not planned yet, in display order.
+    std::vector<PicturePtr> held_;
+    std::vector<PicturePlan> plans_;
 };
 
 // Open-loop motion search on source pictures, one superblock row per unit. The stub compares

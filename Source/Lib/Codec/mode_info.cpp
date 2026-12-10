@@ -12,12 +12,15 @@ ModeInfoGrid::ModeInfoGrid(int mi_rows, int mi_cols)
         records_[group].resize(cells);
         owner_[group].assign(cells, unset);
     }
+    motion_.resize(cells);
+    motion_units_.resize(cells);
 }
 
 void ModeInfoGrid::reset() {
     for (std::vector<uint32_t>& owner : owner_) {
         std::ranges::fill(owner, unset);
     }
+    std::ranges::fill(motion_units_, MvRefUnit{});
 }
 
 BlockModeInfo& ModeInfoGrid::place(PlaneGroup group, BlockRect rect) {
@@ -34,7 +37,38 @@ BlockModeInfo& ModeInfoGrid::place(PlaneGroup group, BlockRect rect) {
     info.mi_row = static_cast<uint16_t>(rect.mi_row);
     info.mi_col = static_cast<uint16_t>(rect.mi_col);
     info.size = rect.size;
+    if (group == PlaneGroup::Luma) {
+        motion_[origin] = {
+            .mi_row = rect.mi_row,
+            .mi_col = rect.mi_col,
+            .size = rect.size,
+            .ref_frame = {RefFrame::Intra, RefFrame::None},
+        };
+        for (int row = rect.mi_row; row < row_end; ++row) {
+            auto const first =
+                motion_units_.begin() + static_cast<ptrdiff_t>(cell(row, rect.mi_col));
+            std::fill_n(
+                first,
+                col_end - rect.mi_col,
+                MvRefUnit{.block = static_cast<int32_t>(origin)}
+            );
+        }
+    }
     return info;
+}
+
+MvRefGrid ModeInfoGrid::mv_ref_grid() const {
+    return {
+        .blocks = motion_,
+        .units = motion_units_,
+        .stride = mi_cols_,
+        .mi_rows = mi_rows_,
+        .mi_cols = mi_cols_,
+    };
+}
+
+MvRefBlock& ModeInfoGrid::motion(BlockModeInfo const& info) {
+    return motion_[cell(info.mi_row, info.mi_col)];
 }
 
 BlockModeInfo const* ModeInfoGrid::find(PlaneGroup group, int mi_row, int mi_col) const {

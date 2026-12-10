@@ -9,9 +9,8 @@
 #include <span>
 #include <vector>
 
-// The headers and OBUs of an all-intra stream (milestone (b) of Docs/architecture.md): every
-// picture is a shown closed loop key frame with every coding tool off that the encoder does
-// not use yet.
+// The headers and OBUs of a stream: key frames, and inter frames coded with intra blocks, with
+// every coding tool off that the encoder does not use yet.
 
 namespace nyav2 {
 
@@ -19,7 +18,10 @@ namespace nyav2 {
 // layer, the in-loop filters of `sequence.filters`, and these tools off: semi-decoupled and
 // extended partitions, DIP, the intra edge filter, MRL, CfL, MHCCP, IBP, screen content tools,
 // forward skip coding, IDTX for intra, secondary and cross-chroma transforms, TCQ, parity
-// hiding, CDF averaging and film grain.
+// hiding and film grain. Inter frames name their references explicitly (explicit_ref_frame_map)
+// in 8 slots, and these inter tools are off: TIP (it needs motion between the references), global
+// motion (a motion model search), BRU (block-level reference updates), and frame size changes
+// with reference scaling (a resize decision). No frame is a bridge or RAS frame.
 [[nodiscard]] SequenceHeader make_sequence_header(SequenceControl const& sequence);
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
@@ -33,17 +35,32 @@ namespace nyav2 {
     LoopFilterParams const& filters
 ) NY_PRE(qindex > 0) NY_PRE(display_order >= 0);
 
-// Appends one temporal unit: a temporal delimiter, the sequence header, then the frame's OBU
-// with the coded tiles of `tiles` in tile order, each but the last preceded by its size.
-void write_key_frame_temporal_unit(
+// The header of the frame `plan` describes, at quantizer index `qindex` with OrderHint
+// `order_hint`: `make_key_frame_header` for a closed key, an open loop key that refreshes the
+// plan's slot and is output implicitly, or an inter frame (a leading one in a leading tile group)
+// with the plan's references in ref_frame_idx, the primary reference derived
+// (PRIMARY_REF_CHOOSE), no motion vectors from the references and the inter tools off.
+[[nodiscard]] FrameHeader make_frame_header(
+    SequenceControl const& sequence,
+    SequenceHeader const& header,
+    PicturePlan const& plan,
+    int qindex,
+    uint32_t order_hint,
+    LoopFilterParams const& filters
+) NY_PRE(qindex > 0);
+
+// Appends one temporal unit: a temporal delimiter, the sequence header for a key frame, then
+// the frame's OBU, read with `context`, with the coded tiles of `tiles` in tile order, each but
+// the last preceded by its size.
+void write_frame_temporal_unit(
     std::vector<uint8_t>& out,
     SequenceHeader const& header,
+    FrameHeaderContext const& context,
     FrameHeader const& frame,
     std::span<std::vector<uint8_t> const> tiles
 ) NY_PRE(!tiles.empty());
 
-// Appends the temporal unit of `picture`, whose tiles are written, to
-// `picture.temporal_unit`: the picture as a key frame at `picture.qindex`.
+// Appends the temporal unit of `picture`, whose tiles are written, to `picture.temporal_unit`.
 void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture);
 
 } // namespace nyav2

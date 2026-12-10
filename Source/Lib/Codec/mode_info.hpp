@@ -4,6 +4,7 @@
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/mv_prediction.hpp"
 
 #include <array>
 #include <cstddef>
@@ -77,6 +78,16 @@ class ModeInfoGrid {
     // placed since the last reset.
     [[nodiscard]] BlockModeInfo const* find(PlaneGroup group, int mi_row, int mi_col) const;
 
+    // What motion vector prediction reads of the luma blocks placed since the last reset
+    // (MiSizes, IsInters, RefFrames, Mvs and the rest of `MvRefBlock`). `place` records a luma
+    // block as an intra block: RefFrames INTRA_FRAME and NONE, no vector. Its mode stays
+    // DC_PRED; the process reads a mode only to find global motion blocks.
+    [[nodiscard]] MvRefGrid mv_ref_grid() const;
+
+    // The motion record of the luma block `info`, for inter mode decision to fill in when the
+    // block is not intra.
+    [[nodiscard]] MvRefBlock& motion(BlockModeInfo const& info);
+
   private:
     static constexpr uint32_t unset = UINT32_MAX;
 
@@ -89,6 +100,9 @@ class ModeInfoGrid {
     int mi_cols_;
     std::array<std::vector<BlockModeInfo>, plane_group_count> records_;
     std::array<std::vector<uint32_t>, plane_group_count> owner_;
+    // Luma only, by the same positions as the records.
+    std::vector<MvRefBlock> motion_;
+    std::vector<MvRefUnit> motion_units_;
 };
 
 } // namespace nyav2

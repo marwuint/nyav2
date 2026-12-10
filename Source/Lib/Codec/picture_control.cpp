@@ -3,9 +3,34 @@
 #include "Codec/block_walk.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <memory>
 #include <utility>
 
 namespace nyav2 {
+
+namespace {
+
+// Tiles whose final CDFs the frame's saved CDFs come from (AV2 spec 8.2.4): 1 << numLog2 when
+// they are averaged, else the one context_update_tile_id names.
+[[nodiscard]] size_t saved_cdf_tiles(SequenceControl const& sequence) {
+    if (sequence.cdf_averaging != CdfAveraging::Tiles) {
+        return 1;
+    }
+    int const tiles_log2 = std::min(3, std::bit_width(sequence.tiles.size()) - 1);
+    return size_t{1} << static_cast<unsigned>(tiles_log2);
+}
+
+} // namespace
+
+ReferenceEntry::ReferenceEntry(SequenceControl const& sequence)
+    : cdfs_(std::make_unique<FrameContext>()) {
+    motion_field_.width8 = sequence.mi_cols / 2;
+    motion_field_.height8 = sequence.mi_rows / 2;
+    motion_field_.mvs.resize(
+        static_cast<size_t>(motion_field_.width8) * static_cast<size_t>(motion_field_.height8)
+    );
+}
 
 DecisionContexts::DecisionContexts(SequenceControl const& sequence)
     : above_sizes(
@@ -25,6 +50,8 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     : mode_info(sequence.mi_rows, sequence.mi_cols)
     , superblocks(static_cast<size_t>(sequence.superblock_count()))
     , tiles(sequence.tiles.size())
+    , initial_cdfs(std::make_unique<FrameContext>())
+    , tile_cdfs(saved_cdf_tiles(sequence))
     , filters(sequence, std::move(cdef_frame))
     , decisions(sequence) {
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
@@ -71,18 +98,18 @@ void PictureControl::recycle() {
     display_order = -1;
     std::ranges::fill(sb_activity, 0);
     std::ranges::fill(sb_motion, 0);
+    force_key = false;
     decode_order = -1;
+    plan = {};
     type = FrameType::Key;
     temporal_layer = 0;
-    is_reference = true;
-    refresh_slot = -1;
-    reference_display_orders.clear();
     features = {};
+    qindex = 0;
+    frame = {};
+    references.clear();
+    reference.reset();
     coding.reset();
     reconstruction.reset();
-    reference.reset();
-    references.clear();
-    qindex = 0;
     quantizer = {};
     rdmult = 0;
     decision_map = nullptr;

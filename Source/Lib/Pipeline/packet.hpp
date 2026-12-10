@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Codec/prediction_structure.hpp"
+#include "Codec/rate_control.hpp"
 #include "Pipeline/output_queue.hpp"
 
 #include <cstdint>

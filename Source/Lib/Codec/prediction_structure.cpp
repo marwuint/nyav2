@@ -1,43 +1,292 @@
 #include "Codec/prediction_structure.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cstdlib>
 #include <utility>
 
 namespace nyav2 {
 
-PredictionStructure PredictionStructure::hierarchical(int levels) {
-    PredictionStructure structure;
-    structure.levels_ = levels;
-    int const size = mini_gop_size(levels);
-    structure.entries_.reserve(static_cast<size_t>(size));
-    structure.entries_.push_back({
-        .offset = size,
-        .temporal_layer = 0,
-        .is_reference = true,
-        .reference_offsets = {0},
+namespace {
+
+// Base pictures a random access base picture refers to: the latest ones.
+constexpr size_t kept_base_count = 2;
+
+// Closest first; of two at the same distance the earlier one.
+void rank_references(int64_t display_order, std::vector<int64_t>& candidates, int limit) {
+    std::ranges::sort(candidates);
+    auto const [first, last] = std::ranges::unique(candidates);
+    candidates.erase(first, last);
+    std::ranges::stable_sort(candidates, [&](int64_t a, int64_t b) {
+        return std::abs(a - display_order) < std::abs(b - display_order);
     });
+    if (std::cmp_greater(candidates.size(), limit)) {
+        candidates.resize(static_cast<size_t>(limit));
+    }
+}
+
+// A plan of `kind` for the picture at `display_order`, the rest of it still to fill in.
+PicturePlan new_plan(int64_t display_order, PictureKind kind) {
+    PicturePlan plan;
+    plan.display_order = display_order;
+    plan.kind = kind;
+    return plan;
+}
+
+} // namespace
+
+bool is_valid(StructureConfig const& config) {
+    return config.levels >= 1 && config.levels <= max_hierarchical_levels
+           && config.key_interval >= 0 && config.max_references >= 1
+           && config.max_references <= max_references
+           && (!config.open_gop || config.kind != StructureKind::LowDelay);
+}
+
+StructurePlanner::StructurePlanner(StructureConfig const& config)
+    : config_(config) {}
+
+int mini_gop_size(StructureConfig const& config) {
+    if (config.kind == StructureKind::LowDelay) {
+        return 1;
+    }
+    return static_cast<int>(1U << static_cast<unsigned>(config.levels - 1));
+}
+
+void StructurePlanner::push(int64_t display_order, bool force_key, std::vector<PicturePlan>& out) {
+    bool const key =
+        last_key_ < 0 || force_key
+        || (config_.key_interval > 0 && display_order - last_key_ >= config_.key_interval);
+    if (key) {
+        plan_key(display_order, out);
+        return;
+    }
+    if (config_.kind == StructureKind::LowDelay) {
+        plan_low_delay(display_order, out);
+        return;
+    }
+    pending_.push_back(display_order);
+    if (std::cmp_equal(pending_.size(), mini_gop_size(config_))) {
+        plan_mini_gop(std::nullopt, out);
+    }
+}
+
+void StructurePlanner::finish(std::vector<PicturePlan>& out) {
+    if (!pending_.empty()) {
+        plan_mini_gop(std::nullopt, out);
+    }
+}
+
+void StructurePlanner::plan_key(int64_t display_order, std::vector<PicturePlan>& out) {
+    bool const open = config_.open_gop && last_key_ >= 0;
+    last_key_ = display_order;
+    if (!open) {
+        // A closed GOP: the pictures before the key end their own mini-GOP first.
+        if (!pending_.empty()) {
+            plan_mini_gop(std::nullopt, out);
+        }
+        emit(new_plan(display_order, PictureKind::ClosedKey), out);
+        anchor_ = display_order;
+        kept_ = {display_order};
+        return;
+    }
+    plan_mini_gop(display_order, out);
+}
+
+void StructurePlanner::plan_mini_gop(std::optional<int64_t> right, std::vector<PicturePlan>& out) {
+    int64_t const low = anchor_;
+    std::vector<PicturePlan> batch;
+    int64_t high = 0;
+    if (right) {
+        // The open key, then its leading pictures, which may refer to the pictures before it.
+        high = *right;
+        batch.push_back(new_plan(high, PictureKind::OpenKey));
+    } else {
+        high = pending_.back();
+        PicturePlan base = new_plan(high, PictureKind::Inter);
+        std::vector<int64_t> candidates(kept_.begin(), kept_.end());
+        rank_references(high, candidates, config_.max_references);
+        base.references.assign_range(candidates);
+        batch.push_back(base);
+    }
+
     // Each interval between two coded pictures is halved: the middle picture is coded, then
-    // its left half, then its right half. A stack of intervals replaces the recursion.
-    std::inplace_vector<std::pair<int, int>, max_hierarchical_levels + 1> pending;
-    pending.emplace_back(0, size);
-    while (!pending.empty()) {
-        auto const [low, high] = pending.back();
-        pending.pop_back();
-        if (high - low < 2) {
+    // its left half, then its right half. A picture refers to the ends of every interval it
+    // lies in, and to the kept base pictures.
+    struct Interval {
+        int64_t low;
+        int64_t high;
+        uint8_t depth;
+        std::inplace_vector<int64_t, static_cast<size_t>(2 * max_hierarchical_levels)> ends;
+    };
+
+    std::vector<Interval> stack;
+    stack.push_back({.low = low, .high = high, .depth = 1, .ends = {low, high}});
+    while (!stack.empty()) {
+        Interval const interval = stack.back();
+        stack.pop_back();
+        if (interval.high - interval.low < 2) {
             continue;
         }
-        int const middle = (low + high) / 2;
-        int const layer = levels - 1 - std::countr_zero(static_cast<unsigned>(middle));
-        structure.entries_.push_back({
-            .offset = middle,
-            .temporal_layer = static_cast<uint8_t>(layer),
-            .is_reference = layer < levels - 1,
-            .reference_offsets = {low, high},
-        });
-        pending.emplace_back(middle, high);
-        pending.emplace_back(low, middle);
+        int64_t const middle = interval.low + ((interval.high - interval.low) / 2);
+        PicturePlan plan = new_plan(middle, PictureKind::Inter);
+        plan.leading = right.has_value();
+        plan.temporal_layer = interval.depth;
+        std::vector<int64_t> candidates(interval.ends.begin(), interval.ends.end());
+        candidates.insert(candidates.end(), kept_.begin(), kept_.end());
+        rank_references(middle, candidates, config_.max_references);
+        plan.references.assign_range(candidates);
+        batch.push_back(plan);
+        auto const depth = static_cast<uint8_t>(interval.depth + 1);
+        Interval upper{.low = middle, .high = interval.high, .depth = depth, .ends = interval.ends};
+        Interval lower{.low = interval.low, .high = middle, .depth = depth, .ends = interval.ends};
+        upper.ends.push_back(middle);
+        lower.ends.push_back(middle);
+        stack.push_back(upper);
+        stack.push_back(lower);
     }
-    return structure;
+    // Every pending picture is planned once: the base or the key, then the bisection.
+    NY_ASSERT(batch.size() == pending_.size() + (right ? 1 : 0));
+    // A picture is a reference when a later one names it; base and key pictures always are.
+    batch_references_.clear();
+    for (PicturePlan& plan : batch) {
+        plan.is_reference = plan.temporal_layer == 0;
+        for (PicturePlan const& other : batch) {
+            if (std::ranges::contains(other.references, plan.display_order)) {
+                plan.is_reference = true;
+            }
+        }
+        batch_references_
+            .insert(batch_references_.end(), plan.references.begin(), plan.references.end());
+    }
+    for (PicturePlan const& plan : batch) {
+        int64_t const display_order = plan.display_order;
+        bool const base = plan.temporal_layer == 0;
+        emit(plan, out);
+        if (base) {
+            anchor_ = display_order;
+            if (right) {
+                kept_ = {display_order};
+            } else {
+                kept_.push_back(display_order);
+                size_t const keep =
+                    std::min(kept_base_count, static_cast<size_t>(config_.max_references));
+                if (kept_.size() > keep) {
+                    kept_.erase(kept_.begin(), kept_.end() - static_cast<ptrdiff_t>(keep));
+                }
+            }
+        }
+    }
+    pending_.clear();
+}
+
+void StructurePlanner::plan_low_delay(int64_t display_order, std::vector<PicturePlan>& out) {
+    auto const period =
+        static_cast<int64_t>(uint64_t{1} << static_cast<unsigned>(config_.levels - 1));
+    auto const position = static_cast<uint64_t>((display_order - last_key_) % period);
+    int const layer = position == 0 ? 0 : config_.levels - 1 - std::countr_zero(position);
+    PicturePlan plan = new_plan(display_order, PictureKind::Inter);
+    plan.temporal_layer = static_cast<uint8_t>(layer);
+    plan.is_reference = config_.levels == 1 || layer < config_.levels - 1;
+    std::vector<int64_t> candidates(kept_.begin(), kept_.end());
+    rank_references(display_order, candidates, config_.max_references);
+    plan.references.assign_range(candidates);
+    bool const is_reference = plan.is_reference;
+    emit(plan, out);
+    if (is_reference) {
+        kept_.push_back(display_order);
+        if (std::cmp_greater(kept_.size(), config_.max_references)) {
+            kept_.erase(kept_.begin());
+        }
+    }
+}
+
+void StructurePlanner::emit(PicturePlan plan, std::vector<PicturePlan>& out) {
+    plan.decode_order = next_decode_order_++;
+    int64_t const display_order = plan.display_order;
+    if (plan.kind == PictureKind::OpenKey) {
+        open_key_pending_ = true;
+    } else if (open_key_pending_ && plan.kind == PictureKind::Inter && !plan.leading) {
+        // The first regular picture after an open key: only the key's slot stays valid.
+        for (Slot& slot : slots_) {
+            if (slot.display_order != last_key_) {
+                NY_ASSERT(!slot.awaiting_output);
+                slot = {};
+            }
+        }
+        open_key_pending_ = false;
+    }
+    for (int64_t const reference : plan.references) {
+        int const slot = slot_of(reference);
+        // The structure named a picture that is not in the buffer.
+        NY_ASSERT(slot >= 0);
+        plan.reference_slots.push_back(static_cast<uint8_t>(slot));
+        auto const it = std::ranges::find(batch_references_, reference);
+        if (it != batch_references_.end()) {
+            batch_references_.erase(it);
+        }
+    }
+    plan.implicit_output = plan.kind == PictureKind::OpenKey || display_order != next_output_;
+    // Only a reference stays in the buffer until it is output.
+    NY_ASSERT(plan.is_reference || !plan.implicit_output);
+    if (plan.kind == PictureKind::ClosedKey) {
+        slots_.fill({.display_order = display_order, .awaiting_output = false});
+        plan.refresh_slot = 0;
+    } else if (plan.is_reference) {
+        int const slot = free_slot();
+        // `StructureConfig` limits the references so that the slots suffice.
+        NY_ASSERT(slot >= 0);
+        slots_[static_cast<size_t>(slot)] = {
+            .display_order = display_order,
+            .awaiting_output = plan.implicit_output,
+        };
+        plan.refresh_slot = slot;
+    }
+    decoded_ahead_.push_back(display_order);
+    output_ready();
+    out.push_back(plan);
+}
+
+int StructurePlanner::free_slot() const {
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        Slot const& slot = slots_[i];
+        // A closed key fills every slot; references name its first copy.
+        bool const copy = std::cmp_less(slot_of(slot.display_order), i);
+        if (slot.display_order < 0 || copy
+            || (!slot.awaiting_output && !needed(slot.display_order))) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+int StructurePlanner::slot_of(int64_t display_order) const {
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i].display_order == display_order) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+bool StructurePlanner::needed(int64_t display_order) const {
+    return std::ranges::contains(batch_references_, display_order)
+           || std::ranges::contains(kept_, display_order);
+}
+
+void StructurePlanner::output_ready() {
+    for (;;) {
+        auto const it = std::ranges::find(decoded_ahead_, next_output_);
+        if (it == decoded_ahead_.end()) {
+            return;
+        }
+        decoded_ahead_.erase(it);
+        for (Slot& slot : slots_) {
+            if (slot.display_order == next_output_) {
+                slot.awaiting_output = false;
+            }
+        }
+        ++next_output_;
+    }
 }
 
 } // namespace nyav2

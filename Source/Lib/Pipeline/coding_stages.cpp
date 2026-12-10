@@ -1,7 +1,7 @@
 #include "Codec/decision_log.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
-#include "Codec/rate_control.hpp"
+#include "Codec/reference_manager.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/tile_writer.hpp"
 #include "Pipeline/digest.hpp"
@@ -13,35 +13,21 @@
 #include <span>
 #include <utility>
 
-// The stages that code a picture, from rate control to packetization: every picture is coded
-// as an all-intra key frame (milestone (b) of Docs/architecture.md) and filtered by the
-// in-loop filters `Codec/loop_filter.hpp` describes.
+// The stages that code a picture, from rate control to packetization: every block is coded as
+// an intra block, in key and inter frames alike, and filtered by the in-loop filters
+// `Codec/loop_filter.hpp` describes.
 
 namespace nyav2 {
 
 namespace {
 
-// Constant quality: the quantizer follows from the picture's place in the structure.
+// Constant quality: the picture manager chose the quantizer from the picture's place in the
+// structure, in decode order, because later frame headers read it (RefBaseQIdx).
 class RateControl final : public ParallelStage {
   public:
-    explicit RateControl(SequenceControl const& sequence)
-        : sequence_(sequence) {}
-
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
-        picture.qindex = assign_qp(
-                             sequence_.rate_control,
-                             {
-                                 .type = picture.type,
-                                 .temporal_layer = picture.temporal_layer,
-                                 .bit_depth = sequence_.bit_depth,
-                             }
-        )
-                             .qindex;
         picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.qindex));
     }
-
-  private:
-    SequenceControl const& sequence_;
 };
 
 // Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later
@@ -52,6 +38,7 @@ class ModeDecisionConfiguration final : public ParallelStage {
         : sequence_(sequence) {}
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
+        load_frame_cdfs(sequence_, picture);
         prepare_mode_decision(sequence_, picture);
         choose_loop_filters(sequence_, picture);
         PictureFeatures const& features = picture.features;
@@ -149,6 +136,11 @@ class RowFilter : public ParallelStage {
         filter_(sequence_, picture, row);
     }
 
+  protected:
+    [[nodiscard]] SequenceControl const& sequence() const {
+        return sequence_;
+    }
+
   private:
     SequenceControl const& sequence_;
     Filter filter_;
@@ -173,8 +165,8 @@ class RowFilter : public ParallelStage {
     return digest;
 }
 
-// The last in-loop filter. When it is done the reconstruction is final, so this stage hands
-// it to the decoded picture buffer.
+// The last in-loop filter. When it is done the reconstruction is final, so this stage publishes
+// it with the motion field to the pictures that refer to this one.
 class Gdf final : public RowFilter {
   public:
     explicit Gdf(StageContext const& context)
@@ -193,7 +185,11 @@ class Gdf final : public RowFilter {
             reconstructions_->push(copy_visible(picture));
         }
         extend_borders(*picture.reconstruction);
-        picture.reference->publish(std::move(picture.reconstruction), picture.digest);
+        save_motion_field(sequence(), picture);
+        picture.reference->publish_reconstruction(
+            std::move(picture.reconstruction),
+            picture.digest
+        );
         pipeline_.wake(StageId::PictureManager);
     }
 
@@ -218,8 +214,9 @@ class Gdf final : public RowFilter {
 // are coded inside the tiles.
 class EntropyCoding final : public ParallelStage {
   public:
-    explicit EntropyCoding(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+    explicit EntropyCoding(StageContext const& context)
+        : sequence_(context.sequence)
+        , pipeline_(context.pipeline) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
         return {
@@ -230,23 +227,28 @@ class EntropyCoding final : public ParallelStage {
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        write_intra_tile(sequence_, picture, row);
+        write_tile(sequence_, picture, row);
     }
 
-    // The picture is coded: it gives back the coding state and lets go of its references.
+    // The picture is coded: it gives back the coding state, lets go of its references, and
+    // then publishes its saved CDFs, which tells the picture manager it is finished.
     void finish(PictureControl& picture) const override {
         write_temporal_unit(sequence_, picture);
         for (uint8_t const byte : picture.temporal_unit) {
             picture.digest = digest_mix(picture.digest, byte);
         }
         keep_superblock_rates(sequence_, picture);
+        save_frame_cdfs(sequence_, picture);
         picture.coding.reset();
         picture.references.clear();
+        picture.reference->publish_entropy();
         picture.reference.reset();
+        pipeline_.wake(StageId::PictureManager);
     }
 
   private:
     SequenceControl const& sequence_;
+    Pipeline& pipeline_;
 };
 
 // Emits packets in decode order, and hands the decisions mode decision collected to the sink.
@@ -291,7 +293,7 @@ class Packetization final : public OrderedStage {
 void install_coding_stages(StageContext const& context) {
     Pipeline& pipeline = context.pipeline;
     SequenceControl const& sequence = context.sequence;
-    pipeline.set_stage(StageId::RateControl, std::make_unique<RateControl>(sequence));
+    pipeline.set_stage(StageId::RateControl, std::make_unique<RateControl>());
     pipeline.set_stage(
         StageId::ModeDecisionConfiguration,
         std::make_unique<ModeDecisionConfiguration>(sequence)
@@ -305,7 +307,7 @@ void install_coding_stages(StageContext const& context) {
         std::make_unique<RowFilter>(sequence, restore_superblock_row)
     );
     pipeline.set_stage(StageId::Gdf, std::make_unique<Gdf>(context));
-    pipeline.set_stage(StageId::EntropyCoding, std::make_unique<EntropyCoding>(sequence));
+    pipeline.set_stage(StageId::EntropyCoding, std::make_unique<EntropyCoding>(context));
     pipeline.set_stage(
         StageId::Packetization,
         std::make_unique<Packetization>(sequence, context.output)

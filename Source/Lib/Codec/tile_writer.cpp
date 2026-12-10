@@ -2,11 +2,13 @@
 
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
+#include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/inter_mode_writer.hpp"
 #include "Entropy/intra_mode_writer.hpp"
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/range_encoder.hpp"
@@ -16,8 +18,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <memory>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace nyav2 {
@@ -34,7 +39,9 @@ class TileWriter {
         , partition_picture_(partition_picture(sequence))
         , fc_(std::make_unique<FrameContext>())
         , filters_(picture.coding->filters.params)
-        , tools_(intra_tools(sequence, filters_))
+        , tools_(intra_tools(sequence, filters_, picture.is_intra()))
+        , inter_tools_(inter_tools(sequence, picture))
+        , tile_index_(static_cast<size_t>(tile_index))
         , above_sizes_(frame_units(sequence))
         , left_sizes_(static_cast<size_t>(sequence.superblock_size_mi))
         , cdef_cols_(cdef_unit_cols(sequence.mi_cols))
@@ -50,7 +57,7 @@ class TileWriter {
     }
 
     [[nodiscard]] std::vector<uint8_t> run() {
-        init_default(*fc_, picture_.qindex, false);
+        *fc_ = *picture_.coding->initial_cdfs;
         // clear_above_context
         std::ranges::fill(above_sizes_, cleared_partition_context);
         for (std::vector<uint8_t>& contexts : above_contexts_) {
@@ -66,6 +73,11 @@ class TileWriter {
                 write_superblock(sb_row, sb_col);
             }
         }
+        // The tiles the frame's saved CDFs come from (save_frame_cdfs).
+        std::vector<FrameContext>& saved = picture_.coding->tile_cdfs;
+        if (tile_index_ < saved.size()) {
+            saved[tile_index_] = *fc_;
+        }
         return encoder_.finish();
     }
 
@@ -78,7 +90,8 @@ class TileWriter {
 
     [[nodiscard]] static IntraFrameTools intra_tools(
         SequenceControl const& sequence,
-        LoopFilterParams const& filters
+        LoopFilterParams const& filters,
+        bool frame_is_intra
     ) {
         IntraFrameTools tools{
             .sb_size = sequence.superblock_size,
@@ -86,6 +99,7 @@ class TileWriter {
             .monochrome = sequence.format == ChromaFormat::Yuv400,
             .ss_x = subsampling_x(sequence.format),
             .ss_y = subsampling_y(sequence.format),
+            .frame_is_intra = frame_is_intra,
         };
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;
@@ -101,6 +115,49 @@ class TileWriter {
                 tools.ccso_planes[plane] = filters.ccso->planes[plane].has_value();
             }
             tools.ccso_unit_log2 = filters.ccso_unit_log2;
+        }
+        return tools;
+    }
+
+    // The frame values the block syntax of an inter frame reads (5.18.2, 7.8). Nullopt for an
+    // intra frame.
+    [[nodiscard]] static std::optional<InterFrameTools> inter_tools(
+        SequenceControl const& sequence,
+        PictureControl const& picture
+    ) {
+        if (picture.is_intra()) {
+            return std::nullopt;
+        }
+        FrameHeader const header = make_frame_header(
+            sequence,
+            make_sequence_header(sequence),
+            picture.plan,
+            picture.qindex,
+            picture.frame.order_hint,
+            picture.coding->filters.params
+        );
+        // An inter frame's header has inter parameters. Not a contract: the optional access
+        // checker does not see through one.
+        if (!header.inter) {
+            std::unreachable();
+        }
+        InterFrameParams const& inter = *header.inter;
+        DerivedReferences const& derived = picture.frame.derived;
+        InterFrameTools tools;
+        tools.num_total_refs = derived.num_total_refs;
+        tools.order_hint = static_cast<int>(header.order_hint);
+        tools.furthest_future =
+            derived.furthest_future >= 0 ? int{derived.furthest_future} : no_ref_frame;
+        tools.reference_select = inter.reference_select;
+        tools.skip_mode_present = inter.skip_mode_present;
+        tools.allow_warpmv_mode = inter.allow_warpmv_mode;
+        tools.opfl_refine = inter.opfl_refine;
+        tools.allow_bawp = inter.allow_bawp;
+        tools.force_integer_mv = header.force_integer_mv;
+        tools.frame_precision = inter.mv_precision;
+        tools.max_drl_bits = inter.max_drl_bits;
+        for (size_t i = 0; i < derived.num_total_refs; ++i) {
+            tools.ref_order_hints[i] = derived.order_hints[i];
         }
         return tools;
     }
@@ -275,7 +332,7 @@ class TileWriter {
         };
         walk_partition(
             partition_picture_,
-            superblock_root(sequence_, sb_row, sb_col),
+            superblock_root(sequence_, picture_.is_intra(), sb_row, sb_col),
             choose,
             leaf
         );
@@ -295,7 +352,44 @@ class TileWriter {
         return luma_joint_mode(static_cast<PredictionMode>(info->mode), info->angle_delta);
     }
 
-    // AV2 spec 5.20.4.1, decode_block, for a block of an intra frame.
+    // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1). Every block is intra,
+    // so each entry holds an intra block's values and only the counts differ.
+    [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
+        PartitionBlock const& block
+    ) const {
+        int const r = block.mi_row;
+        int const c = block.mi_col;
+        int const bh4 = block_height_mi(block.size);
+        int const bw4 = block_width_mi(block.size);
+        auto const sb_log2 = static_cast<unsigned>(
+            std::countr_zero(static_cast<unsigned>(sequence_.superblock_size_mi))
+        );
+        InterNeighbours npos;
+        InterNeighbours npos_buf;
+        auto const positions = std::to_array<std::array<int, 2>>({
+            {r + bh4 - 1, c - 1},
+            {r - 1, c + bw4 - 1},
+            {r, c - 1},
+            {r - 1, c},
+        });
+        for (auto const [row, col] : positions) {
+            if (!bounds_.contains(row, col)) {
+                continue;
+            }
+            // Inside the tile, so neither is negative.
+            bool const above_sb_boundary =
+                (static_cast<unsigned>(r) >> sb_log2) != (static_cast<unsigned>(row) >> sb_log2);
+            if (npos.count < 2 && !above_sb_boundary) {
+                ++npos.count;
+            }
+            if (npos_buf.count < 2) {
+                ++npos_buf.count;
+            }
+        }
+        return {npos, npos_buf};
+    }
+
+    // AV2 spec 5.20.4.1, decode_block, for an intra block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
         int const r = block.mi_row;
@@ -320,7 +414,17 @@ class TileWriter {
         syntax.chroma.mode = static_cast<UvPredictionMode>(info->uv_mode);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
-        write_intra_frame_mode_info(encoder_, *fc_, syntax);
+        if (inter_tools_) {
+            auto const [npos, npos_buf] = inter_neighbours(block);
+            InterBlockSyntax inter;
+            inter.block = syntax;
+            inter.tools = *inter_tools_;
+            inter.npos = npos;
+            inter.npos_buf = npos_buf;
+            write_inter_frame_mode_info(encoder_, *fc_, inter);
+        } else {
+            write_intra_frame_mode_info(encoder_, *fc_, syntax);
+        }
         write_block_tx_size(
             encoder_,
             *fc_,
@@ -397,6 +501,8 @@ class TileWriter {
     std::unique_ptr<FrameContext> fc_;
     LoopFilterParams const& filters_;
     IntraFrameTools tools_;
+    std::optional<InterFrameTools> inter_tools_;
+    size_t tile_index_;
     RangeEncoder encoder_;
     // AboveMiSizes[0] by 4x4 column of the frame and LeftMiSizes[0] by 4x4 row of the
     // superblock row (spec 5.20.4.1).
@@ -420,7 +526,7 @@ class TileWriter {
 
 } // namespace
 
-void write_intra_tile(SequenceControl const& sequence, PictureControl& picture, int tile_index) {
+void write_tile(SequenceControl const& sequence, PictureControl& picture, int tile_index) {
     picture.coding->tiles[static_cast<size_t>(tile_index)] =
         TileWriter(sequence, picture, tile_index).run();
 }

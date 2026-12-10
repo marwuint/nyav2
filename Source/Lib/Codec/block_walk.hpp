@@ -79,9 +79,12 @@ struct TileMiBounds {
     std::unreachable();
 }
 
-// The root of the partition tree of superblock (sb_row, sb_col).
+// The root of the partition tree of superblock (sb_row, sb_col) in a frame that is intra
+// (FrameIsIntra) or not. Extended SDP is off, so every block of an inter frame lies in
+// MIXED_REGION, where no partition makes 4x4 parts.
 [[nodiscard]] inline PartitionBlock superblock_root(
     SequenceControl const& sequence,
+    bool frame_is_intra,
     int sb_row,
     int sb_col
 ) {
@@ -89,7 +92,17 @@ struct TileMiBounds {
     root.size = sequence.superblock_size;
     root.mi_row = sb_row * sequence.superblock_size_mi;
     root.mi_col = sb_col * sequence.superblock_size_mi;
+    root.mixed_region = !frame_is_intra;
     return root;
+}
+
+// The root of superblock (sb_row, sb_col) in an intra frame.
+[[nodiscard]] inline PartitionBlock superblock_root(
+    SequenceControl const& sequence,
+    int sb_row,
+    int sb_col
+) {
+    return superblock_root(sequence, true, sb_row, sb_col);
 }
 
 // AV2 spec 5.20.3.1, decode_partition with semi-decoupled partitioning off: visits the blocks

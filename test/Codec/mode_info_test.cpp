@@ -1,12 +1,15 @@
 #include "Codec/mode_info.hpp"
 #include "check.hpp"
 
+#include <algorithm>
+
 namespace {
 
 using nyav2::BlockModeInfo;
 using nyav2::BlockSize;
 using nyav2::ModeInfoGrid;
 using nyav2::PlaneGroup;
+using nyav2::RefFrame;
 
 void lookup_finds_the_covering_block() {
     ModeInfoGrid grid(10, 12);
@@ -83,6 +86,65 @@ void reset_forgets_every_block() {
     );
 }
 
+// The motion record covering a position, which must be covered.
+nyav2::MvRefBlock const& record_at(nyav2::MvRefGrid const& view, int row, int col) {
+    int32_t const index = view.unit(row, col).block;
+    CHECK(index >= 0);
+    return view.blocks[static_cast<size_t>(std::max(index, 0))];
+}
+
+// Motion vector prediction sees every placed luma block as an intra block until inter mode
+// decision fills its record in.
+void motion_records_follow_the_luma_blocks() {
+    ModeInfoGrid grid(10, 12);
+    CHECK(nyav2::mv_ref_grid_valid(grid.mv_ref_grid()));
+    CHECK(grid.mv_ref_grid().block_at(0, 0) == nullptr);
+
+    BlockModeInfo const& first =
+        grid.place(PlaneGroup::Luma, {.mi_row = 0, .mi_col = 0, .size = BlockSize::Block16x8});
+    grid.place(PlaneGroup::Chroma, {.mi_row = 0, .mi_col = 0, .size = BlockSize::Block32x32});
+    BlockModeInfo const& edge =
+        grid.place(PlaneGroup::Luma, {.mi_row = 8, .mi_col = 8, .size = BlockSize::Block32x32});
+
+    nyav2::MvRefGrid const view = grid.mv_ref_grid();
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            CHECK(&record_at(view, row, col) == &record_at(view, 0, 0));
+        }
+    }
+    nyav2::MvRefBlock const& intra = record_at(view, 1, 3);
+    CHECK(intra.mi_row == 0);
+    CHECK(intra.mi_col == 0);
+    CHECK(intra.size == BlockSize::Block16x8);
+    CHECK(!intra.is_inter);
+    CHECK(intra.ref_frame[0] == RefFrame::Intra);
+    CHECK(intra.ref_frame[1] == RefFrame::None);
+    CHECK(intra.mv[0] == nyav2::Mv{});
+    // A chroma block leaves no motion record.
+    CHECK(view.block_at(2, 0) == nullptr);
+    CHECK(record_at(view, 9, 11).mi_row == 8);
+    CHECK(view.block_at(7, 8) == nullptr);
+
+    // Inter mode decision writes the record the prediction process reads.
+    nyav2::MvRefBlock& filled = grid.motion(first);
+    filled.is_inter = true;
+    filled.ref_frame = {RefFrame{0}, RefFrame::None};
+    filled.mv[0] = {.row = 12, .col = -40};
+    CHECK(record_at(view, 1, 2).is_inter);
+    CHECK(record_at(view, 1, 2).mv[0] == (nyav2::Mv{.row = 12, .col = -40}));
+    CHECK(&grid.motion(edge) == &record_at(view, 8, 8));
+
+    grid.reset();
+    for (int row = 0; row < 10; ++row) {
+        for (int col = 0; col < 12; ++col) {
+            CHECK(view.block_at(row, col) == nullptr);
+        }
+    }
+    // A block placed again is intra again.
+    grid.place(PlaneGroup::Luma, {.mi_row = 0, .mi_col = 0, .size = BlockSize::Block8x8});
+    CHECK(!record_at(view, 0, 0).is_inter);
+}
+
 } // namespace
 
 int main() {
@@ -90,5 +152,6 @@ int main() {
     positions_outside_the_picture_have_no_block();
     plane_groups_are_independent();
     reset_forgets_every_block();
+    motion_records_follow_the_luma_blocks();
     return check_result();
 }
