@@ -37,16 +37,16 @@ CpuVendor cpuid_vendor() {
 } // namespace
 
 CpuDescription detect_cpu() {
-    CpuDescription cpu{.arch = CpuArch::X86_64};
+    CpuDescription cpu{.arch = CpuArch::X86};
     __builtin_cpu_init();
     // GCC's builtin returns int, clang's returns bool. Both check that the OS saves the
     // vector state (XCR0) as well as the CPUID bits.
     // NOLINTBEGIN(readability-implicit-bool-conversion)
     if (__builtin_cpu_supports("x86-64-v3") != 0) {
-        cpu.features.add(CpuFeature::X86_64_V3);
+        cpu.features.add(CpuFeature::X86V3);
     }
     if (__builtin_cpu_supports("x86-64-v4") != 0) {
-        cpu.features.add(CpuFeature::X86_64_V4);
+        cpu.features.add(CpuFeature::X86V4);
     }
     // NOLINTEND(readability-implicit-bool-conversion)
 

@@ -13,7 +13,7 @@ namespace nyav2 {
 // is a build or a host with no SIMD level: the scalar kernels only.
 enum class CpuArch : uint8_t {
     None,
-    X86_64,
+    X86,
     Aarch64,
     Riscv64,
 };
@@ -22,7 +22,7 @@ enum class CpuArch : uint8_t {
     switch (arch) {
     case CpuArch::None:
         return "none";
-    case CpuArch::X86_64:
+    case CpuArch::X86:
         return "x86_64";
     case CpuArch::Aarch64:
         return "aarch64";
@@ -36,9 +36,9 @@ enum class CpuArch : uint8_t {
 // (`Kernel/cpu_features_<arch>.cpp`) sets the bits it can see.
 enum class CpuFeature : uint8_t {
     // x86-64-v3: AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE and F16C, with the OS saving the AVX state.
-    X86_64_V3,
+    X86V3,
     // x86-64-v4: v3 and AVX-512 F, BW, CD, DQ and VL, with the OS saving the AVX-512 state.
-    X86_64_V4,
+    X86V4,
     // AArch64 Advanced SIMD (`AT_HWCAP` `HWCAP_ASIMD`; every Linux AArch64 CPU has it).
     Neon,
     // AArch64 SVE2 (`AT_HWCAP2` `HWCAP2_SVE2`).
@@ -83,7 +83,9 @@ enum class CpuVendor : uint8_t {
 // `Kernel/kernel_table.hpp`). Tests build one by hand to force a level or a tuning.
 struct CpuDescription {
     CpuArch arch = CpuArch::None;
-    CpuFeatures features{};
+    // GCC's -Wmissing-field-initializers wants the initializer: designated initializers leave
+    // it out.
+    CpuFeatures features{}; // NOLINT(readability-redundant-member-init)
     CpuVendor vendor = CpuVendor::Unknown;
     // x86-64: the display family and model of CPUID leaf 1 (Zen 5 is family 0x1a). AArch64:
     // family 0 and the `MIDR_EL1` part number (Neoverse V2 is 0xd4f). 0 where the OS does not
@@ -138,16 +140,16 @@ inline constexpr std::array cpu_levels{
     CpuLevelInfo{
         .level = CpuLevel::Avx2,
         .name = "avx2",
-        .arch = CpuArch::X86_64,
+        .arch = CpuArch::X86,
         .base = CpuLevel::Scalar,
-        .required = {CpuFeature::X86_64_V3},
+        .required = {CpuFeature::X86V3},
     },
     CpuLevelInfo{
         .level = CpuLevel::Avx512,
         .name = "avx512",
-        .arch = CpuArch::X86_64,
+        .arch = CpuArch::X86,
         .base = CpuLevel::Avx2,
-        .required = {CpuFeature::X86_64_V4},
+        .required = {CpuFeature::X86V4},
     },
     CpuLevelInfo{
         .level = CpuLevel::Neon,

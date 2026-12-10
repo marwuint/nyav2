@@ -542,16 +542,16 @@ void other_architectures_are_scalar() {
 
 // The level choice on made-up CPUs: the deepest level the CPU runs, under the cap.
 void the_level_follows_the_cpu() {
-    CpuDescription const v3{.arch = CpuArch::X86_64, .features = {CpuFeature::X86_64_V3}};
+    CpuDescription const v3{.arch = CpuArch::X86, .features = {CpuFeature::X86V3}};
     CpuDescription const v4{
-        .arch = CpuArch::X86_64,
-        .features = {CpuFeature::X86_64_V3, CpuFeature::X86_64_V4},
+        .arch = CpuArch::X86,
+        .features = {CpuFeature::X86V3, CpuFeature::X86V4},
     };
     CpuDescription const sve2{
         .arch = CpuArch::Aarch64,
         .features = {CpuFeature::Neon, CpuFeature::Sve2},
     };
-    auto level = [](CpuDescription const& cpu, std::optional<CpuLevel> cap) {
+    auto const level = [](CpuDescription const& cpu, std::optional<CpuLevel> cap) {
         return nyav2::choose_kernels(cpu, {.cap = cap, .tuning = "none"}).level;
     };
     CHECK(level({}, std::nullopt) == CpuLevel::Scalar);
@@ -597,7 +597,8 @@ void the_caps_combine() {
     }
 
     KernelRequest const none = nyav2::kernel_request(std::nullopt, nullptr, nullptr);
-    CHECK(!none.cap.has_value() && !none.tuning.has_value());
+    CHECK(!none.cap.has_value());
+    CHECK(!none.tuning.has_value());
     CHECK(!nyav2::kernel_request(std::nullopt, "", "").tuning.has_value());
     CHECK(nyav2::kernel_request(CpuLevel::Avx512, "avx2", nullptr).cap == CpuLevel::Avx2);
     CHECK(nyav2::kernel_request(CpuLevel::Avx2, "avx512", nullptr).cap == CpuLevel::Avx2);
@@ -627,23 +628,25 @@ void the_caps_combine() {
 // nowhere else. The tuning here is the test's own; the build's tunings are checked in `main`.
 void tunings_apply_to_their_level() {
     KernelTable const& scalar = nyav2::kernel_table(CpuLevel::Scalar);
-    std::array const tunings{KernelTuning{
-        .name = "test-zen5",
-        .level = CpuLevel::Avx512,
-        .vendor = CpuVendor::Amd,
-        .family = 0x1a,
-        .first_model = 0x00,
-        .last_model = 0x4f,
-        .table = &scalar,
-    }};
+    std::array const tunings{
+        KernelTuning{
+            .name = "test-zen5",
+            .level = CpuLevel::Avx512,
+            .vendor = CpuVendor::Amd,
+            .family = 0x1a,
+            .first_model = 0x00,
+            .last_model = 0x4f,
+            .table = &scalar,
+        },
+    };
     CpuDescription zen5{
-        .arch = CpuArch::X86_64,
-        .features = {CpuFeature::X86_64_V3, CpuFeature::X86_64_V4},
+        .arch = CpuArch::X86,
+        .features = {CpuFeature::X86V3, CpuFeature::X86V4},
         .vendor = CpuVendor::Amd,
         .family = 0x1a,
         .model = 0x44,
     };
-    auto choose = [&](CpuDescription const& cpu, KernelRequest const& request) {
+    auto const choose = [&](CpuDescription const& cpu, KernelRequest const& request) {
         return nyav2::choose_kernels(cpu, request, tunings);
     };
     KernelChoice const matched = choose(zen5, {});
@@ -666,7 +669,7 @@ void tunings_apply_to_their_level() {
     CHECK(choose(other, {}).tuning == nullptr);
     CHECK(choose(other, {.tuning = "test-zen5"}).tuning == tunings.data());
     // Forcing never raises the level: a CPU without AVX-512 keeps its AVX2 table.
-    other.features = {CpuFeature::X86_64_V3};
+    other.features = {CpuFeature::X86V3};
     CHECK(choose(other, {.tuning = "test-zen5"}).tuning == nullptr);
     CHECK(choose(other, {.tuning = "test-zen5"}).level == CpuLevel::Avx2);
 }
@@ -680,7 +683,8 @@ void build_tunings_are_tested(std::mt19937& rng) {
     for (KernelTuning const& tuning : nyav2::kernel_tunings()) {
         CHECK(nyav2::cpu_level_info(tuning.level).arch == cpu.arch);
         CHECK(tuning.table != nullptr);
-        CHECK(!tuning.name.empty() && tuning.name != "none");
+        CHECK(!tuning.name.empty());
+        CHECK(tuning.name != "none");
         CHECK(std::ranges::find(names, tuning.name) == names.end());
         names.push_back(tuning.name);
         KernelTable const& level = nyav2::kernel_table(tuning.level);

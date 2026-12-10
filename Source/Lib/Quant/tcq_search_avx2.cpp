@@ -184,26 +184,26 @@ struct TcqStep {
     __m256i rdmult;
 };
 
-// Extends the survivors of `side` by one candidate, into `low` or (`to_high`) `high`.
+// Extends `survivors` by one candidate, into `low` or (`to_high`) `high`.
 [[gnu::always_inline]] inline void tcq_extend(
-    TcqSide const& side,
+    TcqSide const& survivors,
     TcqCandidate const& cand,
-    TcqStep const& step,
+    TcqStep const& extension,
     __m256i const to_high,
     TcqLanes& low,
     TcqLanes& high
 ) {
-    TcqLanes const& from = side.from;
+    TcqLanes const& from = survivors.from;
     __m256i const u16 = _mm256_set1_epi64x(0xFFFF);
-    __m256i base = _mm256_srlv_epi64(side.rows.base, cand.base_shift);
-    if (step.lf) {
-        base = _mm256_or_si256(base, _mm256_srlv_epi64(side.rows.base_2, cand.base_shift_2));
+    __m256i base = _mm256_srlv_epi64(survivors.rows.base, cand.base_shift);
+    if (extension.lf) {
+        base = _mm256_or_si256(base, _mm256_srlv_epi64(survivors.rows.base_2, cand.base_shift_2));
     }
     __m256i rate = _mm256_add_epi64(_mm256_and_si256(base, u16), cand.sign);
-    if (step.need_br) {
+    if (extension.need_br) {
         rate = _mm256_add_epi64(
             rate,
-            _mm256_and_si256(_mm256_srlv_epi64(side.rows.br, cand.br_shift), u16)
+            _mm256_and_si256(_mm256_srlv_epi64(survivors.rows.br, cand.br_shift), u16)
         );
     }
     __m256i rate_hr = _mm256_add_epi64(from.rate_hr, rate);
@@ -219,7 +219,7 @@ struct TcqStep {
     }
     __m256i const rate_cost = _mm256_srli_epi64(
         _mm256_add_epi64(
-            _mm256_mul_epu32(rate, step.rdmult),
+            _mm256_mul_epu32(rate, extension.rdmult),
             _mm256_set1_epi64x(int64_t{1} << (rate_shift - 1))
         ),
         rate_shift
@@ -227,9 +227,9 @@ struct TcqStep {
     TcqLanes const c{
         .cost = _mm256_add_epi64(from.cost, _mm256_add_epi64(cand.delta, rate_cost)),
         .rate_hr = rate_hr,
-        .info = _mm256_or_si256(cand.info, side.origin),
+        .info = _mm256_or_si256(cand.info, survivors.origin),
     };
-    __m256i const ok = _mm256_and_si256(side.live, cand.valid);
+    __m256i const ok = _mm256_and_si256(survivors.live, cand.valid);
     tcq_keep(
         low,
         _mm256_andnot_si256(to_high, _mm256_and_si256(ok, _mm256_cmpgt_epi64(low.cost, c.cost))),
