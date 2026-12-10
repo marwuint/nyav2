@@ -264,11 +264,31 @@ def jumbo() -> int:
     lib = ROOT / "Source" / "Lib"
     database = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
     entry = next(e for e in database if e["file"].endswith("Globals/version.cpp"))
+    common = set(compile_flags(entry))
+    # A file built with target flags of its own (a SIMD variant) gets them as a target pragma.
+    targets = {
+        os.path.normpath(os.path.join(e["directory"], e["file"])): [
+            f[2:] for f in compile_flags(e) if f.startswith("-m") and f not in common
+        ]
+        for e in database
+    }
+
+    def include(path: str) -> str:
+        target = targets.get(os.path.normpath(path), [])
+        if not target:
+            return f'#include "{path}"\n'
+        return (
+            "#pragma GCC push_options\n"
+            f'#pragma GCC target("{",".join(target)}")\n'
+            f'#include "{path}"\n'
+            "#pragma GCC pop_options\n"
+        )
+
     out = BUILD / "jumbo"
     out.mkdir(exist_ok=True)
     unit = out / "jumbo.cpp"
     unit.write_text(
-        "".join(f'#include "{p}"\n' for p in sorted(str(p) for p in lib.rglob("*.cpp"))),
+        "".join(include(p) for p in sorted(str(p) for p in lib.rglob("*.cpp"))),
         encoding="utf-8",
     )
     done = subprocess.run(

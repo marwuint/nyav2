@@ -116,6 +116,33 @@ void compound_average(
     BitDepth depth
 ) NY_PRE(compound_average_args_valid(pred0, pred1, weight, dst));
 
+// The AVX2 variants (convolve_avx2.cpp): the same contracts and output; a 12-bit call takes
+// the scalar kernel.
+namespace avx2 {
+
+void convolve_horizontal(
+    ConstPlaneView src,
+    SubpelKernel kernel,
+    InterIntermediateView dst,
+    BitDepth depth
+) NY_PRE(convolve_horizontal_args_valid(src, dst));
+
+void convolve_vertical(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    PlaneView dst,
+    BitDepth depth
+) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
+
+void convolve_vertical_compound(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    InterPredView dst,
+    BitDepth depth
+) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
+
+} // namespace avx2
+
 // Positions.
 
 // Units of the `Mv` given to `inter_position`: the spec's `prescaled` 0 (1/8 of a luma
@@ -195,6 +222,18 @@ inline constexpr int max_reference_offset = 1 << 20;
            && is_inter_block_side(height) && offset_ok(position.x) && offset_ok(position.y);
 }
 
+// The passes `predict_inter` and `predict_inter_compound` run: the scalar kernels by default,
+// the encoder's dispatch table's when it passes them (`convolve_kernels` in
+// Kernel/kernel_table.hpp; Inter cannot include Kernel).
+struct ConvolveKernels {
+    void (*horizontal)(ConstPlaneView, SubpelKernel, InterIntermediateView, BitDepth) =
+        convolve_horizontal;
+    void (*vertical)(ConstInterIntermediateView, SubpelKernel, PlaneView, BitDepth) =
+        convolve_vertical;
+    void (*vertical_compound)(ConstInterIntermediateView, SubpelKernel, InterPredView, BitDepth) =
+        convolve_vertical_compound;
+};
+
 // AV2 spec 7.13.3.18 with xStep = yStep = 1 << scale_subpel_bits: the single prediction of
 // the block `dst` with `filter`, clipped to the sample range (the CurrFrame value of
 // 7.13.3.14 for isCompound 0). Reference samples outside `reference` take the value of the
@@ -204,7 +243,8 @@ void predict_inter(
     InterPosition position,
     InterpFilter filter,
     PlaneView dst,
-    BitDepth depth
+    BitDepth depth,
+    ConvolveKernels const& kernels = {}
 ) NY_PRE(inter_prediction_args_valid(reference, position, dst.width, dst.height)) NY_PRE(is_valid(filter));
 
 // The same with the rounding of a compound prediction (isCompound 1): the spec's Preds[ refList ]
@@ -214,7 +254,8 @@ void predict_inter_compound(
     InterPosition position,
     InterpFilter filter,
     InterPredView dst,
-    BitDepth depth
+    BitDepth depth,
+    ConvolveKernels const& kernels = {}
 ) NY_PRE(inter_prediction_args_valid(reference, position, dst.width, dst.height)) NY_PRE(is_valid(filter));
 
 } // namespace nyav2

@@ -1,11 +1,18 @@
-// Times calls of scalar kernels through the dispatch table. `tools/bench_contracts.py` builds
-// this program once per contract semantic and compares the results; see Docs/architecture.md.
+// Times calls of kernels through the dispatch table. `tools/bench_contracts.py` builds this
+// program once per contract semantic and compares the results; see Docs/architecture.md.
+//
+//     nyav2-kernel-bench [--repeats N] [--scale PERCENT] [--level NAME]
+//     nyav2-kernel-bench --compare [--repeats N] [--scale PERCENT]
 //
 // Output: one line per case, "<name>\t<nanoseconds per call, median of the repeats>\t<lowest>\t
-// <highest>\t<checksum>". The checksum folds every result, so a build that skipped the work
-// or computed something else shows up as a different checksum.
+// <highest>\t<checksum>", for the table of `--level` (default scalar). The checksum folds every
+// result, so a build that skipped the work or computed something else shows up as a different
+// checksum. `--compare` times every level this machine runs and prints, per case, "<name>\t
+// <scalar ns>" and then "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT"
+// for the checksums: a variant that computes something else than the scalar kernel says so.
 
 #include "Common/tx_size.hpp"
+#include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
 
 #include <algorithm>
@@ -15,10 +22,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <print>
 #include <random>
 #include <span>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -171,7 +181,7 @@ Timing measure(int repeats, int64_t iterations, Call call) {
     };
 }
 
-void report(std::string_view name, Timing const& timing) {
+void print_timing(std::string_view name, Timing const& timing) {
     std::println(
         "{}\t{:.3f}\t{:.3f}\t{:.3f}\t{:016x}",
         name,
@@ -182,10 +192,17 @@ void report(std::string_view name, Timing const& timing) {
     );
 }
 
+using Results = std::vector<std::pair<std::string, Timing>>;
+
 struct Bench {
     KernelTable const& kernels;
     Data& data;
     int repeats;
+    Results& results;
+
+    void report(std::string_view name, Timing const& timing) const {
+        results.emplace_back(name, timing);
+    }
 
     [[nodiscard]] ConstPlaneView block_a(int64_t i, int size) const {
         Position const at = position(i);
@@ -317,6 +334,82 @@ struct Bench {
                }));
     }
 
+    // The two sub-pixel passes of one `side` x `side` block, each on its own.
+    void subpel(int side, int64_t iterations) {
+        int const source_side = side + nyav2::subpel_taps - 1;
+        auto const count = static_cast<size_t>(side) * static_cast<size_t>(side);
+        std::vector<nyav2::InterIntermediate> im(
+            static_cast<size_t>(side) * static_cast<size_t>(source_side)
+        );
+        std::vector<nyav2::InterPred> pred(count);
+        nyav2::InterIntermediateView const im_view(im.data(), side, side, source_side);
+        PlaneView const dst(data.out.data(), plane_size, side, side);
+        nyav2::InterPredView const pred_view(pred.data(), side, side, side);
+        nyav2::SubpelKernel const kernel =
+            nyav2::subpel_kernel(nyav2::InterpFilter::EightTap, side, 5);
+        auto const source = [&](int64_t i) {
+            Position const at = position(i);
+            return ConstPlaneView(data.a.data() + offset(at), plane_size, source_side, side);
+        };
+        // The vertical passes read an intermediate array of real values.
+        kernels.convolve_horizontal(
+            ConstPlaneView(data.a.data(), plane_size, source_side, source_side),
+            kernel,
+            im_view,
+            depth
+        );
+        report(
+            std::format("convolve_horizontal_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                nyav2::InterIntermediateView const rows(im.data(), side, side, side);
+                kernels.convolve_horizontal(source(i), kernel, rows, depth);
+                return static_cast<uint64_t>(
+                    static_cast<uint16_t>(im[static_cast<size_t>(i) % count])
+                );
+            })
+        );
+        report(
+            std::format("convolve_vertical_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.convolve_vertical(im_view, kernel, dst, depth);
+                return static_cast<uint64_t>(dst.data[i % side]);
+            })
+        );
+        report(
+            std::format("convolve_vertical_compound_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.convolve_vertical_compound(im_view, kernel, pred_view, depth);
+                return static_cast<uint64_t>(
+                    static_cast<uint32_t>(pred[static_cast<size_t>(i) % count])
+                );
+            })
+        );
+    }
+
+    // One motion search grid of 8x8 cells over a 64x64 area, and the 2x2 downsampling of it.
+    void block_match(int64_t iterations) {
+        std::array<uint32_t, nyav2::sad_grid_max_cells> sads{};
+        for (int const rows : {8, 4}) {
+            report(
+                std::format("sad_grid_64x64_rows{}", rows),
+                measure(repeats, iterations, [&](int64_t i) {
+                    Position const at = position(i);
+                    Position const other = position(i + 5);
+                    int const height = 64 / (8 / rows);
+                    ConstPlaneView const a(data.a.data() + offset(at), plane_size, 64, height);
+                    ConstPlaneView const b(data.b.data() + offset(other), plane_size, 64, height);
+                    kernels.sad_grid(a, b, rows, sads);
+                    return uint64_t{sads[static_cast<size_t>(i) % 64]};
+                })
+            );
+        }
+        report("downsample_2x2_64x64", measure(repeats, iterations, [&](int64_t i) {
+                   PlaneView const half(data.out.data(), plane_size, 32, 32);
+                   kernels.downsample_2x2(block_a(i, 64), half);
+                   return static_cast<uint64_t>(half.data[i % 32]);
+               }));
+    }
+
     void others(int64_t iterations) {
         report(
             "hadamard_8x8",
@@ -333,28 +426,14 @@ struct Bench {
     }
 };
 
-} // namespace
-
-int main(int argc, char** argv) {
-    int repeats = 7;
-    int64_t scale = 100;
-    std::span<char const* const> const arguments(argv + 1, static_cast<size_t>(argc - 1));
-    for (size_t i = 0; i + 1 < arguments.size(); i += 2) {
-        std::string_view const name = arguments[i];
-        std::string_view const value = arguments[i + 1];
-        if (name == "--repeats") {
-            std::from_chars(value.data(), value.data() + value.size(), repeats);
-        } else if (name == "--scale") {
-            // Percent of the default iteration counts.
-            std::from_chars(value.data(), value.data() + value.size(), scale);
-        }
-    }
-    repeats = std::max(repeats, 1);
-    Data data = make_data();
+// Every case, on the table of `level`.
+Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale) {
+    Results results;
     Bench bench{
-        .kernels = nyav2::kernel_table(nyav2::CpuLevel::Scalar),
+        .kernels = nyav2::kernel_table(level),
         .data = data,
         .repeats = repeats,
+        .results = results,
     };
     constexpr int64_t base = 40'000;
     for (int const size : {8, 16, 32, 64}) {
@@ -370,5 +449,84 @@ int main(int argc, char** argv) {
     bench.transform(nyav2::TxSize::Tx16x16, 16, base * scale / 32);
     bench.others(base * scale / 4);
     bench.inter(base * scale / 16);
+    for (int const side : {4, 8, 16, 32, 64}) {
+        int64_t const iterations =
+            std::max<int64_t>((base * scale * 4) / (static_cast<int64_t>(side) * side), 1000);
+        bench.subpel(side, iterations);
+    }
+    bench.block_match(base * scale / 64);
+    return results;
+}
+
+// One line per case: the scalar time, then each other level's time and the ratio.
+void compare(Data& data, int repeats, int64_t scale) {
+    std::vector<Results> levels;
+    std::vector<nyav2::CpuLevel> names;
+    for (size_t i = 0; i < nyav2::cpu_level_count; ++i) {
+        auto const level = static_cast<nyav2::CpuLevel>(i);
+        if (level <= nyav2::detect_cpu_level()) {
+            levels.push_back(run_cases(level, data, repeats, scale));
+            names.push_back(level);
+        }
+    }
+    std::string header = "case\tscalar ns";
+    for (size_t l = 1; l < names.size(); ++l) {
+        header += std::format("\t{0} ns\tscalar / {0}", nyav2::cpu_level_name(names[l]));
+    }
+    std::println("{}\tchecksums", header);
+    for (size_t c = 0; c < levels[0].size(); ++c) {
+        auto const& [name, scalar] = levels[0][c];
+        std::string line = std::format("{}\t{:.1f}", name, scalar.median);
+        bool same = true;
+        for (size_t l = 1; l < levels.size(); ++l) {
+            Timing const& t = levels[l][c].second;
+            line += std::format("\t{:.1f}\t{:.2f}", t.median, scalar.median / t.median);
+            same = same && t.checksum == scalar.checksum;
+        }
+        std::println("{}\t{}", line, same ? "same" : "DIFFERENT");
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    int repeats = 7;
+    int64_t scale = 100;
+    bool comparing = false;
+    nyav2::CpuLevel level = nyav2::CpuLevel::Scalar;
+    std::span<char const* const> const arguments(argv + 1, static_cast<size_t>(argc - 1));
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        std::string_view const name = arguments[i];
+        if (name == "--compare") {
+            comparing = true;
+            continue;
+        }
+        if (i + 1 >= arguments.size()) {
+            break;
+        }
+        std::string_view const value = arguments[++i];
+        if (name == "--repeats") {
+            std::from_chars(value.data(), value.data() + value.size(), repeats);
+        } else if (name == "--scale") {
+            // Percent of the default iteration counts.
+            std::from_chars(value.data(), value.data() + value.size(), scale);
+        } else if (name == "--level") {
+            std::optional<nyav2::CpuLevel> const named = nyav2::cpu_level_from_name(value);
+            if (!named.has_value() || *named > nyav2::detect_cpu_level()) {
+                std::println(stderr, "level {} is unknown or not supported here", value);
+                return EXIT_FAILURE;
+            }
+            level = *named;
+        }
+    }
+    repeats = std::max(repeats, 1);
+    Data data = make_data();
+    if (comparing) {
+        compare(data, repeats, scale);
+        return EXIT_SUCCESS;
+    }
+    for (auto const& [name, timing] : run_cases(level, data, repeats, scale)) {
+        print_timing(name, timing);
+    }
     return EXIT_SUCCESS;
 }

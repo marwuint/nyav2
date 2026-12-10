@@ -131,10 +131,23 @@ struct KernelTable {
     }
 };
 
+// The sub-pixel passes of `table`, for `predict_inter` and `predict_inter_compound`.
+[[nodiscard]] inline ConvolveKernels convolve_kernels(KernelTable const& table) {
+    return {
+        .horizontal = table.convolve_horizontal,
+        .vertical = table.convolve_vertical,
+        .vertical_compound = table.convolve_vertical_compound,
+    };
+}
+
 // The table of one level. Valid for the whole program.
 [[nodiscard]] KernelTable const& kernel_table(CpuLevel level);
 
-// The table of the highest level this machine runs, capped at `limit`.
+// The highest level this machine runs, capped at `limit` and at the level the environment
+// variable `cpu_level_variable` names, when it is set.
+[[nodiscard]] CpuLevel selected_cpu_level(CpuLevel limit = CpuLevel::Avx512);
+
+// The table of `selected_cpu_level(limit)`.
 [[nodiscard]] KernelTable const& select_kernel_table(CpuLevel limit = CpuLevel::Avx512);
 
 } // namespace nyav2

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 
 namespace nyav2 {
 
@@ -34,10 +35,14 @@ constexpr KernelTable scalar_table{
 };
 
 // A level starts as a copy of the level below it and replaces the entries it has variants
-// for. No level has variants yet. An AVX2 SAD would be the one line
-// `table.sad = avx2::sad;` in `avx2_table`.
+// for, one line per entry. The variants exist only where their level's files are built.
 constexpr KernelTable avx2_table = [] {
     KernelTable table = scalar_table;
+#ifdef __x86_64__
+    table.convolve_horizontal = avx2::convolve_horizontal;
+    table.convolve_vertical = avx2::convolve_vertical;
+    table.convolve_vertical_compound = avx2::convolve_vertical_compound;
+#endif
     return table;
 }();
 
@@ -58,8 +63,15 @@ KernelTable const& kernel_table(CpuLevel level) {
     return *tables[static_cast<size_t>(level)];
 }
 
+CpuLevel selected_cpu_level(CpuLevel limit) {
+    // Read when an encoder starts, before it starts threads; nothing here sets the environment.
+    char const* const cap = std::getenv(cpu_level_variable); // NOLINT(concurrency-mt-unsafe)
+    CpuLevel const level = std::min(detect_cpu_level(), limit);
+    return std::min(level, cpu_level_cap(cap).value_or(level));
+}
+
 KernelTable const& select_kernel_table(CpuLevel limit) {
-    return kernel_table(std::min(detect_cpu_level(), limit));
+    return kernel_table(selected_cpu_level(limit));
 }
 
 } // namespace nyav2

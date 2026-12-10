@@ -5,18 +5,16 @@ namespace nyav2 {
 CpuLevel detect_cpu_level() {
 #ifdef __x86_64__
     __builtin_cpu_init();
-    // GCC's builtin returns int, clang's returns bool.
+    // GCC's builtin returns int, clang's returns bool. Both check that the OS saves the
+    // vector state (XCR0) as well as the CPUID bits.
     // NOLINTBEGIN(readability-implicit-bool-conversion)
-    bool const avx512 =
-        __builtin_cpu_supports("avx512f") != 0 && __builtin_cpu_supports("avx512bw") != 0
-        && __builtin_cpu_supports("avx512dq") != 0 && __builtin_cpu_supports("avx512vl") != 0;
-    bool const avx2 = __builtin_cpu_supports("avx2") != 0;
+    bool const v3 = __builtin_cpu_supports("x86-64-v3") != 0;
+    bool const v4 = __builtin_cpu_supports("x86-64-v4") != 0;
     // NOLINTEND(readability-implicit-bool-conversion)
-    // The AVX-512 level means the subset SVT-AV1 targets: F, BW, DQ and VL.
-    if (avx512) {
+    if (v4) {
         return CpuLevel::Avx512;
     }
-    if (avx2) {
+    if (v3) {
         return CpuLevel::Avx2;
     }
 #endif

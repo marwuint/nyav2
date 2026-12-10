@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 // Positions, sums and offsets are signed; their shifts are the spec's arithmetic shifts
 // (Round2, `>> 10` of a position that may be negative), which C++20 defines as floor.
@@ -56,15 +57,16 @@ ConstPlaneView source_region(
     return padded;
 }
 
-// 7.13.3.18 for one block, one tile at a time; `vertical` is the second pass.
-template<typename View, typename Vertical>
+// 7.13.3.18 for one block, one tile at a time, with the passes of `kernels`: the second is
+// the single or the compound one by the type of `dst`.
+template<typename View>
 void predict_block(
     ConstPlaneView reference,
     InterPosition position,
     InterpFilter filter,
     View dst,
     BitDepth depth,
-    Vertical vertical
+    ConvolveKernels const& kernels
 ) {
     constexpr int phase_shift = scale_subpel_bits - subpel_bits;
     int const x0 = position.x >> scale_subpel_bits;
@@ -90,8 +92,13 @@ void predict_block(
                 source
             );
             InterIntermediateView const im(intermediate.data(), tw, tw, th + inter_extra_rows);
-            convolve_horizontal(src, kernel_x, im, depth);
-            vertical(ConstInterIntermediateView(im), kernel_y, dst.subview(tx, ty, tw, th), depth);
+            kernels.horizontal(src, kernel_x, im, depth);
+            View const out = dst.subview(tx, ty, tw, th);
+            if constexpr (std::is_same_v<View, PlaneView>) {
+                kernels.vertical(ConstInterIntermediateView(im), kernel_y, out, depth);
+            } else {
+                kernels.vertical_compound(ConstInterIntermediateView(im), kernel_y, out, depth);
+            }
         }
     }
 }
@@ -216,9 +223,10 @@ void predict_inter(
     InterPosition position,
     InterpFilter filter,
     PlaneView dst,
-    BitDepth depth
+    BitDepth depth,
+    ConvolveKernels const& kernels
 ) {
-    predict_block(reference, position, filter, dst, depth, convolve_vertical);
+    predict_block(reference, position, filter, dst, depth, kernels);
 }
 
 void predict_inter_compound(
@@ -226,9 +234,10 @@ void predict_inter_compound(
     InterPosition position,
     InterpFilter filter,
     InterPredView dst,
-    BitDepth depth
+    BitDepth depth,
+    ConvolveKernels const& kernels
 ) {
-    predict_block(reference, position, filter, dst, depth, convolve_vertical_compound);
+    predict_block(reference, position, filter, dst, depth, kernels);
 }
 
 } // namespace nyav2

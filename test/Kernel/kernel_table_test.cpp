@@ -1,13 +1,20 @@
 #include "Dsp/hadamard.hpp"
+#include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "check.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <numeric>
+#include <print>
 #include <random>
 #include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -263,6 +270,149 @@ void matches_scalar(KernelTable const& table, std::mt19937& rng) {
     CHECK(table.cdef_find_dir(block, depth) == nyav2::cdef_find_dir(block, depth));
 }
 
+// The variant test of one table entry: it runs the entry of `table` against the scalar kernel
+// on every input class the kernel accepts (variant_check.hpp).
+using VariantCheck = void (*)(KernelTable const& table, std::mt19937& rng);
+
+// One entry of `KernelTable`, its size (to prove the list complete) and its variant test. An
+// entry without a test (`check` null) must hold the scalar kernel at every level.
+struct Entry {
+    std::string_view name;
+    size_t bytes = 0;
+    bool (*is_scalar)(KernelTable const& table) = nullptr;
+    VariantCheck check = nullptr;
+};
+
+template<auto Member>
+constexpr Entry entry(std::string_view name, VariantCheck check = nullptr) {
+    return {
+        .name = name,
+        .bytes = sizeof(std::declval<KernelTable&>().*Member),
+        .is_scalar =
+            [](KernelTable const& table) {
+                return table.*Member == nyav2::kernel_table(CpuLevel::Scalar).*Member;
+            },
+        .check = check,
+    };
+}
+
+// Every entry of the table. A new entry must be added here (the size check below fails
+// otherwise), and a level may replace an entry only when the entry names its variant test.
+constexpr std::array entries{
+    entry<&KernelTable::sad>("sad"),
+    entry<&KernelTable::sse>("sse"),
+    entry<&KernelTable::variance>("variance"),
+    entry<&KernelTable::hadamard_8x8>("hadamard_8x8"),
+    entry<&KernelTable::satd>("satd"),
+    entry<&KernelTable::downsample_2x2>("downsample_2x2"),
+    entry<&KernelTable::sad_grid>("sad_grid"),
+    entry<&KernelTable::predict_intra>("predict_intra"),
+    entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
+    entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),
+    entry<&KernelTable::deblock_edge>("deblock_edge"),
+    entry<&KernelTable::forward_transform_2d>("forward_transform_2d"),
+    entry<&KernelTable::inverse_transform_2d_add>("inverse_transform_2d_add"),
+    entry<&KernelTable::convolve_horizontal>(
+        "convolve_horizontal",
+        nyav2::test::check_convolve_horizontal
+    ),
+    entry<&KernelTable::convolve_vertical>(
+        "convolve_vertical",
+        nyav2::test::check_convolve_vertical
+    ),
+    entry<&KernelTable::convolve_vertical_compound>(
+        "convolve_vertical_compound",
+        nyav2::test::check_convolve_vertical_compound
+    ),
+    entry<&KernelTable::compound_average>("compound_average"),
+    entry<&KernelTable::blend_compound>("blend_compound"),
+    entry<&KernelTable::blend_inter_intra>("blend_inter_intra"),
+    entry<&KernelTable::warp_affine>("warp_affine"),
+    entry<&KernelTable::warp_extended>("warp_extended"),
+};
+
+static_assert(
+    std::accumulate(
+        entries.begin(),
+        entries.end(),
+        size_t{0},
+        [](size_t sum, Entry const& e) {
+            return sum + e.bytes;
+        }
+    ) == sizeof(KernelTable),
+    "every KernelTable entry must be listed in `entries`, with its variant test"
+);
+
+// Runs the variant test of every entry a level replaces, and fails on a replaced entry that
+// has none. A level this machine cannot run is only checked for missing tests.
+void variants_are_tested(CpuLevel level, std::mt19937& rng) {
+    KernelTable const& table = nyav2::kernel_table(level);
+    bool const runs = level <= nyav2::detect_cpu_level();
+    for (Entry const& e : entries) {
+        if (e.is_scalar(table)) {
+            continue;
+        }
+        if (e.check == nullptr) {
+            std::println(
+                stderr,
+                "{}: entry {} is not the scalar kernel and has no variant test",
+                nyav2::cpu_level_name(level),
+                e.name
+            );
+            CHECK(e.check != nullptr);
+            continue;
+        }
+        if (!runs) {
+            std::println(
+                stderr,
+                "{}: {} not run, this machine lacks the level",
+                nyav2::cpu_level_name(level),
+                e.name
+            );
+            continue;
+        }
+        e.check(table, rng);
+    }
+}
+
+// The cap the environment sets, and that a misspelt value turns every variant off.
+void the_environment_caps_the_level() {
+    CHECK(!nyav2::cpu_level_cap(nullptr).has_value());
+    CHECK(!nyav2::cpu_level_cap("").has_value());
+    CHECK(nyav2::cpu_level_cap("scalar") == CpuLevel::Scalar);
+    CHECK(nyav2::cpu_level_cap("avx2") == CpuLevel::Avx2);
+    CHECK(nyav2::cpu_level_cap("avx512") == CpuLevel::Avx512);
+    CHECK(nyav2::cpu_level_cap("avx") == CpuLevel::Scalar);
+    for (size_t i = 0; i < nyav2::cpu_level_count; ++i) {
+        auto const level = static_cast<CpuLevel>(i);
+        CHECK(nyav2::cpu_level_from_name(nyav2::cpu_level_name(level)) == level);
+    }
+
+    char const* const saved =
+        std::getenv(nyav2::cpu_level_variable); // NOLINT(concurrency-mt-unsafe)
+    CpuLevel const detected = nyav2::detect_cpu_level();
+    CpuLevel const expected = std::min(detected, nyav2::cpu_level_cap(saved).value_or(detected));
+    CHECK(nyav2::selected_cpu_level() == expected);
+    CHECK(&nyav2::select_kernel_table() == &nyav2::kernel_table(expected));
+    // The cap wins over what the machine can run, and the lower of the two caps wins.
+    CHECK(
+        &nyav2::select_kernel_table(CpuLevel::Scalar) == &nyav2::kernel_table(CpuLevel::Scalar)
+    );
+    CHECK(setenv(nyav2::cpu_level_variable, "scalar", 1) == 0); // NOLINT(concurrency-mt-unsafe)
+    CHECK(nyav2::selected_cpu_level() == CpuLevel::Scalar);
+    CHECK(setenv(nyav2::cpu_level_variable, "avx512", 1) == 0); // NOLINT(concurrency-mt-unsafe)
+    CHECK(nyav2::selected_cpu_level(CpuLevel::Scalar) == CpuLevel::Scalar);
+    CHECK(nyav2::selected_cpu_level() == detected);
+    if (saved != nullptr) {
+        std::string const value = saved;
+        int const restored =
+            setenv(nyav2::cpu_level_variable, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
+        CHECK(restored == 0);
+    } else {
+        CHECK(unsetenv(nyav2::cpu_level_variable) == 0); // NOLINT(concurrency-mt-unsafe)
+    }
+}
+
 } // namespace
 
 int main() {
@@ -271,16 +421,17 @@ int main() {
     for (CpuLevel const level : levels) {
         KernelTable const& table = nyav2::kernel_table(level);
         every_entry_is_set(table);
-        for (int i = 0; i < 20; ++i) {
-            matches_scalar(table, rng);
-            inter_matches_scalar(table, rng);
-        }
         CHECK(!nyav2::cpu_level_name(level).empty());
+        if (level <= nyav2::detect_cpu_level()) {
+            for (int i = 0; i < 20; ++i) {
+                matches_scalar(table, rng);
+                inter_matches_scalar(table, rng);
+            }
+        }
+        if (level != CpuLevel::Scalar) {
+            variants_are_tested(level, rng);
+        }
     }
-    // The cap wins over what the machine can run.
-    CHECK(
-        &nyav2::select_kernel_table(CpuLevel::Scalar) == &nyav2::kernel_table(CpuLevel::Scalar)
-    );
-    CHECK(&nyav2::select_kernel_table() == &nyav2::kernel_table(nyav2::detect_cpu_level()));
+    the_environment_caps_the_level();
     return check_result();
 }
