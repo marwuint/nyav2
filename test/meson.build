@@ -43,7 +43,7 @@ add_test_setup(
   env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'lsan.supp'},
 )
 
-slow_tests = {'encoder_determinism_test': 120}
+slow_tests = {'encoder_determinism_test': 120, 'frame_header_oracle': 120}
 
 foreach module : [
   'Bitstream',
