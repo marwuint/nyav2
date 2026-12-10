@@ -118,11 +118,19 @@ class RateControl final : public ParallelStage {
 class ModeDecisionConfiguration final : public ParallelStage {
   public:
     explicit ModeDecisionConfiguration(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        // One per worker, and one for a caller that helps.
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
+            return MotionFieldScratch();
+        }) {}
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         load_frame_cdfs(sequence_, picture);
-        prepare_mode_decision(sequence_, picture);
+        {
+            PoolPtr<MotionFieldScratch> scratch = scratch_.try_acquire();
+            NY_ASSERT(static_cast<bool>(scratch));
+            prepare_mode_decision(sequence_, picture, *scratch);
+        }
         prepare_superblock_quantizers(sequence_, picture);
         choose_loop_filters(sequence_, picture);
         PictureFeatures const& features = picture.features;
@@ -147,6 +155,8 @@ class ModeDecisionConfiguration final : public ParallelStage {
 
   private:
     SequenceControl const& sequence_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<MotionFieldScratch> scratch_;
 };
 
 // Mode decision and reconstruction, one superblock per unit, in wavefront order.

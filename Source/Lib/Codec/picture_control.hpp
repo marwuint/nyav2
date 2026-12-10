@@ -133,9 +133,8 @@ class ReferenceEntry {
 struct InterFrame {
     InterFrameTools tools;
     MvPredFrame prediction;
-    // The projected motion field motion vector prediction reads (empty without
-    // use_ref_frame_mvs) and the reference MV banks (empty without enable_refmvbank).
-    MotionField field;
+    // The reference MV banks (empty without enable_refmvbank). The projected motion field is
+    // the coding state's `motion_field`.
     MvBanks banks;
     // SkipModeFrame (skip_mode_params, 5.18.8.2): the references of a skip mode block whose
     // neighbours name no pair.
@@ -237,6 +236,9 @@ struct CodingState {
     // The in-loop filters: block facts, parameters and the buffers besides the reconstruction.
     LoopFilterState filters;
     DecisionContexts decisions;
+    // The projected motion field motion vector prediction reads in an inter picture (empty
+    // without use_ref_frame_mvs). It stays with the coding state, so it is allocated once.
+    MotionField motion_field;
 };
 
 // One picture on its way through the pipeline (SVT-AV1's PictureParentControlSet). Exactly one

@@ -17,10 +17,13 @@
 
 namespace nyav2 {
 
-// The values of `picture`'s headers (`make_frame_header` with its frame setup).
+// The values of `picture`'s headers (`make_frame_header` with its frame setup), and the
+// projected motion field (7.9) in `field`, worked out in `scratch`.
 [[nodiscard]] InterFrame make_inter_frame(
     SequenceControl const& sequence,
-    PictureControl const& picture
+    PictureControl const& picture,
+    MotionFieldScratch& scratch,
+    MotionField& field
 ) NY_PRE(!picture.is_intra());
 
 // skip_mode_frames (5.20.7.10): the references of a skip mode block, from its decoded

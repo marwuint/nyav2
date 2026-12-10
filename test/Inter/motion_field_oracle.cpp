@@ -573,9 +573,8 @@ bool same_mv(Mv const ours, MV const theirs) {
     return ours.row == theirs.row && ours.col == theirs.col;
 }
 
-void compare_field(Scene const& sc, AvmFrame const& avm, ProjectedMotionField const& out) {
+void compare_field(Scene const& sc, AvmFrame const& avm, MotionField const& field) {
     AV2_COMMON const& cm = *avm.cm;
-    MotionField const& field = out.field;
     CHECK(field.width8 == sc.frame.mi_cols / 2 && field.height8 == sc.frame.mi_rows / 2);
     CHECK(motion_field_valid(field, sc.frame));
     for (int y8 = 0; y8 < field.height8; ++y8) {
@@ -708,15 +707,19 @@ void run_scene(Rng& rng) {
     for (size_t i = 0; i < refs.size(); ++i) {
         refs[i] = &sc.saved[i];
     }
+    MotionFieldScratch scratch;
+    MotionField field;
     ProjectedMotionField const out = project_motion_field(
         sc.frame,
         sc.params,
         std::span<SavedMotionField const* const>(refs).first(
             static_cast<size_t>(sc.params.num_total_refs)
-        )
+        ),
+        scratch,
+        field
     );
-    compare_field(sc, *avm, out);
-    compare_traj(sc, *avm, out.field);
+    compare_field(sc, *avm, field);
+    compare_traj(sc, *avm, field);
     compare_closest(sc, *avm, out);
     note_coverage(sc, out);
 }

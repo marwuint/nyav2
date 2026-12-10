@@ -422,6 +422,19 @@ struct CoeffRateContext {
     eob >= 1 && eob <= ctx.seg_eob
 );
 
+// The largest end of block from `eob` up whose `eob_rate` is that of `eob`: the rate depends
+// on the group (`eob_pos_token`) and the top one of its extra bits only.
+[[nodiscard]] constexpr int eob_rate_run_end(int const eob) NY_PRE(eob >= 1) {
+    auto const pt = static_cast<size_t>(eob_pos_token(eob));
+    int const offset_bits = eob_offset_bits[pt];
+    if (offset_bits == 0) {
+        return eob;
+    }
+    int const start = eob_group_start[pt];
+    int const half = 1 << (offset_bits - 1);
+    return start + (eob - start < half ? half : 2 * half) - 1;
+}
+
 // The rows a coefficient of the reverse scan codes its level with, picked by its contexts
 // from the levels coded before it (later in scan order): `coeff_base` (both TCQ states) or
 // `coeff_base_eob` when it is the last coefficient, and `coeff_br`.
@@ -569,7 +582,24 @@ struct LevelContexts {
 // The rate of the sign of a non-zero coefficient at raster position `pos` of the reverse scan:
 // `dc_sign` for the luma DC (and the first row or column of a 1D class), else one bypass bit.
 // `hidden` is the block's `isHidden`.
-[[nodiscard]] Rate sign_rate(CoeffRateContext const& ctx, int pos, bool negative, bool hidden);
+// Mirrors write_reverse_signs. Inline: a trellis asks per coefficient.
+[[nodiscard]] inline Rate sign_rate(
+    CoeffRateContext const& ctx,
+    int const pos,
+    bool const negative,
+    bool const hidden
+) {
+    int const row = pos >> ctx.bwl;
+    int const col = pos - (row << ctx.bwl);
+    bool const dc_horz_vert =
+        (ctx.cls == TxClass::Horiz && col == 0) || (ctx.cls == TxClass::Vert && row == 0);
+    if (ctx.plane != 0 || (pos != 0 && !dc_horz_vert)) {
+        return Rate::bits(1);
+    }
+    auto const& rows = ctx.tables->dc_sign[0][hidden ? 1 : 0];
+    auto const sign_ctx = static_cast<size_t>(pos == 0 ? ctx.dc_sign_ctx : 0);
+    return {.value = rows[sign_ctx][negative ? 1 : 0]};
+}
 
 // The rate of the Golomb escape `escape` predicted from `pred_level` (spec 5.20.7.28).
 [[nodiscard]] constexpr Rate escape_rate(int const escape, int const pred_level) NY_PRE(
@@ -583,6 +613,32 @@ struct LevelContexts {
     int const k = p.m + 1;
     int const length = std::bit_width(static_cast<unsigned>(escape - (p.c_max << p.m) + (1 << k)));
     return Rate::bits(p.c_max + (2 * length) - 1 - k);
+}
+
+// The cost of `rate` in `rd_cost` units at the multiplier `rdmult`, rounded: what a trellis
+// quantizer adds to a distortion term.
+[[nodiscard]] constexpr int64_t rate_cost(int64_t const rdmult, int32_t const rate) {
+    return ((int64_t{rate} * rdmult) + (int64_t{1} << (rate_shift - 1))) >> rate_shift;
+}
+
+// Bytes of the right padded levels buffer the contexts of the block read.
+[[nodiscard]] inline size_t levels_extent(CoeffRateContext const& ctx) {
+    return (static_cast<size_t>(ctx.height + tx_pad_bottom)
+            * static_cast<size_t>(levels_stride(ctx.bwl)))
+           + static_cast<size_t>(tx_pad_end);
+}
+
+// What a levels buffer holds for `level` at raster position `pos`: its coded part.
+[[nodiscard]] inline uint8_t coded_level(
+    int32_t const level,
+    int const pos,
+    CoeffRateContext const& ctx
+) NY_PRE(level >= 0) {
+    int const row = pos >> ctx.bwl;
+    bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
+    return static_cast<uint8_t>(
+        split_level(level, coeff_max_level(lf, ctx.plane), ctx.use_tcq).coded
+    );
 }
 
 // The coefficient rate of a transform block by element kind; the transform type syntax that

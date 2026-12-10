@@ -43,14 +43,14 @@ constexpr int adjust_half = 1 << (adjust_shift - 1);
 constexpr std::array<int, 8> w_mult{85, 51, 37, 28, 23, 20, 17, 15};
 constexpr std::array<int, 8> q_thresh_mults{32, 25, 19, 19, 18, 18, 17, 17};
 
-using Taps = std::array<std::array<int32_t, 8>, 9>;
+using DeblockTaps = std::array<std::array<int32_t, 8>, 9>;
 
 // The factor of every lane for a filter `w` samples long: `w_mult[w - 1]` times the
 // distance weight `w - i` for the sample i from the edge, in the lane the sample loads to. The
 // samples before the edge load in order, so the sample next to the edge is the last lane. Lanes
 // past the filter's length hold zero.
-constexpr Taps make_taps(int lanes, bool before_edge) {
-    Taps taps{};
+constexpr DeblockTaps make_taps(int lanes, bool before_edge) {
+    DeblockTaps taps{};
     for (int w = 1; w <= 8; ++w) {
         for (int i = 0; i < w && i < lanes; ++i) {
             auto const lane = static_cast<size_t>(before_edge ? lanes - 1 - i : i);
@@ -60,9 +60,9 @@ constexpr Taps make_taps(int lanes, bool before_edge) {
     return taps;
 }
 
-constexpr Taps taps_before_4 = make_taps(4, true);
-constexpr Taps taps_before_8 = make_taps(8, true);
-constexpr Taps taps_after = make_taps(8, false);
+constexpr DeblockTaps taps_before_4 = make_taps(4, true);
+constexpr DeblockTaps taps_before_8 = make_taps(8, true);
+constexpr DeblockTaps taps_after = make_taps(8, false);
 
 // Stores `lanes` samples, 4 or 8.
 void store_lanes(Sample* dst, __m128i value, int lanes) {
@@ -98,8 +98,8 @@ struct Side {
 // The side `width` samples are changed on, with `lanes` read; before the edge the changed
 // samples are the last ones of the load.
 [[nodiscard]] Side make_side(int lanes, int width, bool before_edge, bool lossless) {
-    Taps const& before_taps = lanes == 8 ? taps_before_8 : taps_before_4;
-    Taps const& taps = before_edge ? before_taps : taps_after;
+    DeblockTaps const& before_taps = lanes == 8 ? taps_before_8 : taps_before_4;
+    DeblockTaps const& taps = before_edge ? before_taps : taps_after;
     return {
         .lanes = lanes,
         .write = !lossless,
@@ -107,7 +107,7 @@ struct Side {
     };
 }
 
-[[nodiscard]] __m256i load_lanes(Sample const* p, int lanes) {
+[[nodiscard]] __m256i load_edge_lanes(Sample const* p, int lanes) {
     return _mm256_cvtepu16_epi32(lanes == 8 ? xx_loadu_128(p) : xx_loadl_64(p));
 }
 
@@ -139,14 +139,16 @@ void filter_vertical_line(Sample* p, LineSetup const& line) {
     if (line.before.write) {
         Sample* const start = p - line.before.lanes;
         __m256i const moved = _mm256_add_epi32(
-            load_lanes(start, line.before.lanes),
+            load_edge_lanes(start, line.before.lanes),
             adjustment(delta, line.before.taps)
         );
         store_lanes(start, to_samples(moved, line.max_value), line.before.lanes);
     }
     if (line.after.write) {
-        __m256i const moved =
-            _mm256_sub_epi32(load_lanes(p, line.after.lanes), adjustment(delta, line.after.taps));
+        __m256i const moved = _mm256_sub_epi32(
+            load_edge_lanes(p, line.after.lanes),
+            adjustment(delta, line.after.taps)
+        );
         store_lanes(p, to_samples(moved, line.max_value), line.after.lanes);
     }
 }
