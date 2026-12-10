@@ -69,7 +69,8 @@ inline void store_s16_4x2_sse2(__m128i src, int16_t* dst, ptrdiff_t stride) {
 }
 
 [[nodiscard]] inline __m128i xx_roundn_epu32(__m128i v_val_d, int bits) {
-    __m128i const v_bias_d = _mm_set1_epi32(static_cast<int>((1U << static_cast<unsigned>(bits)) >> 1U));
+    __m128i const v_bias_d =
+        _mm_set1_epi32(static_cast<int>((1U << static_cast<unsigned>(bits)) >> 1U));
     return _mm_srli_epi32(_mm_add_epi32(v_val_d, v_bias_d), bits);
 }
 
@@ -111,4 +112,5 @@ inline void yy_storeu2_128(void* hi, void* lo, __m256i a) {
 }
 
 } // namespace nyav2::avx2
+
 // NOLINTEND(portability-simd-intrinsics)
