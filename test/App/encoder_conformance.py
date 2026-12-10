@@ -73,6 +73,10 @@ import conformance  # noqa: E402
 CLIP = "blue_sky_1080p25-48f-10b.y4m"
 FRAMES = 3
 ALL_INTRA = ["--keyint", "1"]
+# The full search. It tries every kernel of every secondary transform set on each block (352 s
+# at 72x40), so the cases that check other tools with it turn IST off; IST has a case of its
+# own.
+FULL = ["--policy", "full", "--sb-size", "64", "--ist", "0"]
 THREADS = (1, 2, 32)
 # Cases encoded at the same time.
 WORKERS = max(1, (os.cpu_count() or 4) // 4)
@@ -199,7 +203,7 @@ def intra_tool_cases(first: int) -> list[Case]:
     ]
     matrix += [
         Case((202, 118), 10, FILTER_QP, cfl),
-        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--cfl", "1", *one], clip=clip,
+        Case((72, 40), 8, QPS[0], [*FULL, "--cfl", "1", *one], clip=clip,
              origin=origin, chroma_from_luma="line"),
         Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-out", "{map_out}"], clip=clip, origin=origin,
              chroma_from_luma="line"),
@@ -219,7 +223,7 @@ def intra_tool_cases(first: int) -> list[Case]:
         Case((202, 118), 10, QPS[0], [*ALL_INTRA, "--mhccp", "1", "--decision-log", "{log}"], clip=clip,
              origin=origin, chroma_from_luma="curve", chooses=CHOOSES_MHCCP),
         Case((202, 118), 10, FILTER_QP, mhccp),
-        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--cfl", "1", "--mhccp", "1", *one],
+        Case((72, 40), 8, QPS[0], [*FULL, "--cfl", "1", "--mhccp", "1", *one],
              clip=clip, origin=origin, chroma_from_luma="curve"),
         # The reference stops at the tile's right and bottom edges.
         Case((176, 144), 8, QPS[0], [*mhccp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
@@ -237,7 +241,7 @@ def intra_tool_cases(first: int) -> list[Case]:
         Case((202, 118), 10, FILTER_QP, mrls, clip=clip, origin=origin),
         Case((202, 118), 10, QPS[0], [*mrls, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
              chooses=CHOOSES_FAR_MRL),
-        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--mrls", "1", *one], clip=clip,
+        Case((72, 40), 8, QPS[0], [*FULL, "--mrls", "1", *one], clip=clip,
              origin=origin),
         Case((176, 144), 10, QPS[0], [*mrls, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
              clip=clip, origin=origin),
@@ -354,7 +358,7 @@ def inter_cases(first: int) -> list[Case]:
         Case((72, 40), 10, QPS[0], [*ra, "--hierarchical-levels", "2", "--preset", "2", "--sb-size", "64"],
              frames=3, pan=(4, 2)),
         Case(odd, 8, FILTER_QP, [*ra, "--hierarchical-levels", "3", "--preset", "13"], frames=9, pan=(6, 4)),
-        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", "--policy", "full", "--sb-size", "64"],
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL],
              frames=2, pan=(2, 2)),
         # Street content with compounds and skip mode: in the last picture two skip mode blocks
         # coded from the partition cache see other neighbours than when they were searched, so
@@ -409,7 +413,7 @@ def decision_cases(first: int) -> list[Case]:
     one = [*ALL_INTRA, "--frames", "1"]
     record = first + 4
     return [
-        Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", *one]),
+        Case((72, 40), 10, QPS[0], [*FULL, *one]),
         # Extended and uneven 4-way partitions, angle deltas, every transform partition.
         Case((176, 144), 8, QPS[0], ["--preset", "3", *one]),
         Case((202, 118), 10, FILTER_QP, [*ALL_INTRA, "--preset", "13"]),
@@ -437,8 +441,8 @@ def decision_cases(first: int) -> list[Case]:
         ),
         Case((202, 118), 10, QPS[0], ["--coefficient-tool", "tcq"]),
         Case((176, 144), 8, FILTER_QP, ["--coefficient-tool", "tcq", "--quantizer", "rounding"]),
-        Case((72, 40), 10, QPS[0], ["--policy", "full", "--sb-size", "64", "--coefficient-tool", "tcq", *one]),
-        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--coefficient-tool", "parity-hiding", *one]),
+        Case((72, 40), 10, QPS[0], [*FULL, "--coefficient-tool", "tcq", *one]),
+        Case((72, 40), 8, QPS[0], [*FULL, "--coefficient-tool", "parity-hiding", *one]),
     ]
 
 

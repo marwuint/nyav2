@@ -75,12 +75,13 @@ SequenceFeatures derive_sequence_features(Preset preset) {
         .superblock_size = superblock_size_ladder[p],
         .ext_partitions = ext_partitions_ladder[p] != 0,
         .uneven_4way_partitions = ext_partitions_ladder[p] != 0 && uneven_4way_ladder[p] != 0,
-        // Chroma from luma and MHCCP, on together where they were measured to pay.
+        // Chroma from luma and MHCCP, on together where they were measured to pay. IST pays at
+        // every preset measured; MRLS at none.
         .intra_tools = {
             .cfl = chroma_from_luma_ladder[p] != 0,
             .mhccp = chroma_from_luma_ladder[p] != 0,
             .mrls = false,
-            .ist = false,
+            .ist = true,
         },
     };
 }

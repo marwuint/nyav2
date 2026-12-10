@@ -646,9 +646,11 @@ void the_rates_agree_with_the_writer() {
 
 // The estimator against the exact model, both on the entropy state the superblock started
 // from, over the chosen tree. Measured on these pictures at presets 4, 8 and 13 and QPs 60, 120
-// and 200: within 0.13% per picture and 1.2% (or 2 bits) per superblock. Bounds, checked at
-// presets 8 and 13 and QPs 60 and 200: 0.3% per picture; 2% + 2 bits per superblock. With the
-// exact model the two are the same number.
+// and 200: within 0.23% per picture and 2% + 2.7 bits per superblock, 2% alone with IST off.
+// The estimate costs sec_tx_type and the kernel set on the CDFs the superblock started from,
+// and a superblock of a few bits at QP 200 codes several of them while they adapt. Bounds,
+// checked at presets 8 and 13 and QPs 60 and 200: 0.3% per picture; 2% + 4 bits per
+// superblock. With the exact model the two are the same number.
 void the_estimator_agrees_with_the_exact_model() {
     struct Point {
         RateModelKind model;
@@ -681,7 +683,7 @@ void the_estimator_agrees_with_the_exact_model() {
                 exact += e;
                 bool const close = point.model == RateModelKind::Exact
                                        ? superblock.estimated.value == e
-                                       : within(superblock.estimated.value, e, e, 5, 2);
+                                       : within(superblock.estimated.value, e, e, 5, 4);
                 outliers += close ? 0 : 1;
             }
             CHECK(!picture.superblocks.empty());
@@ -1382,10 +1384,11 @@ void the_search_takes_every_kind_of_choice() {
 }
 
 // With chroma a line through luma and MHCCP off, the search codes CfL, and the stream is much
-// smaller than without it.
+// smaller than without it. IST stays off so that only the chroma decisions differ.
 void the_search_picks_cfl_where_chroma_follows_luma() {
     EncoderConfig config = all_intra(128, 64);
     config.decisions.log = true;
+    config.intra_tools.ist = nyav2::ToolSwitch::Off;
     config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
     config.intra_tools.cfl = nyav2::ToolSwitch::Off;
     Run const off = encode(config, 1, 1, fill_chroma_from_luma);
@@ -1397,10 +1400,13 @@ void the_search_picks_cfl_where_chroma_follows_luma() {
 }
 
 // With chroma a parabola of luma and CfL on, the search codes MHCCP, and the stream is smaller
-// than with CfL alone.
+// than with CfL alone. IST stays off so that only the chroma decisions differ: with it on, the
+// luma of the two encodes trades rate for distortion differently and the bytes no longer
+// compare (608 and 649 bytes with IST off, 625 and 633 with it on).
 void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     EncoderConfig config = all_intra(128, 64);
     config.decisions.log = true;
+    config.intra_tools.ist = nyav2::ToolSwitch::Off;
     config.intra_tools.cfl = nyav2::ToolSwitch::On;
     config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
     Run const off = encode(config, 1, 1, fill_chroma_curve_of_luma);
