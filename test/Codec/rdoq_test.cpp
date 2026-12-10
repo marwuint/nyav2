@@ -1003,6 +1003,117 @@ void check_log() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The sweep digest: what the searches return on a fixed random sweep, hashed. A change of the
+// searches that is meant to keep their output (a faster structure, a SIMD variant) must keep the
+// digest; one that changes results on purpose records the new digest here and says why.
+
+struct Digest {
+    uint64_t value = 14695981039346656037ULL; // FNV-1a 64
+
+    void add(int64_t const v) {
+        auto u = static_cast<uint64_t>(v);
+        for (int i = 0; i < 8; ++i) {
+            value = (value ^ (u & 0xFFU)) * 1099511628211ULL;
+            u >>= 8U;
+        }
+    }
+
+    void add(RdoqResult const& r) {
+        add(r.eob);
+        for (Rate const part :
+             {r.rate.all_zero, r.rate.eob, r.rate.levels, r.rate.signs, r.rate.escapes}) {
+            add(part.value);
+        }
+        add(r.distortion);
+        add(r.cost);
+        add(static_cast<int64_t>(r.choice));
+        add(r.search_estimate.value);
+        add(r.search_exact.value);
+    }
+
+    void add(Outputs const& o) {
+        for (Coeff const v : o.q) {
+            add(v);
+        }
+        for (Coeff const v : o.dq) {
+            add(v);
+        }
+        add(o.result);
+    }
+
+    void add(RdoqSample const& s) {
+        for (int64_t const v : {
+                 int64_t{static_cast<int>(s.tx_size)},
+                 int64_t{static_cast<int>(s.tx_type)},
+                 int64_t{s.plane},
+                 int64_t{s.pos},
+                 int64_t{s.scan_idx},
+                 s.scaled_value,
+                 int64_t{s.level},
+                 int64_t{s.rounded_level},
+                 int64_t{s.tcq_quantizer},
+                 int64_t{s.base_ctx},
+                 int64_t{s.br_ctx},
+                 int64_t{s.is_last},
+                 int64_t{s.eob},
+                 int64_t{s.step},
+                 s.rdmult,
+             }) {
+            add(v);
+        }
+    }
+};
+
+// Recorded from the searches of ticket 65 (the scalar trellis before ticket 67 restructured it).
+constexpr uint64_t expected_sweep_digest = 0x3f6c10efd69efb69;
+
+void check_sweep_digest() {
+    Rng rng(6767); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    auto const work = std::make_unique<RdoqWorkspace>();
+    std::vector<RdoqOptions> options = option_sets();
+    // The fast options of mode decision (decision_search.cpp `trellis_options`).
+    options.push_back({.candidates = 2, .search_positions = 0, .exact_tcq_contexts = false});
+    options.push_back({
+        .candidates = 2,
+        .search_positions = 16,
+        .exact_tcq_contexts = false,
+        .parity_candidates = 1,
+        .refine_positions = 0,
+    });
+    Digest digest;
+    int blocks = 0;
+    for (BitDepth const depth : {BitDepth::Eight, BitDepth::Ten}) {
+        for (size_t s = 0; s < tx_size_count; ++s) {
+            auto const size = static_cast<TxSize>(s);
+            for (int range = 0; range < 4; ++range) {
+                for (int i = 0; i < 16; ++i) {
+                    int const top = max_qindex(depth);
+                    int const qindex =
+                        std::clamp((range * top / 4) + below(rng, (top / 4) + 1), 1, top);
+                    Case const k = random_case(rng, depth, size, qindex);
+                    digest.add(run_rounding(k));
+                    for (size_t o = 0; o < options.size(); ++o) {
+                        CollectingSink sink;
+                        digest.add(run_search(k, options[o], *work, o == 0 ? &sink : nullptr));
+                        for (RdoqSample const& sample : sink.samples) {
+                            digest.add(sample);
+                        }
+                    }
+                    ++blocks;
+                }
+            }
+        }
+    }
+    std::println(
+        "sweep digest: {} blocks x {} option sets: {:016x}",
+        blocks,
+        options.size(),
+        digest.value
+    );
+    CHECK(digest.value == expected_sweep_digest);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Micro-benchmark.
 
 template<class F>
@@ -1141,5 +1252,6 @@ int main(int const argc, char const* const* const argv) {
     check_exhaustive();
     check_determinism_and_allocation();
     check_log();
+    check_sweep_digest();
     return check_result();
 }

@@ -12,6 +12,7 @@
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantizer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <span>
@@ -172,10 +173,24 @@ inline constexpr int32_t max_level = 1048575; // 2^20 - 1
 // range of `depth`. `shift` is `tx_scale`, plus 1 for a transform coded with
 // trellis-coded quantization (whose `level` is then the doubled index). AVM: the dq_coeff
 // expression of av2_read_coeffs_txb. AV2 spec 7.14.4 steps 4 to 8.
-[[nodiscard]] int32_t
-dequantize_coefficient(int32_t level, int32_t step, int shift, BitDepth depth) NY_PRE(
-    level >= -max_level && level <= max_level
-) NY_PRE(step >= 0) NY_PRE(shift >= 0 && shift <= 3);
+[[nodiscard]] inline int32_t dequantize_coefficient(
+    int32_t const level,
+    int32_t const step,
+    int const shift,
+    BitDepth const depth
+) NY_PRE(level >= -max_level && level <= max_level) NY_PRE(step >= 0) NY_PRE(shift >= 0 && shift <= 3) {
+    // The decoder keeps 24 bits of the product, which bounds the result for any level.
+    uint64_t const magnitude =
+        uint64_t{static_cast<uint32_t>(level < 0 ? -level : level)} * static_cast<uint32_t>(step);
+    uint64_t const masked = magnitude & 0xFFFFFFU;
+    auto const rounded = static_cast<uint32_t>(
+        (masked + (uint64_t{1} << static_cast<unsigned>(quant_table_bits - 1)))
+        >> static_cast<unsigned>(quant_table_bits)
+    );
+    auto const dq = static_cast<int32_t>(rounded >> static_cast<unsigned>(shift));
+    auto const limit = static_cast<int32_t>(1U << static_cast<unsigned>(7 + bit_count(depth)));
+    return std::clamp(level < 0 ? -dq : dq, -limit, limit - 1);
+}
 
 // Dequantize every coded coefficient of a transform. `levels` and `out` hold the coded
 // coefficients in raster order (`coded_tx_width` wide); position 0 is the DC coefficient.

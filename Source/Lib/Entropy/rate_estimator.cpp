@@ -373,68 +373,6 @@ Rate eob_rate(CoeffRateContext const& ctx, int const eob) {
     return r;
 }
 
-// AV2 spec 8.3.2 (`coeff_base`, `coeff_base_eob`, `coeff_br`). Mirrors write_base and
-// write_br.
-LevelRates level_rates(
-    CoeffRateContext const& ctx,
-    std::span<uint8_t const> const levels,
-    ScanPosition const at,
-    int const pos
-) {
-    CoeffRateTables const& t = *ctx.tables;
-    auto const txs = static_cast<size_t>(ctx.txs_ctx);
-    int const row = pos >> ctx.bwl;
-    bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
-    bool const chroma = ctx.plane > 0;
-    LevelRates lr;
-    lr.base_cap = (lf ? lf_num_base_levels : num_base_levels) + 1;
-    lr.max_level = coeff_max_level(lf, ctx.plane);
-    lr.is_last = at.is_last;
-    lr.use_tcq = ctx.use_tcq;
-    auto const same = [&](uint16_t const* const row_ptr) {
-        lr.base = {row_ptr, row_ptr};
-    };
-    if (at.is_last) {
-        auto const e = static_cast<size_t>(base_ctx_eob(ctx.bwl, ctx.height, at.scan_idx));
-        if (chroma && lf) {
-            same(t.base_lf_eob_uv[e].data());
-        } else if (chroma) {
-            same(t.base_eob_uv[e].data());
-        } else if (lf) {
-            same(t.base_lf_eob[txs][e].data());
-        } else {
-            same(t.base_eob[txs][e].data());
-        }
-    } else if (chroma && lf) {
-        same(t.base_lf_uv
-                 [static_cast<size_t>(base_ctx_lf_chroma(levels, pos, ctx.bwl, ctx.cls, ctx.plane))]
-                     .data());
-    } else if (chroma) {
-        same(t.base_uv
-                 [static_cast<size_t>(base_ctx_chroma(levels, pos, ctx.bwl, ctx.cls, ctx.plane))]
-                     .data());
-    } else if (lf) {
-        auto const& rows =
-            t.base_lf[txs][static_cast<size_t>(base_ctx_lf(levels, pos, ctx.bwl, ctx.cls))];
-        lr.base = {rows[0].data(), rows[1].data()};
-    } else {
-        auto const& rows =
-            t.base[txs][static_cast<size_t>(base_ctx(levels, pos, ctx.bwl, ctx.cls))];
-        lr.base = {rows[0].data(), rows[1].data()};
-    }
-    // A low-frequency chroma coefficient has no `coeff_br`: its base reaches `maxLevel`.
-    if (chroma && lf) {
-        lr.br = nullptr;
-    } else if (chroma) {
-        lr.br = t.br_uv[static_cast<size_t>(br_ctx_chroma(levels, pos, ctx.bwl, ctx.cls))].data();
-    } else if (lf) {
-        lr.br = t.br_lf[static_cast<size_t>(br_ctx_lf(levels, pos, ctx.bwl, ctx.cls))].data();
-    } else {
-        lr.br = t.br[static_cast<size_t>(br_ctx(levels, pos, ctx.bwl, ctx.cls))].data();
-    }
-    return lr;
-}
-
 // Mirrors write_reverse_signs.
 Rate sign_rate(CoeffRateContext const& ctx, int const pos, bool const negative, bool const hidden) {
     int const row = pos >> ctx.bwl;

@@ -455,14 +455,116 @@ struct LevelRates {
     }
 };
 
+namespace detail {
+
+// The `coeff_base` and `coeff_br` contexts of a luma coefficient of the 2D class outside the
+// low-frequency region that is not the last: `base_ctx` and `br_ctx` of txb_context.hpp,
+// written out here because a trellis asks for them per state and position, where a call to
+// another file costs more than the sums. `rate_estimator_test` checks `coeff_rate`, which
+// takes them from here, against the coefficient writer, which takes them from txb_context.cpp.
+struct LevelContexts {
+    int base;
+    int br;
+};
+
+[[nodiscard]] inline LevelContexts luma_2d_contexts(
+    std::span<uint8_t const> const levels,
+    int const pos,
+    int const bwl
+) {
+    size_t const stride = static_cast<size_t>(levels_stride(bwl));
+    std::span<uint8_t const> const at = levels.subspan(static_cast<size_t>(padded_idx(pos, bwl)));
+    int const right = at[1];
+    int const below = at[stride];
+    int const diagonal = at[stride + 1];
+    constexpr int near_cap = 3; // nz_mag: every term capped at 3
+    int const stats = std::min(right, near_cap) + std::min(below, near_cap)
+                      + std::min(diagonal, near_cap) + std::min<int>(at[2], near_cap)
+                      + std::min<int>(at[2 * stride], near_cap);
+    int const base = std::min((stats + 1) >> 1, 4);
+    int const row = pos >> bwl;
+    int const anti_diagonal = row + (pos - (row << bwl));
+    int const br_sum = std::min(right, max_val_br_ctx) + std::min(below, max_val_br_ctx)
+                       + std::min(diagonal, max_val_br_ctx);
+    return {
+        .base = anti_diagonal < 6 ? base : base + (anti_diagonal < 8 ? 5 : 10),
+        .br = std::min((br_sum + 1) >> 1, 6),
+    };
+}
+
+} // namespace detail
+
 // `levels` is the right padded levels buffer of `txb_context.hpp`, holding the coded level
 // (`split_level(...).coded`) of every coefficient coded before this one and 0 elsewhere.
-[[nodiscard]] LevelRates level_rates(
+// AV2 spec 8.3.2 (`coeff_base`, `coeff_base_eob`, `coeff_br`). Mirrors write_base and
+// write_br. Inline: a trellis calls it per state and position, and a returned copy would be
+// read back through memory.
+[[nodiscard, gnu::always_inline]] inline LevelRates level_rates(
     CoeffRateContext const& ctx,
-    std::span<uint8_t const> levels,
-    ScanPosition at,
-    int pos
-) NY_PRE(!ctx.use_fsc) NY_PRE(at.is_last || covers_right_padded(levels, pos, ctx.bwl));
+    std::span<uint8_t const> const levels,
+    ScanPosition const at,
+    int const pos
+) NY_PRE(!ctx.use_fsc) NY_PRE(at.is_last || covers_right_padded(levels, pos, ctx.bwl)) {
+    CoeffRateTables const& t = *ctx.tables;
+    auto const txs = static_cast<size_t>(ctx.txs_ctx);
+    int const row = pos >> ctx.bwl;
+    bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
+    bool const chroma = ctx.plane > 0;
+    LevelRates lr;
+    lr.base_cap = (lf ? lf_num_base_levels : num_base_levels) + 1;
+    lr.max_level = coeff_max_level(lf, ctx.plane);
+    lr.is_last = at.is_last;
+    lr.use_tcq = ctx.use_tcq;
+    auto const same = [&](uint16_t const* const row_ptr) {
+        lr.base = {row_ptr, row_ptr};
+    };
+    if (!at.is_last && !chroma && !lf && ctx.cls == TxClass::Class2d) {
+        detail::LevelContexts const c = detail::luma_2d_contexts(levels, pos, ctx.bwl);
+        auto const& rows = t.base[txs][static_cast<size_t>(c.base)];
+        lr.base = {rows[0].data(), rows[1].data()};
+        lr.br = t.br[static_cast<size_t>(c.br)].data();
+        return lr;
+    }
+    if (at.is_last) {
+        auto const e = static_cast<size_t>(base_ctx_eob(ctx.bwl, ctx.height, at.scan_idx));
+        if (chroma && lf) {
+            same(t.base_lf_eob_uv[e].data());
+        } else if (chroma) {
+            same(t.base_eob_uv[e].data());
+        } else if (lf) {
+            same(t.base_lf_eob[txs][e].data());
+        } else {
+            same(t.base_eob[txs][e].data());
+        }
+    } else if (chroma && lf) {
+        same(t.base_lf_uv
+                 [static_cast<size_t>(base_ctx_lf_chroma(levels, pos, ctx.bwl, ctx.cls, ctx.plane))]
+                     .data());
+    } else if (chroma) {
+        same(t.base_uv
+                 [static_cast<size_t>(base_ctx_chroma(levels, pos, ctx.bwl, ctx.cls, ctx.plane))]
+                     .data());
+    } else if (lf) {
+        auto const& rows =
+            t.base_lf[txs][static_cast<size_t>(base_ctx_lf(levels, pos, ctx.bwl, ctx.cls))];
+        lr.base = {rows[0].data(), rows[1].data()};
+    } else {
+        auto const& rows =
+            t.base[txs][static_cast<size_t>(base_ctx(levels, pos, ctx.bwl, ctx.cls))];
+        lr.base = {rows[0].data(), rows[1].data()};
+    }
+    // A low-frequency chroma coefficient has no `coeff_br`: its base reaches `maxLevel`.
+    if (chroma && lf) {
+        lr.br = nullptr;
+    } else if (chroma) {
+        lr.br = t.br_uv[static_cast<size_t>(br_ctx_chroma(levels, pos, ctx.bwl, ctx.cls))].data();
+    } else if (lf) {
+        lr.br = t.br_lf[static_cast<size_t>(br_ctx_lf(levels, pos, ctx.bwl, ctx.cls))].data();
+    } else {
+        lr.br = t.br[static_cast<size_t>(br_ctx(levels, pos, ctx.bwl, ctx.cls))].data();
+    }
+    return lr;
+}
 
 // The rate of the sign of a non-zero coefficient at raster position `pos` of the reverse scan:
 // `dc_sign` for the luma DC (and the first row or column of a 1D class), else one bypass bit.

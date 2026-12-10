@@ -387,20 +387,6 @@ int32_t dequant_step(
     return step;
 }
 
-int32_t dequantize_coefficient(int32_t level, int32_t step, int shift, BitDepth depth) {
-    // The decoder keeps 24 bits of the product, which bounds the result for any level.
-    uint64_t const magnitude =
-        uint64_t{static_cast<uint32_t>(level < 0 ? -level : level)} * static_cast<uint32_t>(step);
-    uint64_t const masked = magnitude & 0xFFFFFFU;
-    auto const rounded = static_cast<uint32_t>(
-        (masked + (uint64_t{1} << static_cast<unsigned>(quant_table_bits - 1)))
-        >> static_cast<unsigned>(quant_table_bits)
-    );
-    auto const dq = static_cast<int32_t>(rounded >> static_cast<unsigned>(shift));
-    auto const limit = static_cast<int32_t>(1U << static_cast<unsigned>(7 + bit_count(depth)));
-    return std::clamp(level < 0 ? -dq : dq, -limit, limit - 1);
-}
-
 void dequantize_block(
     std::span<Coeff const> levels,
     std::array<int32_t, 2> const& dequant,

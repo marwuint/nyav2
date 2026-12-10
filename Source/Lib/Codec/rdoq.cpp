@@ -1270,6 +1270,37 @@ struct Node {
 
 using Nodes = std::array<Node, rdoq_tcq_states>;
 
+// The candidates of one quantizer under one view's contexts: the rate of each without its
+// escape, the escape (-1 for none), and, where there is no escape, the cost it adds.
+struct ViewRates {
+    std::array<int32_t, 4> rate;
+    std::array<int, 4> escape;
+    std::array<int64_t, 4> cost;
+};
+
+// Written in place: a returned copy would be read back with wider loads than the stores that
+// built it, which the store buffer cannot forward.
+void fill_view_rates(
+    ViewRates& vr,
+    LevelRates const& lr,
+    Candidates const& cands,
+    int const q,
+    int32_t const sign,
+    int64_t const rdmult
+) {
+    for (int i = 0; i < cands.count; ++i) {
+        int32_t const level = cands.level[as_index(i)];
+        SplitLevel const split = split_level(level, lr.max_level, true);
+        int32_t rate = lr.coded_rate(split.coded, q).value;
+        if (level != 0) {
+            rate += sign;
+        }
+        vr.rate[as_index(i)] = rate;
+        vr.escape[as_index(i)] = level != 0 ? split.escape : -1;
+        vr.cost[as_index(i)] = cands.delta[as_index(i)] + rate_cost(rdmult, rate);
+    }
+}
+
 // Scan index range of each anti-diagonal of a 2D scan.
 struct Diagonals {
     std::array<int16_t, 64> start{};
@@ -1329,18 +1360,22 @@ class Trellis {
         int const window_low =
             options_.search_positions > 0 ? std::max(0, end - options_.search_positions) : 0;
         int diagonal = end > 0 ? diagonal_of(scan[as_index(end - 1)], ctx_.bwl) : 0;
-        Nodes cur{};
+        // Two generations of nodes, swapped instead of copied.
+        std::array<Nodes, 2> nodes{};
+        size_t now = 0;
         for (int c = end - 1; c >= 0; --c) {
             int const pos = scan[as_index(c)];
             int const diag = diagonal_of(pos, ctx_.bwl);
             if (diag != diagonal) {
-                rebuild_views(cur, diagonal, end);
+                rebuild_views(nodes[now], diagonal, end);
                 diagonal = diag;
             }
-            Nodes next{};
-            step(cur, next, c, pos, c >= window_low, c > 0 || dc_only_);
-            cur = next;
+            Nodes& next = nodes[1 - now];
+            next.fill(Node{});
+            step(nodes[now], next, c, pos, c >= window_low, c > 0 || dc_only_);
+            now = 1 - now;
         }
+        Nodes const& cur = nodes[now];
         int best = -1;
         for (int s = 0; s < rdoq_tcq_states; ++s) {
             if (cur[as_index(s)].cost != no_cost
@@ -1395,36 +1430,49 @@ class Trellis {
             tcq_candidates(p, 0, options_.candidates, searched),
             tcq_candidates(p, 1, options_.candidates, searched),
         };
-        std::array<int32_t, 2> const sign = sign_rates(ctx_, pos, false);
-        std::array<LevelRates, rdoq_tcq_states + 1> rates{};
-        uint32_t computed = 0;
+        int32_t const sign = sign_rate(ctx_, pos, p.negative(), false).value;
+        // The rows of a view, and the rates of a view and quantizer, which depend on the state
+        // only through the escape predictor: computed once for the states that share them.
+        // Filled before use (`have_rows`, `have_rates`); zeroing them would cost more than the
+        // step.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+        std::array<LevelRates, rdoq_tcq_states + 1> rows;
+        std::array<ViewRates, static_cast<size_t>(2 * (rdoq_tcq_states + 1))> rates;
+        // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+        uint32_t have_rows = 0;
+        uint32_t have_rates = 0;
         for (int s = 0; s < rdoq_tcq_states; ++s) {
             Node const& node = cur[as_index(s)];
             if (node.cost == no_cost) {
                 continue;
             }
-            auto const v = static_cast<size_t>(node.view);
-            if ((computed & (1U << v)) == 0) {
-                rates[v] =
-                    level_rates(ctx_, view(node.view), {.scan_idx = c, .is_last = false}, pos);
-                computed |= 1U << v;
-            }
             int const q = (s >> 1) & 1;
             Candidates const& qc = cands[as_index(q)];
+            unsigned const key = (2U * node.view) + static_cast<unsigned>(q);
+            ViewRates& vr = rates[key];
+            if ((have_rates & (1U << key)) == 0) {
+                LevelRates& lr = rows[node.view];
+                if ((have_rows & (1U << node.view)) == 0) {
+                    lr = level_rates(ctx_, view(node.view), {.scan_idx = c, .is_last = false}, pos);
+                    have_rows |= 1U << node.view;
+                }
+                fill_view_rates(vr, lr, qc, q, sign, rdmult);
+                have_rates |= 1U << key;
+            }
             for (int i = 0; i < qc.count; ++i) {
                 int32_t const level = qc.level[as_index(i)];
-                LevelCost const lc = level_cost(
-                    rates[v],
-                    level,
-                    q,
-                    sign[p.negative() ? 1 : 0],
-                    node.hr_level_avg,
-                    true
-                );
+                int32_t rate = vr.rate[as_index(i)];
+                int64_t added = vr.cost[as_index(i)];
+                int hr = node.hr_level_avg;
+                if (int const escape = vr.escape[as_index(i)]; escape >= 0) {
+                    rate += escape_rate(escape, hr).value;
+                    hr = (escape + hr) >> 1;
+                    added = qc.delta[as_index(i)] + rate_cost(rdmult, rate);
+                }
                 Node const candidate{
-                    .cost = node.cost + qc.delta[as_index(i)] + rate_cost(rdmult, lc.rate),
-                    .rate = node.rate + lc.rate,
-                    .hr_level_avg = lc.hr_level_avg,
+                    .cost = node.cost + added,
+                    .rate = node.rate + rate,
+                    .hr_level_avg = hr,
                     .view = node.view,
                 };
                 int const to = next_tcq_state(s, level);
@@ -1451,7 +1499,7 @@ class Trellis {
             if (delta == no_cost) {
                 delta = p.delta_of(tcq_index(level, 0));
             }
-            LevelCost const lc = level_cost(lr, level, 0, sign[p.negative() ? 1 : 0], 0, true);
+            LevelCost const lc = level_cost(lr, level, 0, sign, 0, true);
             int32_t const rate = eob_bits + lc.rate;
             Node const candidate{
                 .cost = delta + rate_cost(rdmult, rate),
