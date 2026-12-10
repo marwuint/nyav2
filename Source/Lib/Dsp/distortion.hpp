@@ -65,4 +65,13 @@ namespace avx2 {
 
 } // namespace avx2
 
+// The AVX-512 variants (distortion_avx512.cpp): the same contracts and results.
+namespace avx512 {
+
+[[nodiscard]] uint32_t sad(ConstPlaneView a, ConstPlaneView b) NY_PRE(block_pair_args_valid(a, b));
+
+[[nodiscard]] int64_t sse(ConstPlaneView a, ConstPlaneView b) NY_PRE(block_pair_args_valid(a, b));
+
+} // namespace avx512
+
 } // namespace nyav2

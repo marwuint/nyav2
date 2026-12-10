@@ -70,6 +70,17 @@ constexpr KernelTable avx2_table = [] {
 
 constexpr KernelTable avx512_table = [] {
     KernelTable table = avx2_table;
+#ifdef __x86_64__
+    table.sad = avx512::sad;
+    table.sse = avx512::sse;
+    table.downsample_2x2 = avx512::downsample_2x2;
+    table.sad_grid = avx512::sad_grid;
+    table.dequantize_block = avx512::dequantize_block;
+    table.scale_coefficients = avx512::scale_coefficients;
+    table.convolve_horizontal = avx512::convolve_horizontal;
+    table.convolve_vertical = avx512::convolve_vertical;
+    table.convolve_vertical_compound = avx512::convolve_vertical_compound;
+#endif
     return table;
 }();
 

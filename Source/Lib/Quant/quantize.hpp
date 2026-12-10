@@ -247,4 +247,22 @@ void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> s
 
 } // namespace avx2
 
+// The AVX-512 variants (quantize_avx512.cpp): the same contracts and results.
+namespace avx512 {
+
+void dequantize_block(
+    std::span<Coeff const> levels,
+    std::array<int32_t, 2> const& dequant,
+    std::span<QmVal const> inverse_matrix,
+    int shift,
+    BitDepth depth,
+    std::span<Coeff> out
+) NY_PRE(dequantize_args_valid(levels, dequant, inverse_matrix, shift, out));
+
+void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> step, int bits, std::span<int64_t> out) NY_PRE(
+    bits >= 0 && bits <= max_scale_bits
+) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
+
+} // namespace avx512
+
 } // namespace nyav2

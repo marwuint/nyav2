@@ -12,8 +12,9 @@ namespace nyav2 {
 //
 // `Avx2` is the x86-64-v3 feature set (AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE, F16C): the flags
 // its variant files are built with (`avx2_args` in `Source/Lib/meson.build`) and what
-// `detect_cpu_level` checks. `Avx512` is x86-64-v4 (AVX-512 F, BW, CD, DQ and VL); no kernel
-// has a variant for it yet, so its table is the AVX2 one.
+// `detect_cpu_level` checks. `Avx512` is x86-64-v4 (AVX-512 F, BW, CD, DQ and VL): the flags of
+// its variant files (`avx512_args`), and its table is the AVX2 one with the entries that have an
+// AVX-512 variant replaced.
 enum class CpuLevel : uint8_t {
     Scalar,
     Avx2,
