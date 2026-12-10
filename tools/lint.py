@@ -324,7 +324,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "Bitstream": ("Globals", "Common"),
     "Entropy": ("Globals", "Common"),
     "Transform": ("Globals", "Common", "Dsp"),
-    "Quant": ("Globals", "Common", "Dsp"),
+    "Quant": ("Globals", "Common", "Dsp", "Entropy"),
     "Intra": ("Globals", "Common", "Dsp"),
     "Filter": ("Globals", "Common", "Dsp", "Quant"),
     "Inter": ("Globals", "Common", "Dsp"),

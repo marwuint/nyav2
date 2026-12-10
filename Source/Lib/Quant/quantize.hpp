@@ -179,14 +179,14 @@ inline constexpr int32_t max_level = 1048575; // 2^20 - 1
     int const shift,
     BitDepth const depth
 ) NY_PRE(level >= -max_level && level <= max_level) NY_PRE(step >= 0) NY_PRE(shift >= 0 && shift <= 3) {
-    // The decoder keeps 24 bits of the product, which bounds the result for any level.
-    uint64_t const magnitude =
-        uint64_t{static_cast<uint32_t>(level < 0 ? -level : level)} * static_cast<uint32_t>(step);
-    uint64_t const masked = magnitude & 0xFFFFFFU;
-    auto const rounded = static_cast<uint32_t>(
-        (masked + (uint64_t{1} << static_cast<unsigned>(quant_table_bits - 1)))
-        >> static_cast<unsigned>(quant_table_bits)
-    );
+    // The decoder keeps 24 bits of the product, which bounds the result for any level. They
+    // are the low 24 bits of the 32-bit product too (a 64-bit product here gets the step
+    // spilled with a 32-bit store and read back with a 64-bit load, which stalls).
+    uint32_t const masked =
+        (static_cast<uint32_t>(level < 0 ? -level : level) * static_cast<uint32_t>(step))
+        & 0xFFFFFFU;
+    uint32_t const rounded = (masked + (1U << static_cast<unsigned>(quant_table_bits - 1)))
+                             >> static_cast<unsigned>(quant_table_bits);
     auto const dq = static_cast<int32_t>(rounded >> static_cast<unsigned>(shift));
     auto const limit = static_cast<int32_t>(1U << static_cast<unsigned>(7 + bit_count(depth)));
     return std::clamp(level < 0 ? -dq : dq, -limit, limit - 1);
@@ -229,6 +229,25 @@ void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> s
     bits >= 0 && bits <= max_scale_bits
 ) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
 
+// The largest magnitude of a value `coeff_error` takes: the difference of two then fits 32
+// bits.
+inline constexpr int32_t max_error_value = 0x3FFFFFFF;
+
+// The squared error of a transform's reconstruction, `sum (coeff - dqcoeff)^2`, and the energy
+// of its coefficients, `sum coeff^2` (the error of reconstructing zero).
+struct CoeffError {
+    int64_t error = 0;
+    int64_t energy = 0;
+};
+
+// Each value must lie in [-max_error_value, max_error_value], which the scalar kernel checks
+// per coefficient, and the sums must fit 63 bits, as they do for the coefficients of a coded
+// transform (below 2^24 in magnitude, at most 4096 of them).
+[[nodiscard]] CoeffError coeff_error(
+    std::span<Coeff const> coeff,
+    std::span<Coeff const> dqcoeff
+) NY_PRE(dqcoeff.size() == coeff.size());
+
 // The AVX2 variants (quantize_avx2.cpp): the same contracts and results.
 namespace avx2 {
 
@@ -244,6 +263,11 @@ void dequantize_block(
 void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> step, int bits, std::span<int64_t> out) NY_PRE(
     bits >= 0 && bits <= max_scale_bits
 ) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
+
+[[nodiscard]] CoeffError coeff_error(
+    std::span<Coeff const> coeff,
+    std::span<Coeff const> dqcoeff
+) NY_PRE(dqcoeff.size() == coeff.size());
 
 } // namespace avx2
 

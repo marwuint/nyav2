@@ -9,6 +9,7 @@
 #include "Globals/contracts.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantize.hpp"
+#include "Quant/tcq_search.hpp"
 
 #include <array>
 #include <cstddef>
@@ -62,7 +63,7 @@
 namespace nyav2 {
 
 // The cost `round_levels` reports for levels the syntax cannot carry.
-inline constexpr int64_t rdoq_no_cost = int64_t{1} << 61;
+inline constexpr int64_t rdoq_no_cost = tcq_search_no_cost;
 
 // Largest coded coefficient count of a transform block (32x32; a 64 side codes 32).
 inline constexpr int rdoq_max_coeffs = 32 * 32;
@@ -218,29 +219,24 @@ class RdoqSink {
     ~RdoqSink() = default;
 };
 
-// Scratch memory of the searches, one per thread (about 115 KB: allocate it once). The
+// Scratch memory of the searches, one per thread (about 400 KB: allocate it once). The
 // searches allocate nothing.
 struct RdoqWorkspace {
     // A levels buffer in the right padded layout of txb_context.hpp.
     using Levels = std::array<uint8_t, tx_pad_2d>;
 
-    // `trellis_from` of a path's last coefficient in scan order (its end of block).
-    static constexpr uint8_t path_start = 0xFF;
-
-    // Per scan index and TCQ state: the level chosen into the state and the state it came
-    // from (`path_start`: the path starts there).
-    std::array<std::array<int32_t, rdoq_tcq_states>, rdoq_max_coeffs> trellis_level;
-    std::array<std::array<uint8_t, rdoq_tcq_states>, rdoq_max_coeffs> trellis_from;
-    // The level buffers below are zero when no search runs. A workspace is value-initialized
-    // (`std::make_unique<RdoqWorkspace>()`), and a search clears the bytes it wrote before it
-    // returns, which costs what it wrote rather than a whole buffer per block. The other arrays
-    // carry nothing from one call to the next.
+    // The TCQ search: its input per scan index, its output and the kernels' scratch.
+    std::array<TcqCoefficient, rdoq_max_coeffs> tcq_coeffs;
+    TcqTrellis trellis;
+    TcqScratch tcq;
+    // The level buffers below, and those of `tcq`, are zero when no search runs. A workspace
+    // is value-initialized (`std::make_unique<RdoqWorkspace>()`), and a search clears the
+    // bytes it wrote before it returns, which costs what it wrote rather than a whole buffer
+    // per block. The other arrays carry nothing from one call to the next.
     //
-    // TCQ context views: two generations of one buffer per state, and one all-zero buffer that
-    // nothing writes.
-    std::array<std::array<Levels, rdoq_tcq_states>, 2> views;
+    // An all-zero buffer that nothing writes, the levels of the single path of
+    // `rdoq_quantize`, and a scratch buffer.
     Levels zero_view;
-    // The levels of the single path of `rdoq_quantize`, and a scratch buffer.
     Levels levels;
     // Candidate solutions in raster order: the rounding baseline and a scratch one.
     std::array<Coeff, rdoq_max_coeffs> round_qcoeff;
@@ -250,8 +246,10 @@ struct RdoqWorkspace {
     std::array<int32_t, rdoq_max_coeffs> alt_level;
     std::array<int64_t, rdoq_max_coeffs> alt_delta;
     std::array<int32_t, rdoq_max_coeffs> hr_in; // the escape predictor entering each position
-    // Per scan index: the TCQ state the decoder is in before the coefficient.
+    // Per scan index: the TCQ state the decoder is in before the coefficient, on the searched
+    // path and on the rounding baseline.
     std::array<uint8_t, rdoq_max_coeffs> states;
+    std::array<uint8_t, rdoq_max_coeffs> round_states;
     // Per raster position: the step and the value in 1/256 lattice units.
     std::array<int32_t, rdoq_max_coeffs> step;
     std::array<int64_t, rdoq_max_coeffs> scaled;

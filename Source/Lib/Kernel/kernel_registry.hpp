@@ -22,6 +22,8 @@ inline constexpr KernelTable scalar_kernel_table{
     .sad_grid = sad_grid,
     .dequantize_block = dequantize_block,
     .scale_coefficients = scale_coefficients,
+    .tcq_search = tcq_search,
+    .coeff_error = coeff_error,
     .predict_intra = scalar_intra_predictors,
     .predict_directional_z1_idif = predict_directional_z1_idif,
     .predict_directional_z2_idif = predict_directional_z2_idif,
