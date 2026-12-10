@@ -100,4 +100,26 @@ void blend_inter_intra(
 
 } // namespace avx2
 
+// The AVX-512 variants (blend_avx512.cpp): the same contracts and output; blocks narrower than
+// 16 samples run the AVX2 ones.
+namespace avx512 {
+
+void blend_compound(
+    PlaneView dst,
+    ConstInterPredView pred0,
+    ConstInterPredView pred1,
+    ConstMaskView mask,
+    PlaneSubsampling mask_subsampling,
+    BitDepth depth
+) NY_PRE(blend_compound_args_valid(dst, pred0, pred1, mask, mask_subsampling));
+
+void blend_inter_intra(
+    PlaneView dst,
+    ConstPlaneView intra,
+    ConstMaskView mask,
+    PlaneSubsampling subsampling
+) NY_PRE(blend_inter_intra_args_valid(dst, intra, mask, subsampling));
+
+} // namespace avx512
+
 } // namespace nyav2

@@ -63,4 +63,18 @@ namespace avx2 {
 
 } // namespace avx2
 
+// The AVX-512 variant (sample_sums_avx512.cpp): the same contract and output; a rectangle
+// narrower than 16 samples runs the AVX2 one.
+namespace avx512 {
+
+[[nodiscard]] SampleSums sample_sums(
+    ConstPlaneView plane,
+    int x,
+    int y,
+    int width,
+    int height
+) NY_PRE(sample_sums_args_valid(plane, x, y, width, height));
+
+} // namespace avx512
+
 } // namespace nyav2

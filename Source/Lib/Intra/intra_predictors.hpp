@@ -282,37 +282,11 @@ void predict_smooth_h(
 
 } // namespace avx2
 
-// The AVX-512 variants (intra_predictors_avx512.cpp): the same contracts and output; blocks
-// narrower than 32 samples run the AVX2 ones.
+// The AVX-512 variants (intra_predictors_avx512.cpp) of the predictors it speeds up (not DC, V
+// or H: a row of 32 samples is two AVX2 stores, and the bench shows no gain): the same
+// contracts and output; blocks narrower than 32 samples run the AVX2 ones.
 namespace avx512 {
 
-void predict_dc(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
-    intra_predictor_args_valid(IntraPredictor::Dc, dst, above, left)
-);
-void predict_dc_top(
-    PlaneView dst,
-    ConstIntraEdge above,
-    ConstIntraEdge left,
-    BitDepth depth
-) NY_PRE(intra_predictor_args_valid(IntraPredictor::DcTop, dst, above, left));
-void predict_dc_left(
-    PlaneView dst,
-    ConstIntraEdge above,
-    ConstIntraEdge left,
-    BitDepth depth
-) NY_PRE(intra_predictor_args_valid(IntraPredictor::DcLeft, dst, above, left));
-void predict_dc_128(
-    PlaneView dst,
-    ConstIntraEdge above,
-    ConstIntraEdge left,
-    BitDepth depth
-) NY_PRE(intra_predictor_args_valid(IntraPredictor::Dc128, dst, above, left));
-void predict_v(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
-    intra_predictor_args_valid(IntraPredictor::V, dst, above, left)
-);
-void predict_h(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
-    intra_predictor_args_valid(IntraPredictor::H, dst, above, left)
-);
 void predict_paeth(
     PlaneView dst,
     ConstIntraEdge above,

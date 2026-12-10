@@ -174,6 +174,25 @@ void predict_cfl(ConstCflAcView ac, PlaneView dst, int alpha_q3, BitDepth depth)
 
 } // namespace avx2
 
+// The AVX-512 variants (cfl_avx512.cpp): the same contracts and output; blocks narrower than
+// 32 chroma samples run the AVX2 ones.
+namespace avx512 {
+
+void subsample_luma(ConstPlaneView luma, PlaneView out_q3, ChromaFormat format, CflFilter filter) NY_PRE(
+    is_cfl_luma_region(luma, format)
+) NY_PRE(out_q3.width == (luma.width >> subsampling_x(format))) NY_PRE(out_q3.height == (luma.height >> subsampling_y(format)));
+
+void subtract_luma_average(ConstPlaneView src_q3, CflAcView ac, int average_q3) NY_PRE(
+    src_q3.width > 0 && src_q3.height > 0 && src_q3.width <= cfl_max_luma_size
+    && src_q3.height <= cfl_max_luma_size
+) NY_PRE(ac.width == src_q3.width && ac.height == src_q3.height) NY_PRE(average_q3 >= 0 && average_q3 <= cfl_max_luma_q3);
+
+void predict_cfl(ConstCflAcView ac, PlaneView dst, int alpha_q3, BitDepth depth) NY_PRE(
+    dst.width > 0 && dst.height > 0 && ac.width == dst.width && ac.height == dst.height
+) NY_PRE(alpha_q3 >= -cfl_max_alpha && alpha_q3 <= cfl_max_alpha);
+
+} // namespace avx512
+
 // AVM: derive_linear_parameters_alpha. Spec 7.13.5, implicitAlpha: the slope of the
 // least-squares line y = alpha * x + beta from the sums over `count` points. `shift` is
 // 3 + cfl_add_bits_alpha for CfL. The sums must fit 32 bits, as in AVM; the products of two

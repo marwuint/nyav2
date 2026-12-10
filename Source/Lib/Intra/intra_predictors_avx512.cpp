@@ -25,7 +25,6 @@
 // - No access outside the edges and the view: the loads and stores are of whole rows of 32 or
 //   64 samples, which a block of that width has.
 
-#include "Common/divisor.hpp"
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
 #include "Intra/intra_predictors.hpp"
@@ -56,90 +55,6 @@ constexpr int lanes = 32;
 // The first sample of an edge: index 0, as AVM's `above` and `left` pointers.
 [[nodiscard]] Sample const* origin(ConstIntraEdge edge) {
     return edge.data + edge.lead;
-}
-
-// ---- DC
-
-// The sum of the first `n` samples of an edge, n one of 4, 8, 16, 32 and 64.
-[[nodiscard]] uint32_t dc_sum(Sample const* src, int n) {
-    __m512i const ones = _mm512_set1_epi16(1);
-    __m512i sum =
-        _mm512_madd_epi16(zz_loadu_mask_16(src, static_cast<size_t>(std::min(n, lanes))), ones);
-    if (n > lanes) {
-        sum = _mm512_add_epi32(sum, _mm512_madd_epi16(zz_loadu_512(src + lanes), ones));
-    }
-    return static_cast<uint32_t>(_mm512_reduce_add_epi32(sum));
-}
-
-// The reciprocal of a perimeter, as `highbd_dc_predictor_rect` computes it.
-struct Reciprocal {
-    uint16_t scale = 0;
-    uint16_t rounding = 0;
-    uint8_t shift = 0;
-};
-
-constexpr int max_perimeter = 128;
-
-constexpr std::array<Reciprocal, max_perimeter + 1> reciprocals = [] {
-    std::array<Reciprocal, max_perimeter + 1> table{};
-    for (int d = 1; d <= max_perimeter; ++d) {
-        int shift = 0;
-        auto const scale =
-            static_cast<uint16_t>(detail::resolve_divisor_32(static_cast<uint32_t>(d), shift));
-        table[static_cast<size_t>(d)] = {
-            .scale = scale,
-            .rounding = static_cast<uint16_t>((1U << static_cast<unsigned>(shift)) / 2U),
-            .shift = static_cast<uint8_t>(shift),
-        };
-    }
-    return table;
-}();
-
-// Upstream's dc_common_predictor_{32,64}xh_kernel: `value` to every sample of `dst`.
-void fill_block(PlaneView dst, uint32_t value) {
-    __m512i const v = _mm512_set1_epi16(static_cast<int16_t>(value));
-    Sample* row = dst.data;
-    if (dst.width == lanes) {
-        for (int r = 0; r < dst.height; ++r, row += dst.stride) {
-            zz_storeu_512(row, v);
-        }
-    } else {
-        for (int r = 0; r < dst.height; ++r, row += dst.stride) {
-            zz_storeu_512(row, v);
-            zz_storeu_512(row + lanes, v);
-        }
-    }
-}
-
-// ---- Vertical and horizontal
-
-// Upstream's v_pred_{32,64}: the row above, copied to every row.
-void v_pred(PlaneView dst, Sample const* above) {
-    __m512i const first = zz_loadu_512(above);
-    if (dst.width == lanes) {
-        for (int r = 0; r < dst.height; ++r) {
-            zz_storeu_512(dst.data + (static_cast<ptrdiff_t>(r) * dst.stride), first);
-        }
-        return;
-    }
-    __m512i const second = zz_loadu_512(above + lanes);
-    for (int r = 0; r < dst.height; ++r) {
-        Sample* const row = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
-        zz_storeu_512(row, first);
-        zz_storeu_512(row + lanes, second);
-    }
-}
-
-// Upstream's h_pred_{32,64}: a sample of the left edge repeated along its row.
-void h_pred(PlaneView dst, Sample const* left) {
-    for (int r = 0; r < dst.height; ++r) {
-        __m512i const v = _mm512_set1_epi16(static_cast<int16_t>(left[r]));
-        Sample* const row = dst.data + (static_cast<ptrdiff_t>(r) * dst.stride);
-        zz_storeu_512(row, v);
-        if (dst.width > lanes) {
-            zz_storeu_512(row + lanes, v);
-        }
-    }
 }
 
 // ---- Paeth
@@ -384,94 +299,6 @@ void smooth_pred(PlaneView dst, Sample const* above, Sample const* left) {
 }
 
 } // namespace
-
-void predict_dc(
-    PlaneView dst,
-    ConstIntraEdge const above,
-    ConstIntraEdge const left,
-    BitDepth depth
-) {
-    if (!is_wide(dst)) {
-        avx2::predict_dc(dst, above, left, depth);
-        return;
-    }
-    uint32_t const sum = dc_sum(origin(above), dst.width) + dc_sum(origin(left), dst.height);
-    auto const count = static_cast<uint32_t>(dst.width + dst.height);
-    if (dst.width == dst.height) {
-        fill_block(dst, (sum + (count / 2)) / count);
-        return;
-    }
-    Reciprocal const& r = reciprocals[count];
-    uint32_t const dc = ((sum * r.scale) + r.rounding) >> r.shift;
-    fill_block(dst, std::min<uint32_t>(dc, max_sample(depth)));
-}
-
-void predict_dc_top(
-    PlaneView dst,
-    ConstIntraEdge const above,
-    ConstIntraEdge const left,
-    BitDepth depth
-) {
-    if (!is_wide(dst)) {
-        avx2::predict_dc_top(dst, above, left, depth);
-        return;
-    }
-    auto const width = static_cast<uint32_t>(dst.width);
-    fill_block(dst, (dc_sum(origin(above), dst.width) + (width / 2)) / width);
-}
-
-void predict_dc_left(
-    PlaneView dst,
-    ConstIntraEdge const above,
-    ConstIntraEdge const left,
-    BitDepth depth
-) {
-    if (!is_wide(dst)) {
-        avx2::predict_dc_left(dst, above, left, depth);
-        return;
-    }
-    auto const height = static_cast<uint32_t>(dst.height);
-    fill_block(dst, (dc_sum(origin(left), dst.height) + (height / 2)) / height);
-}
-
-void predict_dc_128(
-    PlaneView dst,
-    ConstIntraEdge const above,
-    ConstIntraEdge const left,
-    BitDepth depth
-) {
-    if (!is_wide(dst)) {
-        avx2::predict_dc_128(dst, above, left, depth);
-        return;
-    }
-    fill_block(dst, 128U << (bit_count(depth) - 8));
-}
-
-void predict_v(
-    PlaneView dst,
-    ConstIntraEdge const above,
-    ConstIntraEdge const left,
-    BitDepth depth
-) {
-    if (!is_wide(dst)) {
-        avx2::predict_v(dst, above, left, depth);
-        return;
-    }
-    v_pred(dst, origin(above));
-}
-
-void predict_h(
-    PlaneView dst,
-    ConstIntraEdge const above,
-    ConstIntraEdge const left,
-    BitDepth depth
-) {
-    if (!is_wide(dst)) {
-        avx2::predict_h(dst, above, left, depth);
-        return;
-    }
-    h_pred(dst, origin(left));
-}
 
 void predict_paeth(
     PlaneView dst,
