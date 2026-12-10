@@ -79,19 +79,18 @@ namespace {
     if (width < 8 || height < 8) {
         return kernels.sad(source, prediction);
     }
-    [[gnu::uninitialized]] std::array<Residual, 64> residual;
-    std::array<Coeff, 64> transformed{};
+    // A strip of 8 rows at a time, the whole tiles of each.
+    int const tiles_width = width & ~7;
+    [[gnu::uninitialized]] std::array<Residual, 8 * max_distortion_side> strip;
     int64_t sum = 0;
     for (int y = 0; y + 8 <= height; y += 8) {
-        for (int x = 0; x + 8 <= width; x += 8) {
-            kernels.compute_residual(
-                source.subview(x, y, 8, 8),
-                prediction.subview(x, y, 8, 8),
-                ResidualView(residual.data(), 8, 8, 8)
-            );
-            kernels.hadamard_8x8(ConstResidualView(residual.data(), 8, 8, 8), transformed);
-            sum += kernels.satd(transformed);
-        }
+        ResidualView const residual(strip.data(), tiles_width, tiles_width, 8);
+        kernels.compute_residual(
+            source.subview(0, y, tiles_width, 8),
+            prediction.subview(0, y, tiles_width, 8),
+            residual
+        );
+        sum += kernels.hadamard_satd(residual);
     }
     return sum;
 }

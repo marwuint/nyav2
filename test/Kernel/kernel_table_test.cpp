@@ -58,6 +58,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.variance != nullptr);
     CHECK(table.hadamard_8x8 != nullptr);
     CHECK(table.satd != nullptr);
+    CHECK(table.hadamard_satd != nullptr);
     CHECK(table.compute_residual != nullptr);
     CHECK(table.compute_residual_sse != nullptr);
     CHECK(table.residual_abs_sum != nullptr);
@@ -339,6 +340,7 @@ constexpr std::array entries{
     entry<&KernelTable::variance>("variance", nyav2::test::check_variance),
     entry<&KernelTable::hadamard_8x8>("hadamard_8x8", nyav2::test::check_hadamard_8x8),
     entry<&KernelTable::satd>("satd", nyav2::test::check_satd),
+    entry<&KernelTable::hadamard_satd>("hadamard_satd", nyav2::test::check_hadamard_satd),
     entry<&KernelTable::compute_residual>(
         "compute_residual",
         nyav2::test::check_compute_residual

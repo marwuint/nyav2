@@ -133,15 +133,7 @@ int64_t SuperblockSearch::satd(int width, int height) {
     if (width < 8 || height < 8) {
         return sequence_.kernels->residual_abs_sum(residual);
     }
-    std::array<Coeff, 64> transformed{};
-    int64_t sum = 0;
-    for (int y = 0; y < height; y += 8) {
-        for (int x = 0; x < width; x += 8) {
-            sequence_.kernels->hadamard_8x8(residual.subview(x, y, 8, 8), transformed);
-            sum += sequence_.kernels->satd(transformed);
-        }
-    }
-    return sum;
+    return sequence_.kernels->hadamard_satd(residual);
 }
 
 SuperblockSearch::CoefficientContexts SuperblockSearch::coefficient_contexts(

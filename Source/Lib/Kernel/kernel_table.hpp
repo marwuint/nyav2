@@ -51,6 +51,8 @@ struct KernelTable {
     VarianceResult (*variance)(ConstPlaneView a, ConstPlaneView b, BitDepth depth);
     void (*hadamard_8x8)(ConstResidualView diff, std::span<Coeff> coeff);
     int (*satd)(std::span<Coeff const> coeff);
+    // The SATD of a block of 8x8 tiles: `hadamard_8x8` and `satd` of each, summed.
+    int64_t (*hadamard_satd)(ConstResidualView diff);
     // The residual of a block, with its SSE where the search wants it, and the sum of its
     // absolute values.
     void (*compute_residual)(

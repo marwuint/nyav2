@@ -382,4 +382,41 @@ inline void check_satd(KernelTable const& table, std::mt19937& rng) {
     }
 }
 
+// Blocks of whole 8x8 tiles: every shape the search takes and the largest, residuals of every
+// depth and of the whole int16 range (the first pass wraps as the scalar one does).
+inline void check_hadamard_satd(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    int trial = 0;
+    for (int width = 0; width <= max_hadamard_satd_side; width += 8) {
+        for (int const height : {0, 8, 16, 24, 64, 256}) {
+            for (int const limit : {int{max_sample(BitDepth::Ten)}, 32767}) {
+                Fill const how = every_fill[static_cast<size_t>(trial) % every_fill.size()];
+                Flush const flush = trial % 2 == 0 ? Flush::End : Flush::Start;
+                ++trial;
+                int const stride_pad = pad(rng);
+                Guarded<Residual> const diff(width, height, stride_pad, flush, 0x5A5A);
+                fill(diff, how, -limit, limit, rng);
+                int64_t const want = hadamard_satd(diff.cview());
+                for (Residual const guard : guard_values<Residual>) {
+                    Guarded<Residual> const in(width, height, stride_pad, flush, guard);
+                    in.copy_from(diff);
+                    bool const ok = table.hadamard_satd(in.cview()) == want;
+                    CHECK(ok);
+                    if (!ok) {
+                        std::println(
+                            stderr,
+                            "  hadamard_satd: {}x{}, limit {}, fill {}, pad {}",
+                            width,
+                            height,
+                            limit,
+                            static_cast<int>(how),
+                            stride_pad
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace nyav2::test

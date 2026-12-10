@@ -16,6 +16,7 @@ constexpr KernelTable scalar_table{
     .variance = variance,
     .hadamard_8x8 = hadamard_8x8,
     .satd = satd,
+    .hadamard_satd = hadamard_satd,
     .compute_residual = compute_residual,
     .compute_residual_sse = compute_residual_sse,
     .residual_abs_sum = residual_abs_sum,
@@ -77,6 +78,7 @@ constexpr KernelTable avx2_table = [] {
     table.variance = avx2::variance;
     table.hadamard_8x8 = avx2::hadamard_8x8;
     table.satd = avx2::satd;
+    table.hadamard_satd = avx2::hadamard_satd;
     table.compute_residual = avx2::compute_residual;
     table.compute_residual_sse = avx2::compute_residual_sse;
     table.residual_abs_sum = avx2::residual_abs_sum;
@@ -144,6 +146,8 @@ constexpr KernelTable avx512_table = [] {
 #ifdef __x86_64__
     table.sad = avx512::sad;
     table.sse = avx512::sse;
+    table.satd = avx512::satd;
+    table.hadamard_satd = avx512::hadamard_satd;
     table.compute_residual = avx512::compute_residual;
     table.compute_residual_sse = avx512::compute_residual_sse;
     table.residual_abs_sum = avx512::residual_abs_sum;
