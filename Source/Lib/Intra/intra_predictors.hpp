@@ -282,6 +282,38 @@ void predict_smooth_h(
 
 } // namespace avx2
 
+// The AVX-512 variants (intra_predictors_avx512.cpp) of the predictors it speeds up (not DC, V
+// or H: a row of 32 samples is two AVX2 stores, and the bench shows no gain): the same
+// contracts and output; blocks narrower than 32 samples run the AVX2 ones.
+namespace avx512 {
+
+void predict_paeth(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left));
+void predict_smooth(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::Smooth, dst, above, left));
+void predict_smooth_v(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::SmoothV, dst, above, left));
+void predict_smooth_h(
+    PlaneView dst,
+    ConstIntraEdge above,
+    ConstIntraEdge left,
+    BitDepth depth
+) NY_PRE(intra_predictor_args_valid(IntraPredictor::SmoothH, dst, above, left));
+
+} // namespace avx512
+
 // The scalar predictors, indexed by `IntraPredictor`. A SIMD level replaces entries of its
 // own copy of this table.
 inline constexpr std::array<IntraPredictFn, intra_predictor_count> scalar_intra_predictors{

@@ -34,6 +34,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .subsample_luma = subsample_luma,
     .subtract_luma_average = subtract_luma_average,
     .predict_cfl = predict_cfl,
+    .predict_mhccp = predict_mhccp,
     .sample_sums = sample_sums,
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,

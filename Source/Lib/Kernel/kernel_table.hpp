@@ -97,6 +97,8 @@ struct KernelTable {
     SubsampleLumaFn subsample_luma;
     SubtractLumaAverageFn subtract_luma_average;
     PredictCflFn predict_cfl;
+    // The multi-hypothesis chroma prediction from the luma reference.
+    PredictMhccpFn predict_mhccp;
     // The source statistics terms of the candidate policy.
     SampleSumsFn sample_sums;
 

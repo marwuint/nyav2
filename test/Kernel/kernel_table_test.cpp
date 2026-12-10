@@ -375,6 +375,7 @@ constexpr std::array entries{
         nyav2::test::check_subtract_luma_average
     ),
     entry<&KernelTable::predict_cfl>("predict_cfl", nyav2::test::check_predict_cfl),
+    entry<&KernelTable::predict_mhccp>("predict_mhccp", nyav2::test::check_predict_mhccp),
     entry<&KernelTable::sample_sums>("sample_sums", nyav2::test::check_sample_sums),
     entry<&KernelTable::forward_transform_2d>(
         "forward_transform_2d",

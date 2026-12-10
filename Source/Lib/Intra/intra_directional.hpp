@@ -212,4 +212,30 @@ void blend_ibp_z3(IbpWeights const& weights, int mode_index, PlaneView dst, Cons
 
 } // namespace avx2
 
+// The AVX-512 variants (intra_directional_avx512.cpp): the same contracts and output; the ones
+// that cannot fill a register of 32 samples run the AVX2 variants.
+namespace avx512 {
+
+void predict_directional_z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDepth depth) NY_PRE(
+    is_intra_block_size(dst.width, dst.height)
+) NY_PRE(dx > 0) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(above.lead >= 1 && above.end() > directional_max_base(dst.width, dst.height, mrl_index) + 2);
+
+void predict_directional_z2_idif(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, DirectionalStep step, int mrl_index, BitDepth depth) NY_PRE(is_intra_block_size(dst.width, dst.height)) NY_PRE(
+    step.dx > 0 && step.dy > 0
+) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(above.lead > mrl_index + 1 && above.end() > dst.width) NY_PRE(left.lead > mrl_index + 1 && left.end() > dst.height);
+
+void predict_directional_z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth depth) NY_PRE(
+    is_intra_block_size(dst.width, dst.height)
+) NY_PRE(dy > 0) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(left.lead >= 1 && left.end() > directional_max_base(dst.width, dst.height, mrl_index) + 2);
+
+void blend_ibp_z1(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) NY_PRE(
+    mode_index >= 0 && mode_index < ibp_mode_count
+) NY_PRE(is_intra_block_size(dst.width, dst.height)) NY_PRE(second.width == dst.width && second.height == dst.height);
+
+void blend_ibp_z3(IbpWeights const& weights, int mode_index, PlaneView dst, ConstPlaneView second) NY_PRE(
+    mode_index >= 0 && mode_index < ibp_mode_count
+) NY_PRE(is_intra_block_size(dst.width, dst.height)) NY_PRE(second.width == dst.width && second.height == dst.height);
+
+} // namespace avx512
+
 } // namespace nyav2

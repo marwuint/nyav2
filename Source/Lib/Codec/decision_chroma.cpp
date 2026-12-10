@@ -148,7 +148,7 @@ int64_t SuperblockSearch::predict_cfl(TxBlockPlace const& place, CflChoice choic
     PlaneView const prediction(buffers_.prediction.data(), w, w, h);
     if (choice.type == CflType::MultiHypothesis) {
         NY_ASSERT(cfl.mhccp_allowed);
-        predict_mhccp(
+        sequence_.kernels->predict_mhccp(
             cfl.mhccp,
             cfl.mhccp_parameters[p][choice.mh_dir],
             choice.mh_dir,
