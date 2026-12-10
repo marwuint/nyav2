@@ -13,6 +13,8 @@
 #include "Inter/warp.hpp"
 #include "Intra/intra_predictors.hpp"
 #include "Kernel/cpu_features.hpp"
+#include "Quant/qmatrix.hpp"
+#include "Quant/quantize.hpp"
 #include "Transform/forward_2d.hpp"
 #include "Transform/inverse_2d.hpp"
 
@@ -42,6 +44,23 @@ struct KernelTable {
         ConstPlaneView ref,
         int cell_rows,
         std::span<uint32_t> sads
+    );
+
+    // Quant: the decoder's dequantizer, and the coefficients in fractions of their steps that
+    // the trellis quantizers start from.
+    void (*dequantize_block)(
+        std::span<Coeff const> levels,
+        std::array<int32_t, 2> const& dequant,
+        std::span<QmVal const> inverse_matrix,
+        int shift,
+        BitDepth depth,
+        std::span<Coeff> out
+    );
+    void (*scale_coefficients)(
+        std::span<Coeff const> coeff,
+        std::span<int32_t const> step,
+        int bits,
+        std::span<int64_t> out
     );
 
     // Intra: indexed by `IntraPredictor`.

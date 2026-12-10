@@ -156,6 +156,13 @@ int64_t avm_rdmult(int const qindex, BitDepth const depth, int const plane, bool
 }
 
 // One transform block and everything around it.
+// The kernels of this machine (or of NYAV2_CPU_LEVEL), chosen once: the micro-benchmark
+// builds a block per call.
+KernelTable const& kernels() {
+    static KernelTable const& table = select_kernel_table();
+    return table;
+}
+
 struct Case {
     TxSize size = TxSize::Tx4x4;
     TxType type = TxType::DctDct;
@@ -240,6 +247,7 @@ struct Case {
             .rate = &ctx,
             .rdmult = rdmult,
             .rounding = {.per_position = rounding, .uniform = uniform_rounding},
+            .kernels = &kernels(),
         };
     }
 

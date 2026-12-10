@@ -7,6 +7,7 @@
 #include "Entropy/rate_estimator.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Globals/contracts.hpp"
+#include "Kernel/kernel_table.hpp"
 #include "Quant/quantize.hpp"
 
 #include <array>
@@ -104,11 +105,13 @@ struct RdoqBlock {
     // avm-enc rdmult of the block's plane (see `rd_cost`).
     int64_t rdmult = 0;
     RoundingOffsets rounding;
+    // The kernels of the encoder's CPU level (dequantizing, and scaling for the searches).
+    KernelTable const* kernels = nullptr;
 };
 
 // O(1) preconditions of every entry point.
 [[nodiscard]] constexpr bool rdoq_block_valid(RdoqBlock const& b) {
-    return b.rate != nullptr && coeff_rate_args_valid(b.syntax)
+    return b.rate != nullptr && b.kernels != nullptr && coeff_rate_args_valid(b.syntax)
            && std::cmp_equal(b.coeff.size(), b.syntax.coeffs.size())
            && std::cmp_equal(b.rate->seg_eob, b.coeff.size()) && b.rate->plane == b.syntax.plane
            && b.quant.log_scale == tx_scale(b.syntax.tx_size) && !b.rate->use_fsc

@@ -2,6 +2,7 @@
 #include "Kernel/dsp_variants.hpp"
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Kernel/quant_variants.hpp"
 #include "check.hpp"
 
 #include <algorithm>
@@ -71,6 +72,8 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.warp_extended != nullptr);
     CHECK(table.downsample_2x2 != nullptr);
     CHECK(table.sad_grid != nullptr);
+    CHECK(table.dequantize_block != nullptr);
+    CHECK(table.scale_coefficients != nullptr);
 }
 
 // The inter kernels through the table against the scalar ones, on a 16x16 block.
@@ -307,6 +310,14 @@ constexpr std::array entries{
     entry<&KernelTable::satd>("satd", nyav2::test::check_satd),
     entry<&KernelTable::downsample_2x2>("downsample_2x2", nyav2::test::check_downsample_2x2),
     entry<&KernelTable::sad_grid>("sad_grid", nyav2::test::check_sad_grid),
+    entry<&KernelTable::dequantize_block>(
+        "dequantize_block",
+        nyav2::test::check_dequantize_block
+    ),
+    entry<&KernelTable::scale_coefficients>(
+        "scale_coefficients",
+        nyav2::test::check_scale_coefficients
+    ),
     entry<&KernelTable::predict_intra>("predict_intra"),
     entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
     entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),

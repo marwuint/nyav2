@@ -83,6 +83,12 @@ enum class Tools : uint8_t {
 };
 
 // One transform block, the quantizer and the coding state around it.
+// The kernels of this machine (or of NYAV2_CPU_LEVEL), chosen once.
+KernelTable const& kernels() {
+    static KernelTable const& table = select_kernel_table();
+    return table;
+}
+
 struct Case {
     TxSize size = TxSize::Tx4x4;
     int plane = 0;
@@ -155,6 +161,7 @@ struct Case {
             .rate = &ctx,
             .rdmult = rdmult,
             .rounding = {.per_position = rounding, .uniform = uniform_rounding},
+            .kernels = &kernels(),
         };
     }
 

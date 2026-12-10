@@ -107,6 +107,13 @@ struct Data {
     std::vector<Residual> residual;
     std::array<int, max_coeff_count> coeffs{};
     std::array<int32_t, 64> hadamard{};
+    // Transform coefficients of a moderate quantizer: levels, steps and the coefficients the
+    // steps divide, eight blocks of a 32x32 transform.
+    std::vector<int32_t> levels;
+    std::vector<int32_t> steps;
+    std::vector<int32_t> transformed;
+    std::vector<int32_t> dequantized;
+    std::vector<int64_t> scaled;
 };
 
 Data make_data() {
@@ -128,6 +135,24 @@ Data make_data() {
     });
     std::ranges::generate(data.residual, [&] {
         return static_cast<Residual>(difference(rng));
+    });
+    constexpr size_t quant_count = size_t{8} * 1024;
+    std::uniform_int_distribution<int> level(-40, 40);
+    std::uniform_int_distribution<int> step(200, 4000);
+    std::uniform_int_distribution<int> coefficient(-60000, 60000);
+    data.levels.resize(quant_count);
+    data.steps.resize(quant_count);
+    data.transformed.resize(quant_count);
+    data.dequantized.resize(quant_count);
+    data.scaled.resize(quant_count);
+    std::ranges::generate(data.levels, [&] {
+        return level(rng);
+    });
+    std::ranges::generate(data.steps, [&] {
+        return step(rng);
+    });
+    std::ranges::generate(data.transformed, [&] {
+        return coefficient(rng);
     });
     return data;
 }
@@ -410,6 +435,46 @@ struct Bench {
                }));
     }
 
+    // The dequantizer and the scaling the trellis quantizers start from, for one transform of
+    // `count` coefficients (the TCQ shifts of a 32x32 transform).
+    void quant(int count, int64_t iterations) const {
+        auto const n = static_cast<size_t>(count);
+        auto const block = [n](int64_t i) {
+            return (static_cast<size_t>(i) % 8) * n;
+        };
+        std::array<int32_t, 2> const dequant{1200, 1500};
+        report(
+            std::format("dequantize_block_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                std::span<nyav2::Coeff> const out = std::span{data.dequantized}.subspan(at, n);
+                kernels.dequantize_block(
+                    std::span{data.levels}.subspan(at, n),
+                    dequant,
+                    {},
+                    2,
+                    depth,
+                    out
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(out[n / 2]));
+            })
+        );
+        report(
+            std::format("scale_coefficients_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                std::span<int64_t> const out = std::span{data.scaled}.subspan(at, n);
+                kernels.scale_coefficients(
+                    std::span{data.transformed}.subspan(at, n),
+                    std::span{data.steps}.subspan(at, n),
+                    14,
+                    out
+                );
+                return static_cast<uint64_t>(out[n / 2]);
+            })
+        );
+    }
+
     void others(int64_t iterations) {
         report(
             "hadamard_8x8",
@@ -455,6 +520,9 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
         bench.subpel(side, iterations);
     }
     bench.block_match(base * scale / 64);
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.quant(count, std::max<int64_t>((base * scale * 4) / count, 1000));
+    }
     return results;
 }
 

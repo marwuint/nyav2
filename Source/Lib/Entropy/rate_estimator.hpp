@@ -472,7 +472,7 @@ struct LevelContexts {
     int const pos,
     int const bwl
 ) {
-    size_t const stride = static_cast<size_t>(levels_stride(bwl));
+    auto const stride = static_cast<size_t>(levels_stride(bwl));
     std::span<uint8_t const> const at = levels.subspan(static_cast<size_t>(padded_idx(pos, bwl)));
     int const right = at[1];
     int const below = at[stride];

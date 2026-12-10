@@ -405,4 +405,16 @@ void dequantize_block(
     }
 }
 
+void scale_coefficients(
+    std::span<Coeff const> coeff,
+    std::span<int32_t const> step,
+    int bits,
+    std::span<int64_t> out
+) {
+    for (size_t i = 0; i < coeff.size(); ++i) {
+        int64_t const magnitude = coeff[i] < 0 ? -int64_t{coeff[i]} : int64_t{coeff[i]};
+        out[i] = shift_left(magnitude, bits) / std::max(step[i], 1);
+    }
+}
+
 } // namespace nyav2

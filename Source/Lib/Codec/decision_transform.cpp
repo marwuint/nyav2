@@ -210,6 +210,7 @@ RdoqResult SuperblockSearch::quantize(
         .rate = &rate_context,
         .rdmult = trellis_rdmult_,
         .rounding = {.per_position = {}, .uniform = plain_rounding_offset},
+        .kernels = sequence_.kernels,
     };
     QuantOutput const out{
         .qcoeff = std::span{buffers_.qcoeff}.first(coded),

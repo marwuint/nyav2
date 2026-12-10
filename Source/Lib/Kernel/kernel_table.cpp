@@ -18,6 +18,8 @@ constexpr KernelTable scalar_table{
     .satd = satd,
     .downsample_2x2 = downsample_2x2,
     .sad_grid = sad_grid,
+    .dequantize_block = dequantize_block,
+    .scale_coefficients = scale_coefficients,
     .predict_intra = scalar_intra_predictors,
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,
@@ -46,6 +48,8 @@ constexpr KernelTable avx2_table = [] {
     table.satd = avx2::satd;
     table.downsample_2x2 = avx2::downsample_2x2;
     table.sad_grid = avx2::sad_grid;
+    table.dequantize_block = avx2::dequantize_block;
+    table.scale_coefficients = avx2::scale_coefficients;
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;

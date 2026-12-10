@@ -192,12 +192,59 @@ inline constexpr int32_t max_level = 1048575; // 2^20 - 1
     return std::clamp(level < 0 ? -dq : dq, -limit, limit - 1);
 }
 
+// True when `dequantize_block` accepts its arguments, checked in O(1): the steps and shift of
+// `dequantize_coefficient`, and `out` and the matrix as long as `levels`. Each level must also
+// lie in [-max_level, max_level], which the scalar kernel checks per coefficient.
+[[nodiscard]] constexpr bool dequantize_args_valid(
+    std::span<Coeff const> levels,
+    std::array<int32_t, 2> const& dequant,
+    std::span<QmVal const> inverse_matrix,
+    int shift,
+    std::span<Coeff const> out
+) {
+    return shift >= 0 && shift <= 3 && dequant[0] >= 0 && dequant[1] >= 0
+           && out.size() == levels.size()
+           && (inverse_matrix.empty() || inverse_matrix.size() == levels.size());
+}
+
 // Dequantize every coded coefficient of a transform. `levels` and `out` hold the coded
 // coefficients in raster order (`coded_tx_width` wide); position 0 is the DC coefficient.
-// `inverse_matrix` is empty or the inverse matrix of the coded transform size.
-// AV2 spec 7.14.4.
-void dequantize_block(std::span<Coeff const> levels, std::array<int32_t, 2> const& dequant, std::span<QmVal const> inverse_matrix, int shift, BitDepth depth, std::span<Coeff> out) NY_PRE(shift >= 0 && shift <= 3) NY_PRE(
-    out.size() == levels.size()
-) NY_PRE(inverse_matrix.empty() || inverse_matrix.size() == levels.size());
+// `inverse_matrix` is empty or the inverse matrix of the coded transform size. With TCQ the
+// levels are the signed TCQ indices. AV2 spec 7.14.4.
+void dequantize_block(
+    std::span<Coeff const> levels,
+    std::array<int32_t, 2> const& dequant,
+    std::span<QmVal const> inverse_matrix,
+    int shift,
+    BitDepth depth,
+    std::span<Coeff> out
+) NY_PRE(dequantize_args_valid(levels, dequant, inverse_matrix, shift, out));
+
+// Largest `bits` of `scale_coefficients`: |coeff| << bits stays below 2^52.
+inline constexpr int max_scale_bits = 20;
+
+// `out[i] = (|coeff[i]| << bits) / max(step[i], 1)`, rounded down: each coefficient in units of
+// 2^-bits of its step, where a trellis measures the distance to the reconstruction points.
+void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> step, int bits, std::span<int64_t> out) NY_PRE(
+    bits >= 0 && bits <= max_scale_bits
+) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
+
+// The AVX2 variants (quantize_avx2.cpp): the same contracts and results.
+namespace avx2 {
+
+void dequantize_block(
+    std::span<Coeff const> levels,
+    std::array<int32_t, 2> const& dequant,
+    std::span<QmVal const> inverse_matrix,
+    int shift,
+    BitDepth depth,
+    std::span<Coeff> out
+) NY_PRE(dequantize_args_valid(levels, dequant, inverse_matrix, shift, out));
+
+void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> step, int bits, std::span<int64_t> out) NY_PRE(
+    bits >= 0 && bits <= max_scale_bits
+) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
+
+} // namespace avx2
 
 } // namespace nyav2

@@ -60,7 +60,7 @@ class Guarded {
         CHECK(mprotect(base_ + ((data_pages_ + 1) * page), page, PROT_NONE) == 0);
         std::byte* const first = base_ + page;
         std::byte* const last = base_ + ((data_pages_ + 1) * page);
-        // T is at most 4 bytes and a page holds a whole number of them, so either end aligns.
+        // T is at most 8 bytes and a page holds a whole number of them, so either end aligns.
         begin_ = reinterpret_cast<T*>(first); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         end_ = reinterpret_cast<T*>(last); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         data_ = flush == Flush::Start ? begin_ : end_ - used;

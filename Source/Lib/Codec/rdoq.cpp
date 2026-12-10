@@ -69,20 +69,27 @@ struct Facts {
     std::span<int64_t const> scaled;
 };
 
-Facts compute_facts(RdoqBlock const& block, bool const tcq, RdoqWorkspace& work) {
-    std::span<int32_t> const steps = work.step;
-    std::span<int64_t> const scaled = work.scaled;
+Facts compute_facts(
+    RdoqBlock const& block,
+    bool const tcq,
+    std::span<int32_t> const steps,
+    std::span<int64_t> const scaled
+) {
     auto const n = block.coeff.size();
     int const dq_shift = block.quant.log_scale + static_cast<int>(tcq);
     std::array<int32_t, 2> const& dequant = block.quant.quantizer.dequant;
     std::span<QmVal const> const inverse = block.quant.matrices.inverse;
     for (size_t pos = 0; pos < n; ++pos) {
-        int32_t const step = inverse.empty()
-                                 ? dequant[pos == 0 ? 0 : 1]
-                                 : dequant_step(dequant, static_cast<int>(pos), inverse);
-        steps[pos] = step;
-        scaled[pos] = scaled_value(block.coeff[pos], step, dq_shift);
+        steps[pos] = inverse.empty() ? dequant[pos == 0 ? 0 : 1]
+                                     : dequant_step(dequant, static_cast<int>(pos), inverse);
     }
+    // `scaled_value` of every coefficient.
+    block.kernels->scale_coefficients(
+        block.coeff,
+        steps.first(n),
+        quant_table_bits + dq_shift + rounding_bits,
+        scaled.first(n)
+    );
     return {.step = steps.first(n), .scaled = scaled.first(n)};
 }
 
@@ -1189,7 +1196,13 @@ class Greedy {
 } // namespace
 
 RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
-    plain_rounding(block, {}, out.qcoeff);
+    // Filled by `compute_facts` for the block's coefficients, and left out of the hardened
+    // build's zeroing of locals.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> steps;
+    [[gnu::uninitialized]] std::array<int64_t, rdoq_max_coeffs> scaled;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+    plain_rounding(block, compute_facts(block, block.rate->use_tcq, steps, scaled), out.qcoeff);
     Evaluated e = evaluate(block, out.qcoeff, out.dqcoeff, {});
     if (e.cost == no_cost) {
         // Not codable (see the header): report the rate as if it were, for the caller's tally.
@@ -1206,29 +1219,33 @@ int rdoq_dequantize(
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
-    std::ranges::fill(dqcoeff, 0);
     int const eob = end_of_block(levels, scan);
-    int state = 0;
-    for (int c = eob - 1; c >= 0; --c) {
-        int const pos = scan[as_index(c)];
-        int32_t const level = std::abs(levels[as_index(pos)]);
-        if (level != 0) {
-            int32_t const step =
-                dequant_step(block.quant.quantizer.dequant, pos, block.quant.matrices.inverse);
-            // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1).
-            int32_t const index = ctx.use_tcq ? tcq_index(level, (state >> 1) & 1) : level;
-            int32_t const signed_index = levels[as_index(pos)] < 0 ? -index : index;
-            dqcoeff[as_index(pos)] = dequantize_coefficient(
-                signed_index,
-                step,
-                block.quant.log_scale + static_cast<int>(ctx.use_tcq),
-                block.depth
-            );
-        }
-        if (ctx.use_tcq) {
+    std::span<Coeff const> indices = levels;
+    // Filled below for the block's positions (and not zeroed by the hardened build).
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<Coeff, rdoq_max_coeffs> tcq_indices;
+    if (ctx.use_tcq) {
+        // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1).
+        std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
+        std::ranges::fill(signed_indices, 0);
+        int state = 0;
+        for (int c = eob - 1; c >= 0; --c) {
+            auto const pos = as_index(scan[as_index(c)]);
+            int32_t const level = std::abs(levels[pos]);
+            int32_t const index = tcq_index(level, (state >> 1) & 1);
+            signed_indices[pos] = levels[pos] < 0 ? -index : index;
             state = next_tcq_state(state, level);
         }
+        indices = signed_indices;
     }
+    block.kernels->dequantize_block(
+        indices,
+        block.quant.quantizer.dequant,
+        block.quant.matrices.inverse,
+        block.quant.log_scale + static_cast<int>(ctx.use_tcq),
+        block.depth,
+        dqcoeff
+    );
     return eob;
 }
 
@@ -1243,7 +1260,7 @@ RdoqResult rdoq_quantize(
     QuantOutput const& out,
     RdoqSink* const sink
 ) {
-    Facts const facts = compute_facts(block, false, work);
+    Facts const facts = compute_facts(block, false, work.step, work.scaled);
     int const end = search_end(block, facts, false);
     Greedy search(block, facts, options, work, out);
     bool const found = search.run(end);
@@ -1433,11 +1450,12 @@ class Trellis {
         int32_t const sign = sign_rate(ctx_, pos, p.negative(), false).value;
         // The rows of a view, and the rates of a view and quantizer, which depend on the state
         // only through the escape predictor: computed once for the states that share them.
-        // Filled before use (`have_rows`, `have_rates`); zeroing them would cost more than the
-        // step.
+        // Filled before use (`have_rows`, `have_rates`); zeroing them, as the hardened build
+        // does with locals, would cost more than the step.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
-        std::array<LevelRates, rdoq_tcq_states + 1> rows;
-        std::array<ViewRates, static_cast<size_t>(2 * (rdoq_tcq_states + 1))> rates;
+        [[gnu::uninitialized]] std::array<LevelRates, rdoq_tcq_states + 1> rows;
+        [[gnu::uninitialized]] std::array<ViewRates, static_cast<size_t>(2 * (rdoq_tcq_states + 1))>
+            rates;
         // NOLINTEND(cppcoreguidelines-pro-type-member-init)
         uint32_t have_rows = 0;
         uint32_t have_rates = 0;
@@ -1592,7 +1610,7 @@ RdoqResult tcq_quantize(
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::ranges::fill(out.qcoeff, 0);
-    Facts const facts = compute_facts(block, true, work);
+    Facts const facts = compute_facts(block, true, work.step, work.scaled);
     int const end = search_end(block, facts, true);
     Trellis trellis(block, facts, options, work);
     int const best = trellis.run(end);
