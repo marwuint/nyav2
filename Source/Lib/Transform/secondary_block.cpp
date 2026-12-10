@@ -147,7 +147,8 @@ namespace {
 int64_t secondary_outputs(
     std::span<int const> const coeffs,
     SecondaryTxBlock const& block,
-    std::array<int, ist_8x8_width_max>& out
+    std::array<int, ist_8x8_width_max>& out,
+    SecondaryKernels const& kernels
 ) {
     int const cls = size_class(block.tx_size, block.tx_type);
     int const inputs = stx_input_count(cls);
@@ -155,14 +156,7 @@ int64_t secondary_outputs(
     for (int i = 0; i < inputs; ++i) {
         in[static_cast<size_t>(i)] = coeffs[stx_position(block, cls, i)];
     }
-    forward_secondary_transform(
-        in,
-        out,
-        block.kernel_set,
-        block.sec_tx_type - 1,
-        cls,
-        block.bit_depth
-    );
+    kernels.forward(in, out, block.kernel_set, block.sec_tx_type - 1, cls, block.bit_depth);
 
     // AVM sec_tx_sse: the energy of the outputs, scaled to 8 bits and to the primary
     // transform's coefficient scale (MAX_TX_SCALE is 1).
@@ -188,10 +182,11 @@ int64_t secondary_outputs(
 int64_t forward_secondary_block(
     std::span<int> const coeffs,
     SecondaryTxBlock const& block,
-    std::span<int16_t const> const scan
+    std::span<int16_t const> const scan,
+    SecondaryKernels const& kernels
 ) {
     std::array<int, ist_8x8_width_max> out{};
-    int64_t const energy = secondary_outputs(coeffs, block, out);
+    int64_t const energy = secondary_outputs(coeffs, block, out, kernels);
     std::ranges::fill(coeffs.first(stx_block_area(block.tx_size)), 0);
     int const outputs = stx_coded_count(block.tx_size, block.tx_type);
     for (int i = 0; i < outputs; ++i) {
@@ -204,10 +199,11 @@ int64_t forward_secondary_block(
     std::span<int const> const primary,
     std::span<int> const secondary,
     SecondaryTxBlock const& block,
-    std::span<int16_t const> const scan
+    std::span<int16_t const> const scan,
+    SecondaryKernels const& kernels
 ) {
     std::array<int, ist_8x8_width_max> out{};
-    int64_t const energy = secondary_outputs(primary, block, out);
+    int64_t const energy = secondary_outputs(primary, block, out, kernels);
     int const outputs = stx_coded_count(block.tx_size, block.tx_type);
     for (int i = 0; i < outputs; ++i) {
         secondary[static_cast<size_t>(scan[static_cast<size_t>(i)])] = out[static_cast<size_t>(i)];
@@ -219,7 +215,8 @@ int64_t forward_secondary_block(
 void inverse_secondary_block(
     std::span<int> const coeffs,
     SecondaryTxBlock const& block,
-    std::span<int16_t const> const scan
+    std::span<int16_t const> const scan,
+    SecondaryKernels const& kernels
 ) {
     int const cls = size_class(block.tx_size, block.tx_type);
     int const n = stx_output_count(cls);
@@ -230,14 +227,7 @@ void inverse_secondary_block(
         coeffs[pos] = 0;
     }
     std::array<int, ist_8x8_width> out{};
-    inverse_secondary_transform(
-        coefs,
-        out,
-        block.kernel_set,
-        block.sec_tx_type - 1,
-        cls,
-        block.bit_depth
-    );
+    kernels.inverse(coefs, out, block.kernel_set, block.sec_tx_type - 1, cls, block.bit_depth);
     for (int i = 0; i < stx_input_count(cls); ++i) {
         coeffs[stx_position(block, cls, i)] = out[static_cast<size_t>(i)];
     }

@@ -218,9 +218,13 @@ std::span<Coeff const> SuperblockSearch::secondary_transform(
         coded
     );
     std::span<Coeff> const out = std::span{buffers_.secondary_coeffs}.first(coded);
-    static_cast<void>(
-        forward_secondary_block(primary, out, block, scan_order(place.size, block.tx_type).scan)
-    );
+    static_cast<void>(forward_secondary_block(
+        primary,
+        out,
+        block,
+        scan_order(place.size, block.tx_type).scan,
+        secondary_kernels(*sequence_.kernels)
+    ));
     return out;
 }
 
@@ -361,7 +365,8 @@ int64_t SuperblockSearch::reconstruct(
             inverse_secondary_block(
                 dqcoeff,
                 secondary_block(place, choice, intra_dir),
-                scan_order(place.size, choice.type).scan
+                scan_order(place.size, choice.type).scan,
+                secondary_kernels(*sequence_.kernels)
             );
             eob = static_cast<int>(coded);
         }

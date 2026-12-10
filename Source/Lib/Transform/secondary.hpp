@@ -132,4 +132,34 @@ void inverse_secondary_transform(std::span<Coeff const> src, std::span<Coeff> ds
     stx_params_valid(set, stx_idx, size_class)
 ) NY_PRE(src.size() >= static_cast<size_t>(stx_output_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_input_count(size_class)));
 
+// The two kernels as the dispatch table holds them (`KernelTable::forward_secondary_transform`
+// and `inverse_secondary_transform`), for `forward_secondary_block` and
+// `inverse_secondary_block`. The default is the scalar kernels, for tests.
+using SecondaryTransformFn = void (*)(
+    std::span<Coeff const> src,
+    std::span<Coeff> dst,
+    int set,
+    int stx_idx,
+    int size_class,
+    BitDepth bit_depth
+);
+
+struct SecondaryKernels {
+    SecondaryTransformFn forward = forward_secondary_transform;
+    SecondaryTransformFn inverse = inverse_secondary_transform;
+};
+
+// The AVX2 variants (secondary_avx2.cpp): the same contracts and output.
+namespace avx2 {
+
+void forward_secondary_transform(std::span<Coeff const> src, std::span<Coeff> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
+    stx_params_valid(set, stx_idx, size_class)
+) NY_PRE(src.size() >= static_cast<size_t>(stx_input_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_output_count(size_class)));
+
+void inverse_secondary_transform(std::span<Coeff const> src, std::span<Coeff> dst, int set, int stx_idx, int size_class, BitDepth bit_depth) NY_PRE(
+    stx_params_valid(set, stx_idx, size_class)
+) NY_PRE(src.size() >= static_cast<size_t>(stx_output_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_input_count(size_class)));
+
+} // namespace avx2
+
 } // namespace nyav2

@@ -14,6 +14,7 @@
 #include "Common/tx_size.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Transform/secondary.hpp"
 
 #include <algorithm>
 #include <array>
@@ -99,6 +100,18 @@ uint32_t (*volatile sad_scalars_entry)(
     int,
     int
 ) = sad_scalars;
+
+// The name part of a transform type in a case name.
+std::string transform_type_name(nyav2::TxType type) {
+    switch (type) {
+    case nyav2::TxType::AdstAdst:
+        return "_adst";
+    case nyav2::TxType::Idtx:
+        return "_idtx";
+    default:
+        return std::format("_type{}", static_cast<int>(type));
+    }
+}
 
 struct Data {
     std::vector<Sample> a;
@@ -289,22 +302,85 @@ struct Bench {
         );
     }
 
-    void transform(nyav2::TxSize tx_size, int size, int64_t iterations) {
+    // The forward and inverse transforms of one square size and type, named
+    // `<direction>_transform[_<type>]_<size>x<size>`.
+    void transform(nyav2::TxSize tx_size, nyav2::TxType type, int size, int64_t iterations) {
+        std::string const kind = type == nyav2::TxType::DctDct ? "" : transform_type_name(type);
         nyav2::ForwardTransformParams const params{
             .tx_size = tx_size,
-            .tx_type = nyav2::TxType::DctDct,
+            .tx_type = type,
             .bit_depth = depth,
             .lossless = false,
             .use_ddt = false,
         };
         report(
-            std::format("forward_transform_{0}x{0}", size),
+            std::format("forward_transform{1}_{0}x{0}", size, kind),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
                 ConstResidualView const
                     residual(data.residual.data() + offset(at), plane_size, size, size);
                 kernels.forward_transform_2d(residual, data.coeffs, params);
                 return static_cast<uint64_t>(static_cast<uint32_t>(data.coeffs[1]));
+            })
+        );
+        nyav2::Inverse2dParams const inverse_params{
+            .tx_size = tx_size,
+            .tx_type = type,
+            .bit_depth = depth,
+            .eob = 1,
+            .lossless = false,
+            .use_ddt = false,
+        };
+        auto const coded = static_cast<size_t>(nyav2::coded_tx_width(tx_size))
+                           * static_cast<size_t>(nyav2::coded_tx_height(tx_size));
+        report(
+            std::format("inverse_transform{1}_add_{0}x{0}", size, kind),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                // A block of a moderate quantizer: the first coefficients of the data.
+                std::span<int32_t const> const coeffs =
+                    std::span{data.transformed}.subspan(static_cast<size_t>(i % 8) * 1024, coded);
+                PlaneView const dest(data.out.data() + offset(at), plane_size, size, size);
+                kernels.inverse_transform_2d_add(coeffs, dest, inverse_params);
+                return static_cast<uint64_t>(dest.data[1]);
+            })
+        );
+    }
+
+    // The secondary transform of one kernel shape: the 16 inputs of 4xN blocks, the 48 inputs
+    // of 8x8 and larger ones.
+    void secondary(int size_class, int64_t iterations) {
+        auto const inputs = static_cast<size_t>(nyav2::stx_input_count(size_class));
+        auto const outputs = static_cast<size_t>(nyav2::stx_output_count(size_class));
+        std::array<int32_t, nyav2::ist_8x8_width> result{};
+        report(
+            std::format("forward_secondary_class{}", size_class),
+            measure(repeats, iterations, [&](int64_t i) {
+                auto const at = static_cast<size_t>(i % 64) * 64;
+                kernels.forward_secondary_transform(
+                    std::span{data.transformed}.subspan(at, inputs),
+                    result,
+                    static_cast<int>(i % 7),
+                    static_cast<int>(i % 3),
+                    size_class,
+                    depth
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(result[1]));
+            })
+        );
+        report(
+            std::format("inverse_secondary_class{}", size_class),
+            measure(repeats, iterations, [&](int64_t i) {
+                auto const at = static_cast<size_t>(i % 64) * 64;
+                kernels.inverse_secondary_transform(
+                    std::span{data.transformed}.subspan(at, outputs),
+                    result,
+                    static_cast<int>(i % 7),
+                    static_cast<int>(i % 3),
+                    size_class,
+                    depth
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(result[1]));
             })
         );
     }
@@ -510,8 +586,27 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     }
     bench.intra(8, base * scale);
     bench.intra(16, base * scale / 2);
-    bench.transform(nyav2::TxSize::Tx8x8, 8, base * scale / 8);
-    bench.transform(nyav2::TxSize::Tx16x16, 16, base * scale / 32);
+    for (auto const [tx_size, size] : {
+             std::pair{nyav2::TxSize::Tx4x4, 4},
+             std::pair{nyav2::TxSize::Tx8x8, 8},
+             std::pair{nyav2::TxSize::Tx16x16, 16},
+             std::pair{nyav2::TxSize::Tx32x32, 32},
+             std::pair{nyav2::TxSize::Tx64x64, 64},
+         }) {
+        bench.transform(
+            tx_size,
+            nyav2::TxType::DctDct,
+            size,
+            std::max<int64_t>((base * scale * 8) / (static_cast<int64_t>(size) * size), 500)
+        );
+    }
+    bench.transform(nyav2::TxSize::Tx8x8, nyav2::TxType::AdstAdst, 8, base * scale / 8);
+    bench.transform(nyav2::TxSize::Tx16x16, nyav2::TxType::AdstAdst, 16, base * scale / 32);
+    bench.transform(nyav2::TxSize::Tx16x16, nyav2::TxType::Idtx, 16, base * scale / 32);
+    for (int const size_class :
+         {nyav2::stx_size_4x4, nyav2::stx_size_8x8_dct, nyav2::stx_size_large_dct}) {
+        bench.secondary(size_class, base * scale / 8);
+    }
     bench.others(base * scale / 4);
     bench.inter(base * scale / 16);
     for (int const side : {4, 8, 16, 32, 64}) {

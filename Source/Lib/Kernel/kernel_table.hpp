@@ -17,6 +17,7 @@
 #include "Quant/quantize.hpp"
 #include "Transform/forward_2d.hpp"
 #include "Transform/inverse_2d.hpp"
+#include "Transform/secondary.hpp"
 
 #include <array>
 #include <cstddef>
@@ -87,6 +88,8 @@ struct KernelTable {
         PlaneView dest,
         Inverse2dParams const& params
     );
+    SecondaryTransformFn forward_secondary_transform;
+    SecondaryTransformFn inverse_secondary_transform;
 
     // Inter: the two passes of the sub-pixel filters (the second for a single or a compound
     // prediction), the combination of two compound predictions, and the two warp filters.
@@ -161,6 +164,15 @@ struct KernelTable {
         .vertical = table.convolve_vertical,
         .vertical_compound = table.convolve_vertical_compound,
         .workspace = workspace,
+    };
+}
+
+// The secondary transform kernels of `table`, for `forward_secondary_block` and
+// `inverse_secondary_block`.
+[[nodiscard]] inline SecondaryKernels secondary_kernels(KernelTable const& table) {
+    return {
+        .forward = table.forward_secondary_transform,
+        .inverse = table.inverse_secondary_transform,
     };
 }
 
