@@ -61,6 +61,10 @@ constexpr KernelTable scalar_table{
     .blend_inter_intra = blend_inter_intra,
     .warp_affine = warp_affine,
     .warp_extended = warp_extended,
+    .opfl_difference = opfl_difference,
+    .opfl_gradients = opfl_gradients,
+    .refinemv_sad = refinemv_sad,
+    .apply_bawp = apply_bawp,
 };
 
 // A level starts as a copy of the level below it and replaces the entries it has variants
@@ -114,6 +118,10 @@ constexpr KernelTable avx2_table = [] {
     table.blend_inter_intra = avx2::blend_inter_intra;
     table.warp_affine = avx2::warp_affine;
     table.warp_extended = avx2::warp_extended;
+    table.opfl_difference = avx2::opfl_difference;
+    table.opfl_gradients = avx2::opfl_gradients;
+    table.refinemv_sad = avx2::refinemv_sad;
+    table.apply_bawp = avx2::apply_bawp;
     table.cdef_find_dir = avx2::cdef_find_dir;
     table.cdef_filter_block = avx2::cdef_filter_block;
     table.deblock_edge = avx2::deblock_edge;
@@ -146,6 +154,7 @@ constexpr KernelTable avx512_table = [] {
     table.convolve_horizontal = avx512::convolve_horizontal;
     table.convolve_vertical = avx512::convolve_vertical;
     table.convolve_vertical_compound = avx512::convolve_vertical_compound;
+    table.apply_bawp = avx512::apply_bawp;
 #endif
     return table;
 }();

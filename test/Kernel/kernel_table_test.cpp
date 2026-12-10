@@ -5,6 +5,7 @@
 #include "Kernel/intra_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/quant_variants.hpp"
+#include "Kernel/refinement_variants.hpp"
 #include "Kernel/transform_variants.hpp"
 #include "check.hpp"
 
@@ -96,6 +97,10 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.blend_inter_intra != nullptr);
     CHECK(table.warp_affine != nullptr);
     CHECK(table.warp_extended != nullptr);
+    CHECK(table.opfl_difference != nullptr);
+    CHECK(table.opfl_gradients != nullptr);
+    CHECK(table.refinemv_sad != nullptr);
+    CHECK(table.apply_bawp != nullptr);
     CHECK(table.downsample_2x2 != nullptr);
     CHECK(table.sad_grid != nullptr);
     CHECK(table.dequantize_block != nullptr);
@@ -460,6 +465,13 @@ constexpr std::array entries{
     ),
     entry<&KernelTable::warp_affine>("warp_affine", nyav2::test::check_warp_affine),
     entry<&KernelTable::warp_extended>("warp_extended", nyav2::test::check_warp_extended),
+    entry<&KernelTable::opfl_difference>(
+        "opfl_difference",
+        nyav2::test::check_opfl_difference
+    ),
+    entry<&KernelTable::opfl_gradients>("opfl_gradients", nyav2::test::check_opfl_gradients),
+    entry<&KernelTable::refinemv_sad>("refinemv_sad", nyav2::test::check_refinemv_sad),
+    entry<&KernelTable::apply_bawp>("apply_bawp", nyav2::test::check_apply_bawp),
 };
 
 static_assert(
