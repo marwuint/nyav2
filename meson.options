@@ -29,3 +29,9 @@ option(
   value: '',
   description: 'dav2d binary for the encoder conformance test (default: dav2d/build/tools/dav2d beside avm_dir)',
 )
+option(
+  'simd',
+  type: 'boolean',
+  value: true,
+  description: 'Build the SIMD levels of the host architecture (false: scalar kernels only, as on a host with no levels)',
+)

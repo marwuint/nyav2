@@ -1,15 +1,16 @@
 // Times calls of kernels through the dispatch table. `tools/bench_contracts.py` builds this
 // program once per contract semantic and compares the results; see Docs/architecture.md.
 //
-//     nyav2-kernel-bench [--repeats N] [--scale PERCENT] [--level NAME]
+//     nyav2-kernel-bench [--repeats N] [--scale PERCENT] [--level NAME | --tuning NAME]
 //     nyav2-kernel-bench --compare [--repeats N] [--scale PERCENT]
 //
 // Output: one line per case, "<name>\t<nanoseconds per call, median of the repeats>\t<lowest>\t
-// <highest>\t<checksum>", for the table of `--level` (default scalar). The checksum folds every
-// result, so a build that skipped the work or computed something else shows up as a different
-// checksum. `--compare` times every level this machine runs and prints, per case, "<name>\t
-// <scalar ns>" and then "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT"
-// for the checksums: a variant that computes something else than the scalar kernel says so.
+// <highest>\t<checksum>", for the table of `--level` (default scalar) or of the tuning that
+// `--tuning` names (Kernel/kernel_table.hpp). The checksum folds every result, so a build that
+// skipped the work or computed something else shows up as a different checksum. `--compare`
+// times every level this machine runs and prints, per case, "<name>\t<scalar ns>" and then
+// "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT" for the checksums: a
+// variant that computes something else than the scalar kernel says so.
 
 #include "Common/tx_size.hpp"
 #include "Kernel/cpu_features.hpp"
@@ -1102,11 +1103,11 @@ struct Bench {
     }
 };
 
-// Every case, on the table of `level`.
-Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale) {
+// Every case, on `kernels`.
+Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, int64_t scale) {
     Results results;
     Bench bench{
-        .kernels = nyav2::kernel_table(level),
+        .kernels = kernels,
         .data = data,
         .repeats = repeats,
         .results = results,
@@ -1175,8 +1176,8 @@ void compare(Data& data, int repeats, int64_t scale) {
     std::vector<nyav2::CpuLevel> names;
     for (size_t i = 0; i < nyav2::cpu_level_count; ++i) {
         auto const level = static_cast<nyav2::CpuLevel>(i);
-        if (level <= nyav2::detect_cpu_level()) {
-            levels.push_back(run_cases(level, data, repeats, scale));
+        if (nyav2::cpu_runs(nyav2::detect_cpu(), level)) {
+            levels.push_back(run_cases(nyav2::kernel_table(level), data, repeats, scale));
             names.push_back(level);
         }
     }
@@ -1204,7 +1205,7 @@ int main(int argc, char** argv) {
     int repeats = 7;
     int64_t scale = 100;
     bool comparing = false;
-    nyav2::CpuLevel level = nyav2::CpuLevel::Scalar;
+    nyav2::KernelTable const* kernels = &nyav2::kernel_table(nyav2::CpuLevel::Scalar);
     std::span<char const* const> const arguments(argv + 1, static_cast<size_t>(argc - 1));
     for (size_t i = 0; i < arguments.size(); ++i) {
         std::string_view const name = arguments[i];
@@ -1223,11 +1224,20 @@ int main(int argc, char** argv) {
             std::from_chars(value.data(), value.data() + value.size(), scale);
         } else if (name == "--level") {
             std::optional<nyav2::CpuLevel> const named = nyav2::cpu_level_from_name(value);
-            if (!named.has_value() || *named > nyav2::detect_cpu_level()) {
+            if (!named.has_value() || !nyav2::cpu_runs(nyav2::detect_cpu(), *named)) {
                 std::println(stderr, "level {} is unknown or not supported here", value);
                 return EXIT_FAILURE;
             }
-            level = *named;
+            kernels = &nyav2::kernel_table(*named);
+        } else if (name == "--tuning") {
+            // A tuning's table, on a CPU that runs its level whatever the tuning matches.
+            auto const tunings = nyav2::kernel_tunings();
+            auto const found = std::ranges::find(tunings, value, &nyav2::KernelTuning::name);
+            if (found == tunings.end() || !nyav2::cpu_runs(nyav2::detect_cpu(), found->level)) {
+                std::println(stderr, "tuning {} is unknown or its level not supported here", value);
+                return EXIT_FAILURE;
+            }
+            kernels = found->table;
         }
     }
     repeats = std::max(repeats, 1);
@@ -1236,7 +1246,7 @@ int main(int argc, char** argv) {
         compare(data, repeats, scale);
         return EXIT_SUCCESS;
     }
-    for (auto const& [name, timing] : run_cases(level, data, repeats, scale)) {
+    for (auto const& [name, timing] : run_cases(*kernels, data, repeats, scale)) {
         print_timing(name, timing);
     }
     return EXIT_SUCCESS;
