@@ -1,10 +1,13 @@
 #include "Codec/decision_log.hpp"
+#include "Codec/delta_q.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
 #include "Codec/reference_manager.hpp"
 #include "Codec/stream_headers.hpp"
+#include "Codec/temporal_filter.hpp"
 #include "Codec/tile_writer.hpp"
+#include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 #include "Runtime/object_pool.hpp"
@@ -22,13 +25,92 @@ namespace nyav2 {
 
 namespace {
 
-// Constant quality: the picture manager chose the quantizer from the picture's place in the
-// structure, in decode order, because later frame headers read it (RefBaseQIdx).
+// Constant quality: the picture manager chose the quantizer, in decode order, because later
+// frame headers read it (RefBaseQIdx). This stage runs what needs it: the temporal filter of a
+// key or base-layer picture (Codec/temporal_filter.hpp), one strip per unit, and then the
+// superblock priors of the temporal dependency model (Codec/tpl.hpp).
 class RateControl final : public ParallelStage {
   public:
-    void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
-        picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.qindex));
+    explicit RateControl(SequenceControl const& sequence)
+        : sequence_(sequence)
+        // One per worker, and one for a caller that helps, when the encoder's filter runs.
+        , scratch_(
+              temporal_filter_enabled(sequence) && sequence.lookahead_tools.prefilter == nullptr
+                  ? static_cast<size_t>(sequence.thread_count) + 1
+                  : 0,
+              [](size_t) {
+                  return FilterScratch();
+              }
+          ) {}
+
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        bool const strips = picture.filter_buffer && sequence_.lookahead_tools.prefilter == nullptr;
+        return {
+            .rows = strips ? filter_strip_count(sequence_) : 1,
+            .cols = 1,
+            .dependency = UnitDependency::None,
+        };
     }
+
+    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        if (!picture.filter_buffer) {
+            return;
+        }
+        if (TemporalPrefilter const* const prefilter = sequence_.lookahead_tools.prefilter) {
+            std::inplace_vector<PrefilterNeighbour, max_filter_neighbours> neighbours;
+            for (SourceReference const& neighbour : picture.filter_neighbours) {
+                neighbours.push_back({
+                    .distance = static_cast<int>(neighbour.display_order - picture.display_order),
+                    .source = &neighbour.picture->source,
+                });
+            }
+            prefilter
+                ->filter(picture.source, neighbours, sequence_.bit_depth, *picture.filter_buffer);
+            return;
+        }
+        PoolPtr<FilterScratch> scratch = scratch_.try_acquire();
+        NY_ASSERT(static_cast<bool>(scratch));
+        filter_strip(
+            sequence_,
+            picture,
+            filter_strength(picture.noise_q8, picture.qindex, sequence_.bit_depth),
+            row,
+            *scratch,
+            *picture.filter_buffer
+        );
+    }
+
+    void finish(PictureControl& picture) const override {
+        picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.qindex));
+        if (picture.filter_buffer) {
+            // Nothing reads the original any more: the analysis of the pictures after this one
+            // is done, and no other picture is filtered with it.
+            std::swap(picture.source, *picture.filter_buffer);
+            picture.filter_buffer.reset();
+            extend_borders(picture.source);
+            ConstPlaneView const luma = std::as_const(picture.source).coded_plane(0);
+            picture.source_pyramid.build(luma, motion_kernels(*sequence_.kernels));
+            for (int y = 0; y < luma.height; ++y) {
+                uint64_t sum = 0;
+                for (Sample const sample : luma.row(y)) {
+                    sum = (sum * 31) + sample;
+                }
+                picture.digest = digest_mix(picture.digest, sum);
+            }
+        }
+        tpl_superblock_priors(sequence_, picture, picture.superblock_priors);
+        for (SuperblockCell const& cell : picture.superblock_priors) {
+            picture.digest = digest_mix(
+                picture.digest,
+                (uint64_t{cell.lambda_scale_q4} << 8U) | static_cast<uint8_t>(cell.qindex_offset)
+            );
+        }
+    }
+
+  private:
+    SequenceControl const& sequence_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<FilterScratch> scratch_;
 };
 
 // Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later
@@ -41,6 +123,7 @@ class ModeDecisionConfiguration final : public ParallelStage {
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         load_frame_cdfs(sequence_, picture);
         prepare_mode_decision(sequence_, picture);
+        prepare_superblock_quantizers(sequence_, picture);
         choose_loop_filters(sequence_, picture);
         PictureFeatures const& features = picture.features;
         for (uint8_t const level : {
@@ -91,6 +174,11 @@ class EncDec final : public ParallelStage {
         int const index = sequence_.superblock_index(row, col);
         picture.coding->superblocks[static_cast<size_t>(index)].digest =
             digest_mix(picture.digest, static_cast<uint64_t>(index));
+    }
+
+    // CurrentQIndex as the decoder derives it, which the deblocking filter reads.
+    void finish(PictureControl& picture) const override {
+        settle_delta_q(sequence_, picture);
     }
 
   private:
@@ -300,7 +388,7 @@ class Packetization final : public OrderedStage {
 void install_coding_stages(StageContext const& context) {
     Pipeline& pipeline = context.pipeline;
     SequenceControl const& sequence = context.sequence;
-    pipeline.set_stage(StageId::RateControl, std::make_unique<RateControl>());
+    pipeline.set_stage(StageId::RateControl, std::make_unique<RateControl>(sequence));
     pipeline.set_stage(
         StageId::ModeDecisionConfiguration,
         std::make_unique<ModeDecisionConfiguration>(sequence)

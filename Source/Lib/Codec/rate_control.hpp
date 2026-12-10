@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 namespace nyav2 {
 
@@ -45,6 +46,11 @@ struct RateControlInput {
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
     BitDepth bit_depth = BitDepth::Ten;
+    // The share of the picture that no later picture inherits, in 1/65536, from the temporal
+    // dependency model (Codec/tpl.hpp); nullopt where the model has no data. It refines the
+    // layer table: the picture's step is the `--qp` base's times its square root, or the
+    // table's when that is finer.
+    std::optional<int> retained_q16;
 };
 
 struct QpDecision {

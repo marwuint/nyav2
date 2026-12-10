@@ -85,6 +85,7 @@ SuperblockSearch::SuperblockSearch(
     , full_search_(full_search_sampled(sequence.decisions, picture.display_order, sb_index_))
     , policy_(full_search_ ? full_policy : *sequence.policy)
     , rates_(buffers.rates(sequence.decisions.rate_model))
+    , quantizer_(picture.superblock_quantizers[static_cast<size_t>(sb_index_)])
     , quantizer_level_(quantizer_level(sequence.decisions.quantizer, picture.features))
     , rdoq_options_(trellis_options(quantizer_level_, false))
     , tcq_options_(trellis_options(quantizer_level_, true))
@@ -95,7 +96,7 @@ SuperblockSearch::SuperblockSearch(
     decision_picture_ = {
         .speed = picture.features,
         .map = picture.decision_map,
-        .qindex = picture.qindex,
+        .qindex = quantizer_.qindex,
         .bit_depth = sequence.bit_depth,
         .format = sequence.format,
         .mi_rows = sequence.mi_rows,
@@ -145,7 +146,7 @@ void SuperblockSearch::run() {
         to_answer(prior)
     );
     rdmult_ = scaled_rd_multiplier(
-        picture_.rdmult,
+        quantizer_.rdmult,
         prior.lambda_scale_q4 == 0 ? 16 : prior.lambda_scale_q4
     );
     satd_multiplier_ = satd_multiplier_q8(rdmult_);
@@ -791,7 +792,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             sequence_,
             coding_.filters.facts,
             {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
-            picture_.qindex,
+            quantizer_.qindex,
             leaf.skip
         );
         if (inter_ != nullptr) {

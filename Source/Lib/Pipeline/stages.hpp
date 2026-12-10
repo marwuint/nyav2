@@ -22,18 +22,22 @@ struct EncoderPools {
     );
 
     // `sources` and `buffers` are the picture buffers of the input and reconstruction pools,
-    // `cdef_frames` one picture without a border per coding state.
+    // `cdef_frames` one picture without a border per coding state, and `filtered` those of the
+    // temporal filter.
     EncoderPools(
         SequenceControl const& sequence,
         std::vector<Picture>& sources,
         std::vector<Picture>& buffers,
-        std::vector<Picture>& cdef_frames
+        std::vector<Picture>& cdef_frames,
+        std::vector<Picture>& filtered
     );
 
     ObjectPool<Picture> reconstructions;
     ObjectPool<ReferenceEntry> reference_entries;
     ObjectPool<CodingState> coding_states;
     ObjectPool<PictureControl> pictures;
+    // The pictures the temporal filter writes (Codec/temporal_filter.hpp); none without it.
+    ObjectPool<Picture> filter_buffers;
 };
 
 // What a stage may reach besides the picture it is given.

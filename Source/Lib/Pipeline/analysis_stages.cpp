@@ -1,11 +1,12 @@
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
+#include "Codec/temporal_filter.hpp"
+#include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
 
 #include <algorithm>
 #include <array>
-#include <deque>
 #include <utility>
 #include <vector>
 
@@ -35,7 +36,8 @@ class ResourceCoordination final : public OrderedStage {
     }
 };
 
-// Statistics of the source picture, one superblock row per unit.
+// Statistics of the source picture, one superblock row per unit; then the source's borders and
+// its luma pyramid, which motion estimation and the lookahead read.
 class PictureAnalysis final : public ParallelStage {
   public:
     explicit PictureAnalysis(SequenceControl const& sequence)
@@ -69,6 +71,11 @@ class PictureAnalysis final : public ParallelStage {
         for (uint32_t const activity : picture.sb_activity) {
             picture.digest = digest_mix(picture.digest, activity);
         }
+        extend_borders(picture.source);
+        picture.source_pyramid.build(
+            std::as_const(picture.source).coded_plane(0),
+            motion_kernels(*sequence_.kernels)
+        );
     }
 
   private:
@@ -81,7 +88,10 @@ class PictureDecision final : public OrderedStage {
   public:
     explicit PictureDecision(SequenceControl const& sequence)
         : sequence_(sequence)
-        , planner_(sequence.structure) {}
+        , planner_(sequence.structure)
+        , lookahead_(tpl_enabled(sequence) ? sequence.lookahead : 0) {
+        released_.reserve(static_cast<size_t>(lookahead_) + 1);
+    }
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Display;
@@ -123,48 +133,126 @@ class PictureDecision final : public OrderedStage {
                 .is_reference = plan.is_reference,
                 .temporal_layer = plan.temporal_layer,
             });
+            attach_sources(*picture);
             out.emit(std::move(picture));
         }
         plans_.clear();
     }
+
+    // The nearest references whose sources the window rule of Codec/tpl.hpp lets the
+    // picture's analysis read: those at most `lookahead_` pictures before it in decode order.
+    void attach_sources(PictureControl& picture) {
+        int64_t const decode_order = picture.plan.decode_order;
+        auto const kept = std::ranges::find_if(released_, [&](Released const& earlier) {
+            return earlier.decode_order >= decode_order - lookahead_;
+        });
+        released_.erase(released_.begin(), kept);
+        for (int64_t const display_order : picture.plan.references) {
+            if (picture.lookahead_sources.size() == max_tpl_references) {
+                break;
+            }
+            auto const found =
+                std::ranges::find(released_, display_order, &Released::display_order);
+            if (found != released_.end()) {
+                picture.lookahead_sources.push_back(
+                    {.display_order = display_order, .picture = found->picture}
+                );
+                picture.tpl.references.push_back(display_order);
+            }
+        }
+        if (lookahead_ > 0) {
+            released_.push_back({
+                .display_order = picture.display_order,
+                .decode_order = decode_order,
+                .picture = &picture,
+            });
+        }
+    }
+
+    struct Released {
+        int64_t display_order = 0;
+        int64_t decode_order = 0;
+        PictureControl const* picture = nullptr;
+    };
 
     SequenceControl const& sequence_;
     StructurePlanner planner_;
     // Pictures the structure has not planned yet, in display order.
     std::vector<PicturePtr> held_;
     std::vector<PicturePlan> plans_;
+    // The pictures released within the last `lookahead_` in decode order, oldest first.
+    int64_t lookahead_;
+    // At most `lookahead_` + 1 entries, so it never grows past its first reservation.
+    std::vector<Released> released_;
 };
 
-// Builds the luma pyramid of an inter picture's source, which motion estimation searches from
-// ahead of each superblock's mode decision (Codec/motion_estimation.hpp).
+// The lookahead's analysis of each source picture against its references' sources
+// (Codec/tpl.hpp), one strip of 64 luma rows per unit.
 class MotionEstimation final : public ParallelStage {
   public:
     explicit MotionEstimation(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        , enabled_(tpl_enabled(sequence))
+        // One per worker, and one for a caller that helps.
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
+            return SuperblockMotion();
+        }) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
-        return {.rows = 1, .cols = 1, .dependency = UnitDependency::None};
+        return {
+            .rows = enabled_ ? tpl_strip_count(sequence_) : 1,
+            .cols = 1,
+            .dependency = UnitDependency::None,
+        };
     }
 
-    void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
-        if (picture.features.motion_search_level > 0) {
-            picture.source_pyramid.build(
-                std::as_const(picture.source).coded_plane(0),
-                motion_kernels(*sequence_.kernels)
-            );
+    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        if (enabled_) {
+            PoolPtr<SuperblockMotion> scratch = scratch_.try_acquire();
+            NY_ASSERT(static_cast<bool>(scratch));
+            analyse_tpl_strip(sequence_, picture, row, *scratch);
+        }
+    }
+
+    void finish(PictureControl& picture) const override {
+        picture.tpl.analysed = enabled_;
+        if (enabled_) {
+            for (TplBlock const& block : picture.tpl.blocks) {
+                picture.digest = digest_mix(picture.digest, block.intra_cost);
+                picture.digest = digest_mix(picture.digest, block.inter_cost);
+                picture.digest =
+                    digest_mix(picture.digest, static_cast<uint64_t>(block.reference) + 1);
+                // Each component as a 32-bit word.
+                for (int32_t const component : {block.mv.row, block.mv.col}) {
+                    picture.digest = digest_mix(picture.digest, static_cast<uint32_t>(component));
+                }
+            }
         }
     }
 
   private:
     SequenceControl const& sequence_;
+    bool enabled_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<SuperblockMotion> scratch_;
 };
 
-// Holds each picture until the lookahead behind it has arrived, in decode order. ExactRate control
-// and the temporal dependency model read that window.
+// Holds each picture until the lookahead behind it has arrived, in decode order, and then
+// propagates the temporal dependency model over that window (Codec/tpl.hpp) and picks the
+// neighbours a key or base-layer picture is filtered with (Codec/temporal_filter.hpp).
 class InitialRateControl final : public OrderedStage {
   public:
     explicit InitialRateControl(SequenceControl const& sequence)
-        : lookahead_(static_cast<size_t>(sequence.lookahead)) {}
+        : lookahead_(static_cast<size_t>(sequence.lookahead))
+        , tpl_(tpl_enabled(sequence))
+        , filter_(temporal_filter_enabled(sequence)) {
+        // Every container here reaches its largest size with the first full window.
+        window_.reserve(lookahead_ + 1);
+        if (tpl_) {
+            tpl_window_.reserve(lookahead_ + 1);
+            tpl_workspace_.reserve(lookahead_ * tpl_block_count(sequence));
+        }
+    }
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Decode;
@@ -186,23 +274,81 @@ class InitialRateControl final : public OrderedStage {
   private:
     void release_front(Emitter& out) {
         PicturePtr picture = std::move(window_.front());
-        window_.pop_front();
+        window_.erase(window_.begin());
+        if (tpl_) {
+            tpl_window_.clear();
+            tpl_window_.push_back(
+                {.display_order = picture->display_order, .stats = &picture->tpl}
+            );
+            for (PicturePtr const& later : window_) {
+                tpl_window_.push_back(
+                    {.display_order = later->display_order, .stats = &later->tpl}
+                );
+            }
+            propagate_tpl(tpl_window_, tpl_workspace_, picture->tpl.inherited);
+        }
+        if (filter_ && picture->temporal_layer == 0) {
+            choose_filter_neighbours(*picture);
+        }
         // The number of pictures visible behind this one. It depends on the stream alone.
         picture->digest = digest_mix(picture->digest, window_.size());
         out.emit(std::move(picture));
     }
 
+    // The held pictures within `max_filter_neighbours_per_side` of `picture` on each side in
+    // display order, nearest first, short of the next base-layer picture each way.
+    void choose_filter_neighbours(PictureControl& picture) const {
+        int64_t const centre = picture.display_order;
+        for (int distance = 1; distance <= max_filter_neighbours_per_side; ++distance) {
+            for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
+                int64_t const wanted = centre + (side * distance);
+                auto const held = std::ranges::find_if(window_, [&](PicturePtr const& later) {
+                    return later->display_order == wanted;
+                });
+                bool const between = std::ranges::none_of(window_, [&](PicturePtr const& later) {
+                    int64_t const offset = (later->display_order - centre) * side;
+                    return later->temporal_layer == 0 && offset > 0 && offset <= distance;
+                });
+                if (held != window_.end() && between) {
+                    picture.filter_neighbours.push_back(
+                        {.display_order = wanted, .picture = held->get()}
+                    );
+                }
+            }
+        }
+    }
+
     size_t lookahead_;
-    std::deque<PicturePtr> window_;
+    bool tpl_;
+    bool filter_;
+    // At most `lookahead_` pictures; one more while one is released.
+    std::vector<PicturePtr> window_;
+    std::vector<TplWindowPicture> tpl_window_;
+    std::vector<int64_t> tpl_workspace_;
 };
 
-// Temporal dependency model and other statistics computed from source pictures.
+// Statistics computed from source pictures: the noise level of a picture the temporal filter
+// filters.
 class SourceBasedOperations final : public ParallelStage {
   public:
+    explicit SourceBasedOperations(SequenceControl const& sequence)
+        : sequence_(sequence) {}
+
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.decode_order));
         picture.digest = digest_mix(picture.digest, picture.temporal_layer);
+        if (!picture.filter_neighbours.empty()) {
+            picture.noise_q8 = estimate_noise_q8(
+                std::as_const(picture.source).coded_plane(0),
+                sequence_.bit_depth
+            );
+            picture.digest =
+                digest_mix(picture.digest, static_cast<uint64_t>(picture.noise_q8) + 1);
+        }
     }
+
+  private:
+    SequenceControl const& sequence_;
 };
 
 } // namespace
@@ -215,7 +361,10 @@ void install_analysis_stages(StageContext const& context) {
     pipeline.set_stage(StageId::PictureDecision, std::make_unique<PictureDecision>(sequence));
     pipeline.set_stage(StageId::MotionEstimation, std::make_unique<MotionEstimation>(sequence));
     pipeline.set_stage(StageId::InitialRateControl, std::make_unique<InitialRateControl>(sequence));
-    pipeline.set_stage(StageId::SourceBasedOperations, std::make_unique<SourceBasedOperations>());
+    pipeline.set_stage(
+        StageId::SourceBasedOperations,
+        std::make_unique<SourceBasedOperations>(sequence)
+    );
 }
 
 } // namespace nyav2

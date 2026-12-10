@@ -159,6 +159,27 @@ struct IntraToolConfig {
     ToolSwitch ist = ToolSwitch::Preset;
 };
 
+class TemporalPrefilter;
+
+// The tools that look at source pictures ahead of coding, and how their results are coded.
+struct LookaheadConfig {
+    // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
+    // delta q. Without it the offsets are ignored.
+    bool delta_q = true;
+    // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead: it codes the
+    // pictures later pictures depend on finer than the layer table does.
+    bool tpl = true;
+    // With `tpl`, also spread each picture's quantizer across its superblocks: delta q offsets,
+    // or lambda scales without `delta_q`. Off by default: it gains in PSNR-Y and loses up to 20%
+    // in XPSNR (ticket 68).
+    bool tpl_superblocks = false;
+    // Filter key and base-layer pictures (Codec/temporal_filter.hpp) when there is a lookahead,
+    // with `prefilter` in place of the encoder's filter when it is set. Owned by the caller.
+    // Off by default: it gains in PSNR-Y on video and loses in XPSNR (ticket 68).
+    bool temporal_filter = false;
+    TemporalPrefilter const* prefilter = nullptr;
+};
+
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
 struct EncoderConfig {
     int width = 0;
@@ -185,6 +206,7 @@ struct EncoderConfig {
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
+    LookaheadConfig lookahead_tools{};
     // Worker threads. 0: one per hardware thread.
     int thread_count = 0;
     // 64, 128 or 256. 0: the preset decides.
@@ -308,6 +330,7 @@ class SequenceControl {
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     int lookahead = 0;
+    LookaheadConfig lookahead_tools{};
     RateControlConfig rate_control;
 
     // Kernels of the instruction set chosen at start.

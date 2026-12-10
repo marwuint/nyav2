@@ -4,6 +4,7 @@
 #include "Codec/mode_info.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
+#include "Codec/tpl.hpp"
 #include "Common/inter_mode.hpp"
 #include "Common/order_hint.hpp"
 #include "Entropy/frame_context.hpp"
@@ -69,6 +70,7 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
                              .type = picture.type,
                              .temporal_layer = picture.temporal_layer,
                              .bit_depth = sequence_.bit_depth,
+                             .retained_q16 = tpl_retained_q16(picture.tpl),
                          }
     )
                          .qindex;

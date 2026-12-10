@@ -204,6 +204,7 @@ FrameHeader make_frame_header(
     FrameHeader frame =
         make_key_frame_header(sequence, header, picture.qindex, plan.display_order, filters);
     frame.order_hint = picture.frame.order_hint;
+    frame.delta_q_res = picture.delta_q_res;
     uint32_t const refresh =
         plan.refresh_slot >= 0 ? 1U << static_cast<unsigned>(plan.refresh_slot) : 0;
     switch (plan.kind) {

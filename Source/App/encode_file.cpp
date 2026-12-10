@@ -432,6 +432,42 @@ constexpr std::array structure_options{
         .help = "saved CDFs: of the first tile, blended with a second reference's, or the "
                 "average of the tiles (default)",
     },
+    StructureOption{
+        .name = "--delta-q",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.delta_q);
+            },
+        .help = "code each superblock's quantizer offset with delta q (default 1)",
+    },
+    StructureOption{
+        .name = "--tpl",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.tpl);
+            },
+        .help = "run the temporal dependency model over the lookahead (default 1)",
+    },
+    StructureOption{
+        .name = "--tpl-sb",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.tpl_superblocks);
+            },
+        .help = "with --tpl 1, also give each superblock its own quantizer or lambda (default 0)",
+    },
+    StructureOption{
+        .name = "--tf",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.temporal_filter);
+            },
+        .help = "filter key and base-layer pictures with their neighbours (default 0)",
+    },
 };
 
 // An intra tool's switch: on or off whatever the preset; the preset decides without it.

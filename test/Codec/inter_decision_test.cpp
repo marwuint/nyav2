@@ -276,12 +276,15 @@ void motion_into_the_border_is_taken() {
 }
 
 // The same picture three times: the later two are skipped almost everywhere, at the zero
-// vector.
+// vector. At the layer table's quantizers: the dependency model would code the second picture,
+// which the third copies, fine enough to refine the key.
 void a_still_picture_is_skipped() {
     constexpr int width = 128;
     constexpr int height = 128;
+    EncoderConfig config = low_delay(width, height);
+    config.lookahead_tools.tpl = false;
     std::vector<PictureDecisions> const pictures =
-        encode(low_delay(width, height), 3, [](int /*frame*/, int plane, int x, int y) {
+        encode(config, 3, [](int /*frame*/, int plane, int x, int y) {
             return texture(plane, x, y);
         });
     CHECK(pictures.size() == 3);

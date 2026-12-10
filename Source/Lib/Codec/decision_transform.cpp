@@ -268,7 +268,7 @@ RdoqResult SuperblockSearch::quantize(
         .coeff = coeffs,
         .quant =
             {
-                .quantizer = picture_.quantizer.planes[static_cast<size_t>(place.plane)],
+                .quantizer = quantizer_.tables->planes[static_cast<size_t>(place.plane)],
                 .log_scale = tx_scale(place.size),
                 .matrices = {},
             },

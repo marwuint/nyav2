@@ -78,9 +78,15 @@ class PictureManager final : public OrderedStage {
     void start_ready(Emitter& out) {
         for (auto it = waiting_.begin(); it != waiting_.end();) {
             PictureControl& picture = **it;
-            if (!ready(picture) || pools_.coding_states.free_count() == 0) {
+            bool const filtered = !picture.filter_neighbours.empty();
+            if (!ready(picture) || pools_.coding_states.free_count() == 0
+                || (filtered && pools_.filter_buffers.free_count() == 0)) {
                 ++it;
                 continue;
+            }
+            if (filtered) {
+                picture.filter_buffer = pools_.filter_buffers.try_acquire();
+                NY_ASSERT(static_cast<bool>(picture.filter_buffer));
             }
             picture.coding = pools_.coding_states.try_acquire();
             picture.reconstruction = pools_.reconstructions.try_acquire();

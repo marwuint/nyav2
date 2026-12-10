@@ -41,7 +41,7 @@ class TileWriter {
         , partition_picture_(partition_picture(sequence))
         , fc_(std::make_unique<FrameContext>())
         , filters_(picture.coding->filters.params)
-        , tools_(intra_tools(sequence, filters_, picture.is_intra()))
+        , tools_(intra_tools(sequence, filters_, picture))
         , tile_index_(static_cast<size_t>(tile_index))
         , above_sizes_(frame_units(sequence))
         , left_sizes_(static_cast<size_t>(sequence.superblock_size_mi))
@@ -64,6 +64,8 @@ class TileWriter {
         for (std::vector<uint8_t>& contexts : above_contexts_) {
             std::ranges::fill(contexts, uint8_t{0});
         }
+        // decode_tile: CurrentQIndex = base_q_idx.
+        current_qindex_ = picture_.qindex;
         for (int sb_row = tile_.sb_row_begin; sb_row < tile_.sb_row_end; ++sb_row) {
             // clear_left_context
             std::ranges::fill(left_sizes_, cleared_partition_context);
@@ -92,9 +94,10 @@ class TileWriter {
     [[nodiscard]] static IntraFrameTools intra_tools(
         SequenceControl const& sequence,
         LoopFilterParams const& filters,
-        bool frame_is_intra
+        PictureControl const& picture
     ) {
-        IntraFrameTools tools = intra_frame_tools(sequence, frame_is_intra);
+        IntraFrameTools tools = intra_frame_tools(sequence, picture.is_intra());
+        tools.delta_q_present = picture.delta_q_res.has_value();
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;
             tools.gdf_block_size = filters.gdf_block_size;
@@ -255,11 +258,34 @@ class TileWriter {
         return syntax;
     }
 
+    // read_delta_qindex (AV2 spec 5.20.5.11): the first block of a superblock codes the step
+    // to the superblock's CurrentQIndex, unless it is a skipped block of the superblock's size.
+    void write_delta_q(IntraBlockSyntax& syntax) {
+        int const sb_mi = sequence_.superblock_size_mi;
+        if (syntax.mi_row % sb_mi != 0 || syntax.mi_col % sb_mi != 0) {
+            return;
+        }
+        int const coded = superblock_quantizer_->coded_qindex;
+        std::optional<uint8_t> const res = picture_.delta_q_res;
+        if (!res || !delta_qindex_coded(syntax)) {
+            // settle_delta_q gave the superblock the CurrentQIndex it inherits.
+            NY_ASSERT(coded == current_qindex_);
+            return;
+        }
+        int const step = static_cast<int>(1U << *res);
+        NY_ASSERT((coded - current_qindex_) % step == 0);
+        syntax.filters.delta_qindex = (coded - current_qindex_) / step;
+        current_qindex_ = coded;
+    }
+
     void write_superblock(int sb_row, int sb_col) {
         SuperblockState& superblock =
             picture_.coding
                 ->superblocks[static_cast<size_t>(sequence_.superblock_index(sb_row, sb_col))];
         uint64_t const start = encoder_.tell_frac();
+        superblock_quantizer_ = &picture_.superblock_quantizers[static_cast<size_t>(
+            sequence_.superblock_index(sb_row, sb_col)
+        )];
         sb_top_mi_ = sb_row * sequence_.superblock_size_mi;
         int const mi_col = sb_col * sequence_.superblock_size_mi;
         clear_cdef(sb_top_mi_, mi_col);
@@ -400,6 +426,8 @@ class TileWriter {
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block);
+        syntax.skip = info->skip;
+        write_delta_q(syntax);
         syntax.luma =
             {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
         syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
@@ -421,7 +449,6 @@ class TileWriter {
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
-        syntax.skip = info->skip;
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
@@ -550,6 +577,9 @@ class TileWriter {
     std::array<std::vector<uint8_t>, 3> above_contexts_;
     std::array<std::vector<uint8_t>, 3> left_contexts_;
     int sb_top_mi_ = 0;
+    // CurrentQIndex, and the quantizer of the superblock being written.
+    int current_qindex_ = 0;
+    SuperblockQuantizer const* superblock_quantizer_ = nullptr;
     // cdef_idx by 64x64 unit of the frame, `cdef_cols_` per row (spec cdef_idx).
     int cdef_cols_ = 0;
     std::vector<int8_t> cdef_state_;

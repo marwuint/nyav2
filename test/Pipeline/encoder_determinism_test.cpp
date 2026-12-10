@@ -1,3 +1,4 @@
+#include "Codec/temporal_filter.hpp"
 #include "Pipeline/encoder.hpp"
 #include "check.hpp"
 
@@ -192,6 +193,26 @@ EncoderConfig low_delay() {
     return config;
 }
 
+// The temporal dependency model with its superblock offsets and the temporal filter, over a
+// window of 12 pictures in random access and of 4 in low delay.
+EncoderConfig lookahead_tools() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 3;
+    config.lookahead = 12;
+    config.lookahead_tools.tpl = true;
+    config.lookahead_tools.tpl_superblocks = true;
+    config.lookahead_tools.temporal_filter = true;
+    return config;
+}
+
+EncoderConfig lookahead_tools_low_delay() {
+    EncoderConfig config = lookahead_tools();
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    config.lookahead = 4;
+    config.lookahead_tools.delta_q = false;
+    return config;
+}
+
 // The digests are not constants: they follow the samples, the references and the preset.
 void output_depends_on_input() {
     EncoderConfig const config = hierarchical();
@@ -224,6 +245,84 @@ void output_depends_on_input() {
     CHECK(!changed.empty());
     CHECK(!clean.empty());
     CHECK(changed.back().digest != clean.back().digest);
+}
+
+// A prefilter that copies its centre, or fills it with one value, and says it is reproducible
+// or not.
+class TestPrefilter final : public nyav2::TemporalPrefilter {
+  public:
+    TestPrefilter(bool flat, nyav2::Reproducibility reproducibility)
+        : flat_(flat)
+        , reproducibility_(reproducibility) {}
+
+    void filter(
+        nyav2::Picture const& centre,
+        std::span<nyav2::PrefilterNeighbour const> neighbours,
+        nyav2::BitDepth /*depth*/,
+        nyav2::Picture& out
+    ) const override {
+        CHECK(!neighbours.empty());
+        for (int plane = 0; plane < centre.plane_count(); ++plane) {
+            nyav2::ConstPlaneView const from = centre.coded_plane(plane);
+            PlaneView const to = out.coded_plane(plane);
+            for (int y = 0; y < from.height; ++y) {
+                for (int x = 0; x < from.width; ++x) {
+                    to.row(y)[static_cast<size_t>(x)] =
+                        flat_ ? Sample{512} : from.row(y)[static_cast<size_t>(x)];
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] nyav2::Reproducibility reproducibility() const override {
+        return reproducibility_;
+    }
+
+  private:
+    bool flat_;
+    nyav2::Reproducibility reproducibility_;
+};
+
+// The prefilter takes the filter's place: one that changes nothing codes the stream of no
+// filter, one that flattens the picture another; a run is reproducible only with a
+// reproducible prefilter.
+void a_prefilter_replaces_the_filter() {
+    EncoderConfig config = hierarchical();
+    constexpr int count = 12;
+    config.lookahead_tools.temporal_filter = false;
+    std::vector<Packet> const unfiltered = encode(config, 4, {.picture_count = count});
+    config.lookahead_tools.temporal_filter = true;
+    std::vector<Packet> const filtered = encode(config, 4, {.picture_count = count});
+    TestPrefilter const copy(false, nyav2::Reproducibility::Reproducible);
+    config.lookahead_tools.prefilter = &copy;
+    std::vector<Packet> const copied = encode(config, 4, {.picture_count = count});
+    TestPrefilter const flat(true, nyav2::Reproducibility::Reproducible);
+    config.lookahead_tools.prefilter = &flat;
+    std::vector<Packet> const flattened = encode(config, 4, {.picture_count = count});
+    CHECK(unfiltered.size() == count);
+    CHECK(copied.size() == count);
+    CHECK(flattened.size() == count);
+    auto const same_data = [](Packet const& a, Packet const& b) {
+        return a.data == b.data;
+    };
+    CHECK(std::ranges::equal(unfiltered, copied, same_data));
+    CHECK(!std::ranges::equal(unfiltered, filtered, same_data));
+    CHECK(!std::ranges::equal(unfiltered, flattened, same_data));
+
+    auto const reproducible = [&](nyav2::TemporalPrefilter const* prefilter, bool filter) {
+        EncoderConfig other = hierarchical();
+        other.lookahead_tools.prefilter = prefilter;
+        other.lookahead_tools.temporal_filter = filter;
+        auto created = Encoder::create(other);
+        CHECK(created.has_value());
+        return created
+               && (*created)->sequence().reproducibility()
+                      == nyav2::Reproducibility::Reproducible;
+    };
+    TestPrefilter const random(false, nyav2::Reproducibility::NonReproducible);
+    CHECK(reproducible(&copy, true));
+    CHECK(!reproducible(&random, true));
+    CHECK(reproducible(&random, false));
 }
 
 // The hierarchical structure reorders: pictures leave in decode order, not display order.
@@ -300,7 +399,14 @@ int main() {
         every_filter_inside_tiles(),
         12
     );
+    identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30);
+    identical_for_every_thread_count(
+        "the lookahead's tools in low delay",
+        lookahead_tools_low_delay(),
+        14
+    );
     output_depends_on_input();
+    a_prefilter_replaces_the_filter();
     decode_order_differs_from_display_order();
     a_scene_cut_is_a_key_picture();
     shutdown_is_clean();

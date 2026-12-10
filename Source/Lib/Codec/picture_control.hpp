@@ -3,11 +3,14 @@
 #include "Bitstream/frame_header.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/delta_q.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
+#include "Codec/temporal_filter.hpp"
+#include "Codec/tpl.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
@@ -258,8 +261,23 @@ struct PictureControl {
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
-    // Motion estimation: the luma pyramid of the source, built for an inter picture.
+    // Picture analysis: the luma pyramid of the source, whose borders it extends. Other
+    // pictures' analysis reads both (Codec/tpl.hpp).
     MotionPyramid source_pyramid;
+    // Picture decision: the sources of references that the analysis reads, and motion
+    // estimation: what it measured (Codec/tpl.hpp).
+    std::inplace_vector<SourceReference, max_tpl_references> lookahead_sources;
+    TplStats tpl;
+    // The temporal filter (Codec/temporal_filter.hpp): the neighbours of a picture it filters,
+    // chosen by initial rate control, the noise level of its source, from source-based
+    // operations, and the buffer the picture manager gives it to filter into.
+    std::inplace_vector<SourceReference, max_filter_neighbours> filter_neighbours;
+    int noise_q8 = -1;
+    PoolPtr<Picture> filter_buffer;
+
+    // The lookahead's priors for each superblock: a quantizer index offset, which delta q
+    // codes, and a lambda scale. Empty for none.
+    std::vector<SuperblockCell> superblock_priors;
 
     // Picture decision: the plan, and the frame type and temporal layer it gives.
     int64_t decode_order = -1;
@@ -284,6 +302,10 @@ struct PictureControl {
     QuantizerTables quantizer;
     int64_t rdmult = 0;
     DecisionMap const* decision_map = nullptr;
+    // Delta q (Codec/delta_q.hpp): delta_q_res when the frame codes superblock quantizers, and
+    // what each superblock is coded with, its quantizer index the frame's without delta q.
+    std::optional<uint8_t> delta_q_res;
+    std::vector<SuperblockQuantizer> superblock_quantizers;
     // The frame values of an inter picture; nullopt for an intra one.
     std::optional<InterFrame> inter;
     // Mode decision, per superblock, when the configuration collects them: the decision log

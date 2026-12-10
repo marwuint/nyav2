@@ -1,6 +1,7 @@
 module_tests = [
   'block_geometry_oracle',
   'block_geometry_test',
+  'delta_q_test',
   'inter_decision_test',
   'intra_coder_test',
   'loop_filter_test',
@@ -16,4 +17,6 @@ module_tests = [
   'sequence_control_test',
   'speed_features_test',
   'stream_headers_test',
+  'temporal_filter_test',
+  'tpl_test',
 ]

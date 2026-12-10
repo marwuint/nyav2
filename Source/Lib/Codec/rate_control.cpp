@@ -1,5 +1,7 @@
 #include "Codec/rate_control.hpp"
 
+#include "Codec/tpl.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -52,11 +54,20 @@ LayerOffsets layer_offsets(StructureConfig const& structure) {
 
 QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& input) {
     int const depth_offset = (bit_count(input.bit_depth) - 8) * qindex_per_depth_bit;
+    int const lowest = min_qindex + 1;
+    int const highest = max_qindex(input.bit_depth);
     int const picture_offset = input.type == FrameType::Key
                                    ? config.offsets.key
                                    : config.offsets.layers[input.temporal_layer];
-    int const qindex = config.qp + depth_offset + picture_offset;
-    return {.qindex = std::clamp(qindex, min_qindex + 1, max_qindex(input.bit_depth))};
+    int const table = std::clamp(config.qp + depth_offset + picture_offset, lowest, highest);
+    if (!input.retained_q16) {
+        return {.qindex = table};
+    }
+    // The model may code a picture finer than the table, never coarser. Unbounded, it coded keys
+    // up to 32 indices coarser, which gained in PSNR-Y and lost in SSIM and XPSNR (ticket 68).
+    int const leaf = std::clamp(config.qp + depth_offset, lowest, highest);
+    int const modelled = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth);
+    return {.qindex = std::min(table, modelled)};
 }
 
 } // namespace nyav2

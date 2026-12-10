@@ -144,8 +144,7 @@ struct DecisionCell {
 struct SuperblockCell {
     // The superblock's lambda in sixteenths of the picture's, 1 to 255; `no_entry` for none.
     uint8_t lambda_scale_q4 = no_entry;
-    // A quantizer index offset. Carried, not applied: it needs delta_q syntax the encoder does
-    // not write yet.
+    // A quantizer index offset from the picture's, which delta q codes (Codec/delta_q.hpp).
     int8_t qindex_offset = 0;
 
     friend bool operator==(SuperblockCell const&, SuperblockCell const&) = default;
