@@ -5,6 +5,7 @@
 #include "Codec/motion_estimation.hpp"
 #include "Codec/reference_manager.hpp"
 #include "Codec/stream_headers.hpp"
+#include "Codec/temporal_filter.hpp"
 #include "Codec/tile_writer.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
@@ -25,15 +26,73 @@ namespace nyav2 {
 namespace {
 
 // Constant quality: the picture manager chose the quantizer, in decode order, because later
-// frame headers read it (RefBaseQIdx). This stage gives the picture the superblock priors of
-// the temporal dependency model at that quantizer (Codec/tpl.hpp).
+// frame headers read it (RefBaseQIdx). This stage runs what needs it: the temporal filter of a
+// key or base-layer picture (Codec/temporal_filter.hpp), one strip per unit, and then the
+// superblock priors of the temporal dependency model (Codec/tpl.hpp).
 class RateControl final : public ParallelStage {
   public:
     explicit RateControl(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        // One per worker, and one for a caller that helps.
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
+            return SuperblockMotion();
+        }) {}
 
-    void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        bool const strips = picture.filter_buffer && sequence_.lookahead_tools.prefilter == nullptr;
+        return {
+            .rows = strips ? filter_strip_count(sequence_) : 1,
+            .cols = 1,
+            .dependency = UnitDependency::None,
+        };
+    }
+
+    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        if (!picture.filter_buffer) {
+            return;
+        }
+        if (TemporalPrefilter const* const prefilter = sequence_.lookahead_tools.prefilter) {
+            std::inplace_vector<PrefilterNeighbour, max_filter_neighbours> neighbours;
+            for (SourceReference const& neighbour : picture.filter_neighbours) {
+                neighbours.push_back({
+                    .distance = static_cast<int>(neighbour.display_order - picture.display_order),
+                    .source = &neighbour.picture->source,
+                });
+            }
+            prefilter
+                ->filter(picture.source, neighbours, sequence_.bit_depth, *picture.filter_buffer);
+            return;
+        }
+        PoolPtr<SuperblockMotion> scratch = scratch_.try_acquire();
+        NY_ASSERT(static_cast<bool>(scratch));
+        filter_strip(
+            sequence_,
+            picture,
+            filter_strength(picture.noise_q8, picture.qindex, sequence_.bit_depth),
+            row,
+            *scratch,
+            *picture.filter_buffer
+        );
+    }
+
+    void finish(PictureControl& picture) const override {
         picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.qindex));
+        if (picture.filter_buffer) {
+            // Nothing reads the original any more: the analysis of the pictures after this one
+            // is done, and no other picture is filtered with it.
+            std::swap(picture.source, *picture.filter_buffer);
+            picture.filter_buffer.reset();
+            extend_borders(picture.source);
+            ConstPlaneView const luma = std::as_const(picture.source).coded_plane(0);
+            picture.source_pyramid.build(luma, motion_kernels(*sequence_.kernels));
+            for (int y = 0; y < luma.height; ++y) {
+                uint64_t sum = 0;
+                for (Sample const sample : luma.row(y)) {
+                    sum = (sum * 31) + sample;
+                }
+                picture.digest = digest_mix(picture.digest, sum);
+            }
+        }
         picture.superblock_priors = tpl_superblock_priors(sequence_, picture);
         for (SuperblockCell const& cell : picture.superblock_priors) {
             picture.digest = digest_mix(
@@ -45,6 +104,8 @@ class RateControl final : public ParallelStage {
 
   private:
     SequenceControl const& sequence_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<SuperblockMotion> scratch_;
 };
 
 // Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later

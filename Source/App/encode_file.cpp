@@ -450,6 +450,15 @@ constexpr std::array structure_options{
             },
         .help = "run the temporal dependency model over the lookahead (default 0)",
     },
+    StructureOption{
+        .name = "--tf",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.temporal_filter);
+            },
+        .help = "filter key and base-layer pictures with their neighbours (default 0)",
+    },
 };
 
 struct DecisionOption {

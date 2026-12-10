@@ -123,6 +123,9 @@ void PictureControl::recycle() {
     tpl.references.clear();
     tpl.analysed = false;
     tpl.inherited.clear();
+    filter_neighbours.clear();
+    noise_q8 = -1;
+    filter_buffer.reset();
     decode_order = -1;
     plan = {};
     type = FrameType::Key;

@@ -2,6 +2,7 @@
 
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/temporal_filter.hpp"
 
 #include <algorithm>
 #include <thread>
@@ -288,6 +289,11 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
 }
 
 Reproducibility SequenceControl::reproducibility() const {
+    TemporalPrefilter const* const prefilter = lookahead_tools.prefilter;
+    if (prefilter != nullptr && temporal_filter_enabled(*this)
+        && prefilter->reproducibility() == Reproducibility::NonReproducible) {
+        return Reproducibility::NonReproducible;
+    }
     return policy->reproducibility();
 }
 

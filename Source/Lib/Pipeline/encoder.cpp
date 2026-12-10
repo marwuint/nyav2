@@ -38,11 +38,14 @@ Encoder::Encoder(
         .reconstructions =
             reconstruction_output == ReconstructionOutput::Enabled ? &reconstructions_ : nullptr,
     });
-    // The picture manager waits for these two pools.
+    // The picture manager waits for these pools.
     pools_->coding_states.set_release_listener([this] {
         pipeline_.wake(StageId::PictureManager);
     });
     pools_->reconstructions.set_release_listener([this] {
+        pipeline_.wake(StageId::PictureManager);
+    });
+    pools_->filter_buffers.set_release_listener([this] {
         pipeline_.wake(StageId::PictureManager);
     });
 }

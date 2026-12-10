@@ -1,5 +1,6 @@
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
+#include "Codec/temporal_filter.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
@@ -232,12 +233,14 @@ class MotionEstimation final : public ParallelStage {
 };
 
 // Holds each picture until the lookahead behind it has arrived, in decode order, and then
-// propagates the temporal dependency model over that window (Codec/tpl.hpp).
+// propagates the temporal dependency model over that window (Codec/tpl.hpp) and picks the
+// neighbours a key or base-layer picture is filtered with (Codec/temporal_filter.hpp).
 class InitialRateControl final : public OrderedStage {
   public:
     explicit InitialRateControl(SequenceControl const& sequence)
         : lookahead_(static_cast<size_t>(sequence.lookahead))
-        , tpl_(tpl_enabled(sequence)) {}
+        , tpl_(tpl_enabled(sequence))
+        , filter_(temporal_filter_enabled(sequence)) {}
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Decode;
@@ -269,23 +272,65 @@ class InitialRateControl final : public OrderedStage {
             }
             picture->tpl.inherited = propagate_tpl(window);
         }
+        if (filter_ && picture->temporal_layer == 0) {
+            choose_filter_neighbours(*picture);
+        }
         // The number of pictures visible behind this one. It depends on the stream alone.
         picture->digest = digest_mix(picture->digest, window_.size());
         out.emit(std::move(picture));
     }
 
+    // The held pictures within `max_filter_neighbours_per_side` of `picture` on each side in
+    // display order, nearest first, short of the next base-layer picture each way.
+    void choose_filter_neighbours(PictureControl& picture) const {
+        int64_t const centre = picture.display_order;
+        for (int distance = 1; distance <= max_filter_neighbours_per_side; ++distance) {
+            for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
+                int64_t const wanted = centre + (side * distance);
+                auto const held = std::ranges::find_if(window_, [&](PicturePtr const& later) {
+                    return later->display_order == wanted;
+                });
+                bool const between = std::ranges::none_of(window_, [&](PicturePtr const& later) {
+                    int64_t const offset = (later->display_order - centre) * side;
+                    return later->temporal_layer == 0 && offset > 0 && offset <= distance;
+                });
+                if (held != window_.end() && between) {
+                    picture.filter_neighbours.push_back(
+                        {.display_order = wanted, .picture = held->get()}
+                    );
+                }
+            }
+        }
+    }
+
     size_t lookahead_;
     bool tpl_;
+    bool filter_;
     std::deque<PicturePtr> window_;
 };
 
-// Statistics computed from source pictures.
+// Statistics computed from source pictures: the noise level of a picture the temporal filter
+// filters.
 class SourceBasedOperations final : public ParallelStage {
   public:
+    explicit SourceBasedOperations(SequenceControl const& sequence)
+        : sequence_(sequence) {}
+
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.decode_order));
         picture.digest = digest_mix(picture.digest, picture.temporal_layer);
+        if (!picture.filter_neighbours.empty()) {
+            picture.noise_q8 = estimate_noise_q8(
+                std::as_const(picture.source).coded_plane(0),
+                sequence_.bit_depth
+            );
+            picture.digest =
+                digest_mix(picture.digest, static_cast<uint64_t>(picture.noise_q8) + 1);
+        }
     }
+
+  private:
+    SequenceControl const& sequence_;
 };
 
 } // namespace
@@ -298,7 +343,10 @@ void install_analysis_stages(StageContext const& context) {
     pipeline.set_stage(StageId::PictureDecision, std::make_unique<PictureDecision>(sequence));
     pipeline.set_stage(StageId::MotionEstimation, std::make_unique<MotionEstimation>(sequence));
     pipeline.set_stage(StageId::InitialRateControl, std::make_unique<InitialRateControl>(sequence));
-    pipeline.set_stage(StageId::SourceBasedOperations, std::make_unique<SourceBasedOperations>());
+    pipeline.set_stage(
+        StageId::SourceBasedOperations,
+        std::make_unique<SourceBasedOperations>(sequence)
+    );
 }
 
 } // namespace nyav2

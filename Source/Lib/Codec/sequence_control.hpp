@@ -144,6 +144,8 @@ struct DecisionConfig {
     DecisionSink* sink = nullptr;
 };
 
+class TemporalPrefilter;
+
 // The tools that look at source pictures ahead of coding, and how their results are coded.
 struct LookaheadConfig {
     // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
@@ -152,6 +154,11 @@ struct LookaheadConfig {
     // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead. Off by
     // default: its offsets lose on SSIM and XPSNR against the layer table (ticket 68).
     bool tpl = false;
+    // Filter key and base-layer pictures (Codec/temporal_filter.hpp) when there is a lookahead,
+    // with `prefilter` in place of the encoder's filter when it is set. Owned by the caller.
+    // Off by default: it gains in PSNR-Y on video and loses in XPSNR (ticket 68).
+    bool temporal_filter = false;
+    TemporalPrefilter const* prefilter = nullptr;
 };
 
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.

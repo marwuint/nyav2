@@ -9,6 +9,7 @@
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
+#include "Codec/temporal_filter.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -267,6 +268,12 @@ struct PictureControl {
     // estimation: what it measured (Codec/tpl.hpp).
     std::inplace_vector<SourceReference, max_tpl_references> lookahead_sources;
     TplStats tpl;
+    // The temporal filter (Codec/temporal_filter.hpp): the neighbours of a picture it filters,
+    // chosen by initial rate control, the noise level of its source, from source-based
+    // operations, and the buffer the picture manager gives it to filter into.
+    std::inplace_vector<SourceReference, max_filter_neighbours> filter_neighbours;
+    int noise_q8 = -1;
+    PoolPtr<Picture> filter_buffer;
 
     // The lookahead's priors for each superblock: a quantizer index offset, which delta q
     // codes, and a lambda scale. Empty for none.
