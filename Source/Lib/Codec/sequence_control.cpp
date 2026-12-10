@@ -221,6 +221,9 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     // Chroma from luma needs chroma.
     seq.intra_tools.cfl = config.format != ChromaFormat::Yuv400
                           && resolve(config.intra_tools.cfl, features.intra_tools.cfl);
+    // The multi-hypothesis reference is checked against AVM in 4:2:0 only.
+    seq.intra_tools.mhccp = config.format == ChromaFormat::Yuv420
+                            && resolve(config.intra_tools.mhccp, features.intra_tools.mhccp);
     seq.policy = make_policy(config.decisions);
     seq.decisions = config.decisions;
 

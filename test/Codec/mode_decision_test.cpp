@@ -101,9 +101,10 @@ void fill(nyav2::Picture& picture, uint64_t seed) {
     }
 }
 
-// fill()'s luma; each chroma sample a line through the 2x2 luma it sits on, falling for U and
-// rising for V, as CfL predicts it.
-void fill_chroma_from_luma(nyav2::Picture& picture, uint64_t seed) {
+// fill()'s luma; each chroma sample a function of the sum of the 2x2 luma it sits on: a line,
+// falling for U and rising for V, as CfL predicts it, or with `curve` a parabola, as MHCCP
+// predicts it.
+void fill_chroma_of_luma(nyav2::Picture& picture, uint64_t seed, bool curve) {
     fill(picture, seed);
     PlaneView const luma = picture.plane(0);
     for (int plane = 1; plane < picture.plane_count(); ++plane) {
@@ -117,12 +118,24 @@ void fill_chroma_from_luma(nyav2::Picture& picture, uint64_t seed) {
                         sum += luma.row((2 * y) + dy)[static_cast<size_t>(column)];
                     }
                 }
-                int const value = plane == 1 ? 900 - (sum / 8) : 100 + (sum / 8);
+                int value = plane == 1 ? 900 - (sum / 8) : 100 + (sum / 8);
+                if (curve) {
+                    value = plane == 1 ? 150 + (sum * sum / 20000)
+                                       : 850 - (sum / 16) - (sum * sum / 40000);
+                }
                 view.row(y)[static_cast<size_t>(x)] =
                     static_cast<Sample>(std::clamp(value, 0, 1023));
             }
         }
     }
+}
+
+void fill_chroma_from_luma(nyav2::Picture& picture, uint64_t seed) {
+    fill_chroma_of_luma(picture, seed, false);
+}
+
+void fill_chroma_curve_of_luma(nyav2::Picture& picture, uint64_t seed) {
+    fill_chroma_of_luma(picture, seed, true);
 }
 
 class Collector final : public DecisionSink {
@@ -141,12 +154,10 @@ struct Run {
 
 // Encodes `count` pictures, each painted by `paint`. The decisions come back when the
 // configuration asks for any.
-Run encode(
-    EncoderConfig config,
-    int count,
-    uint64_t seed = 1,
-    void (*paint)(nyav2::Picture&, uint64_t) = fill
-) {
+// Paints a source picture from a seed.
+using Paint = void (*)(nyav2::Picture&, uint64_t);
+
+Run encode(EncoderConfig config, int count, uint64_t seed = 1, Paint paint = fill) {
     Collector collector;
     config.decisions.sink = &collector;
     auto created = Encoder::create(config);
@@ -499,19 +510,31 @@ void the_rates_agree_with_the_writer() {
     struct Point {
         int preset;
         bool cfl;
+        bool mhccp;
     };
 
+    auto const tool = [](bool on) {
+        return on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+    };
     for (Point const point : {
-             Point{.preset = 4, .cfl = false},
-             Point{.preset = 8, .cfl = false},
-             Point{.preset = 13, .cfl = false},
-             Point{.preset = 8, .cfl = true},
+             Point{.preset = 4, .cfl = false, .mhccp = false},
+             Point{.preset = 8, .cfl = false, .mhccp = false},
+             Point{.preset = 13, .cfl = false, .mhccp = false},
+             Point{.preset = 8, .cfl = true, .mhccp = false},
+             Point{.preset = 8, .cfl = true, .mhccp = true},
          }) {
         EncoderConfig config = all_intra(328, 200);
         config.preset = point.preset;
         config.thread_count = 3;
-        config.intra_tools.cfl = point.cfl ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
-        Run const run = encode(config, 2, 1, point.cfl ? fill_chroma_from_luma : fill);
+        config.intra_tools.cfl = tool(point.cfl);
+        config.intra_tools.mhccp = tool(point.mhccp);
+        Paint paint = fill;
+        if (point.mhccp) {
+            paint = fill_chroma_curve_of_luma;
+        } else if (point.cfl) {
+            paint = fill_chroma_from_luma;
+        }
+        Run const run = encode(config, 2, 1, paint);
         CHECK(run.decisions.size() == 2);
         for (PictureDecisions const& picture : run.decisions) {
             int64_t estimated = 0;
@@ -1189,6 +1212,19 @@ void the_search_takes_every_kind_of_choice() {
     });
 }
 
+// Whether some cfl decision chose a multi-hypothesis direction (cfl_choice_index 1 to 3).
+[[nodiscard]] bool mhccp_chosen(Run const& run) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            if (record.key.kind != DecisionKind::Cfl || record.chosen < 0) {
+                return false;
+            }
+            uint16_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
+            return value >= 1 && value <= nyav2::mhccp_direction_count;
+        });
+    });
+}
+
 [[nodiscard]] size_t stream_bytes(Run const& run) {
     size_t bytes = 0;
     for (Packet const& packet : run.packets) {
@@ -1197,11 +1233,12 @@ void the_search_takes_every_kind_of_choice() {
     return bytes;
 }
 
-// With chroma a line through luma, the search codes CfL, and the stream is much smaller than
-// without it.
+// With chroma a line through luma and MHCCP off, the search codes CfL, and the stream is much
+// smaller than without it.
 void the_search_picks_cfl_where_chroma_follows_luma() {
     EncoderConfig config = all_intra(128, 64);
     config.decisions.log = true;
+    config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
     config.intra_tools.cfl = nyav2::ToolSwitch::Off;
     Run const off = encode(config, 1, 1, fill_chroma_from_luma);
     config.intra_tools.cfl = nyav2::ToolSwitch::On;
@@ -1209,6 +1246,21 @@ void the_search_picks_cfl_where_chroma_follows_luma() {
     CHECK(!chroma_mode_chosen(off, UvPredictionMode::Cfl));
     CHECK(chroma_mode_chosen(on, UvPredictionMode::Cfl));
     CHECK(stream_bytes(on) * 10 < stream_bytes(off) * 9);
+}
+
+// With chroma a parabola of luma and CfL on, the search codes MHCCP, and the stream is smaller
+// than with CfL alone.
+void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.log = true;
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_chroma_curve_of_luma);
+    config.intra_tools.mhccp = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_chroma_curve_of_luma);
+    CHECK(!mhccp_chosen(off));
+    CHECK(mhccp_chosen(on));
+    CHECK(stream_bytes(on) * 20 < stream_bytes(off) * 19);
 }
 
 } // namespace
@@ -1227,5 +1279,6 @@ int main() {
     the_log_marks_sampled_superblocks();
     the_search_takes_every_kind_of_choice();
     the_search_picks_cfl_where_chroma_follows_luma();
+    the_search_picks_mhccp_where_chroma_is_a_curve_of_luma();
     return check_result();
 }

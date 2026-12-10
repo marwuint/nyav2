@@ -26,6 +26,7 @@ inline constexpr int max_preset = 13;
 // every picture, whatever the picture features say.
 struct IntraToolSet {
     bool cfl = false; // enable_cfl_intra: chroma from luma
+    bool mhccp = false; // enable_mhccp: multi-hypothesis chroma from luma
 
     friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
 };
@@ -90,6 +91,9 @@ struct PictureFeatures {
     // Chroma from luma alphas that reach the exact stage after the prediction-cost stage; 255
     // for all.
     uint8_t intra_cfl_exact_count = 2;
+    // Multi-hypothesis chroma from luma, where the sequence turns it on: 0 off; 1 the direction
+    // of the co-located luma sample; 2 all three directions.
+    uint8_t intra_mhccp_level = 1;
     // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.

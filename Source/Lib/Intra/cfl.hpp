@@ -256,4 +256,97 @@ struct DivisionScale {
     a != std::numeric_limits<int32_t>::min() && b != std::numeric_limits<int32_t>::min()
 );
 
+// ---- Multi-hypothesis cross-component prediction (MHCCP, cfl_index CFL_MULTI)
+
+// The widest and tallest MHCCP chroma block (is_mhccp_allowed).
+inline constexpr int mhccp_max_chroma_size = 32;
+
+// CflRef: at most 128 luma samples each way, on the chroma grid.
+inline constexpr int mhccp_reference_size = 64;
+
+// AVM: MHCCP_NUM_PARAMS. The terms: a luma sample, its square, and a constant.
+inline constexpr int mhccp_parameter_count = 3;
+
+// cfl_mh_dir: whether the first term is the co-located luma sample (0), the one above it (1)
+// or the one left of it (2).
+inline constexpr int mhccp_directions = 3;
+
+// Where an MHCCP block lies and what is decoded around it.
+struct MhccpPlace {
+    // The transform block, which is the whole chroma block, as for CfL. `coded_width` and
+    // `coded_height` are not read: the reference stops at the tile instead.
+    CflPlace block;
+    // pxTopRight and pxBotLeft: the chroma samples above-right and below-left that are decoded
+    // (IntraNeighbours::above_right and below_left).
+    int above_right = 0;
+    int below_left = 0;
+    // MiColEnd * MI_SIZE and MiRowEnd * MI_SIZE: the end of the tile, in luma samples.
+    int tile_right = 0;
+    int tile_bottom = 0;
+};
+
+[[nodiscard]] constexpr bool is_valid(MhccpPlace const& place) {
+    CflPlace const& b = place.block;
+    int const ssx = subsampling_x(b.format);
+    int const ssy = subsampling_y(b.format);
+    return b.format != ChromaFormat::Yuv400 && b.width >= 4 && b.height >= 4
+           && b.width <= mhccp_max_chroma_size && b.height <= mhccp_max_chroma_size && b.x >= 0
+           && b.y >= 0 && b.superblock_top >= 0 && b.superblock_top <= shl(b.y, ssy)
+           && place.above_right >= 0 && place.above_right <= b.width && place.below_left >= 0
+           && place.below_left <= b.height && place.tile_right >= shl(b.x + b.width, ssx)
+           && place.tile_bottom >= shl(b.y + b.height, ssy);
+}
+
+// Spec 7.13.2.1, the arrays CflRef, on the chroma grid, row `i` and column `j` from (startX -
+// CflLeft, startY - CflAbove).
+using MhccpSamples = std::array<std::array<uint16_t, mhccp_reference_size>, mhccp_reference_size>;
+
+// The extent of CflRef and CflRef[0], which U and V share.
+struct MhccpReference {
+    // CflAbove and CflLeft: 2 rows and columns of neighbours, or 0 where there are none.
+    int above = 0;
+    int left = 0;
+    // Round2(CflRefWidth, SubsamplingX) and Round2(CflRefHeight, SubsamplingY): the extent.
+    int width = 0;
+    int height = 0;
+    // CflRef[0]: the filtered luma of the block and its neighbours, 0 where it is not
+    // available.
+    MhccpSamples luma{};
+};
+
+// Spec 7.13.2.1: the extent of the reference and CflRef[0]. `luma` is the luma plane in
+// picture coordinates, reconstructed in the block and wherever the place says a neighbour is.
+// AVM: mhccp_implicit_fetch_neighbor_luma.
+void mhccp_luma_reference(
+    ConstPlaneView luma,
+    MhccpPlace const& place,
+    MhccpReference& out
+) NY_PRE(is_valid(place));
+
+// Spec 7.13.2.1: CflRef[plane] of the chroma plane `chroma`, in picture coordinates, for the
+// `reference` of mhccp_luma_reference; written only where i < CflAbove or j < CflLeft. AVM:
+// av2_mhccp_implicit_fetch_neighbor_chroma.
+void mhccp_chroma_reference(
+    ConstPlaneView chroma,
+    MhccpPlace const& place,
+    MhccpReference const& reference,
+    MhccpSamples& out
+) NY_PRE(is_valid(place));
+
+using MhccpParameters = std::array<int32_t, mhccp_parameter_count>;
+
+// Spec 7.13.7 and 7.13.8: the least-squares parameters of `direction` that map the luma of
+// `reference` to `chroma` over the neighbours. AVM: av2_mhccp_derive_multi_param_hv.
+[[nodiscard]] MhccpParameters mhccp_parameters(
+    MhccpReference const& reference,
+    MhccpSamples const& chroma,
+    int direction,
+    BitDepth depth
+) NY_PRE(direction >= 0 && direction < mhccp_directions);
+
+// Spec 7.13.6: predicts the block into `dst`, of the block's size. AVM: mhccp_predict_hv_hbd.
+void predict_mhccp(MhccpReference const& reference, MhccpParameters const& parameters, int direction, PlaneView dst, BitDepth depth) NY_PRE(direction >= 0 && direction < mhccp_directions) NY_PRE(
+    dst.width > 0 && dst.height > 0
+) NY_PRE(reference.above + dst.height <= mhccp_reference_size) NY_PRE(reference.left + dst.width <= mhccp_reference_size);
+
 } // namespace nyav2

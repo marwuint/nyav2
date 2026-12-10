@@ -12,7 +12,7 @@ using nyav2::Preset;
 constexpr PictureTraits key{.is_intra = true, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
-constexpr nyav2::IntraToolSet all_tools{.cfl = true};
+constexpr nyav2::IntraToolSet all_tools{.cfl = true, .mhccp = true};
 
 // The features of a picture of a sequence with every intra tool on.
 PictureFeatures features(int preset, PictureTraits traits) {
@@ -34,6 +34,7 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_chroma_exact_count <= slow.intra_chroma_exact_count);
             CHECK(fast.intra_cfl_level <= slow.intra_cfl_level);
             CHECK(fast.intra_cfl_exact_count <= slow.intra_cfl_exact_count);
+            CHECK(fast.intra_mhccp_level <= slow.intra_mhccp_level);
             CHECK(fast.tx_partition_level <= slow.tx_partition_level);
             CHECK(fast.tx_type_level <= slow.tx_type_level);
             // The pruning rules only grow with speed.
@@ -87,7 +88,9 @@ void sequence_tools_gate_the_levels() {
             PictureFeatures const off =
                 nyav2::derive_picture_features(Preset{preset}, traits, nyav2::IntraToolSet{});
             CHECK(off.intra_cfl_level == 0);
+            CHECK(off.intra_mhccp_level == 0);
             CHECK(features(preset, traits).intra_cfl_level >= 1);
+            CHECK(features(preset, traits).intra_mhccp_level >= 1);
         }
     }
 }

@@ -475,7 +475,7 @@ ChromaModeCandidates PresetPolicy::chroma_modes(ChromaModeFeatures const& featur
             out.items.push_back(mode);
         }
     }
-    if (features.cfl_allowed && speed.intra_cfl_level > 0) {
+    if (features.cfl_allowed && (speed.intra_cfl_level > 0 || speed.intra_mhccp_level > 0)) {
         out.items.push_back(UvPredictionMode::Cfl);
     }
     out.exact_count = speed.intra_chroma_exact_count;
@@ -494,9 +494,12 @@ CflCandidates PresetPolicy::cfl_choices(CflFeatures const& features) const {
         case CflType::DerivedAlpha:
             keep = features.cfl_allowed;
             break;
-        case CflType::MultiHypothesis:
-            keep = false;
+        case CflType::MultiHypothesis: {
+            int const directions =
+                speed.intra_mhccp_level >= 2 ? mhccp_direction_count : speed.intra_mhccp_level;
+            keep = features.mhccp_allowed && int{choice.mh_dir} < directions;
             break;
+        }
         case CflType::Explicit:
             keep = features.cfl_allowed && is_valid(choice)
                    && std::abs(choice.alpha_u - features.fitted[0]) <= reach

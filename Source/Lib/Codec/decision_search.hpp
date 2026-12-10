@@ -368,6 +368,10 @@ struct ModeDecisionScratch::Buffers {
     // base (the whole chroma block is one transform block).
     struct CflBlock {
         BlockRect rect;
+        // Spec cflAllowed and is_mhccp_allowed: what the rest holds is filled only where they
+        // allow it.
+        bool cfl_allowed = false;
+        bool mhccp_allowed = false;
         // The U and V transform blocks, and where spec 7.13.5 reads around them.
         std::array<TxBlockPlace, 2> places{};
         CflPlace place;
@@ -379,6 +383,10 @@ struct ModeDecisionScratch::Buffers {
         std::array<int, 2> derived_alpha{};
         // `CflFeatures::fitted`.
         std::array<int8_t, 2> fitted{};
+        // MHCCP: CflRef[0], then of U and V CflRef[plane] and each direction's parameters.
+        MhccpReference mhccp;
+        std::array<MhccpSamples, 2> mhccp_chroma{};
+        std::array<std::array<MhccpParameters, mhccp_directions>, 2> mhccp_parameters{};
     };
 
     CflBlock cfl;
@@ -855,9 +863,12 @@ class SuperblockSearch {
         LumaMode luma
     );
 
-    // Fills `buffers_.cfl` for the block, whose luma is coded and whose chroma neighbours are
-    // reconstructed.
-    void prepare_cfl(PartitionBlock const& block);
+    // Fills `buffers_.cfl` for the block, whose luma is coded with `luma` and whose chroma
+    // neighbours are reconstructed.
+    void prepare_cfl(PartitionBlock const& block, LumaMode luma);
+
+    // The explicit and derived alphas of `prepare_cfl`.
+    void prepare_cfl_alphas(PartitionBlock const& block);
 
     // Chroma from luma: the prediction of plane 1 or 2 of the block `prepare_cfl` prepared,
     // into the prediction buffer and the residual buffer. Returns the residual's sum of

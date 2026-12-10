@@ -447,6 +447,11 @@ constexpr std::array tool_options{
         .field = &IntraToolConfig::cfl,
         .help = "chroma from luma (enable_cfl_intra)",
     },
+    ToolOption{
+        .name = "--mhccp",
+        .field = &IntraToolConfig::mhccp,
+        .help = "multi-hypothesis chroma from luma, 4:2:0 only (enable_mhccp)",
+    },
 };
 
 struct DecisionOption {

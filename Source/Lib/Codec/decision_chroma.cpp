@@ -16,11 +16,15 @@ std::pair<PredictionMode, int> SuperblockSearch::chroma_prediction(
 }
 
 bool SuperblockSearch::chroma_from_luma_allowed(PartitionBlock const& block, LumaMode luma) const {
-    return nyav2::cfl_allowed(mode_syntax(block, luma, UvPredictionMode::Dc, true));
+    IntraBlockSyntax const syntax = mode_syntax(block, luma, UvPredictionMode::Dc, true);
+    return nyav2::cfl_allowed(syntax) || nyav2::mhccp_allowed(syntax);
 }
 
-void SuperblockSearch::prepare_cfl(PartitionBlock const& block) {
+void SuperblockSearch::prepare_cfl(PartitionBlock const& block, LumaMode luma) {
     CflBlock& cfl = buffers_.cfl;
+    IntraBlockSyntax const syntax = mode_syntax(block, luma, UvPredictionMode::Cfl, true);
+    cfl.cfl_allowed = nyav2::cfl_allowed(syntax);
+    cfl.mhccp_allowed = nyav2::mhccp_allowed(syntax);
     for (int plane = 1; plane < planes_; ++plane) {
         int count = 0;
         for_each_plane_tx_block(
@@ -53,6 +57,40 @@ void SuperblockSearch::prepare_cfl(PartitionBlock const& block) {
         .coded_width = partition_picture_.mi_cols * 4,
         .coded_height = partition_picture_.mi_rows * 4,
     };
+    cfl.fitted = {};
+    if (cfl.cfl_allowed) {
+        prepare_cfl_alphas(block);
+    }
+    if (!cfl.mhccp_allowed) {
+        return;
+    }
+    // The corners are those predict_intra has for the chroma transform block (spec 7.13.2.1).
+    MhccpPlace const place{
+        .block = cfl.place,
+        .above_right = available_above_right(context, u.size, 0, 0, 1),
+        .below_left = available_below_left(context, u.size, 0, 0, 1),
+        .tile_right = context.tile_mi_col_end * 4,
+        .tile_bottom = context.tile_mi_row_end * 4,
+    };
+    Picture const& recon = *picture_.reconstruction;
+    mhccp_luma_reference(recon.coded_plane(0), place, cfl.mhccp);
+    for (size_t p = 0; std::cmp_less(p, planes_ - 1); ++p) {
+        mhccp_chroma_reference(
+            recon.coded_plane(static_cast<int>(p) + 1),
+            place,
+            cfl.mhccp,
+            cfl.mhccp_chroma[p]
+        );
+        for (int direction = 0; direction < mhccp_directions; ++direction) {
+            cfl.mhccp_parameters[p][static_cast<size_t>(direction)] =
+                mhccp_parameters(cfl.mhccp, cfl.mhccp_chroma[p], direction, sequence_.bit_depth);
+        }
+    }
+}
+
+void SuperblockSearch::prepare_cfl_alphas(PartitionBlock const& block) {
+    CflBlock& cfl = buffers_.cfl;
+    TxBlockPlace const& u = cfl.places[0];
     Picture const& recon = *picture_.reconstruction;
     cfl.neighbours = cfl_neighbour_luma(recon.coded_plane(0), cfl.place);
     int const w = cfl.place.width;
@@ -107,20 +145,23 @@ int64_t SuperblockSearch::predict_cfl(TxBlockPlace const& place, CflChoice choic
     int const w = cfl.place.width;
     int const h = cfl.place.height;
     NY_ASSERT(place.x == cfl.places[p].x && place.y == cfl.places[p].y);
-    std::copy_n(cfl.dc[p].begin(), w * h, buffers_.prediction.begin());
-    int alpha = 0;
-    switch (choice.type) {
-    case CflType::DerivedAlpha:
-        alpha = cfl.derived_alpha[p];
-        break;
-    case CflType::Explicit:
-        alpha = (p == 0 ? choice.alpha_u : choice.alpha_v) * (1 << cfl_add_bits_alpha);
-        break;
-    case CflType::MultiHypothesis:
-        NY_ASSERT(false);
-        break;
-    }
     PlaneView const prediction(buffers_.prediction.data(), w, w, h);
+    if (choice.type == CflType::MultiHypothesis) {
+        NY_ASSERT(cfl.mhccp_allowed);
+        predict_mhccp(
+            cfl.mhccp,
+            cfl.mhccp_parameters[p][choice.mh_dir],
+            choice.mh_dir,
+            prediction,
+            sequence_.bit_depth
+        );
+        return residual_sse(place, prediction);
+    }
+    NY_ASSERT(cfl.cfl_allowed);
+    std::copy_n(cfl.dc[p].begin(), w * h, buffers_.prediction.begin());
+    int const alpha = choice.type == CflType::DerivedAlpha
+                          ? cfl.derived_alpha[p]
+                          : (p == 0 ? choice.alpha_u : choice.alpha_v) * (1 << cfl_add_bits_alpha);
     nyav2::predict_cfl(
         ConstCflAcView(cfl.ac.data(), w, w, h),
         prediction,
@@ -235,7 +276,7 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
     size_t const exact = stage_size(answer.exact_count, out.modes.size());
     auto const cfl_at = std::ranges::find(out.modes, UvPredictionMode::Cfl);
     if (cfl_at != out.modes.end()) {
-        prepare_cfl(block);
+        prepare_cfl(block, luma);
         cfl_shortlist(block, features, luma, exact < out.modes.size(), out.cfl, cfl_note);
     }
     for (size_t i = 0; i < out.modes.size(); ++i) {
@@ -294,14 +335,13 @@ void SuperblockSearch::cfl_shortlist(
     DecisionNote& note
 ) {
     Rate const luma_only = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
-    IntraBlockSyntax const syntax = mode_syntax(block, luma, UvPredictionMode::Cfl, true);
-    bool const explicit_ok = nyav2::cfl_allowed(syntax);
+    CflBlock const& cfl = buffers_.cfl;
     CflCandidates const answer = policy_.cfl_choices({
         .block = features,
         .luma = luma,
-        .fitted = buffers_.cfl.fitted,
-        .cfl_allowed = explicit_ok,
-        .mhccp_allowed = false,
+        .fitted = cfl.fitted,
+        .cfl_allowed = cfl.cfl_allowed,
+        .mhccp_allowed = cfl.mhccp_allowed,
     });
     record(key(DecisionKind::Cfl, block), to_answer(answer));
     out.choices.clear();
@@ -309,14 +349,18 @@ void SuperblockSearch::cfl_shortlist(
     std::array<bool, cfl_choice_count> seen{};
     for (CflChoice const choice : answer.items) {
         bool const legal =
-            is_valid(choice) && choice.type != CflType::MultiHypothesis && explicit_ok;
+            is_valid(choice)
+            && (choice.type == CflType::MultiHypothesis ? cfl.mhccp_allowed : cfl.cfl_allowed);
         if (legal && !seen[cfl_choice_index(choice)]) {
             seen[cfl_choice_index(choice)] = true;
             out.choices.push_back(choice);
         }
     }
     if (out.choices.empty()) {
-        out.choices.push_back({.type = CflType::DerivedAlpha});
+        out.choices.push_back(
+            cfl.cfl_allowed ? CflChoice{.type = CflType::DerivedAlpha}
+                            : CflChoice{.type = CflType::MultiHypothesis, .mh_dir = 0}
+        );
     }
     if (log_ != nullptr) {
         LoggedFeatures logged_features = logged(features);

@@ -86,7 +86,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .enable_mrls = false,
         .enable_cfl_intra = sequence.intra_tools.cfl,
         .cfl_ds_filter_index = 0,
-        .enable_mhccp = false,
+        .enable_mhccp = sequence.intra_tools.mhccp,
         .enable_ibp = true,
     };
     header.screen_content = {

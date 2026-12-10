@@ -808,7 +808,7 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
     RdCost total = cost(luma_only + tx_size, 0) + luma.cost;
     if (chroma) {
         if (leaf.uv == UvPredictionMode::Cfl) {
-            prepare_cfl(block);
+            prepare_cfl(block, leaf.luma);
         }
         total += cost(mode_info - luma_only, 0)
                  + code_chroma_blocks(

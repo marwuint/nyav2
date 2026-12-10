@@ -69,6 +69,7 @@ IntraFrameTools intra_frame_tools(SequenceControl const& sequence, bool frame_is
         .ss_x = subsampling_x(sequence.format),
         .ss_y = subsampling_y(sequence.format),
         .enable_cfl_intra = sequence.intra_tools.cfl,
+        .enable_mhccp = sequence.intra_tools.mhccp,
         .frame_is_intra = frame_is_intra,
     };
 }

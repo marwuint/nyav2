@@ -140,8 +140,9 @@ class Case:
     # first frame: the top left of the picture, or with a pan the middle.
     clip: str = CLIP
     origin: tuple[int, int] | None = None
-    # The cut's chroma replaced by lines through its luma (see chroma_from_luma).
-    chroma_from_luma: bool = False
+    # The cut's chroma replaced by a function of its luma, "line" or "curve" (see
+    # chroma_from_luma).
+    chroma_from_luma: str = ""
     # Decision kinds of the log, each with values one of which some decision of that kind must
     # choose.
     chooses: tuple[tuple[str, range], ...] = ()
@@ -174,6 +175,8 @@ TEXTURE = ("crowd_run_1080p50-48f-10b.y4m", (800, 500))
 # the derived alpha and the explicit alphas in its cfl decisions (cfl_choice_index in
 # Codec/candidate_policy.hpp).
 CHOOSES_CFL = (("chroma_mode", range(13, 14)), ("cfl", range(0, 1)), ("cfl", range(4, 293)))
+# The multi-hypothesis directions in the cfl decisions.
+CHOOSES_MHCCP = (("chroma_mode", range(13, 14)), ("cfl", range(1, 2)), ("cfl", range(2, 4)))
 
 
 def intra_tool_cases(first: int) -> list[Case]:
@@ -184,26 +187,44 @@ def intra_tool_cases(first: int) -> list[Case]:
     record = first + 6
     matrix = [
         Case(size, depth, QPS[0], [*cfl, "--decision-log", "{log}"], clip=clip, origin=origin,
-             chroma_from_luma=True, chooses=CHOOSES_CFL)
+             chroma_from_luma="line", chooses=CHOOSES_CFL)
         for size in SIZES for depth in (8, 10)
     ]
     matrix += [
         Case((202, 118), 10, FILTER_QP, cfl),
         Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--cfl", "1", *one], clip=clip,
-             origin=origin, chroma_from_luma=True),
+             origin=origin, chroma_from_luma="line"),
         Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-out", "{map_out}"], clip=clip, origin=origin,
-             chroma_from_luma=True),
+             chroma_from_luma="line"),
         Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
-             origin=origin, chroma_from_luma=True, map_from=record, same_stream_as=record),
+             origin=origin, chroma_from_luma="line", map_from=record, same_stream_as=record),
         Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-in", "{map_in}"], clip=clip, origin=origin,
-             chroma_from_luma=True, map_from=record, garble=True),
+             chroma_from_luma="line", map_from=record, garble=True),
+    ]
+    # MHCCP with CfL, which codes cfl_mhccp, and alone, which infers it.
+    mhccp = [*cfl, "--mhccp", "1"]
+    matrix += [
+        Case(size, depth, QPS[0], [*mhccp, "--decision-log", "{log}"], clip=clip, origin=origin,
+             chroma_from_luma="curve", chooses=CHOOSES_MHCCP)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, "--mhccp", "1", "--decision-log", "{log}"], clip=clip,
+             origin=origin, chroma_from_luma="curve", chooses=CHOOSES_MHCCP),
+        Case((202, 118), 10, FILTER_QP, mhccp),
+        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--cfl", "1", "--mhccp", "1", *one],
+             clip=clip, origin=origin, chroma_from_luma="curve"),
+        # The reference stops at the tile's right and bottom edges.
+        Case((176, 144), 8, QPS[0], [*mhccp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             clip=clip, origin=origin, chroma_from_luma="curve"),
     ]
     return matrix
 
 
-def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
-    """Each 10-bit frame with its chroma replaced by lines through its luma: U falls and V rises
-    with the sum of the 2x2 luma each chroma sample sits on, as CfL predicts them."""
+def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes], shape: str) -> list[bytes]:
+    """Each 10-bit frame with its chroma replaced by a function of the sum of the 2x2 luma each
+    chroma sample sits on: with `shape` "line" U falls and V rises with it, as CfL predicts them;
+    with "curve" U and V are parabolas of it, as MHCCP predicts them."""
     (width, height), (chroma_width, chroma_height) = fmt.planes[0], fmt.planes[1]
     out = []
     for frame in frames:
@@ -213,8 +234,12 @@ def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[
             + luma[(2 * y + 1) * width + 2 * x] + luma[(2 * y + 1) * width + 2 * x + 1]
             for y in range(chroma_height) for x in range(chroma_width)
         ]
-        u = [min(max(900 - total // 8, 0), 1023) for total in sums]
-        v = [min(max(100 + total // 8, 0), 1023) for total in sums]
+        if shape == "line":
+            u = [min(max(900 - total // 8, 0), 1023) for total in sums]
+            v = [min(max(100 + total // 8, 0), 1023) for total in sums]
+        else:
+            u = [min(max(150 + total * total // 20000, 0), 1023) for total in sums]
+            v = [min(max(850 - total // 16 - total * total // 40000, 0), 1023) for total in sums]
         out.append(frame[: 2 * width * height] + struct.pack(f"<{len(u)}H", *u) + struct.pack(f"<{len(v)}H", *v))
     return out
 
@@ -488,8 +513,8 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
     if case.chroma_from_luma:
         if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
-        cut_frames = chroma_from_luma(cut_fmt, cut_frames)
-        label += " chroma from luma"
+        cut_frames = chroma_from_luma(cut_fmt, cut_frames, case.chroma_from_luma)
+        label += f" chroma a {case.chroma_from_luma} of luma"
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:
