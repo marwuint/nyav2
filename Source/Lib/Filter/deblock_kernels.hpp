@@ -93,6 +93,15 @@ void deblock_edge(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& pa
 
 } // namespace avx2
 
+// The AVX-512 variant (deblock_kernels_avx512.cpp): the contract of the AVX2 one.
+namespace avx512 {
+
+void deblock_edge(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& params) NY_PRE(
+    is_edge_segment(dir, edge)
+) NY_PRE(is_valid_edge_params(params));
+
+} // namespace avx512
+
 // The kernel `deblock_superblock_rows` runs: the scalar one by default, the encoder's dispatch
 // table's when it passes it (`deblock_kernels` in Kernel/kernel_table.hpp; Filter cannot
 // include Kernel).

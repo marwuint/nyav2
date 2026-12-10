@@ -361,6 +361,29 @@ void pc_wiener_filter(
 
 } // namespace avx2
 
+// The AVX-512 variants (restoration_kernels_avx512.cpp): the same contracts and output. There
+// are none of `pc_wiener_classify` and `pc_wiener_filter`.
+namespace avx512 {
+
+void convolve_nonsep(
+    PlaneView dst,
+    ConstPlaneView src,
+    NonsepFilterConfig const& config,
+    std::span<int16_t const> filter,
+    BitDepth depth
+) NY_PRE(convolve_nonsep_args_valid(dst, src, config));
+
+void convolve_nonsep_dual(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstPlaneView src2,
+    NonsepFilterConfig const& config,
+    std::span<int16_t const> filter,
+    BitDepth depth
+) NY_PRE(convolve_nonsep_dual_args_valid(dst, src, src2));
+
+} // namespace avx512
+
 // The kernels `loop_restore_sb_rows` runs: the scalar ones by default, the encoder's dispatch
 // table's when it passes them (`restoration_kernels` in Kernel/kernel_table.hpp; Filter cannot
 // include Kernel).

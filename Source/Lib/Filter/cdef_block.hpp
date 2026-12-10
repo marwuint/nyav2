@@ -135,6 +135,19 @@ void cdef_filter_block(
 
 } // namespace avx2
 
+// The AVX-512 variant of the filter (cdef_block_avx512.cpp): the same contract and output.
+// There is none of `cdef_find_dir`.
+namespace avx512 {
+
+void cdef_filter_block(
+    CdefFilterKind kind,
+    PlaneView dst,
+    ConstPlaneView in,
+    CdefFilterParams const& params
+) NY_PRE(cdef_filter_args_valid(dst, in, params));
+
+} // namespace avx512
+
 // The kernels `cdef_filter_unit_rows` runs: the scalar ones by default, the encoder's dispatch
 // table's when it passes them (`cdef_kernels` in Kernel/kernel_table.hpp; Filter cannot
 // include Kernel).

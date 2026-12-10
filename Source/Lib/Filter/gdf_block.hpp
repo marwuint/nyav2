@@ -280,6 +280,26 @@ void gdf_compensation_unit(PlaneView rec, ConstResidualView err, BitDepth depth,
 
 } // namespace avx2
 
+// The AVX-512 variants (gdf_block_avx512.cpp): the same contracts and output.
+namespace avx512 {
+
+void gdf_set_lap_and_cls_unit(
+    ConstPlaneView window,
+    BitDepth depth,
+    GdfFeatures const& out
+) NY_PRE(is_gdf_window(window));
+
+void gdf_inference_unit(
+    ConstPlaneView window,
+    BitDepth depth,
+    int qp_idx,
+    int ref_dst_idx,
+    ConstGdfFeatures const& features,
+    ResidualView err
+) NY_PRE(gdf_inference_args_valid(window, qp_idx, ref_dst_idx, features, err));
+
+} // namespace avx512
+
 // The kernels `gdf_filter_rows` runs: the scalar ones by default, the encoder's dispatch
 // table's when it passes them (`gdf_kernels` in Kernel/kernel_table.hpp; Filter cannot include
 // Kernel).

@@ -90,4 +90,24 @@ void filter_finish(
 
 } // namespace avx2
 
+// The AVX-512 variants (temporal_kernels_avx512.cpp): the same contracts and output.
+namespace avx512 {
+
+void filter_add(
+    ConstPlaneView centre,
+    ConstPlaneView predicted,
+    FilterCountView count,
+    FilterTotalView total,
+    int block_weight,
+    int strength
+) NY_PRE(filter_add_args_valid(centre, predicted, count, total, block_weight, strength));
+
+void filter_finish(
+    ConstFilterCountView count,
+    ConstFilterTotalView total,
+    PlaneView target
+) NY_PRE(filter_finish_args_valid(count, total, target));
+
+} // namespace avx512
+
 } // namespace nyav2

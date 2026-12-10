@@ -135,6 +135,19 @@ void ccso_filter_block(
 
 } // namespace avx2
 
+// The AVX-512 variant (ccso_block_avx512.cpp): the same contract and output. It reads no luma
+// beyond what the scalar kernel does.
+namespace avx512 {
+
+void ccso_filter_block(
+    PlaneView dst,
+    ConstPlaneView luma,
+    CcsoOffsets const& offsets,
+    CcsoBlockParams const& params
+) NY_PRE(ccso_block_args_valid(dst, luma, params));
+
+} // namespace avx512
+
 // The kernel `ccso_filter_rows` runs for a block without lossless parts: the scalar one by
 // default, the encoder's dispatch table's when it passes it (`ccso_kernels` in
 // Kernel/kernel_table.hpp; Filter cannot include Kernel).
