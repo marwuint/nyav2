@@ -133,6 +133,10 @@ constexpr KernelTable avx512_table = [] {
     table.convolve_horizontal = avx512::convolve_horizontal;
     table.convolve_vertical = avx512::convolve_vertical;
     table.convolve_vertical_compound = avx512::convolve_vertical_compound;
+    table.forward_transform_2d = avx512::forward_transform_2d;
+    table.inverse_transform_2d_add = avx512::inverse_transform_2d_add;
+    table.forward_secondary_transform = avx512::forward_secondary_transform;
+    table.inverse_secondary_transform = avx512::inverse_secondary_transform;
 #endif
     return table;
 }();
