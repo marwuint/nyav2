@@ -6,6 +6,7 @@ module_tests = [
   'loop_filter_test',
   'mode_decision_test',
   'mode_info_test',
+  'motion_save_oracle',
   'prediction_structure_test',
   'rdoq_oracle',
   'rdoq_test',

@@ -960,9 +960,12 @@ class SuperblockSearch {
     static constexpr size_t skip_mode_prediction = refs_per_frame + max_compound_pairs;
     static constexpr size_t prediction_slots = skip_mode_prediction + 1;
 
+    // The block as motion vector prediction reads it. A skip mode block's stack takes temporal
+    // candidates even when its pair names one reference twice.
     [[nodiscard]] MvPredBlock prediction_block(
         PartitionBlock const& block,
-        std::array<int8_t, 2> refs
+        std::array<int8_t, 2> refs,
+        bool skip_mode
     ) const;
 
     [[nodiscard]] ReferencePrediction reference_prediction(
@@ -976,7 +979,8 @@ class SuperblockSearch {
         PartitionBlock const& block,
         std::array<int8_t, 2> refs,
         ReferencePrediction const& first,
-        ReferencePrediction const& second
+        ReferencePrediction const& second,
+        bool skip_mode
     ) const;
 
     // The prediction `choice` reads where the block lies now: of its reference or pair.

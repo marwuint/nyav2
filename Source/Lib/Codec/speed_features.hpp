@@ -107,6 +107,9 @@ struct PictureFeatures {
     uint8_t inter_compound_count = 2;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
+    // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the
+    // temporal candidates of the vector stacks.
+    uint8_t inter_ref_frame_mvs = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
     uint8_t cdef_level = 1;

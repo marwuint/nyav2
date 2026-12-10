@@ -3,10 +3,14 @@
 #include "Codec/stream_headers.hpp"
 #include "Common/order_hint.hpp"
 #include "Entropy/mv_writer.hpp"
+#include "Inter/motion_field.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <optional>
+#include <span>
+#include <utility>
 
 namespace nyav2 {
 
@@ -98,7 +102,35 @@ InterFrame make_inter_frame(SequenceControl const& sequence, PictureControl cons
         };
         out.skip_mode_frame = {0, std::abs(distance(0) - distance(1)) > 1 ? 0 : 1};
     }
-    out.field = make_motion_field(sequence.mi_rows, sequence.mi_cols);
+    // 7.9: the references' saved motion projected onto the frame for the temporal candidates.
+    // The pair it leaves in ClosestPast and ClosestFuture is the TIP pair the frame header
+    // derived (None without TIP).
+    if (params.use_ref_frame_mvs) {
+        std::array<SavedMotionField const*, refs_per_frame> saved{};
+        for (size_t i = 0; std::cmp_less(i, refs); ++i) {
+            saved[i] = &picture.references[i]->saved_motion_field();
+        }
+        ProjectedMotionField projected = project_motion_field(
+            prediction,
+            {
+                .frame_width = sequence.width,
+                .frame_height = sequence.height,
+                .num_total_refs = refs,
+                .proj_step = params.tmvp_sample_step,
+                .enable_tip = false,
+                .reduced_ref_frame_mvs_mode = seq.reduced_ref_frame_mvs_mode,
+                .bru_ref = RefFrame::None,
+            },
+            std::span{saved}.first(static_cast<size_t>(refs))
+        );
+        NY_ASSERT(
+            projected.closest_past == prediction.closest_past
+            && projected.closest_future == prediction.closest_future
+        );
+        out.field = std::move(projected.field);
+    } else {
+        out.field = make_motion_field(sequence.mi_rows, sequence.mi_cols);
+    }
     clear_mv_banks(out.banks);
     return out;
 }

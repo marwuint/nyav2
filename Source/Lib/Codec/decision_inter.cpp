@@ -105,13 +105,15 @@ namespace {
 
 MvPredBlock SuperblockSearch::prediction_block(
     PartitionBlock const& block,
-    std::array<int8_t, 2> refs
+    std::array<int8_t, 2> refs,
+    bool const skip_mode
 ) const {
     return {
         .mi_row = block.mi_row,
         .mi_col = block.mi_col,
         .size = block.size,
         .ref_frame = {ref_frame(refs[0]), ref_frame(refs[1])},
+        .skip_mode = skip_mode,
         .tile = mi_tile(tile_),
     };
 }
@@ -120,8 +122,11 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
     PartitionBlock const& block,
     int ref
 ) const {
-    MvPredBlock const target =
-        prediction_block(block, {static_cast<int8_t>(ref), static_cast<int8_t>(no_ref_frame)});
+    MvPredBlock const target = prediction_block(
+        block,
+        {static_cast<int8_t>(ref), static_cast<int8_t>(no_ref_frame)},
+        false
+    );
     return {
         .stack =
             find_mv_stack(target, inter_->prediction, motion_grid_, inter_->field, inter_->banks),
@@ -133,9 +138,10 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
     PartitionBlock const& block,
     std::array<int8_t, 2> const refs,
     ReferencePrediction const& first,
-    ReferencePrediction const& second
+    ReferencePrediction const& second,
+    bool const skip_mode
 ) const {
-    MvPredBlock const target = prediction_block(block, refs);
+    MvPredBlock const target = prediction_block(block, refs, skip_mode);
     ReferencePrediction out{
         .stack =
             find_mv_stack(target, inter_->prediction, motion_grid_, inter_->field, inter_->banks),
@@ -160,7 +166,8 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::choice_prediction(
         block,
         choice.refs,
         reference_prediction(block, choice.refs[0]),
-        reference_prediction(block, choice.refs[1])
+        reference_prediction(block, choice.refs[1]),
+        choice.skip_mode
     );
 }
 
@@ -859,7 +866,8 @@ void SuperblockSearch::search_compounds(
             block,
             pair_refs,
             buffers_.inter_predictions[pair.first],
-            buffers_.inter_predictions[pair.second]
+            buffers_.inter_predictions[pair.second],
+            false
         );
         add_compound_candidates(
             pair_refs,
@@ -935,7 +943,8 @@ void SuperblockSearch::search_inter(
             block,
             pair,
             reference_prediction(block, pair[0]),
-            reference_prediction(block, pair[1])
+            reference_prediction(block, pair[1]),
+            true
         );
         int const entries = std::min(
             buffers_.inter_predictions[skip_mode_prediction].stack.count,
