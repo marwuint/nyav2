@@ -262,6 +262,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     };
     seq.cdf_averaging = config.cdf_averaging;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
+    seq.lookahead_tools = config.lookahead_tools;
     seq.rate_control = {
         .mode = RateControlMode::Crf,
         .qp = config.qp,

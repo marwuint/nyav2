@@ -132,6 +132,9 @@ void PictureControl::recycle() {
     quantizer = {};
     rdmult = 0;
     decision_map = nullptr;
+    delta_q_res.reset();
+    superblock_quantizers.clear();
+    superblock_priors.clear();
     inter.reset();
     for (std::vector<DecisionRecord>& records : decision_log) {
         records.clear();

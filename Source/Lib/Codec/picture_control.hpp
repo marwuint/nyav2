@@ -3,6 +3,7 @@
 #include "Bitstream/frame_header.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/delta_q.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
 #include "Codec/prediction_structure.hpp"
@@ -261,6 +262,10 @@ struct PictureControl {
     // Motion estimation: the luma pyramid of the source, built for an inter picture.
     MotionPyramid source_pyramid;
 
+    // The lookahead's priors for each superblock: a quantizer index offset, which delta q
+    // codes, and a lambda scale. Empty for none.
+    std::vector<SuperblockCell> superblock_priors;
+
     // Picture decision: the plan, and the frame type and temporal layer it gives.
     int64_t decode_order = -1;
     PicturePlan plan;
@@ -284,6 +289,10 @@ struct PictureControl {
     QuantizerTables quantizer;
     int64_t rdmult = 0;
     DecisionMap const* decision_map = nullptr;
+    // Delta q (Codec/delta_q.hpp): delta_q_res when the frame codes superblock quantizers, and
+    // what each superblock is coded with, its quantizer index the frame's without delta q.
+    std::optional<uint8_t> delta_q_res;
+    std::vector<SuperblockQuantizer> superblock_quantizers;
     // The frame values of an inter picture; nullopt for an intra one.
     std::optional<InterFrame> inter;
     // Mode decision, per superblock, when the configuration collects them: the decision log

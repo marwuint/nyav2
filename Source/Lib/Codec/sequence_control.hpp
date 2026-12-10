@@ -144,6 +144,13 @@ struct DecisionConfig {
     DecisionSink* sink = nullptr;
 };
 
+// The tools that look at source pictures ahead of coding, and how their results are coded.
+struct LookaheadConfig {
+    // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
+    // delta q. Without it the offsets are ignored.
+    bool delta_q = true;
+};
+
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
 struct EncoderConfig {
     int width = 0;
@@ -170,6 +177,7 @@ struct EncoderConfig {
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
+    LookaheadConfig lookahead_tools{};
     // Worker threads. 0: one per hardware thread.
     int thread_count = 0;
     // 64, 128 or 256. 0: the preset decides.
@@ -290,6 +298,7 @@ class SequenceControl {
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     int lookahead = 0;
+    LookaheadConfig lookahead_tools{};
     RateControlConfig rate_control;
 
     // Kernels of the instruction set chosen at start.

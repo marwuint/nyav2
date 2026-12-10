@@ -3,6 +3,7 @@
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/delta_q.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
 #include "Codec/loop_filter.hpp"
@@ -1223,6 +1224,8 @@ class SuperblockSearch {
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;
+    // The superblock's quantizer (Codec/delta_q.hpp) and lambda.
+    SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;
     int64_t satd_multiplier_ = 1;
     // The trellis: 0 off, 1 fast, 2 full (`PictureFeatures::quantizer_level`), its options

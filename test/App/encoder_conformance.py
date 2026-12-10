@@ -2,6 +2,7 @@
 """Check that avmdec and dav2d decode nyav2enc's streams to its reconstruction.
 
     test/App/encoder_conformance.py --encoder PATH [--avm-dir DIR] [--dav2d PATH] [--sources DIR]
+        [--cases FIRST-LAST,...]
 
 Cuts three frames of a 4:2:0 test clip to two sizes, one not a multiple of the superblock size
 (176x144) and one not a multiple of 8 (202x118), at 8 and 10 bits. Encodes each at two qp
@@ -34,6 +35,13 @@ reference picture; the fastest and the slowest preset and the full policy search
 too. A cut of another clip, a street scene, codes compounds and skip mode where the final pass
 codes cached decisions next to other neighbours than the search saw. Both decoders must
 output the reconstruction in display order.
+
+Delta q gets cases driven by decision maps that hold only random superblock quantizer offsets:
+in 2x2 tiles, where CurrentQIndex starts again at each tile; in low delay with 64x64
+superblocks at a high qp, most of them skipped whole and so reading no delta; in key frames at
+any offset, clipped at quantizer index 1 and at MaxQ; and with every in-loop filter, where
+deblocking reads each block's quantizer index. Such a map must change the stream, and with
+--delta-q 0 must not.
 
 All the other cases code every picture as a key frame (--keyint 1).
 
@@ -134,6 +142,11 @@ class Case:
     # first frame: the top left of the picture, or with a pan the middle.
     clip: str = CLIP
     origin: tuple[int, int] | None = None
+    # `{map_in}` is a map of superblock quantizer offsets only, for every frame: (superblock
+    # size, step, largest offset); offsets are random multiples of the step.
+    qindex_map: tuple[int, int, int] | None = None
+    # The case whose stream this one's must differ from.
+    differs_from: int | None = None
 
 
 def cases() -> list[Case]:
@@ -153,7 +166,62 @@ def cases() -> list[Case]:
     )
     matrix += decision_cases(len(matrix))
     matrix += inter_cases(len(matrix))
+    matrix += lookahead_cases(len(matrix))
     return matrix
+
+
+def lookahead_cases(first: int) -> list[Case]:
+    """Delta q and the lookahead's tools; `first` is the index of the first."""
+    ra = ["--pred-structure", "ra"]
+    ld = ["--pred-structure", "ld"]
+    small, odd = (176, 144), (202, 118)
+    tiles64 = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    qmap = ["--decision-map-in", "{map_in}"]
+    plain = first
+    return [
+        # Delta q from decision maps of superblock offsets: steps of 4 (delta_q_res 2) in 2x2
+        # tiles, where CurrentQIndex starts again at each tile; the same map with delta q off,
+        # which ignores it (the map has nothing else, so the preset's stream).
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles64], frames=9, pan=(12, 6)),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles64, *qmap], frames=9, pan=(12, 6),
+             qindex_map=(64, 4, 32), differs_from=plain),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles64, *qmap, "--delta-q", "0"], frames=9,
+             pan=(12, 6), qindex_map=(64, 4, 32), same_stream_as=plain),
+        # Mostly skipped 64x64 superblocks, which read no delta and keep CurrentQIndex, in low
+        # delay; steps of 8 (delta_q_res 3).
+        Case(small, 8, QPS[1], [*ld, "--hierarchical-levels", "2", "--sb-size", "64", *qmap], frames=7,
+             qindex_map=(64, 8, 120)),
+        # Any offset (delta_q_res 0), clipped at quantizer index 1 and at MaxQ, in key frames.
+        Case(small, 8, 20, [*ALL_INTRA, *qmap], qindex_map=(128, 1, 127)),
+        Case(odd, 10, 250, [*ALL_INTRA, "--sb-size", "64", *qmap], qindex_map=(64, 1, 127)),
+        # Every in-loop filter at superblock quantizers; deblocking reads each block's.
+        Case(odd, 8, FILTER_QP, [*ra, "--hierarchical-levels", "3", *ALL_FILTERS, *qmap], frames=9,
+             qindex_map=(128, 2, 40)),
+    ]
+
+
+def qindex_map(target: Path, frames: int, size: tuple[int, int], spec: tuple[int, int, int], seed: int) -> None:
+    """Writes a file of decision maps with only a superblock layer, random quantizer offsets in
+    steps of `spec[1]` up to `spec[2]` and no lambda scale, for `frames` pictures of `size`
+    coded in superblocks of `spec[0]`. The layout is append_picture_map's in
+    Codec/decision_map.cpp."""
+    rng = random.Random(seed)
+    sb, step, spread = spec
+    mi_rows, mi_cols = (size[1] + 7) // 8 * 2, (size[0] + 7) // 8 * 2
+    sb_mi = sb // 4
+    superblocks = -(-mi_rows // sb_mi) * -(-mi_cols // sb_mi)
+    out = bytearray(b"SVTDMAP1")
+    for display in range(frames):
+        out += display.to_bytes(8, "little")
+        out += b"".join(value.to_bytes(4, "little") for value in (mi_rows, mi_cols, sb_mi))
+        out += (0).to_bytes(4, "little")  # cells
+        out += superblocks.to_bytes(4, "little")
+        for _ in range(superblocks):
+            offset = rng.randrange(-(spread // step), spread // step + 1) * step
+            out += bytes([255, offset & 0xFF])  # no lambda scale
+        out += (0).to_bytes(4, "little")  # motion
+        out += (0).to_bytes(4, "little")  # entries
+    target.write_bytes(bytes(out))
 
 
 def inter_cases(first: int) -> list[Case]:
@@ -393,7 +461,7 @@ def judge(stream: Path, recon: Path, fmt: conformance.FrameFormat, decoders: dic
     return problems
 
 
-def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outcome:
+def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) -> Outcome:
     """Encodes one case at every thread count and judges it. `earlier` holds the outcomes of the
     cases before it, which a case that names one waits for."""
     scratch = setup["scratch"] / f"case{index}"
@@ -417,6 +485,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
         garbled = scratch / "garbled.bin"
         garble_map(map_in, garbled, index)
         map_in = garbled
+    if case.qindex_map is not None:
+        map_in = scratch / "qindex.bin"
+        qindex_map(map_in, case.frames, size, case.qindex_map, index)
     streams = []
     outputs = []
     for threads in THREADS:
@@ -442,7 +513,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
     if case.unfiltered is not None and earlier[case.unfiltered].result().recon == out.recon:
         out.lines.append(f"{label}: the filters left the reconstruction unchanged")
     if case.same_stream_as is not None and earlier[case.same_stream_as].result().stream != out.stream:
-        out.lines.append(f"{label}: the replayed map does not give the recorded stream")
+        out.lines.append(f"{label}: the stream differs from case {case.same_stream_as}'s")
+    if case.differs_from is not None and earlier[case.differs_from].result().stream == out.stream:
+        out.lines.append(f"{label}: the stream equals case {case.differs_from}'s")
     if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log-{THREADS[0]}.tsv"):
         out.lines.append(f"{label}: the log does not mark some superblocks sampled and some not")
     judges = {judge: setup["decoders"][judge] for judge in case.judges}
@@ -452,6 +525,25 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
     if len(out.lines) > 1:
         out.status = conformance.FAIL
     return out
+
+
+def selected(every_case: list[Case], ranges: str | None) -> list[int]:
+    """The indices of the cases `ranges` ("3-5,9") names, all for None, with the earlier cases
+    they compare against."""
+    if ranges is None:
+        return list(range(len(every_case)))
+    chosen = set()
+    for part in ranges.split(","):
+        first, _, last = part.partition("-")
+        chosen.update(range(int(first), int(last or first) + 1))
+    pending = sorted(index for index in chosen if index < len(every_case))
+    while pending:
+        case = every_case[pending.pop()]
+        for other in (case.unfiltered, case.map_from, case.same_stream_as, case.differs_from):
+            if other is not None and other not in chosen:
+                chosen.add(other)
+                pending.append(other)
+    return sorted(index for index in chosen if index < len(every_case))
 
 
 def check(args: argparse.Namespace) -> int:
@@ -479,11 +571,11 @@ def check(args: argparse.Namespace) -> int:
         }
         # Cases run side by side; one that names an earlier case waits for it, and the pool
         # starts cases in order, so the earlier one is already running.
-        futures: list[Future] = []
+        futures: dict[int, Future] = {}
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for index, case in enumerate(every_case):
-                futures.append(pool.submit(run_case, index, case, setup, futures))
-            for future in futures:
+            for index in selected(every_case, args.cases):
+                futures[index] = pool.submit(run_case, index, every_case[index], setup, futures)
+            for future in futures.values():
                 outcome = future.result()
                 print("\n".join(outcome.lines), flush=True)
                 status = max(status, outcome.status)
@@ -500,6 +592,7 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--dav2d", help="path of dav2d (default: dav2d/build/tools/dav2d beside the AVM checkout)")
     parser.add_argument("--sources", help="directory of clips")
+    parser.add_argument("--cases", help="only these cases, as indices FIRST-LAST,... (and those they compare against)")
     args = parser.parse_args(argv)
     try:
         return check(args)

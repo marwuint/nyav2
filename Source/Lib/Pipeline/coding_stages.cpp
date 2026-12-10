@@ -1,4 +1,5 @@
 #include "Codec/decision_log.hpp"
+#include "Codec/delta_q.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
@@ -41,6 +42,7 @@ class ModeDecisionConfiguration final : public ParallelStage {
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         load_frame_cdfs(sequence_, picture);
         prepare_mode_decision(sequence_, picture);
+        prepare_superblock_quantizers(sequence_, picture);
         choose_loop_filters(sequence_, picture);
         PictureFeatures const& features = picture.features;
         for (uint8_t const level : {
@@ -91,6 +93,11 @@ class EncDec final : public ParallelStage {
         int const index = sequence_.superblock_index(row, col);
         picture.coding->superblocks[static_cast<size_t>(index)].digest =
             digest_mix(picture.digest, static_cast<uint64_t>(index));
+    }
+
+    // CurrentQIndex as the decoder derives it, which the deblocking filter reads.
+    void finish(PictureControl& picture) const override {
+        settle_delta_q(sequence_, picture);
     }
 
   private:

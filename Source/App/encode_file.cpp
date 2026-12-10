@@ -432,6 +432,15 @@ constexpr std::array structure_options{
         .help = "saved CDFs: of the first tile, blended with a second reference's, or the "
                 "average of the tiles (default)",
     },
+    StructureOption{
+        .name = "--delta-q",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.delta_q);
+            },
+        .help = "code each superblock's quantizer offset with delta q (default 1)",
+    },
 };
 
 struct DecisionOption {
