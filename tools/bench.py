@@ -304,7 +304,14 @@ def timed(command: list[str], cpu: int, timeout: float | None = None) -> Timing:
     problem = perf_problem()
     counts = Path(tempfile.mkstemp(prefix="perf-", suffix=".csv")[1])
     perf = ["perf", "stat", "-x,", "-e", f"{PERF_EVENTS},{MEMORY_EVENTS}", "-o", str(counts), "--"]
-    full = ["taskset", "-c", str(cpu), *([] if problem else perf), *command]
+    # perf exits 0 for a command that fails before perf runs again (`false` at nice 19 on a
+    # busy core), so the command's own status comes through a file.
+    exit_file = Path(tempfile.mkstemp(prefix="exit-")[1])
+    report = 'file=$1; shift; "$@"; code=$?; echo $code > "$file"; exit $code'
+    full = [
+        "taskset", "-c", str(cpu), *([] if problem else perf),
+        "sh", "-c", report, "sh", str(exit_file), *command,
+    ]  # fmt: skip
     start = time.monotonic()
     process = subprocess.Popen(
         full, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True
@@ -334,10 +341,12 @@ def timed(command: list[str], cpu: int, timeout: float | None = None) -> Timing:
         kill()
         measured = parse_perf(counts.read_text())
         counts.unlink()
+        reported = exit_file.read_text().strip()
+        exit_file.unlink()
     wall = time.monotonic() - start
     if expired.is_set():
         raise PointTimeout(f"over {timeout:g} s: {shlex.join(command)}")
-    code = os.waitstatus_to_exitcode(status)
+    code = int(reported) if reported else os.waitstatus_to_exitcode(status)
     if code != 0:
         sys.stderr.write(errors.decode(errors="replace"))
         raise BenchError(f"failed ({code}): {shlex.join(command)}")
