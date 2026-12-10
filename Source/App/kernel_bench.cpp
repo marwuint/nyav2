@@ -100,6 +100,27 @@ uint32_t (*volatile sad_scalars_entry)(
     int
 ) = sad_scalars;
 
+// Inputs of the in-loop filter kernels: a CDEF input window of 64x64 samples with its border.
+struct FilterData {
+    std::vector<Sample> cdef;
+};
+
+constexpr int cdef_window_side = 64;
+
+FilterData make_filter_data() {
+    FilterData data;
+    std::mt19937 rng(74); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    std::uniform_int_distribution<int> sample(0, nyav2::max_sample(depth));
+    data.cdef.resize(
+        static_cast<size_t>(nyav2::cdef_bstride)
+        * static_cast<size_t>(cdef_window_side + (2 * nyav2::cdef_vborder))
+    );
+    std::ranges::generate(data.cdef, [&] {
+        return static_cast<Sample>(sample(rng));
+    });
+    return data;
+}
+
 struct Data {
     std::vector<Sample> a;
     std::vector<Sample> b;
@@ -114,6 +135,8 @@ struct Data {
     std::vector<int32_t> transformed;
     std::vector<int32_t> dequantized;
     std::vector<int64_t> scaled;
+    // The in-loop filters' inputs (ticket 74).
+    FilterData filters;
 };
 
 Data make_data() {
@@ -140,6 +163,7 @@ Data make_data() {
     std::uniform_int_distribution<int> level(-40, 40);
     std::uniform_int_distribution<int> step(200, 4000);
     std::uniform_int_distribution<int> coefficient(-60000, 60000);
+    data.filters = make_filter_data();
     data.levels.resize(quant_count);
     data.steps.resize(quant_count);
     data.transformed.resize(quant_count);
@@ -489,6 +513,45 @@ struct Bench {
                    return static_cast<uint64_t>(kernels.cdef_find_dir(block_a(i, 8), depth).dir);
                }));
     }
+
+    // The block `i` of the CDEF input window, `size` square, with its border around it.
+    [[nodiscard]] ConstPlaneView cdef_block(int64_t i, int size) const {
+        int const per_row = cdef_window_side / size;
+        auto const column = static_cast<ptrdiff_t>(i % per_row);
+        auto const row = static_cast<ptrdiff_t>((i / per_row) % per_row);
+        ptrdiff_t const origin = nyav2::cdef_hborder + (column * size)
+                                 + ((nyav2::cdef_vborder + (row * size)) * nyav2::cdef_bstride);
+        return {data.filters.cdef.data() + origin, nyav2::cdef_bstride, size, size};
+    }
+
+    void filters(int64_t iterations) const {
+        // Strengths and damping of a 10 bit picture at a mid quantizer.
+        for (int const size : {8, 4}) {
+            for (auto const kind : {
+                     nyav2::CdefFilterKind::PrimaryAndSecondary,
+                     nyav2::CdefFilterKind::PrimaryOnly,
+                     nyav2::CdefFilterKind::SecondaryOnly,
+                 }) {
+                nyav2::CdefFilterParams params{
+                    .pri_strength = kind == nyav2::CdefFilterKind::SecondaryOnly ? 0 : 32,
+                    .sec_strength = kind == nyav2::CdefFilterKind::PrimaryOnly ? 0 : 8,
+                    .dir = 0,
+                    .pri_damping = 8,
+                    .sec_damping = 8,
+                    .depth = depth,
+                };
+                PlaneView const dst(data.out.data(), plane_size, size, size);
+                report(
+                    std::format("cdef_filter_{0}x{0}_kind{1}", size, static_cast<int>(kind)),
+                    measure(repeats, iterations, [&](int64_t i) {
+                        params.dir = static_cast<int>(i % 8);
+                        kernels.cdef_filter_block(kind, dst, cdef_block(i, size), params);
+                        return static_cast<uint64_t>(dst.data[0]) + dst.data[size - 1];
+                    })
+                );
+            }
+        }
+    }
 };
 
 // Every case, on the table of `level`.
@@ -514,6 +577,7 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     bench.transform(nyav2::TxSize::Tx16x16, 16, base * scale / 32);
     bench.others(base * scale / 4);
     bench.inter(base * scale / 16);
+    bench.filters(base * scale / 4);
     for (int const side : {4, 8, 16, 32, 64}) {
         int64_t const iterations =
             std::max<int64_t>((base * scale * 4) / (static_cast<int64_t>(side) * side), 1000);

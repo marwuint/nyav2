@@ -6,6 +6,7 @@
 #include "Common/syntax_limits.hpp"
 #include "Filter/ccso_frame.hpp"
 #include "Filter/gdf_frame.hpp"
+#include "Kernel/kernel_table.hpp"
 #include "Quant/quantizer.hpp"
 
 #include <algorithm>
@@ -725,7 +726,14 @@ void cdef_superblock_row(SequenceControl const& sequence, PictureControl& pictur
     int const units_per_row = superblock_samples(sequence) / cdef_unit_luma_size;
     int const first = sb_row * units_per_row;
     int const count = std::min(units_per_row, cdef_unit_rows(sequence.mi_rows) - first);
-    cdef_filter_unit_rows(input, source, destination, first, count);
+    cdef_filter_unit_rows(
+        input,
+        source,
+        destination,
+        first,
+        count,
+        cdef_kernels(*sequence.kernels)
+    );
 }
 
 // Filters the rows of CdefFrame in the superblock row in place, reading the deblocked luma one

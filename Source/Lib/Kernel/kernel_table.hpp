@@ -164,6 +164,11 @@ struct KernelTable {
     };
 }
 
+// The CDEF kernels of `table`, for `cdef_filter_unit_rows`.
+[[nodiscard]] inline CdefKernels cdef_kernels(KernelTable const& table) {
+    return {.find_dir = table.cdef_find_dir, .filter_block = table.cdef_filter_block};
+}
+
 // The table of one level. Valid for the whole program.
 [[nodiscard]] KernelTable const& kernel_table(CpuLevel level);
 

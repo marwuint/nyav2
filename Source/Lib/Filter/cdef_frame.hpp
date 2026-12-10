@@ -229,7 +229,8 @@ void cdef_filter_unit_rows(
     CdefSource const& src,
     CdefDestination const& dst,
     int first_unit_row,
-    int unit_row_count
+    int unit_row_count,
+    CdefKernels const& kernels = {}
 ) NY_PRE(cdef_args_valid(input, src, dst, first_unit_row, unit_row_count));
 
 } // namespace nyav2

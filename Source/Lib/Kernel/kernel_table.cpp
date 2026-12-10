@@ -53,6 +53,8 @@ constexpr KernelTable avx2_table = [] {
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;
+    table.cdef_find_dir = avx2::cdef_find_dir;
+    table.cdef_filter_block = avx2::cdef_filter_block;
 #endif
     return table;
 }();

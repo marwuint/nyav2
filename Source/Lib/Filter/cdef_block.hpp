@@ -58,10 +58,14 @@ struct CdefDirection {
     friend constexpr bool operator==(CdefDirection const&, CdefDirection const&) = default;
 };
 
+[[nodiscard]] constexpr bool cdef_find_dir_args_valid(ConstPlaneView block) {
+    return block.width == 8 && block.height == 8;
+}
+
 // Direction search on an 8x8 block of samples of bit depth `depth`
 // (av2_cdef_find_dir_c). Samples must not exceed `max_sample(depth)`.
 [[nodiscard]] CdefDirection cdef_find_dir(ConstPlaneView block, BitDepth depth) NY_PRE(
-    block.width == 8 && block.height == 8
+    cdef_find_dir_args_valid(block)
 );
 
 // Which taps a filter call uses. The values are AVM's `strength_index`, so
@@ -86,12 +90,58 @@ struct CdefFilterParams {
     BitDepth depth = BitDepth::Ten;
 };
 
+// The largest strength a filter takes. AVM's strengths are at most 15 << 4 (the primary one
+// before its variance adjustment) and the sums of the taps then fit 16 bits with room to
+// spare, which the SIMD variants rely on.
+inline constexpr int cdef_max_strength = 1023;
+
+[[nodiscard]] constexpr bool cdef_filter_args_valid(
+    PlaneView dst,
+    ConstPlaneView in,
+    CdefFilterParams const& params
+) {
+    return in.stride == cdef_bstride && (in.width == 4 || in.width == 8)
+           && (in.height == 4 || in.height == 8) && dst.width == in.width && dst.height == in.height
+           && params.dir >= 0 && params.dir <= 7 && params.pri_strength >= 0
+           && params.pri_strength <= cdef_max_strength && params.sec_strength >= 0
+           && params.sec_strength <= cdef_max_strength;
+}
+
 // Filters one block (av2_cdef_filter_16_0_c to _3_c). `in` points at the block's own top left
 // sample inside the padded buffer: its stride is `cdef_bstride` and its width and height are
 // the block size (4 or 8). The border around it must be readable (see `cdef_vborder`,
-// `cdef_hborder`). `dst` has the block size and any stride.
-void cdef_filter_block(CdefFilterKind kind, PlaneView dst, ConstPlaneView in, CdefFilterParams const& params) NY_PRE(in.stride == cdef_bstride) NY_PRE(
-    in.width == 4 || in.width == 8
-) NY_PRE(in.height == 4 || in.height == 8) NY_PRE(dst.width == in.width && dst.height == in.height) NY_PRE(params.dir >= 0 && params.dir <= 7) NY_PRE(params.pri_strength >= 0 && params.sec_strength >= 0);
+// `cdef_hborder`): a kernel reads two rows above and below the block and two columns left and
+// right of it. `dst` has the block size and any stride.
+void cdef_filter_block(
+    CdefFilterKind kind,
+    PlaneView dst,
+    ConstPlaneView in,
+    CdefFilterParams const& params
+) NY_PRE(cdef_filter_args_valid(dst, in, params));
+
+// The AVX2 variants (cdef_block_avx2.cpp): the same contracts and output.
+namespace avx2 {
+
+[[nodiscard]] CdefDirection cdef_find_dir(ConstPlaneView block, BitDepth depth) NY_PRE(
+    cdef_find_dir_args_valid(block)
+);
+
+void cdef_filter_block(
+    CdefFilterKind kind,
+    PlaneView dst,
+    ConstPlaneView in,
+    CdefFilterParams const& params
+) NY_PRE(cdef_filter_args_valid(dst, in, params));
+
+} // namespace avx2
+
+// The kernels `cdef_filter_unit_rows` runs: the scalar ones by default, the encoder's dispatch
+// table's when it passes them (`cdef_kernels` in Kernel/kernel_table.hpp; Filter cannot
+// include Kernel).
+struct CdefKernels {
+    CdefDirection (*find_dir)(ConstPlaneView, BitDepth) = cdef_find_dir;
+    void (*filter_block)(CdefFilterKind, PlaneView, ConstPlaneView, CdefFilterParams const&) =
+        cdef_filter_block;
+};
 
 } // namespace nyav2

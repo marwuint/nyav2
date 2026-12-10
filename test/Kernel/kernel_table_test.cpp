@@ -1,5 +1,6 @@
 #include "Dsp/hadamard.hpp"
 #include "Kernel/dsp_variants.hpp"
+#include "Kernel/filter_variants.hpp"
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/quant_variants.hpp"
@@ -319,8 +320,11 @@ constexpr std::array entries{
         nyav2::test::check_scale_coefficients
     ),
     entry<&KernelTable::predict_intra>("predict_intra"),
-    entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
-    entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),
+    entry<&KernelTable::cdef_find_dir>("cdef_find_dir", nyav2::test::check_cdef_find_dir),
+    entry<&KernelTable::cdef_filter_block>(
+        "cdef_filter_block",
+        nyav2::test::check_cdef_filter_block
+    ),
     entry<&KernelTable::deblock_edge>("deblock_edge"),
     entry<&KernelTable::forward_transform_2d>("forward_transform_2d"),
     entry<&KernelTable::inverse_transform_2d_add>("inverse_transform_2d_add"),
