@@ -10,7 +10,7 @@
 
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
-#include "Dsp/simd_avx2.hpp"
+#include "Dsp/synonyms_avx2.hpp"
 #include "Quant/quantize.hpp"
 
 #include <immintrin.h>
@@ -80,8 +80,8 @@ void dequantize_block(
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
         __m128i const weights =
-            inverse_matrix.empty() ? _mm_setzero_si128() : load_64(inverse_matrix.data() + i);
-        store_256(out.data() + i, run(i, load_256(levels.data() + i), weights));
+            inverse_matrix.empty() ? _mm_setzero_si128() : xx_loadl_64(inverse_matrix.data() + i);
+        yy_storeu_256(out.data() + i, run(i, yy_loadu_256(levels.data() + i), weights));
     }
     if (i < n) {
         size_t const rest = n - i;
@@ -91,7 +91,7 @@ void dequantize_block(
             std::memcpy(weights.data(), inverse_matrix.data() + i, rest);
         }
         __m256i const level = _mm256_maskload_epi32(levels.data() + i, mask);
-        _mm256_maskstore_epi32(out.data() + i, mask, run(i, level, load_64(weights.data())));
+        _mm256_maskstore_epi32(out.data() + i, mask, run(i, level, xx_loadl_64(weights.data())));
     }
 }
 
@@ -121,7 +121,10 @@ void scale_coefficients(
     };
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        store_256(out.data() + i, run(load_128(coeff.data() + i), load_128(step.data() + i)));
+        yy_storeu_256(
+            out.data() + i,
+            run(xx_loadu_128(coeff.data() + i), xx_loadu_128(step.data() + i))
+        );
     }
     if (i < n) {
         __m128i const mask = _mm256_castsi256_si128(lanes_32(n - i));
