@@ -13,7 +13,6 @@
 #include <cstdlib>
 #include <inplace_vector>
 #include <optional>
-#include <vector>
 
 // Shifts here work on non-negative sample differences, sizes and subsampling, where the
 // signed operation is well defined.
@@ -24,7 +23,6 @@ namespace nyav2 {
 namespace {
 
 constexpr int sub_block_side = 16;
-constexpr size_t area_samples = static_cast<size_t>(motion_area_side) * motion_area_side;
 // libvpx's block SSE thresholds of the weights 2 and 1, for a 16x16 block at 8 bits.
 constexpr int64_t low_error = 10000;
 constexpr int64_t high_error = 20000;
@@ -34,81 +32,6 @@ constexpr uint32_t centre_weight = 32;
 [[nodiscard]] size_t raster(int const row, int const col, int const width) {
     return (static_cast<size_t>(row) * static_cast<size_t>(width)) + static_cast<size_t>(col);
 }
-
-// The per-sample sums of one plane of one 64x64 luma area.
-struct Accumulator {
-    std::vector<uint32_t> count = std::vector<uint32_t>(area_samples);
-    std::vector<uint64_t> total = std::vector<uint64_t>(area_samples);
-    int width = 0;
-    int height = 0;
-
-    // Starts the area over with its own samples, `own`.
-    void start(ConstPlaneView const own) {
-        width = own.width;
-        height = own.height;
-        for (int r = 0; r < height; ++r) {
-            for (int c = 0; c < width; ++c) {
-                count[raster(r, c, width)] = centre_weight;
-                total[raster(r, c, width)] =
-                    uint64_t{centre_weight} * own.row(r)[static_cast<size_t>(c)];
-            }
-        }
-    }
-
-    // Adds `predicted`, the moved block of a neighbour at (x, y) of the area, with libvpx's
-    // per-sample weights against `centre`.
-    void add(
-        ConstPlaneView const centre,
-        ConstPlaneView const predicted,
-        int const x,
-        int const y,
-        int const block_weight,
-        int const strength
-    ) {
-        int const block_width = centre.width;
-        int const block_height = centre.height;
-        std::array<int32_t, static_cast<size_t>(sub_block_side) * sub_block_side> squares{};
-        for (int r = 0; r < block_height; ++r) {
-            for (int c = 0; c < block_width; ++c) {
-                int32_t const diff =
-                    static_cast<int32_t>(centre.row(r)[static_cast<size_t>(c)])
-                    - static_cast<int32_t>(predicted.row(r)[static_cast<size_t>(c)]);
-                squares[raster(r, c, block_width)] = diff * diff;
-            }
-        }
-        int const rounding = strength > 0 ? 1 << (strength - 1) : 0;
-        for (int r = 0; r < block_height; ++r) {
-            for (int c = 0; c < block_width; ++c) {
-                int64_t window = 0;
-                int samples = 0;
-                for (int dr = std::max(r - 1, 0); dr <= std::min(r + 1, block_height - 1); ++dr) {
-                    for (int dc = std::max(c - 1, 0); dc <= std::min(c + 1, block_width - 1);
-                         ++dc) {
-                        window += squares[raster(dr, dc, block_width)];
-                        ++samples;
-                    }
-                }
-                int64_t const modifier =
-                    std::min<int64_t>(((window * 3 / samples) + rounding) >> strength, 16);
-                auto const weight = static_cast<uint32_t>((16 - modifier) * block_weight);
-                size_t const at = raster(y + r, x + c, width);
-                count[at] += weight;
-                total[at] += uint64_t{weight} * predicted.row(r)[static_cast<size_t>(c)];
-            }
-        }
-    }
-
-    // Writes the weighted means into `target`, the area of the filtered plane.
-    void finish(PlaneView const target) const {
-        for (int r = 0; r < height; ++r) {
-            for (int c = 0; c < width; ++c) {
-                size_t const at = raster(r, c, width);
-                target.row(r)[static_cast<size_t>(c)] =
-                    static_cast<Sample>((total[at] + (count[at] / 2)) / count[at]);
-            }
-        }
-    }
-};
 
 // libvpx's weight of a moved block from its SSE, normalised to a 16x16 block at 8 bits.
 [[nodiscard]] int block_weight(int64_t const error) {
@@ -163,6 +86,66 @@ struct Accumulator {
 }
 
 } // namespace
+
+void FilterAccumulator::start(ConstPlaneView const own) {
+    width_ = own.width;
+    height_ = own.height;
+    for (int r = 0; r < height_; ++r) {
+        for (int c = 0; c < width_; ++c) {
+            count_[raster(r, c, width_)] = centre_weight;
+            total_[raster(r, c, width_)] = centre_weight * own.row(r)[static_cast<size_t>(c)];
+        }
+    }
+}
+
+void FilterAccumulator::add(
+    ConstPlaneView const centre,
+    ConstPlaneView const predicted,
+    int const x,
+    int const y,
+    int const block_weight,
+    int const strength
+) {
+    int const block_width = centre.width;
+    int const block_height = centre.height;
+    std::array<int32_t, static_cast<size_t>(sub_block_side) * sub_block_side> squares{};
+    for (int r = 0; r < block_height; ++r) {
+        for (int c = 0; c < block_width; ++c) {
+            int32_t const diff = static_cast<int32_t>(centre.row(r)[static_cast<size_t>(c)])
+                                 - static_cast<int32_t>(predicted.row(r)[static_cast<size_t>(c)]);
+            squares[raster(r, c, block_width)] = diff * diff;
+        }
+    }
+    int const rounding = strength > 0 ? 1 << (strength - 1) : 0;
+    for (int r = 0; r < block_height; ++r) {
+        for (int c = 0; c < block_width; ++c) {
+            int64_t window = 0;
+            int samples = 0;
+            for (int dr = std::max(r - 1, 0); dr <= std::min(r + 1, block_height - 1); ++dr) {
+                for (int dc = std::max(c - 1, 0); dc <= std::min(c + 1, block_width - 1); ++dc) {
+                    window += squares[raster(dr, dc, block_width)];
+                    ++samples;
+                }
+            }
+            int64_t const modifier =
+                std::min<int64_t>(((window * 3 / samples) + rounding) >> strength, 16);
+            auto const weight = static_cast<uint32_t>((16 - modifier) * block_weight);
+            size_t const at = raster(y + r, x + c, width_);
+            count_[at] = static_cast<uint16_t>(count_[at] + weight);
+            total_[at] += weight * predicted.row(r)[static_cast<size_t>(c)];
+        }
+    }
+}
+
+void FilterAccumulator::finish(PlaneView const target) const {
+    for (int r = 0; r < height_; ++r) {
+        for (int c = 0; c < width_; ++c) {
+            size_t const at = raster(r, c, width_);
+            target.row(r)[static_cast<size_t>(c)] =
+                static_cast<Sample>((total_[at] + (count_[at] / 2U)) / count_[at]);
+        }
+    }
+}
 
 bool temporal_filter_enabled(SequenceControl const& sequence) {
     return sequence.lookahead_tools.temporal_filter && sequence.lookahead > 0
@@ -225,7 +208,7 @@ void filter_strip(
     PictureControl const& picture,
     int const strength,
     int const strip,
-    SuperblockMotion& motion,
+    FilterScratch& scratch,
     Picture& out
 ) {
     KernelTable const& kernels = *sequence.kernels;
@@ -244,7 +227,8 @@ void filter_strip(
     MotionEstimationPlan const plan = filter_motion_plan(picture.source_pyramid.levels());
 
     ConstPlaneView const luma = centre.coded_plane(0);
-    std::array<Accumulator, 3> sums;
+    SuperblockMotion& motion = scratch.motion;
+    std::array<FilterAccumulator, 3>& sums = scratch.planes;
     std::array<Sample, static_cast<size_t>(sub_block_side) * sub_block_side> predicted{};
     int const top = strip * filter_strip_side;
     int const height = std::min(filter_strip_side, luma.height - top);
@@ -328,11 +312,13 @@ void filter_strip(
         for (int p = 0; p < planes; ++p) {
             int const ss_x = p == 0 ? 0 : chroma.x;
             int const ss_y = p == 0 ? 0 : chroma.y;
-            Accumulator const& plane_sums = sums[static_cast<size_t>(p)];
-            plane_sums.finish(
-                out.coded_plane(p)
-                    .subview(area.x >> ss_x, area.y >> ss_y, plane_sums.width, plane_sums.height)
-            );
+            FilterAccumulator const& plane_sums = sums[static_cast<size_t>(p)];
+            plane_sums.finish(out.coded_plane(p).subview(
+                area.x >> ss_x,
+                area.y >> ss_y,
+                plane_sums.width(),
+                plane_sums.height()
+            ));
         }
     }
 }

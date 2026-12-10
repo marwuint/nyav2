@@ -4,6 +4,7 @@
 #include "check.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -17,7 +18,11 @@ using namespace nyav2;
 constexpr std::array<BitDepth, 2> depths{BitDepth::Eight, BitDepth::Ten};
 
 std::optional<uint8_t> res_of(std::vector<int> const& offsets) {
-    return choose_delta_q_res(offsets);
+    std::vector<SuperblockCell> layer(offsets.size());
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        layer[i].qindex_offset = static_cast<int8_t>(offsets[i]);
+    }
+    return choose_delta_q_res(layer);
 }
 
 // The coarsest step that codes every offset exactly, at most 8; none without an offset.

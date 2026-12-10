@@ -2,6 +2,7 @@
 
 #include "Codec/block_walk.hpp"
 #include "Codec/motion_estimation.hpp"
+#include "Codec/tpl.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -113,7 +114,14 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     , source(std::move(source_in))
     , sb_activity(static_cast<size_t>(sequence.superblock_count()))
     , source_pyramid(luma_pyramid(sequence))
-    , tpl(tpl_layout(sequence)) {}
+    , tpl(tpl_layout(sequence)) {
+    // Allocated once with the picture, so that coding it allocates neither.
+    auto const superblocks = static_cast<size_t>(sequence.superblock_count());
+    superblock_quantizers.reserve(superblocks);
+    if (tpl_enabled(sequence)) {
+        superblock_priors.reserve(superblocks);
+    }
+}
 
 void PictureControl::recycle() {
     display_order = -1;

@@ -30,6 +30,16 @@ class SequenceControl;
 
 inline constexpr int max_delta_q_res = 3;
 
+// The quantizer tables and lambda of one quantizer index.
+struct QindexQuantizer {
+    int64_t rdmult = 0;
+    QuantizerTables tables;
+};
+
+// Those of every quantizer index from 0 to max_qindex(depth), built once per process when a
+// picture first asks for that bit depth, and never written again.
+[[nodiscard]] std::span<QindexQuantizer const> qindex_quantizers(BitDepth depth);
+
 // What one superblock is coded with.
 struct SuperblockQuantizer {
     // The quantizer index the search quantizes the superblock's blocks at.
@@ -39,12 +49,13 @@ struct SuperblockQuantizer {
     int coded_qindex = 0;
     // The lambda of `qindex`, scaled by the superblock's prior, before the policy's scale.
     int64_t rdmult = 0;
-    QuantizerTables tables;
+    // The tables of `qindex`, in `qindex_quantizers`.
+    QuantizerTables const* tables = nullptr;
 };
 
-// delta_q_res for superblock offsets from base_q_idx: none when every offset is 0, else the
-// largest shift up to `max_delta_q_res` that divides every offset.
-[[nodiscard]] std::optional<uint8_t> choose_delta_q_res(std::span<int const> offsets);
+// delta_q_res for the superblock offsets of `layer` from base_q_idx: none when every offset is
+// 0, else the largest shift up to `max_delta_q_res` that divides every offset.
+[[nodiscard]] std::optional<uint8_t> choose_delta_q_res(std::span<SuperblockCell const> layer);
 
 // The quantizer index a superblock with `offset` from `base` is coded at with steps of
 // `1 << res`: the lattice point nearest `base + offset` inside [1, max_qindex(depth)].

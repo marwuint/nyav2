@@ -6,6 +6,7 @@
 #include "Quant/quantizer.hpp"
 #include "check.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <numeric>
@@ -75,7 +76,11 @@ std::vector<int64_t> inherited(std::vector<TplStats> const& pictures) {
     for (size_t i = 0; i < pictures.size(); ++i) {
         window.push_back({.display_order = static_cast<int64_t>(i), .stats = &pictures[i]});
     }
-    return propagate_tpl(window);
+    // The stage hands over the buffers of the previous picture; what they hold must not count.
+    std::vector<int64_t> workspace(pictures.size() * pictures[0].blocks.size(), 977);
+    std::vector<int64_t> costs(3, -5);
+    propagate_tpl(window, workspace, costs);
+    return costs;
 }
 
 // A static scene in low delay, each picture predicted from the one before: every later
@@ -139,9 +144,9 @@ void credit_splits_by_area() {
     std::vector<TplStats> pictures{layout(), layout()};
     pictures[1].references.push_back(0);
     TplBlock& block = at(pictures[1], 1, 1);
-    block = {.intra_cost = intra, .inter_cost = 0, .reference = 0, .mv = {.row = 8, .col = 4}};
+    block = {.intra_cost = intra, .inter_cost = 0, .mv = {.row = 8, .col = 4}, .reference = 0};
     TplBlock& edge = at(pictures[1], 0, 0);
-    edge = {.intra_cost = intra, .inter_cost = 0, .reference = 0, .mv = {.row = -8, .col = -8}};
+    edge = {.intra_cost = intra, .inter_cost = 0, .mv = {.row = -8, .col = -8}, .reference = 0};
     std::vector<int64_t> const first = inherited(pictures);
     auto const cost = [&](int row, int col) {
         return first[index(row, col)];
@@ -186,6 +191,8 @@ void the_analysis_finds_motion_between_sources() {
     config.width = 256;
     config.height = 128;
     config.thread_count = 1;
+    config.lookahead = 4;
+    config.lookahead_tools.tpl = true;
     auto const sequence = SequenceControl::create(config);
     CHECK(sequence.has_value());
     if (!sequence) {
@@ -235,13 +242,102 @@ void the_analysis_finds_motion_between_sources() {
                     [(static_cast<size_t>(row) * static_cast<size_t>(moved.tpl.cols))
                      + static_cast<size_t>(col)];
             ++inside;
-            if (block.reference == 0 && block.mv == FullpelMv{.row = -4, .col = -8}
+            if (block.reference == 0 && block.mv == TplMv{.row = -4, .col = -8}
                 && block.inter_cost * 4 < block.intra_cost) {
                 ++found;
             }
         }
     }
     CHECK(found == inside);
+}
+
+// Of two superblocks, the one the later pictures inherit from is coded finer and the one they
+// do not coarser: by qindex offsets in steps of 4 with delta q, by lambda scales without.
+void the_priors_favour_what_is_inherited() {
+    for (bool const delta_q : {true, false}) {
+        EncoderConfig config;
+        config.width = 128;
+        config.height = 64;
+        config.thread_count = 1;
+        config.superblock_size = 64;
+        config.lookahead = 4;
+        config.lookahead_tools.tpl = true;
+        config.lookahead_tools.delta_q = delta_q;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        if (!sequence) {
+            return;
+        }
+        auto source =
+            Picture::create(sequence->width, sequence->height, sequence->format, sequence->border);
+        CHECK(source.has_value());
+        PictureControl picture(*sequence, std::move(*source), 0);
+        picture.qindex = 120;
+        std::vector<SuperblockCell> priors(5, SuperblockCell{.lambda_scale_q4 = 3});
+        tpl_superblock_priors(*sequence, picture, priors);
+        // Not propagated yet: no priors.
+        CHECK(priors.empty());
+        TplStats& stats = picture.tpl;
+        CHECK(stats.cols == 8);
+        CHECK(stats.rows == 4);
+        // The top three block rows of the left superblock hand on three times their cost; the
+        // rest of the picture hands on nothing.
+        stats.inherited.assign(stats.blocks.size(), 0);
+        for (int row = 0; row < stats.rows; ++row) {
+            for (int col = 0; col < stats.cols; ++col) {
+                size_t const at = (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
+                                  + static_cast<size_t>(col);
+                stats.blocks[at].intra_cost = intra;
+                stats.inherited[at] = col < 4 && row < 3 ? 3 * int64_t{intra} : 0;
+            }
+        }
+        tpl_superblock_priors(*sequence, picture, priors);
+        CHECK(priors.size() == 2);
+        if (priors.size() != 2) {
+            return;
+        }
+        SuperblockCell const left = priors[static_cast<size_t>(sequence->superblock_index(0, 0))];
+        SuperblockCell const right = priors[static_cast<size_t>(sequence->superblock_index(0, 1))];
+        if (delta_q) {
+            CHECK(left.qindex_offset < 0);
+            CHECK(right.qindex_offset > 0);
+            CHECK(left.qindex_offset % tpl_delta_q_step == 0);
+            CHECK(right.qindex_offset % tpl_delta_q_step == 0);
+            CHECK(right.qindex_offset <= tpl_max_delta_q);
+            CHECK(left.qindex_offset >= -tpl_max_delta_q);
+        } else {
+            // r is 32 / 68. r_sb / r is (16 / 52) / r on the left and 1 / r on the right: 10 and 34
+            // sixteenths, the second clamped to 24.
+            CHECK(left.lambda_scale_q4 == 10);
+            CHECK(right.lambda_scale_q4 == 24);
+            CHECK(left.qindex_offset == 0);
+            CHECK(right.qindex_offset == 0);
+        }
+    }
+}
+
+// A picture holds the model's arrays only when the sequence runs the model, and holds them from
+// the start, so that analysing and propagating a picture allocates nothing.
+void the_model_allocates_only_when_it_runs() {
+    for (bool const tpl : {false, true}) {
+        EncoderConfig config;
+        config.width = 1920;
+        config.height = 1080;
+        config.thread_count = 1;
+        config.lookahead = 16;
+        config.lookahead_tools.tpl = tpl;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        if (!sequence) {
+            return;
+        }
+        TplStats const stats = tpl_layout(*sequence);
+        // 120 x 68 blocks of 16 bytes.
+        CHECK(stats.blocks.size() == (tpl ? size_t{120} * 68 : 0));
+        CHECK(stats.blocks.size() == (tpl ? tpl_block_count(*sequence) : 0));
+        CHECK(stats.inherited.capacity() == stats.blocks.size());
+        static_assert(sizeof(TplBlock) == 16);
+    }
 }
 
 } // namespace
@@ -253,6 +349,8 @@ int main() {
     credit_splits_by_area();
     the_picture_step_follows_the_square_root();
     the_analysis_finds_motion_between_sources();
+    the_priors_favour_what_is_inherited();
+    the_model_allocates_only_when_it_runs();
     return check_result();
 }
 

@@ -182,6 +182,8 @@ def lookahead_cases(first: int) -> list[Case]:
     off = ["--tpl", "0", "--tf", "0"]
     ra_off = first + 7
     ld_off = first + 11
+    ra10_off = first + 16
+    ld8_off = first + 20
     return [
         # Delta q from decision maps of superblock offsets: steps of 4 (delta_q_res 2) in 2x2
         # tiles, where CurrentQIndex starts again at each tile; the same map with delta q off,
@@ -217,6 +219,18 @@ def lookahead_cases(first: int) -> list[Case]:
         Case(odd, 10, FILTER_QP, [*ra3, *tiles64, "--tpl", "1", "--tf", "1", "--lookahead", "2"], frames=9),
         Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1", "--tf", "1", "--lookahead", "0"], frames=9, pan=(4, 2)),
         Case(small, 8, FILTER_QP, [*ra3, *off, "--lookahead", "0"], frames=9, pan=(4, 2), same_stream_as=first + 14),
+        # Each tool alone in random access at 10 bits and in low delay at 10 bits, and both in
+        # low delay at 8 bits, against both off.
+        Case(odd, 10, FILTER_QP, [*ra3, *off], frames=9, pan=(6, 2)),
+        Case(odd, 10, FILTER_QP, [*ra3, "--tpl", "1", "--tf", "0"], frames=9, pan=(6, 2), differs_from=ra10_off),
+        Case(odd, 10, FILTER_QP, [*ra3, "--tpl", "0", "--tf", "1"], frames=9, pan=(6, 2), differs_from=ra10_off),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--tpl", "1", "--tf", "0"], frames=7, pan=(6, 2),
+             differs_from=ld_off),
+        Case(small, 8, QPS[1], [*ld, "--hierarchical-levels", "2", *off], frames=7, pan=(4, 2)),
+        Case(small, 8, QPS[1], [*ld, "--hierarchical-levels", "2", "--tpl", "1", "--tf", "1"], frames=7, pan=(4, 2),
+             differs_from=ld8_off),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--tpl", "0", "--tf", "1"], frames=7, pan=(6, 2),
+             differs_from=ld_off),
     ]
 
 

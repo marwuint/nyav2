@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <deque>
 #include <utility>
 #include <vector>
 
@@ -90,7 +89,9 @@ class PictureDecision final : public OrderedStage {
     explicit PictureDecision(SequenceControl const& sequence)
         : sequence_(sequence)
         , planner_(sequence.structure)
-        , lookahead_(tpl_enabled(sequence) ? sequence.lookahead : 0) {}
+        , lookahead_(tpl_enabled(sequence) ? sequence.lookahead : 0) {
+        released_.reserve(static_cast<size_t>(lookahead_) + 1);
+    }
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Display;
@@ -142,9 +143,10 @@ class PictureDecision final : public OrderedStage {
     // picture's analysis read: those at most `lookahead_` pictures before it in decode order.
     void attach_sources(PictureControl& picture) {
         int64_t const decode_order = picture.plan.decode_order;
-        while (!released_.empty() && released_.front().decode_order < decode_order - lookahead_) {
-            released_.pop_front();
-        }
+        auto const kept = std::ranges::find_if(released_, [&](Released const& earlier) {
+            return earlier.decode_order >= decode_order - lookahead_;
+        });
+        released_.erase(released_.begin(), kept);
         for (int64_t const display_order : picture.plan.references) {
             if (picture.lookahead_sources.size() == max_tpl_references) {
                 break;
@@ -180,7 +182,8 @@ class PictureDecision final : public OrderedStage {
     std::vector<PicturePlan> plans_;
     // The pictures released within the last `lookahead_` in decode order, oldest first.
     int64_t lookahead_;
-    std::deque<Released> released_;
+    // At most `lookahead_` + 1 entries, so it never grows past its first reservation.
+    std::vector<Released> released_;
 };
 
 // The lookahead's analysis of each source picture against its references' sources
@@ -219,8 +222,10 @@ class MotionEstimation final : public ParallelStage {
                 picture.digest = digest_mix(picture.digest, block.inter_cost);
                 picture.digest =
                     digest_mix(picture.digest, static_cast<uint64_t>(block.reference) + 1);
-                picture.digest = digest_mix(picture.digest, static_cast<uint32_t>(block.mv.row));
-                picture.digest = digest_mix(picture.digest, static_cast<uint32_t>(block.mv.col));
+                // Each component as a 32-bit word.
+                for (int32_t const component : {block.mv.row, block.mv.col}) {
+                    picture.digest = digest_mix(picture.digest, static_cast<uint32_t>(component));
+                }
             }
         }
     }
@@ -240,7 +245,14 @@ class InitialRateControl final : public OrderedStage {
     explicit InitialRateControl(SequenceControl const& sequence)
         : lookahead_(static_cast<size_t>(sequence.lookahead))
         , tpl_(tpl_enabled(sequence))
-        , filter_(temporal_filter_enabled(sequence)) {}
+        , filter_(temporal_filter_enabled(sequence)) {
+        // Every container here reaches its largest size with the first full window.
+        window_.reserve(lookahead_ + 1);
+        if (tpl_) {
+            tpl_window_.reserve(lookahead_ + 1);
+            tpl_workspace_.reserve(lookahead_ * tpl_block_count(sequence));
+        }
+    }
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Decode;
@@ -262,15 +274,18 @@ class InitialRateControl final : public OrderedStage {
   private:
     void release_front(Emitter& out) {
         PicturePtr picture = std::move(window_.front());
-        window_.pop_front();
+        window_.erase(window_.begin());
         if (tpl_) {
-            std::vector<TplWindowPicture> window;
-            window.reserve(window_.size() + 1);
-            window.push_back({.display_order = picture->display_order, .stats = &picture->tpl});
+            tpl_window_.clear();
+            tpl_window_.push_back(
+                {.display_order = picture->display_order, .stats = &picture->tpl}
+            );
             for (PicturePtr const& later : window_) {
-                window.push_back({.display_order = later->display_order, .stats = &later->tpl});
+                tpl_window_.push_back(
+                    {.display_order = later->display_order, .stats = &later->tpl}
+                );
             }
-            picture->tpl.inherited = propagate_tpl(window);
+            propagate_tpl(tpl_window_, tpl_workspace_, picture->tpl.inherited);
         }
         if (filter_ && picture->temporal_layer == 0) {
             choose_filter_neighbours(*picture);
@@ -306,7 +321,10 @@ class InitialRateControl final : public OrderedStage {
     size_t lookahead_;
     bool tpl_;
     bool filter_;
-    std::deque<PicturePtr> window_;
+    // At most `lookahead_` pictures; one more while one is released.
+    std::vector<PicturePtr> window_;
+    std::vector<TplWindowPicture> tpl_window_;
+    std::vector<int64_t> tpl_workspace_;
 };
 
 // Statistics computed from source pictures: the noise level of a picture the temporal filter

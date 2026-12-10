@@ -33,10 +33,15 @@ class RateControl final : public ParallelStage {
   public:
     explicit RateControl(SequenceControl const& sequence)
         : sequence_(sequence)
-        // One per worker, and one for a caller that helps.
-        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
-            return SuperblockMotion();
-        }) {}
+        // One per worker, and one for a caller that helps, when the encoder's filter runs.
+        , scratch_(
+              temporal_filter_enabled(sequence) && sequence.lookahead_tools.prefilter == nullptr
+                  ? static_cast<size_t>(sequence.thread_count) + 1
+                  : 0,
+              [](size_t) {
+                  return FilterScratch();
+              }
+          ) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
         bool const strips = picture.filter_buffer && sequence_.lookahead_tools.prefilter == nullptr;
@@ -63,7 +68,7 @@ class RateControl final : public ParallelStage {
                 ->filter(picture.source, neighbours, sequence_.bit_depth, *picture.filter_buffer);
             return;
         }
-        PoolPtr<SuperblockMotion> scratch = scratch_.try_acquire();
+        PoolPtr<FilterScratch> scratch = scratch_.try_acquire();
         NY_ASSERT(static_cast<bool>(scratch));
         filter_strip(
             sequence_,
@@ -93,7 +98,7 @@ class RateControl final : public ParallelStage {
                 picture.digest = digest_mix(picture.digest, sum);
             }
         }
-        picture.superblock_priors = tpl_superblock_priors(sequence_, picture);
+        tpl_superblock_priors(sequence_, picture, picture.superblock_priors);
         for (SuperblockCell const& cell : picture.superblock_priors) {
             picture.digest = digest_mix(
                 picture.digest,
@@ -105,7 +110,7 @@ class RateControl final : public ParallelStage {
   private:
     SequenceControl const& sequence_;
     // Taking a scratch is the only thing a unit shares with the others.
-    mutable ObjectPool<SuperblockMotion> scratch_;
+    mutable ObjectPool<FilterScratch> scratch_;
 };
 
 // Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later

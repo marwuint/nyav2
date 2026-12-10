@@ -6,6 +6,7 @@
 #include "check.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -91,9 +92,9 @@ PictureControl make(
 Picture filtered(SequenceControl const& sequence, PictureControl const& centre, int strength) {
     auto out = Picture::create(sequence.width, sequence.height, sequence.format, sequence.border);
     CHECK(out.has_value());
-    SuperblockMotion motion;
+    auto const scratch = std::make_unique<FilterScratch>();
     for (int strip = 0; strip < filter_strip_count(sequence); ++strip) {
-        filter_strip(sequence, centre, strength, strip, motion, *out);
+        filter_strip(sequence, centre, strength, strip, *scratch, *out);
     }
     return std::move(*out);
 }

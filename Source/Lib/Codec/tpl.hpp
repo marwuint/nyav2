@@ -51,17 +51,25 @@ class SequenceControl;
 inline constexpr int tpl_block_side = 16;
 inline constexpr int max_tpl_references = 2;
 
-// One block of a source picture as the analysis measured it.
+// A vector of the analysis, in whole luma samples. The search reaches a few hundred samples.
+struct TplMv {
+    int16_t row = 0;
+    int16_t col = 0;
+
+    friend constexpr bool operator==(TplMv, TplMv) = default;
+};
+
+// One block of a source picture as the analysis measured it: 16 bytes.
 struct TplBlock {
     // SATD of the best intra prediction, at least 1.
     uint32_t intra_cost = 1;
     // SATD of the best inter prediction, at most `intra_cost`; `intra_cost` when no reference
     // predicts the block better.
     uint32_t inter_cost = 1;
-    // Which of `TplStats::references` that prediction reads, -1 for none.
-    int reference = -1;
-    // Its vector, in whole luma samples.
-    FullpelMv mv;
+    // That prediction's vector.
+    TplMv mv;
+    // Which of `TplStats::references` it reads, -1 for none.
+    int16_t reference = -1;
 };
 
 // A source picture that another picture's analysis reads.
@@ -70,7 +78,8 @@ struct SourceReference {
     PictureControl const* picture = nullptr;
 };
 
-// The analysis of one picture.
+// The analysis of one picture. Its arrays are allocated with the picture, once, when the
+// sequence runs the model.
 struct TplStats {
     // Blocks of `tpl_block_side` luma samples over the coded area, `width` x `height`, in
     // raster order; those on the right and bottom edges may be 8 samples wide or high.
@@ -89,7 +98,12 @@ struct TplStats {
 // Whether the sequence runs the model: a lookahead, and pictures that are not all keys.
 [[nodiscard]] bool tpl_enabled(SequenceControl const& sequence);
 
+// The analysis of a picture of `sequence`, with its arrays allocated when the sequence runs the
+// model and empty otherwise.
 [[nodiscard]] TplStats tpl_layout(SequenceControl const& sequence);
+
+// The number of blocks of the analysis of a picture of `sequence`.
+[[nodiscard]] size_t tpl_block_count(SequenceControl const& sequence);
 
 // The analysis runs in strips of `tpl_strip_side` luma rows, which write disjoint blocks.
 inline constexpr int tpl_strip_side = motion_area_side;
@@ -111,11 +125,15 @@ struct TplWindowPicture {
     TplStats const* stats = nullptr;
 };
 
-// The cost each block of `window[0]` inherits from the pictures after it in `window`, which
-// all share its layout. A reference outside the window inherits nothing.
-[[nodiscard]] std::vector<int64_t> propagate_tpl(std::span<TplWindowPicture const> window) NY_PRE(
-    !window.empty()
-);
+// Writes into `inherited` the cost each block of `window[0]` inherits from the pictures after
+// it in `window`, which all share its layout. A reference outside the window inherits nothing.
+// `workspace` holds the costs of the later pictures; a caller keeps it, and `inherited`, from
+// call to call, so that neither allocates once they have reached their size.
+void propagate_tpl(
+    std::span<TplWindowPicture const> window,
+    std::vector<int64_t>& workspace,
+    std::vector<int64_t>& inherited
+) NY_PRE(!window.empty());
 
 // The share of the picture's cost that no later picture inherits, r0, in 1/65536; nullopt
 // before propagation.
@@ -129,11 +147,13 @@ struct TplWindowPicture {
 inline constexpr int tpl_delta_q_step = 4;
 inline constexpr int tpl_max_delta_q = 32;
 
-// The superblock priors of a propagated picture coded at `picture.qindex`: offsets with delta
-// q, lambda scales without. Empty when the picture has no propagation.
-[[nodiscard]] std::vector<SuperblockCell> tpl_superblock_priors(
+// Writes into `priors` the superblock priors of a propagated picture coded at `picture.qindex`:
+// offsets with delta q, lambda scales without. Leaves `priors` empty when the picture has no
+// propagation.
+void tpl_superblock_priors(
     SequenceControl const& sequence,
-    PictureControl const& picture
+    PictureControl const& picture,
+    std::vector<SuperblockCell>& priors
 );
 
 } // namespace nyav2

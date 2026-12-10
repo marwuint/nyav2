@@ -154,7 +154,7 @@ void spread(
     TplStats const& layout,
     PlaneRect const moved,
     int64_t const flow,
-    std::vector<int64_t>& to
+    std::span<int64_t> const to
 ) {
     int64_t const whole = int64_t{moved.width} * moved.height;
     int const col_end = floor_div(moved.x + moved.width - 1, tpl_block_side);
@@ -220,24 +220,42 @@ void spread(
     return static_cast<int>(std::clamp<int64_t>((intra * 65536) / dependent, 1, 65536));
 }
 
+// The multiple of the delta q step nearest `wanted` within +-tpl_max_delta_q, halves away from
+// zero.
+[[nodiscard]] int8_t rounded_delta_q(int const wanted) {
+    int const offset = std::clamp(wanted, -tpl_max_delta_q, tpl_max_delta_q);
+    int const half = tpl_delta_q_step / 2;
+    int const steps = (std::abs(offset) + half) / tpl_delta_q_step;
+    return static_cast<int8_t>((offset >= 0 ? steps : -steps) * tpl_delta_q_step);
+}
+
 } // namespace
 
-std::vector<int64_t> propagate_tpl(std::span<TplWindowPicture const> const window) {
+void propagate_tpl(
+    std::span<TplWindowPicture const> const window,
+    std::vector<int64_t>& workspace,
+    std::vector<int64_t>& inherited
+) {
     TplStats const& layout = *window[0].stats;
-    std::vector<std::vector<int64_t>> inherited(window.size());
-    for (std::vector<int64_t>& costs : inherited) {
-        costs.assign(layout.blocks.size(), 0);
-    }
+    size_t const count = layout.blocks.size();
+    inherited.assign(count, 0);
+    workspace.assign((window.size() - 1) * count, 0);
+    // The costs of picture i of the window.
+    auto const costs = [&](size_t const i) {
+        return i == 0 ? std::span<int64_t>(inherited)
+                      : std::span<int64_t>(workspace).subspan((i - 1) * count, count);
+    };
     for (size_t i = window.size() - 1; i > 0; --i) {
         TplStats const& stats = *window[i].stats;
-        NY_ASSERT(stats.blocks.size() == layout.blocks.size());
+        NY_ASSERT(stats.blocks.size() == count);
+        std::span<int64_t const> const own = costs(i);
         // Where each reference sits in the window: before the picture, in decode order.
-        std::array<std::vector<int64_t>*, max_tpl_references> targets{};
+        std::array<std::span<int64_t>, max_tpl_references> targets{};
         bool any = false;
         for (size_t r = 0; r < stats.references.size(); ++r) {
             for (size_t j = 0; j < i; ++j) {
                 if (window[j].display_order == stats.references[r]) {
-                    targets[r] = &inherited[j];
+                    targets[r] = costs(j);
                     any = true;
                 }
             }
@@ -250,15 +268,13 @@ std::vector<int64_t> propagate_tpl(std::span<TplWindowPicture const> const windo
                 size_t const index = (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
                                      + static_cast<size_t>(col);
                 TplBlock const& block = stats.blocks[index];
-                if (block.reference < 0
-                    || targets[static_cast<size_t>(block.reference)] == nullptr) {
+                if (block.reference < 0 || targets[static_cast<size_t>(block.reference)].empty()) {
                     continue;
                 }
                 // The share of the block that inter prediction removes, in 1/65536.
                 int64_t const share =
                     (int64_t{block.intra_cost - block.inter_cost} * 65536) / block.intra_cost;
-                int64_t const flow =
-                    ((int64_t{block.intra_cost} + inherited[i][index]) * share) >> 16;
+                int64_t const flow = ((int64_t{block.intra_cost} + own[index]) * share) >> 16;
                 if (flow == 0) {
                     continue;
                 }
@@ -273,12 +289,11 @@ std::vector<int64_t> propagate_tpl(std::span<TplWindowPicture const> const windo
                         .height = std::min(tpl_block_side, stats.height - y),
                     },
                     flow,
-                    *targets[static_cast<size_t>(block.reference)]
+                    targets[static_cast<size_t>(block.reference)]
                 );
             }
         }
     }
-    return std::move(inherited[0]);
 }
 
 std::optional<int> tpl_retained_q16(TplStats const& stats) {
@@ -299,59 +314,55 @@ int tpl_picture_offset(int const retained, int const leaf_qindex, BitDepth const
     return qindex_of_step(step_q8, leaf_qindex, depth) - leaf_qindex;
 }
 
-std::vector<SuperblockCell> tpl_superblock_priors(
+void tpl_superblock_priors(
     SequenceControl const& sequence,
-    PictureControl const& picture
+    PictureControl const& picture,
+    std::vector<SuperblockCell>& priors
 ) {
+    priors.clear();
     TplStats const& stats = picture.tpl;
     std::optional<int> const picture_retained = tpl_retained_q16(stats);
     if (!picture_retained) {
-        return {};
+        return;
     }
-    int const sb_side = sequence.superblock_size_mi * 4;
-    std::vector<int64_t> intra(static_cast<size_t>(sequence.superblock_count()), 0);
-    std::vector<int64_t> dependent(intra.size(), 0);
-    for (int row = 0; row < stats.rows; ++row) {
-        for (int col = 0; col < stats.cols; ++col) {
-            size_t const index = (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
-                                 + static_cast<size_t>(col);
-            auto const sb = static_cast<size_t>(sequence.superblock_index(
-                (row * tpl_block_side) / sb_side,
-                (col * tpl_block_side) / sb_side
-            ));
-            intra[sb] += stats.blocks[index].intra_cost;
-            dependent[sb] += stats.blocks[index].intra_cost + stats.inherited[index];
-        }
-    }
+    priors.resize(static_cast<size_t>(sequence.superblock_count()));
+    int const sb_blocks = (sequence.superblock_size_mi * 4) / tpl_block_side;
     bool const delta_q = sequence.lookahead_tools.delta_q;
     int64_t const step = ac_quant(picture.qindex, 0, 0, sequence.bit_depth);
-    std::vector<SuperblockCell> priors(intra.size());
-    for (size_t sb = 0; sb < priors.size(); ++sb) {
-        // r_sb / r in 1/65536, within 1/16 and 16.
-        int64_t const ratio = std::clamp<int64_t>(
-            (int64_t{retained_q16(intra[sb], dependent[sb])} * 65536) / *picture_retained,
-            65536 / 16,
-            int64_t{65536} * 16
-        );
-        SuperblockCell& cell = priors[sb];
-        if (delta_q) {
-            int const target =
-                qindex_of_step(step * floor_sqrt(ratio), picture.qindex, sequence.bit_depth);
-            int const offset =
-                std::clamp(target - picture.qindex, -tpl_max_delta_q, tpl_max_delta_q);
-            // The nearest multiple of the step, halves away from zero.
-            int const half = tpl_delta_q_step / 2;
-            cell.qindex_offset = static_cast<int8_t>(
-                offset >= 0 ? ((offset + half) / tpl_delta_q_step) * tpl_delta_q_step
-                            : -(((-offset + half) / tpl_delta_q_step) * tpl_delta_q_step)
+    for (int sb_row = 0; sb_row < sequence.sb_rows; ++sb_row) {
+        for (int sb_col = 0; sb_col < sequence.sb_cols; ++sb_col) {
+            int64_t intra = 0;
+            int64_t dependent = 0;
+            int const row_end = std::min((sb_row + 1) * sb_blocks, stats.rows);
+            int const col_end = std::min((sb_col + 1) * sb_blocks, stats.cols);
+            for (int row = sb_row * sb_blocks; row < row_end; ++row) {
+                for (int col = sb_col * sb_blocks; col < col_end; ++col) {
+                    size_t const index =
+                        (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
+                        + static_cast<size_t>(col);
+                    intra += stats.blocks[index].intra_cost;
+                    dependent += stats.blocks[index].intra_cost + stats.inherited[index];
+                }
+            }
+            // r_sb / r in 1/65536, within 1/16 and 16.
+            int64_t const ratio = std::clamp<int64_t>(
+                (int64_t{retained_q16(intra, dependent)} * 65536) / *picture_retained,
+                65536 / 16,
+                int64_t{65536} * 16
             );
-        } else {
-            // libaom keeps the scaled lambda within half and one and a half times its own.
-            cell.lambda_scale_q4 =
-                static_cast<uint8_t>(std::clamp<int64_t>((ratio * 16) >> 16, 8, 24));
+            SuperblockCell& cell =
+                priors[static_cast<size_t>(sequence.superblock_index(sb_row, sb_col))];
+            if (delta_q) {
+                int const target =
+                    qindex_of_step(step * floor_sqrt(ratio), picture.qindex, sequence.bit_depth);
+                cell.qindex_offset = rounded_delta_q(target - picture.qindex);
+            } else {
+                // libaom keeps the scaled lambda within half and one and a half times its own.
+                cell.lambda_scale_q4 =
+                    static_cast<uint8_t>(std::clamp<int64_t>((ratio * 16) >> 16, 8, 24));
+            }
         }
     }
-    return priors;
 }
 
 bool tpl_enabled(SequenceControl const& sequence) {
@@ -365,8 +376,18 @@ TplStats tpl_layout(SequenceControl const& sequence) {
     stats.height = sequence.mi_rows * 4;
     stats.cols = (stats.width + tpl_block_side - 1) / tpl_block_side;
     stats.rows = (stats.height + tpl_block_side - 1) / tpl_block_side;
-    stats.blocks.resize(static_cast<size_t>(stats.cols) * static_cast<size_t>(stats.rows));
+    if (tpl_enabled(sequence)) {
+        stats.blocks.resize(tpl_block_count(sequence));
+        stats.inherited.reserve(stats.blocks.size());
+    }
     return stats;
+}
+
+size_t tpl_block_count(SequenceControl const& sequence) {
+    auto const blocks = [](int const samples) {
+        return static_cast<size_t>((samples + tpl_block_side - 1) / tpl_block_side);
+    };
+    return blocks(sequence.mi_cols * 4) * blocks(sequence.mi_rows * 4);
 }
 
 int tpl_strip_count(SequenceControl const& sequence) {
@@ -441,8 +462,11 @@ void analyse_tpl_strip(
                     uint32_t const cost = block_hadamard_cost(source, predicted, kernels);
                     if (cost < out.inter_cost) {
                         out.inter_cost = cost;
-                        out.reference = reference.ref;
-                        out.mv = mv;
+                        out.reference = static_cast<int16_t>(reference.ref);
+                        out.mv = {
+                            .row = static_cast<int16_t>(mv.row),
+                            .col = static_cast<int16_t>(mv.col),
+                        };
                     }
                 }
                 int const row = y / tpl_block_side;

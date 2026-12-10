@@ -6,6 +6,8 @@
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -42,6 +44,50 @@ inline constexpr int max_filter_neighbours_per_side = 3;
 inline constexpr int max_filter_neighbours = 2 * max_filter_neighbours_per_side;
 // The filter runs in strips of this many luma rows, which write disjoint samples.
 inline constexpr int filter_strip_side = motion_area_side;
+
+// The per-sample sums of one plane of one 64x64 luma area. A sample's weights add up to at most
+// 32 for its own and 32 for each neighbour, and its total to that times the largest sample.
+class FilterAccumulator {
+  public:
+    // Starts the area over with its own samples, `own`.
+    void start(ConstPlaneView own);
+
+    // Adds `predicted`, the moved block of a neighbour at (x, y) of the area, with libvpx's
+    // per-sample weights against `centre`.
+    void add(
+        ConstPlaneView centre,
+        ConstPlaneView predicted,
+        int x,
+        int y,
+        int block_weight,
+        int strength
+    );
+
+    // Writes the weighted means into `target`, the area of the filtered plane.
+    void finish(PlaneView target) const;
+
+    [[nodiscard]] int width() const {
+        return width_;
+    }
+
+    [[nodiscard]] int height() const {
+        return height_;
+    }
+
+  private:
+    static constexpr size_t area_samples = static_cast<size_t>(motion_area_side) * motion_area_side;
+    std::array<uint16_t, area_samples> count_{};
+    std::array<uint32_t, area_samples> total_{};
+    int width_ = 0;
+    int height_ = 0;
+};
+
+// What one worker of the filter reuses from strip to strip: 72 KB of sums and the motion
+// search's scratch.
+struct FilterScratch {
+    SuperblockMotion motion;
+    std::array<FilterAccumulator, 3> planes;
+};
 
 // A source picture beside the filtered one.
 struct PrefilterNeighbour {
@@ -85,14 +131,14 @@ class TemporalPrefilter {
 // much, and lower at fine quantizers.
 [[nodiscard]] int filter_strength(int noise_q8, int qindex, BitDepth depth);
 
-// Filters strip `strip` of `picture`'s source with its `filter_neighbours` into `out`, with
-// `motion` as scratch.
+// Filters strip `strip` of `picture`'s source with its `filter_neighbours` into `out`, the
+// buffer that becomes the picture's source, with a worker's `scratch`.
 void filter_strip(
     SequenceControl const& sequence,
     PictureControl const& picture,
     int strength,
     int strip,
-    SuperblockMotion& motion,
+    FilterScratch& scratch,
     Picture& out
 ) NY_PRE(strength >= 0 && strength <= 6);
 
