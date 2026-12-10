@@ -3,6 +3,7 @@
 #include "Common/sample.hpp"
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
+#include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
 #include "Filter/restoration_kernels.hpp"
@@ -77,6 +78,12 @@ struct KernelTable {
         CdefFilterParams const& params
     );
     void (*deblock_edge)(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& params);
+    void (*ccso_filter_block)(
+        PlaneView dst,
+        ConstPlaneView luma,
+        CcsoOffsets const& offsets,
+        CcsoBlockParams const& params
+    );
     void (*convolve_nonsep)(
         PlaneView dst,
         ConstPlaneView src,
@@ -213,6 +220,11 @@ struct KernelTable {
 // The deblocking kernel of `table`, for `DeblockFrameParams`.
 [[nodiscard]] inline DeblockKernels deblock_kernels(KernelTable const& table) {
     return {.edge = table.deblock_edge};
+}
+
+// The CCSO kernel of `table`, for `CcsoFrame`.
+[[nodiscard]] inline CcsoKernels ccso_kernels(KernelTable const& table) {
+    return {.filter_block = table.ccso_filter_block};
 }
 
 // The restoration kernels of `table`, for `loop_restore_sb_rows`.

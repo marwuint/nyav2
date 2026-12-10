@@ -682,6 +682,40 @@ struct Bench {
         }
     }
 
+    void ccso(int64_t iterations) const {
+        // A 64x64 luma block and a 32x32 chroma block of a 4:2:0 picture at 10 bits, with a
+        // classifier of a mid step and eight bands (the luma of the plane `a` is the source,
+        // with the border the classifier reaches).
+        nyav2::CcsoOffsets offsets{};
+        for (size_t i = 0; i < offsets.size(); ++i) {
+            offsets[i] = static_cast<int8_t>((i * 7) % 11 - 5);
+        }
+        for (int const sub : {0, 1}) {
+            int const size = 64 >> sub;
+            nyav2::CcsoBlockParams const params{
+                .quant_step = 16,
+                .filter_support = 2,
+                .max_band_log2 = 3,
+                .edge_clf = 0,
+                .bo_only = false,
+                .depth = depth,
+                .sub_x = sub,
+                .sub_y = sub,
+            };
+            PlaneView const dst(data.out.data(), plane_size, size, size);
+            report(
+                std::format("ccso_filter_{0}x{0}_sub{1}", size, sub),
+                measure(repeats, iterations / 4, [&](int64_t i) {
+                    Position const at = position(i);
+                    ConstPlaneView const
+                        luma(data.a.data() + offset(at) + (2 * plane_size) + 2, plane_size, 64, 64);
+                    kernels.ccso_filter_block(dst, luma, offsets, params);
+                    return static_cast<uint64_t>(dst.data[0]) + dst.data[size - 1];
+                })
+            );
+        }
+    }
+
     void filters(int64_t iterations) const {
         // Strengths and damping of a 10 bit picture at a mid quantizer.
         for (int const size : {8, 4}) {
@@ -737,6 +771,7 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     bench.inter(base * scale / 16);
     bench.filters(base * scale / 4);
     bench.deblocking(base * scale / 4);
+    bench.ccso(base * scale / 4);
     bench.restoration(base * scale / 16);
     bench.temporal_filter(base * scale / 8);
     for (int const side : {4, 8, 16, 32, 64}) {

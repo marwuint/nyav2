@@ -24,6 +24,7 @@ constexpr KernelTable scalar_table{
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,
     .deblock_edge = deblock_edge,
+    .ccso_filter_block = ccso_filter_block,
     .convolve_nonsep = convolve_nonsep,
     .convolve_nonsep_dual = convolve_nonsep_dual,
     .pc_wiener_classify = pc_wiener_classify,
@@ -62,6 +63,7 @@ constexpr KernelTable avx2_table = [] {
     table.cdef_find_dir = avx2::cdef_find_dir;
     table.cdef_filter_block = avx2::cdef_filter_block;
     table.deblock_edge = avx2::deblock_edge;
+    table.ccso_filter_block = avx2::ccso_filter_block;
     table.convolve_nonsep = avx2::convolve_nonsep;
     table.convolve_nonsep_dual = avx2::convolve_nonsep_dual;
     table.pc_wiener_classify = avx2::pc_wiener_classify;

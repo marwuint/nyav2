@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
 #include "Filter/restoration_kernels.hpp"
@@ -819,6 +820,113 @@ inline void check_deblock_edge(KernelTable const& table, std::mt19937& rng) {
     // Every filter choice a long filter reaches was exercised.
     for (int const choice : {0, 1, 2, 3, 4, 6, 8}) {
         CHECK(reached[static_cast<size_t>(choice)] > 0);
+    }
+}
+
+inline void check_ccso_filter_block(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> pad(0, 9);
+    constexpr std::array<int, 12> widths{2, 4, 8, 15, 16, 17, 24, 32, 33, 48, 64, 70};
+    constexpr std::array<int, 6> heights{1, 2, 3, 4, 8, 9};
+    constexpr std::array<std::array<int, 2>, 3> subsampling{{{0, 0}, {1, 1}, {1, 0}}};
+    // The luma the classifier reaches: two columns on each side and a row above and below.
+    constexpr int reach_x = 2;
+    constexpr int reach_y = 1;
+    for (BitDepth const depth : every_depth) {
+        int const max = max_sample(depth);
+        for (int round = 0; round < 1500; ++round) {
+            auto const [sub_x, sub_y] = subsampling[rng() % subsampling.size()];
+            int const width = widths[rng() % widths.size()];
+            int const height = heights[rng() % heights.size()];
+            if (sub_x != 0 && width % 2 != 0) {
+                continue;
+            }
+            int const luma_width = width << sub_x;
+            int const luma_height = height << sub_y;
+            CcsoBlockParams params{
+                .quant_step = ccso_quant_sz[rng() % 4U][rng() % 4U],
+                .filter_support = static_cast<int>(rng() % ccso_filter_support_count),
+                .max_band_log2 = static_cast<int>(rng() % 7U),
+                .edge_clf = static_cast<int>(rng() % 2U),
+                .bo_only = rng() % 4U == 0,
+                .depth = depth,
+                .sub_x = sub_x,
+                .sub_y = sub_y,
+            };
+            CcsoOffsets offsets{};
+            int const spread = round % 3 == 0 ? 127 : 7;
+            for (int8_t& offset : offsets) {
+                offset = static_cast<int8_t>(
+                    static_cast<int>(rng() % static_cast<unsigned>((2 * spread) + 1)) - spread
+                );
+            }
+            int const stride_pad = pad(rng);
+            Guarded<Sample> const dst(width, height, stride_pad, Flush::End, 0);
+            Guarded<Sample> const luma_buffer(
+                luma_width + (2 * reach_x),
+                luma_height + (2 * reach_y),
+                stride_pad,
+                Flush::End,
+                0
+            );
+            int const kind = round % 3;
+            int const level = static_cast<int>(rng() % static_cast<unsigned>(max + 1));
+            int const spread_luma = std::max(1, 2 * params.quant_step);
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    dst.at(x, y) = static_cast<Sample>(rng() % static_cast<unsigned>(max + 1));
+                }
+            }
+            for (int y = 0; y < luma_height + (2 * reach_y); ++y) {
+                for (int x = 0; x < luma_width + (2 * reach_x); ++x) {
+                    int value = 0;
+                    if (kind == 0) {
+                        value = static_cast<int>(rng() % static_cast<unsigned>(max + 1));
+                    } else if (kind == 1) {
+                        value = std::clamp(
+                            level
+                                + static_cast<int>(
+                                    rng() % static_cast<unsigned>((2 * spread_luma) + 1)
+                                )
+                                - spread_luma,
+                            0,
+                            max
+                        );
+                    } else {
+                        value = (rng() & 1U) != 0 ? max : 0;
+                    }
+                    luma_buffer.at(x, y) = static_cast<Sample>(value);
+                }
+            }
+            auto const luma_view = [&](Guarded<Sample> const& buffer) {
+                return ConstPlaneView(
+                    &buffer.at(reach_x, reach_y),
+                    buffer.view().stride,
+                    luma_width,
+                    luma_height
+                );
+            };
+            Guarded<Sample> const want(width, height, stride_pad, Flush::End, 0);
+            want.copy_from(dst);
+            ccso_filter_block(want.view(), luma_view(luma_buffer), offsets, params);
+            for (Flush const flush : {Flush::End, Flush::Start}) {
+                for (Sample const guard : guard_values<Sample>) {
+                    Guarded<Sample> const got(width, height, stride_pad, flush, guard);
+                    got.copy_from(dst);
+                    Guarded<Sample> const luma_copy(
+                        luma_width + (2 * reach_x),
+                        luma_height + (2 * reach_y),
+                        stride_pad,
+                        flush,
+                        guard
+                    );
+                    luma_copy.copy_from(luma_buffer);
+                    table.ccso_filter_block(got.view(), luma_view(luma_copy), offsets, params);
+                    CHECK(got.same_samples(want));
+                    CHECK(got.intact());
+                    CHECK(luma_copy.intact());
+                }
+            }
+        }
     }
 }
 

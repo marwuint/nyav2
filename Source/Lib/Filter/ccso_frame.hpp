@@ -201,6 +201,7 @@ struct CcsoFrame {
     std::optional<BasicPlaneView<uint8_t const>> sb_active;
     // The planes with CCSO on; absent entries are left alone.
     std::array<std::optional<CcsoPlane>, 3> planes;
+    CcsoKernels kernels = {}; // the block kernel, the scalar one by default
 };
 
 // The luma samples of `CurrFrame` that one superblock needs, with the edges applied: the

@@ -748,6 +748,7 @@ void ccso_superblock_row(SequenceControl const& sequence, PictureControl& pictur
     int const ss_x = subsampling_x(sequence.format);
     int const ss_y = subsampling_y(sequence.format);
     CcsoFrame frame;
+    frame.kernels = ccso_kernels(*sequence.kernels);
     frame.geometry = {
         .mi_cols = sequence.mi_cols,
         .mi_rows = sequence.mi_rows,

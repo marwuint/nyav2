@@ -61,6 +61,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.cdef_find_dir != nullptr);
     CHECK(table.cdef_filter_block != nullptr);
     CHECK(table.deblock_edge != nullptr);
+    CHECK(table.ccso_filter_block != nullptr);
     CHECK(table.convolve_nonsep != nullptr);
     CHECK(table.convolve_nonsep_dual != nullptr);
     CHECK(table.pc_wiener_classify != nullptr);
@@ -332,6 +333,10 @@ constexpr std::array entries{
         nyav2::test::check_cdef_filter_block
     ),
     entry<&KernelTable::deblock_edge>("deblock_edge", nyav2::test::check_deblock_edge),
+    entry<&KernelTable::ccso_filter_block>(
+        "ccso_filter_block",
+        nyav2::test::check_ccso_filter_block
+    ),
     entry<&KernelTable::convolve_nonsep>("convolve_nonsep", nyav2::test::check_convolve_nonsep),
     entry<&KernelTable::convolve_nonsep_dual>(
         "convolve_nonsep_dual",

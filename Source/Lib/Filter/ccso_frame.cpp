@@ -242,7 +242,7 @@ void ccso_filter_rows(
                         plane.lossless->subview(x0 / 4, y0 / 4, (x1 - x0) / 4, (y1 - y0) / 4);
                     ccso_filter_block_4x4(dst, luma, map, plane.filter.offsets, params);
                 } else {
-                    ccso_filter_block(dst, luma, plane.filter.offsets, params);
+                    frame.kernels.filter_block(dst, luma, plane.filter.offsets, params);
                 }
             }
         }
