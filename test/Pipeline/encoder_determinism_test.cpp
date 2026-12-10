@@ -200,6 +200,7 @@ EncoderConfig lookahead_tools() {
     config.hierarchical_levels = 3;
     config.lookahead = 12;
     config.lookahead_tools.tpl = true;
+    config.lookahead_tools.tpl_superblocks = true;
     config.lookahead_tools.temporal_filter = true;
     return config;
 }

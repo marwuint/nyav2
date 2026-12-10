@@ -448,7 +448,16 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.lookahead_tools.tpl);
             },
-        .help = "run the temporal dependency model over the lookahead (default 0)",
+        .help = "run the temporal dependency model over the lookahead (default 1)",
+    },
+    StructureOption{
+        .name = "--tpl-sb",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.tpl_superblocks);
+            },
+        .help = "with --tpl 1, also give each superblock its own quantizer or lambda (default 0)",
     },
     StructureOption{
         .name = "--tf",

@@ -56,15 +56,18 @@ QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& in
     int const depth_offset = (bit_count(input.bit_depth) - 8) * qindex_per_depth_bit;
     int const lowest = min_qindex + 1;
     int const highest = max_qindex(input.bit_depth);
-    if (input.retained_q16) {
-        int const leaf = std::clamp(config.qp + depth_offset, lowest, highest);
-        return {.qindex = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth)};
-    }
     int const picture_offset = input.type == FrameType::Key
                                    ? config.offsets.key
                                    : config.offsets.layers[input.temporal_layer];
-    int const qindex = config.qp + depth_offset + picture_offset;
-    return {.qindex = std::clamp(qindex, lowest, highest)};
+    int const table = std::clamp(config.qp + depth_offset + picture_offset, lowest, highest);
+    if (!input.retained_q16) {
+        return {.qindex = table};
+    }
+    // The model may code a picture finer than the table, never coarser. Unbounded, it coded keys
+    // up to 32 indices coarser, which gained in PSNR-Y and lost in SSIM and XPSNR (ticket 68).
+    int const leaf = std::clamp(config.qp + depth_offset, lowest, highest);
+    int const modelled = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth);
+    return {.qindex = std::min(table, modelled)};
 }
 
 } // namespace nyav2

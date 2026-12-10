@@ -89,9 +89,10 @@ void every_qp_gives_a_valid_index() {
     }
 }
 
-// Where the dependency model has data, it alone places the picture: the step of the `--qp`
-// base times the square root of the share no later picture inherits, whatever the layer.
-void the_model_replaces_the_table() {
+// Where the dependency model has data, it may code a picture finer than the table and never
+// coarser: the step of the `--qp` base times the square root of the share no later picture
+// inherits, or the layer's quantizer when that is finer.
+void the_model_refines_the_table() {
     RateControlConfig const config{
         .qp = 150,
         .offsets = layer_offsets({.kind = StructureKind::RandomAccess, .levels = 4}),
@@ -100,6 +101,7 @@ void the_model_replaces_the_table() {
         // `--qp` is on the 8-bit scale: 24 indices more for every bit beyond.
         int const base = 150 + ((bit_count(depth) - 8) * 24);
         for (int const layer : {0, 3}) {
+            int const table = qindex(config, FrameType::Inter, layer, depth);
             auto const at = [&](int retained) {
                 return assign_qp(
                            config,
@@ -112,10 +114,12 @@ void the_model_replaces_the_table() {
                 )
                     .qindex;
             };
-            CHECK(at(65536) == base);
-            // A quarter retained halves the step: one doubling, 24 indices.
+            CHECK(at(65536) == table);
+            // A quarter retained halves the step: one doubling, 24 indices, finer than either
+            // layer's table.
             CHECK(at(16384) == base - 24);
             CHECK(at(1) >= min_qindex + 1);
+            CHECK(at(1) < table);
         }
     }
 }
@@ -126,6 +130,6 @@ int main() {
     lower_layers_get_lower_quantizers();
     intra_only_streams_use_the_base();
     every_qp_gives_a_valid_index();
-    the_model_replaces_the_table();
+    the_model_refines_the_table();
     return check_result();
 }

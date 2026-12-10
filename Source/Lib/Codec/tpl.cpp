@@ -322,7 +322,7 @@ void tpl_superblock_priors(
     priors.clear();
     TplStats const& stats = picture.tpl;
     std::optional<int> const picture_retained = tpl_retained_q16(stats);
-    if (!picture_retained) {
+    if (!picture_retained || !sequence.lookahead_tools.tpl_superblocks) {
         return;
     }
     priors.resize(static_cast<size_t>(sequence.superblock_count()));

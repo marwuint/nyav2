@@ -149,7 +149,7 @@ inline constexpr int tpl_max_delta_q = 32;
 
 // Writes into `priors` the superblock priors of a propagated picture coded at `picture.qindex`:
 // offsets with delta q, lambda scales without. Leaves `priors` empty when the picture has no
-// propagation.
+// propagation or the sequence sets only picture quantizers.
 void tpl_superblock_priors(
     SequenceControl const& sequence,
     PictureControl const& picture,

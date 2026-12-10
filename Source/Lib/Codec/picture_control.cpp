@@ -118,7 +118,7 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     // Allocated once with the picture, so that coding it allocates neither.
     auto const superblocks = static_cast<size_t>(sequence.superblock_count());
     superblock_quantizers.reserve(superblocks);
-    if (tpl_enabled(sequence)) {
+    if (tpl_enabled(sequence) && sequence.lookahead_tools.tpl_superblocks) {
         superblock_priors.reserve(superblocks);
     }
 }

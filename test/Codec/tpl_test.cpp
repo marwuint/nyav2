@@ -252,9 +252,19 @@ void the_analysis_finds_motion_between_sources() {
 }
 
 // Of two superblocks, the one the later pictures inherit from is coded finer and the one they
-// do not coarser: by qindex offsets in steps of 4 with delta q, by lambda scales without.
+// do not coarser: by qindex offsets in steps of 4 with delta q, by lambda scales without. When
+// the model sets only picture quantizers, there are no priors.
 void the_priors_favour_what_is_inherited() {
-    for (bool const delta_q : {true, false}) {
+    struct Mode {
+        bool delta_q;
+        bool superblocks;
+    };
+
+    for (Mode const mode : {
+             Mode{.delta_q = true, .superblocks = true},
+             Mode{.delta_q = false, .superblocks = true},
+             Mode{.delta_q = true, .superblocks = false},
+         }) {
         EncoderConfig config;
         config.width = 128;
         config.height = 64;
@@ -262,7 +272,8 @@ void the_priors_favour_what_is_inherited() {
         config.superblock_size = 64;
         config.lookahead = 4;
         config.lookahead_tools.tpl = true;
-        config.lookahead_tools.delta_q = delta_q;
+        config.lookahead_tools.delta_q = mode.delta_q;
+        config.lookahead_tools.tpl_superblocks = mode.superblocks;
         auto const sequence = SequenceControl::create(config);
         CHECK(sequence.has_value());
         if (!sequence) {
@@ -292,13 +303,17 @@ void the_priors_favour_what_is_inherited() {
             }
         }
         tpl_superblock_priors(*sequence, picture, priors);
+        if (!mode.superblocks) {
+            CHECK(priors.empty());
+            continue;
+        }
         CHECK(priors.size() == 2);
         if (priors.size() != 2) {
             return;
         }
         SuperblockCell const left = priors[static_cast<size_t>(sequence->superblock_index(0, 0))];
         SuperblockCell const right = priors[static_cast<size_t>(sequence->superblock_index(0, 1))];
-        if (delta_q) {
+        if (mode.delta_q) {
             CHECK(left.qindex_offset < 0);
             CHECK(right.qindex_offset > 0);
             CHECK(left.qindex_offset % tpl_delta_q_step == 0);
