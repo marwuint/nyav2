@@ -434,6 +434,21 @@ constexpr std::array structure_options{
     },
 };
 
+// An intra tool's switch: on or off whatever the preset; the preset decides without it.
+struct ToolOption {
+    std::string_view name;
+    ToolSwitch IntraToolConfig::* field;
+    std::string_view help;
+};
+
+constexpr std::array tool_options{
+    ToolOption{
+        .name = "--cfl",
+        .field = &IntraToolConfig::cfl,
+        .help = "chroma from luma (enable_cfl_intra)",
+    },
+};
+
 struct DecisionOption {
     std::string_view name;
     std::string_view value;
@@ -753,6 +768,13 @@ std::string usage() {
             option.help
         );
     }
+    for (ToolOption const& option : tool_options) {
+        text += std::format(
+            "  {:<25} {}; 0 off, 1 on, the preset decides without it\n",
+            std::format("{} <0|1>", option.name),
+            option.help
+        );
+    }
     for (DecisionOption const& option : decision_options) {
         text += std::format(
             "  {:<25} {}\n",
@@ -817,6 +839,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                         std::format("{}: '{}' is not of the form {}", name, value, option.value)
                     );
                 }
+                known = true;
+                parsed = true;
+            }
+        }
+        for (ToolOption const& option : tool_options) {
+            if (name == option.name) {
+                bool on = false;
+                if (!parse_switch(value, on)) {
+                    return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
+                }
+                options.config.intra_tools.*option.field = on ? ToolSwitch::On : ToolSwitch::Off;
                 known = true;
                 parsed = true;
             }

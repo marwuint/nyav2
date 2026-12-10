@@ -22,6 +22,14 @@ inline constexpr int max_preset = 13;
     return preset.value >= min_preset && preset.value <= max_preset;
 }
 
+// The intra coding tools the sequence header turns on. A tool that is off here is off for
+// every picture, whatever the picture features say.
+struct IntraToolSet {
+    bool cfl = false; // enable_cfl_intra: chroma from luma
+
+    friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
+};
+
 // Choices that hold for the whole sequence.
 struct SequenceFeatures {
     // Temporal layers of the prediction structure; the mini-GOP has 2^(levels-1) pictures.
@@ -34,6 +42,7 @@ struct SequenceFeatures {
     // picture, whatever the picture features say.
     bool ext_partitions = false; // enable_ext_partitions: the 3-way and 4-way partitions
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
+    IntraToolSet intra_tools{};
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the
@@ -74,6 +83,13 @@ struct PictureFeatures {
     uint8_t intra_chroma_level = 1;
     // Chroma modes that reach the exact stage; 255 for all.
     uint8_t intra_chroma_exact_count = 2;
+    // Chroma from luma, where the sequence turns it on: 0 off; 1 the derived alpha and the
+    // explicit alphas within 1 of the alpha fitted to the source on each plane, 2 within 2, 3
+    // every explicit alpha.
+    uint8_t intra_cfl_level = 1;
+    // Chroma from luma alphas that reach the exact stage after the prediction-cost stage; 255
+    // for all.
+    uint8_t intra_cfl_exact_count = 2;
     // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.
@@ -122,8 +138,12 @@ struct PictureFeatures {
 
 [[nodiscard]] SequenceFeatures derive_sequence_features(Preset preset) NY_PRE(is_valid(preset));
 
-[[nodiscard]] PictureFeatures derive_picture_features(Preset preset, PictureTraits traits) NY_PRE(
-    is_valid(preset)
-);
+// The levels of a tool the sequence turns off are 0; those of a tool it turns on are at least
+// 1 (the user may turn on a tool the preset leaves off).
+[[nodiscard]] PictureFeatures derive_picture_features(
+    Preset preset,
+    PictureTraits traits,
+    IntraToolSet const& tools
+) NY_PRE(is_valid(preset));
 
 } // namespace nyav2

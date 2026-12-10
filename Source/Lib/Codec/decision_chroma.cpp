@@ -15,14 +15,136 @@ std::pair<PredictionMode, int> SuperblockSearch::chroma_prediction(
     return {mode, delta};
 }
 
+bool SuperblockSearch::chroma_from_luma_allowed(PartitionBlock const& block, LumaMode luma) const {
+    return nyav2::cfl_allowed(mode_syntax(block, luma, UvPredictionMode::Dc, true));
+}
+
+void SuperblockSearch::prepare_cfl(PartitionBlock const& block) {
+    CflBlock& cfl = buffers_.cfl;
+    for (int plane = 1; plane < planes_; ++plane) {
+        int count = 0;
+        for_each_plane_tx_block(
+            partition_picture_,
+            block,
+            plane,
+            TxPartition::None,
+            [&](TxBlockPlace const& place) {
+                cfl.places[static_cast<size_t>(plane - 1)] = place;
+                ++count;
+            }
+        );
+        // cflAllowed holds for chroma blocks of at most 64x64, which are one transform block.
+        NY_ASSERT(count == 1);
+    }
+    TxBlockPlace const& u = cfl.places[0];
+    IntraBlockContext const context = intra_context(block, u);
+    cfl.rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size};
+    cfl.place = {
+        .x = u.x,
+        .y = u.y,
+        .width = tx_width(u.size),
+        .height = tx_height(u.size),
+        .format = sequence_.format,
+        .filter = cfl_filter_from_index(0),
+        .depth = sequence_.bit_depth,
+        .have_above = context.up_available,
+        .have_left = context.left_available,
+        .superblock_top = (block.mi_row / sb_mi()) * sb_mi() * 4,
+        .coded_width = partition_picture_.mi_cols * 4,
+        .coded_height = partition_picture_.mi_rows * 4,
+    };
+    Picture const& recon = *picture_.reconstruction;
+    cfl.neighbours = cfl_neighbour_luma(recon.coded_plane(0), cfl.place);
+    int const w = cfl.place.width;
+    int const h = cfl.place.height;
+    // The block's luma on the chroma grid, then L - lumaAvg (spec 7.13.5).
+    PlaneView const luma_q3(buffers_.reconstruction.data(), w, w, h);
+    subsample_luma(
+        recon.coded_plane(0).subview(u.x << ss_x(1), u.y << ss_y(1), w << ss_x(1), h << ss_y(1)),
+        luma_q3,
+        sequence_.format,
+        cfl.place.filter
+    );
+    CflAcView const ac(cfl.ac.data(), w, w, h);
+    subtract_luma_average(luma_q3, ac, cfl.neighbours.luma_average_q3);
+    for (size_t p = 0; std::cmp_less(p, planes_ - 1); ++p) {
+        static_cast<void>(predict(block, cfl.places[p], PredictionMode::Dc, 0, true));
+        std::copy_n(buffers_.prediction.begin(), w * h, cfl.dc[p].begin());
+        cfl.derived_alpha[p] = cfl_derived_alpha(
+            recon.coded_plane(static_cast<int>(p) + 1),
+            cfl.place,
+            cfl.neighbours
+        );
+        // The least-squares alpha, in eighths, of the source minus the DC base against the AC
+        // values: the prediction adds alpha * ac / 64.
+        ConstPlaneView const source =
+            picture_.source.coded_plane(static_cast<int>(p) + 1).subview(u.x, u.y, w, h);
+        int64_t cross = 0;
+        int64_t energy = 0;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int const at = (y * w) + x;
+                auto const i = static_cast<size_t>(at);
+                int64_t const a = cfl.ac[i];
+                cross += (source.row(y)[static_cast<size_t>(x)] - int64_t{cfl.dc[p][i]}) * a;
+                energy += a * a;
+            }
+        }
+        int64_t fitted = 0;
+        if (energy > 0) {
+            int64_t const scaled = cross * 64;
+            fitted = scaled >= 0 ? (scaled + (energy / 2)) / energy
+                                 : -((-scaled + (energy / 2)) / energy);
+        }
+        cfl.fitted[p] =
+            static_cast<int8_t>(std::clamp<int64_t>(fitted, -cfl_alphabet_size, cfl_alphabet_size));
+    }
+}
+
+int64_t SuperblockSearch::predict_cfl(TxBlockPlace const& place, CflChoice choice) {
+    CflBlock const& cfl = buffers_.cfl;
+    auto const p = static_cast<size_t>(place.plane - 1);
+    int const w = cfl.place.width;
+    int const h = cfl.place.height;
+    NY_ASSERT(place.x == cfl.places[p].x && place.y == cfl.places[p].y);
+    std::copy_n(cfl.dc[p].begin(), w * h, buffers_.prediction.begin());
+    int alpha = 0;
+    switch (choice.type) {
+    case CflType::DerivedAlpha:
+        alpha = cfl.derived_alpha[p];
+        break;
+    case CflType::Explicit:
+        alpha = (p == 0 ? choice.alpha_u : choice.alpha_v) * (1 << cfl_add_bits_alpha);
+        break;
+    case CflType::MultiHypothesis:
+        NY_ASSERT(false);
+        break;
+    }
+    PlaneView const prediction(buffers_.prediction.data(), w, w, h);
+    nyav2::predict_cfl(
+        ConstCflAcView(cfl.ac.data(), w, w, h),
+        prediction,
+        alpha,
+        sequence_.bit_depth
+    );
+    return residual_sse(place, prediction);
+}
+
 SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
     PartitionBlock const& block,
     LumaMode luma,
     UvPredictionMode uv,
     RdCost bound,
-    std::optional<uint8_t> fixed
+    std::optional<uint8_t> fixed,
+    CflChoice cfl
 ) {
     auto const [mode, delta] = chroma_prediction(uv, luma);
+    bool const from_luma = uv == UvPredictionMode::Cfl;
+    NY_ASSERT(
+        !from_luma
+        || (buffers_.cfl.rect
+            == BlockRect{.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size})
+    );
     ChromaOutcome out;
     RdCost& total = out.cost;
     int eob_u = 0;
@@ -38,7 +160,11 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
                 if (total >= infeasible_cost) {
                     return;
                 }
-                static_cast<void>(predict(block, place, mode, delta));
+                if (from_luma) {
+                    static_cast<void>(predict_cfl(place, cfl));
+                } else {
+                    static_cast<void>(predict(block, place, mode, delta));
+                }
                 NY_ASSERT(index < 8);
                 auto const bit = static_cast<uint8_t>(1U << index);
                 ++index;
@@ -80,12 +206,15 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
     BlockFeatures const& features,
     LumaMode luma,
     ChromaModeCandidates const& answer,
-    DecisionNote& note
+    DecisionNote& note,
+    DecisionNote& cfl_note
 ) {
     ChromaShortlist out;
+    bool const cfl_ok = chroma_from_luma_allowed(block, luma);
     for (UvPredictionMode const uv : answer.items) {
-        if (to_index(uv) < intra_mode_count
-            && std::ranges::find(out.modes, uv) == out.modes.end()) {
+        bool const legal =
+            to_index(uv) < intra_mode_count || (uv == UvPredictionMode::Cfl && cfl_ok);
+        if (legal && std::ranges::find(out.modes, uv) == out.modes.end()) {
             out.modes.push_back(uv);
         }
     }
@@ -103,17 +232,30 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
         note.candidates(values, answer);
     }
     Rate const luma_only = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+    size_t const exact = stage_size(answer.exact_count, out.modes.size());
+    auto const cfl_at = std::ranges::find(out.modes, UvPredictionMode::Cfl);
+    if (cfl_at != out.modes.end()) {
+        prepare_cfl(block);
+        cfl_shortlist(block, features, luma, exact < out.modes.size(), out.cfl, cfl_note);
+    }
     for (size_t i = 0; i < out.modes.size(); ++i) {
-        out.rates[i] = mode_info_rate(mode_syntax(block, luma, out.modes[i], true)) - luma_only;
+        out.rates[i] =
+            out.modes[i] == UvPredictionMode::Cfl
+                ? out.cfl.rates[out.cfl.order.front()]
+                : mode_info_rate(mode_syntax(block, luma, out.modes[i], true)) - luma_only;
     }
     out.order.resize(out.modes.size());
     std::ranges::iota(out.order, size_t{0});
-    size_t const exact = stage_size(answer.exact_count, out.modes.size());
     if (exact == out.modes.size()) {
         return out;
     }
     std::array<RdCost, chroma_candidate_capacity> scores{};
     for (size_t i = 0; i < out.modes.size(); ++i) {
+        if (out.modes[i] == UvPredictionMode::Cfl) {
+            scores[i] = out.cfl.best_score;
+            note.prediction_cost(static_cast<uint8_t>(out.modes[i]), scores[i]);
+            continue;
+        }
         auto const [mode, delta] = chroma_prediction(out.modes[i], luma);
         int64_t sum = 0;
         for (int plane = 1; plane < planes_; ++plane) {
@@ -143,6 +285,115 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
     return out;
 }
 
+void SuperblockSearch::cfl_shortlist(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    LumaMode luma,
+    bool rank,
+    CflShortlist& out,
+    DecisionNote& note
+) {
+    Rate const luma_only = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+    IntraBlockSyntax const syntax = mode_syntax(block, luma, UvPredictionMode::Cfl, true);
+    bool const explicit_ok = nyav2::cfl_allowed(syntax);
+    CflCandidates const answer = policy_.cfl_choices({
+        .block = features,
+        .luma = luma,
+        .fitted = buffers_.cfl.fitted,
+        .cfl_allowed = explicit_ok,
+        .mhccp_allowed = false,
+    });
+    record(key(DecisionKind::Cfl, block), to_answer(answer));
+    out.choices.clear();
+    out.order.clear();
+    std::array<bool, cfl_choice_count> seen{};
+    for (CflChoice const choice : answer.items) {
+        bool const legal =
+            is_valid(choice) && choice.type != CflType::MultiHypothesis && explicit_ok;
+        if (legal && !seen[cfl_choice_index(choice)]) {
+            seen[cfl_choice_index(choice)] = true;
+            out.choices.push_back(choice);
+        }
+    }
+    if (out.choices.empty()) {
+        out.choices.push_back({.type = CflType::DerivedAlpha});
+    }
+    if (log_ != nullptr) {
+        LoggedFeatures logged_features = logged(features);
+        logged_features.luma = luma;
+        note.features(logged_features);
+        std::inplace_vector<uint16_t, cfl_choice_count> values;
+        for (CflChoice const choice : out.choices) {
+            values.push_back(static_cast<uint16_t>(cfl_choice_index(choice)));
+        }
+        note.candidates(values, answer);
+    }
+    for (size_t i = 0; i < out.choices.size(); ++i) {
+        out.rates[i] =
+            mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Cfl, true, out.choices[i]))
+            - luma_only;
+    }
+    out.order.resize(out.choices.size());
+    std::ranges::iota(out.order, size_t{0});
+    out.best_score = 0;
+    size_t const exact = stage_size(answer.exact_count, out.choices.size());
+    if (rank || exact < out.choices.size()) {
+        rank_cfl_choices(out, exact, note);
+    }
+}
+
+namespace {
+
+// A plane's chroma from luma prediction depends on the choice's type and on that plane's alpha
+// or direction only: a memo slot for each explicit alpha, the derived alpha and each direction.
+constexpr size_t cfl_plane_slots = cfl_alpha_values + 1 + mhccp_direction_count;
+
+[[nodiscard]] size_t cfl_plane_slot(CflChoice choice, size_t plane) {
+    ChromaModeSyntax const syntax = chroma_mode_syntax(UvPredictionMode::Cfl, choice);
+    int slot = 0;
+    switch (choice.type) {
+    case CflType::Explicit:
+        slot = (plane == 0 ? syntax.alpha_u : syntax.alpha_v) + cfl_alphabet_size;
+        break;
+    case CflType::DerivedAlpha:
+        slot = cfl_alpha_values;
+        break;
+    case CflType::MultiHypothesis:
+        slot = cfl_alpha_values + 1 + syntax.mh_dir;
+        break;
+    }
+    return static_cast<size_t>(slot);
+}
+
+} // namespace
+
+void SuperblockSearch::rank_cfl_choices(CflShortlist& list, size_t exact, DecisionNote& note) {
+    CflBlock const& cfl = buffers_.cfl;
+    std::array<std::array<int64_t, cfl_plane_slots>, 2> satds{};
+    std::array<std::array<bool, cfl_plane_slots>, 2> known{};
+    std::array<RdCost, cfl_choice_count> scores{};
+    for (size_t i = 0; i < list.choices.size(); ++i) {
+        CflChoice const choice = list.choices[i];
+        int64_t sum = 0;
+        for (size_t p = 0; std::cmp_less(p, planes_ - 1); ++p) {
+            size_t const slot = cfl_plane_slot(choice, p);
+            if (!known[p][slot]) {
+                static_cast<void>(predict_cfl(cfl.places[p], choice));
+                satds[p][slot] = satd(cfl.place.width, cfl.place.height);
+                known[p][slot] = true;
+            }
+            sum += satds[p][slot];
+        }
+        scores[i] = satd_cost(satd_multiplier_, list.rates[i], sum);
+        note.prediction_cost(static_cast<uint16_t>(cfl_choice_index(choice)), scores[i]);
+    }
+    std::ranges::stable_sort(list.order, [&](size_t a, size_t b) {
+        return scores[a] < scores[b];
+    });
+    list.order.resize(exact);
+    list.best_score = scores[list.order.front()];
+}
+
 SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     PartitionBlock const& block,
     BlockFeatures const& features,
@@ -150,37 +401,63 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     RdCost bound
 ) {
     DecisionKey const chroma_key = key(DecisionKind::ChromaMode, block);
-    ChromaModeCandidates const answer = policy_.chroma_modes({.block = features, .luma = luma});
+    bool const cfl_ok = chroma_from_luma_allowed(block, luma);
+    ChromaModeCandidates const answer = policy_.chroma_modes({
+        .block = features,
+        .luma = luma,
+        .cfl_allowed = cfl_ok,
+    });
     record(chroma_key, to_answer(answer));
     DecisionNote chroma_note = note(chroma_key);
-    ChromaShortlist const list = chroma_shortlist(block, features, luma, answer, chroma_note);
+    bool const cfl_asked = cfl_ok && std::ranges::contains(answer.items, UvPredictionMode::Cfl);
+    DecisionNote cfl_note = note(key(DecisionKind::Cfl, block), cfl_asked);
+    ChromaShortlist const list =
+        chroma_shortlist(block, features, luma, answer, chroma_note, cfl_note);
     push_checkpoint(block, 1, planes_);
     ChromaChoice best;
     bool first = true;
     bool saved = false;
-    for (size_t const i : list.order) {
+    // Codes one candidate from the checkpoint. Returns its cost.
+    auto const attempt = [&](UvPredictionMode uv, Rate rate, CflChoice cfl) {
         if (!first) {
             restore_checkpoint();
         }
         first = false;
-        RdCost const header = cost(list.rates[i], 0);
+        RdCost const header = cost(rate, 0);
         RdCost const limit = std::min(bound, best.cost);
         if (header >= limit) {
-            continue;
+            return infeasible_cost;
         }
-        ChromaOutcome const coded = code_chroma_blocks(block, luma, list.modes[i], limit - header);
+        ChromaOutcome const coded =
+            code_chroma_blocks(block, luma, uv, limit - header, std::nullopt, cfl);
         RdCost const total = coded.cost >= infeasible_cost ? infeasible_cost : header + coded.cost;
-        if (log_ != nullptr) {
-            chroma_note.cost(static_cast<uint8_t>(list.modes[i]), total);
-        }
         if (total < best.cost) {
             best = {
                 .cost = total,
-                .uv = list.modes[i],
+                .uv = uv,
+                .cfl = cfl,
                 .has_coefficients = coded.has_coefficients,
                 .trellis = coded.trellis,
             };
             keep_best(saved, block, 1, planes_);
+        }
+        return total;
+    };
+    for (size_t const i : list.order) {
+        UvPredictionMode const uv = list.modes[i];
+        RdCost total = infeasible_cost;
+        if (uv == UvPredictionMode::Cfl) {
+            for (size_t const j : list.cfl.order) {
+                CflChoice const choice = list.cfl.choices[j];
+                RdCost const coded = attempt(uv, list.cfl.rates[j], choice);
+                cfl_note.cost(static_cast<uint16_t>(cfl_choice_index(choice)), coded);
+                total = std::min(total, coded);
+            }
+        } else {
+            total = attempt(uv, list.rates[i], {});
+        }
+        if (log_ != nullptr) {
+            chroma_note.cost(static_cast<uint8_t>(uv), total);
         }
     }
     if (best.cost >= infeasible_cost) {
@@ -191,6 +468,9 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     take_best();
     pop_checkpoint();
     chroma_note.chosen(static_cast<uint8_t>(best.uv));
+    if (best.uv == UvPredictionMode::Cfl) {
+        cfl_note.chosen(static_cast<uint16_t>(cfl_choice_index(best.cfl)));
+    }
     return best;
 }
 

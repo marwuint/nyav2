@@ -720,6 +720,150 @@ int test_derive_alpha(std::mt19937& rng) {
     return cases;
 }
 
+// ---------------------------------------------------------------------------------------------
+// cfl_neighbour_luma, cfl_derived_alpha
+
+// Against AVM's fetches, the luma average and the derived alpha (cfl_implicit_fetch_neighbor_luma,
+// cfl_calc_luma_dc, cfl_implicit_fetch_neighbor_chroma, cfl_derive_implicit_scaling_factor) for
+// blocks inside the picture, where AVM's repeat from the picture width on never starts.
+int test_neighbours(std::mt19937& rng) {
+    constexpr int luma_size = 256;
+    auto cm = std::make_unique<AV2_COMMON>();
+    AvmBlock avm;
+    int cases = 0;
+    int derived_nonzero = 0;
+    std::vector<Sample> luma(static_cast<size_t>(luma_size * luma_size));
+    std::array<std::vector<Sample>, 2> chroma;
+    for (ChromaFormat const format : formats) {
+        int const ssx = nyav2::subsampling_x(format);
+        int const ssy = nyav2::subsampling_y(format);
+        int const cw = luma_size >> ssx;
+        int const ch = luma_size >> ssy;
+        for (auto& plane : chroma) {
+            plane.resize(static_cast<size_t>(cw * ch));
+        }
+        for (BitDepth const depth : depths) {
+            int const max = max_of(depth);
+            for (int round = 0; round < 400; ++round) {
+                int const pattern = static_cast<int>(rng() % static_cast<uint32_t>(pattern_count));
+                for (int y = 0; y < luma_size; ++y) {
+                    for (int x = 0; x < luma_size; ++x) {
+                        luma[static_cast<size_t>((y * luma_size) + x)] =
+                            static_cast<Sample>(draw(pattern, x, y, max, rng));
+                    }
+                }
+                for (int y = 0; y < ch; ++y) {
+                    for (int x = 0; x < cw; ++x) {
+                        // Chroma that follows luma, so that the fitted line has a slope.
+                        int const l =
+                            luma[static_cast<size_t>(((y << ssy) * luma_size) + (x << ssx))];
+                        int const noise = static_cast<int>(rng() % 9U) - 4;
+                        chroma[0][static_cast<size_t>((y * cw) + x)] =
+                            static_cast<Sample>(std::clamp((l / 2) + noise, 0, max));
+                        chroma[1][static_cast<size_t>((y * cw) + x)] =
+                            static_cast<Sample>(std::clamp(max - l + noise, 0, max));
+                    }
+                }
+                for (int k = 0; k < 8; ++k) {
+                    int const w = 4 << (rng() % 5U);
+                    int const h = 4 << (rng() % 5U);
+                    if (w > 4 * h || h > 4 * w) {
+                        continue;
+                    }
+                    // A luma position on an 8-sample grid with room for the reads around it.
+                    int const lw = w << ssx;
+                    int const lh = h << ssy;
+                    int const x = 8
+                                  * (1
+                                     + static_cast<int>(
+                                         rng() % static_cast<uint32_t>((luma_size - lw - 8) / 8)
+                                     ));
+                    int const y = 8
+                                  * (1
+                                     + static_cast<int>(
+                                         rng() % static_cast<uint32_t>((luma_size - lh - 8) / 8)
+                                     ));
+                    bool const top_sb = (rng() & 1U) != 0;
+                    nyav2::CflPlace const place{
+                        .x = x >> ssx,
+                        .y = y >> ssy,
+                        .width = w,
+                        .height = h,
+                        .format = format,
+                        .filter = filters[rng() % 3U],
+                        .depth = depth,
+                        .have_above = (rng() % 4U) != 0,
+                        .have_left = (rng() % 4U) != 0,
+                        .superblock_top = top_sb ? y : y - 8,
+                        .coded_width = luma_size,
+                        .coded_height = luma_size,
+                    };
+                    nyav2::CflNeighbours const ours = nyav2::cfl_neighbour_luma(
+                        ConstPlaneView(luma.data(), luma_size, luma_size, luma_size),
+                        place
+                    );
+                    avm.reset();
+                    MACROBLOCKD& xd = *avm.xd;
+                    cm->seq_params.cfl_ds_filter_index = static_cast<uint8_t>(place.filter);
+                    xd.bd = static_cast<int>(depth);
+                    xd.cfl.subsampling_x = ssx;
+                    xd.cfl.subsampling_y = ssy;
+                    xd.mi_row = y / 4;
+                    xd.mi_col = x / 4;
+                    avm.mbmi.chroma_ref_info.mi_row_chroma_base = y / 4;
+                    avm.mbmi.chroma_ref_info.mi_col_chroma_base = x / 4;
+                    xd.chroma_up_available = place.have_above;
+                    xd.chroma_left_available = place.have_left;
+                    xd.plane[0].dst.buf = luma.data() + (y * luma_size) + x;
+                    xd.plane[0].dst.stride = luma_size;
+                    xd.plane[0].dst.width = luma_size;
+                    xd.plane[0].dst.height = luma_size;
+                    for (int plane = 1; plane <= 2; ++plane) {
+                        auto& buffer = chroma[static_cast<size_t>(plane - 1)];
+                        xd.plane[plane].dst.buf = buffer.data() + (place.y * cw) + place.x;
+                        xd.plane[plane].dst.stride = cw;
+                        xd.plane[plane].dst.width = cw;
+                        xd.plane[plane].dst.height = ch;
+                    }
+                    TX_SIZE const tx = get_tx_size(w, h);
+                    cfl_implicit_fetch_neighbor_luma(cm.get(), &xd, 0, 0, top_sb ? 1 : 0, lw, lh);
+                    cfl_calc_luma_dc(&xd, 0, 0, tx);
+                    CHECK(ours.luma_average_q3 == xd.cfl.avg_l);
+                    int const step_w = w > 32 ? 2 : 1;
+                    int const step_h = h > 32 ? 2 : 1;
+                    for (int i = 0; i < w; ++i) {
+                        int const ref = place.have_above && i % step_w == 0
+                                            ? xd.cfl.recon_yuv_buf_above[0][i] >> 3
+                                            : 0;
+                        CHECK(ours.above[static_cast<size_t>(i)] == ref);
+                    }
+                    for (int j = 0; j < h; ++j) {
+                        int const ref = place.have_left && j % step_h == 0
+                                            ? xd.cfl.recon_yuv_buf_left[0][j] >> 3
+                                            : 0;
+                        CHECK(ours.left[static_cast<size_t>(j)] == ref);
+                    }
+                    for (int plane = 1; plane <= 2; ++plane) {
+                        cfl_implicit_fetch_neighbor_chroma(cm.get(), &xd, plane, 0, 0, tx);
+                        cfl_derive_implicit_scaling_factor(&xd, plane, 0, 0, tx);
+                        auto const& buffer = chroma[static_cast<size_t>(plane - 1)];
+                        int const alpha = nyav2::cfl_derived_alpha(
+                            ConstPlaneView(buffer.data(), cw, cw, ch),
+                            place,
+                            ours
+                        );
+                        CHECK(alpha == avm.mbmi.cfl_implicit_alpha[plane - 1]);
+                        derived_nonzero += alpha != 0 ? 1 : 0;
+                    }
+                    ++cases;
+                }
+            }
+        }
+    }
+    CHECK(derived_nonzero > cases / 2);
+    return cases;
+}
+
 int test_derive_block_alpha(std::mt19937& rng) {
     int cases = 0;
     for (Size const s : all_sizes()) {
@@ -910,12 +1054,13 @@ int main() {
     int const division = test_resolve_division(rng);
     int const alpha = test_derive_alpha(rng);
     int const block_alpha = test_derive_block_alpha(rng);
+    int const neighbours = test_neighbours(rng);
     int const scale_shift = test_division_scale_shift(rng);
     int const mul = test_mul_fixed32_adapt(rng);
     std::println(
         "cfl_oracle: subsample {}, subsample vs spec {}, block average {}, predict {}, "
         "resolve_division {}, "
-        "alpha {}, block alpha {}, division scale {}, mul_fixed32_adapt {}",
+        "alpha {}, block alpha {}, neighbours {}, division scale {}, mul_fixed32_adapt {}",
         subsample,
         subsample_spec,
         average,
@@ -923,6 +1068,7 @@ int main() {
         division,
         alpha,
         block_alpha,
+        neighbours,
         scale_shift,
         mul
     );

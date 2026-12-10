@@ -51,9 +51,10 @@ enum class DecisionKind : uint8_t {
     InterReference,
     MotionCentre,
     CompoundReference,
+    Cfl,
 };
 
-inline constexpr size_t decision_kind_count = 9;
+inline constexpr size_t decision_kind_count = 10;
 
 [[nodiscard]] constexpr size_t to_index(DecisionKind kind) {
     return static_cast<size_t>(kind);
@@ -100,7 +101,8 @@ inline constexpr unsigned inter_joint_sub = 63;
 // A policy's answer in a form every decision point shares: the candidates as the numbers
 // the syntax codes (PartitionType, IntraJointMode, UVMode, TxPartition or TxType; the lambda
 // scale for a superblock; for motion centres four bytes per vector, its row and column in
-// whole samples as little-endian 16-bit integers).
+// whole samples as little-endian 16-bit integers; for chroma from luma a bit per
+// `cfl_choice_index`, least significant first, which keeps the candidates in index order).
 struct DecisionAnswer {
     std::inplace_vector<uint8_t, luma_joint_mode_count> candidates;
     uint8_t exact_count = all_candidates;
@@ -242,6 +244,7 @@ class MapPolicy final : public CandidatePolicy {
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const override;
+    [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
@@ -265,6 +268,8 @@ class MapPolicy final : public CandidatePolicy {
 [[nodiscard]] DecisionAnswer to_answer(PartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(LumaModeCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(ChromaModeCandidates const& candidates);
+[[nodiscard]] DecisionAnswer to_answer(CflCandidates const& candidates);
+[[nodiscard]] CflCandidates cfl_choices_of(DecisionAnswer const& answer);
 [[nodiscard]] DecisionAnswer to_answer(TxPartitionCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(TxTypeCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(InterReferenceCandidates const& candidates);

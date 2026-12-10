@@ -3,6 +3,7 @@
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
+#include "Codec/intra_coder.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -93,14 +94,7 @@ class TileWriter {
         LoopFilterParams const& filters,
         bool frame_is_intra
     ) {
-        IntraFrameTools tools{
-            .sb_size = sequence.superblock_size,
-            .bit_depth = sequence.bit_depth,
-            .monochrome = sequence.format == ChromaFormat::Yuv400,
-            .ss_x = subsampling_x(sequence.format),
-            .ss_y = subsampling_y(sequence.format),
-            .frame_is_intra = frame_is_intra,
-        };
+        IntraFrameTools tools = intra_frame_tools(sequence, frame_is_intra);
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;
             tools.gdf_block_size = filters.gdf_block_size;
@@ -318,6 +312,18 @@ class TileWriter {
         return luma_joint_mode(static_cast<PredictionMode>(info->mode), info->angle_delta);
     }
 
+    // UVCfls at (mi_row, mi_col): false outside the tile.
+    [[nodiscard]] bool chroma_cfl(int mi_row, int mi_col) const {
+        if (!bounds_.contains(mi_row, mi_col)) {
+            return false;
+        }
+        BlockModeInfo const* const info =
+            picture_.coding->mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
+        NY_ASSERT(info != nullptr);
+        return !info->is_inter
+               && static_cast<UvPredictionMode>(info->uv_mode) == UvPredictionMode::Cfl;
+    }
+
     // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1).
     [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
         PartitionBlock const& block,
@@ -384,8 +390,8 @@ class TileWriter {
             .angle_delta = info->angle_delta,
         };
         auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
-        // No block uses forward skip coding, MRL, DIP, intra block copy, CfL or a palette, so
-        // the neighbour values the contexts read are all zero.
+        // No block uses forward skip coding, MRL, DIP, intra block copy or a palette, so the
+        // neighbour values their contexts read are all zero.
         IntraBlockSyntax syntax;
         syntax.tools = tools_;
         syntax.size = block.size;
@@ -394,7 +400,10 @@ class TileWriter {
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block);
         syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta};
-        syntax.chroma.mode = static_cast<UvPredictionMode>(info->uv_mode);
+        syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
+        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
+        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
+        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
         syntax.skip = info->skip;

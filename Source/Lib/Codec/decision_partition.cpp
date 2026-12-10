@@ -57,6 +57,7 @@ RdCost SuperblockSearch::search_intra(
             return infeasible_cost;
         }
         out.leaf.uv = chroma.uv;
+        out.leaf.cfl = chroma.cfl;
         out.leaf.chroma_trellis = chroma.trellis;
         out.has_coefficients = out.has_coefficients || chroma.has_coefficients;
         chroma_cost = chroma.cost;

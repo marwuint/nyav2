@@ -295,10 +295,26 @@ LumaModeCandidates FullPolicy::luma_modes(LumaModeFeatures const& /*features*/) 
     return all_luma_modes();
 }
 
-ChromaModeCandidates FullPolicy::chroma_modes(ChromaModeFeatures const& /*features*/) const {
+ChromaModeCandidates FullPolicy::chroma_modes(ChromaModeFeatures const& features) const {
     ChromaModeCandidates out;
     for (UvPredictionMode const mode : chroma_order) {
         out.items.push_back(mode);
+    }
+    if (features.cfl_allowed) {
+        out.items.push_back(UvPredictionMode::Cfl);
+    }
+    return out;
+}
+
+CflCandidates FullPolicy::cfl_choices(CflFeatures const& features) const {
+    CflCandidates out;
+    for (size_t i = 0; i < cfl_choice_count; ++i) {
+        CflChoice const choice = cfl_choice_of_index(i);
+        bool const allowed =
+            choice.type == CflType::MultiHypothesis ? features.mhccp_allowed : features.cfl_allowed;
+        if (allowed && is_valid(choice)) {
+            out.items.push_back(choice);
+        }
     }
     return out;
 }
@@ -459,7 +475,39 @@ ChromaModeCandidates PresetPolicy::chroma_modes(ChromaModeFeatures const& featur
             out.items.push_back(mode);
         }
     }
+    if (features.cfl_allowed && speed.intra_cfl_level > 0) {
+        out.items.push_back(UvPredictionMode::Cfl);
+    }
     out.exact_count = speed.intra_chroma_exact_count;
+    return out;
+}
+
+CflCandidates PresetPolicy::cfl_choices(CflFeatures const& features) const {
+    PictureFeatures const& speed = features.block.picture->speed;
+    // Explicit alphas within `reach` of the fitted ones, every alpha from level 3 on.
+    int const reach = speed.intra_cfl_level >= 3 ? 2 * cfl_alphabet_size : speed.intra_cfl_level;
+    CflCandidates out;
+    for (size_t i = 0; i < cfl_choice_count; ++i) {
+        CflChoice const choice = cfl_choice_of_index(i);
+        bool keep = false;
+        switch (choice.type) {
+        case CflType::DerivedAlpha:
+            keep = features.cfl_allowed;
+            break;
+        case CflType::MultiHypothesis:
+            keep = false;
+            break;
+        case CflType::Explicit:
+            keep = features.cfl_allowed && is_valid(choice)
+                   && std::abs(choice.alpha_u - features.fitted[0]) <= reach
+                   && std::abs(choice.alpha_v - features.fitted[1]) <= reach;
+            break;
+        }
+        if (keep) {
+            out.items.push_back(choice);
+        }
+    }
+    out.exact_count = speed.intra_cfl_exact_count;
     return out;
 }
 

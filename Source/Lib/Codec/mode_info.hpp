@@ -3,6 +3,7 @@
 #include "Codec/block_geometry.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
+#include "Entropy/intra_mode_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/mv_prediction.hpp"
 
@@ -12,6 +13,46 @@
 #include <vector>
 
 namespace nyav2 {
+
+// The chroma from luma prediction of a block whose UVMode is UV_CFL_PRED: cfl_index, then
+// CflAlphaU and CflAlphaV of an explicit one (eighths, -8 to 8, not both 0) or cfl_mh_dir of
+// a multi-hypothesis one.
+struct CflChoice {
+    CflType type = CflType::Explicit;
+    int8_t alpha_u = 0;
+    int8_t alpha_v = 0;
+    uint8_t mh_dir = 0;
+
+    friend constexpr bool operator==(CflChoice, CflChoice) = default;
+};
+
+[[nodiscard]] constexpr bool is_valid(CflChoice choice) {
+    switch (choice.type) {
+    case CflType::Explicit:
+        return choice.alpha_u >= -cfl_alphabet_size && choice.alpha_u <= cfl_alphabet_size
+               && choice.alpha_v >= -cfl_alphabet_size && choice.alpha_v <= cfl_alphabet_size
+               && (choice.alpha_u != 0 || choice.alpha_v != 0) && choice.mh_dir == 0;
+    case CflType::DerivedAlpha:
+        return choice.alpha_u == 0 && choice.alpha_v == 0 && choice.mh_dir == 0;
+    case CflType::MultiHypothesis:
+        return choice.alpha_u == 0 && choice.alpha_v == 0 && choice.mh_dir < mhccp_direction_count;
+    }
+    return false;
+}
+
+// The syntax of uv mode `uv`, with the chroma from luma choice `cfl` when it is UV_CFL_PRED.
+[[nodiscard]] constexpr ChromaModeSyntax chroma_mode_syntax(UvPredictionMode uv, CflChoice cfl) {
+    if (uv != UvPredictionMode::Cfl) {
+        return {.mode = uv};
+    }
+    return {
+        .mode = uv,
+        .cfl_type = cfl.type,
+        .mh_dir = cfl.mh_dir,
+        .alpha_u = cfl.alpha_u,
+        .alpha_v = cfl.alpha_v,
+    };
+}
 
 // What the bitstream says about one coded block. Mode decision fills it, entropy coding and
 // the in-loop filters read it, and later blocks read it as neighbour context.
@@ -28,6 +69,8 @@ struct BlockModeInfo {
     // AngleDeltaY; AngleDeltaUV follows from it (AV2 spec 5.20.5.8).
     int8_t angle_delta = 0;
     uint8_t uv_mode = 0;
+    // With UV_CFL_PRED.
+    CflChoice cfl{};
     // The luma transform partition (TxPartition).
     uint8_t tx_partition = 0;
     uint8_t segment_id = 0;

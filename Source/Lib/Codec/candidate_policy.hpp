@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Codec/block_geometry.hpp"
+#include "Codec/mode_info.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
@@ -38,6 +39,8 @@
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
 //   chroma mode  each coded block, after its luma decision
+//   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
+//                chroma from luma predictions to rank and how many of them to code
 //   inter ref    each coded block of an inter picture, after its intra decision: the
 //                references to predict from and how many candidates the search evaluates
 //
@@ -102,12 +105,51 @@ struct LumaMode {
 );
 
 inline constexpr size_t partition_candidate_capacity = 10;
-// The uv modes without chroma from luma.
-inline constexpr size_t chroma_candidate_capacity = 13;
+// Every uv mode, chroma from luma included.
+inline constexpr size_t chroma_candidate_capacity = uv_intra_mode_count;
+
+// Every chroma from luma prediction, numbered: the derived alpha 0, the multi-hypothesis
+// directions 1 to 3, then each explicit pair of alphas (both zero included, which no choice
+// has) as 4 + (alpha_u + 8) * 17 + alpha_v + 8.
+inline constexpr int cfl_alpha_values = (2 * cfl_alphabet_size) + 1;
+inline constexpr size_t cfl_choice_count =
+    1 + mhccp_direction_count + (cfl_alpha_values * cfl_alpha_values);
+
+[[nodiscard]] constexpr size_t cfl_choice_index(CflChoice choice) {
+    switch (choice.type) {
+    case CflType::DerivedAlpha:
+        return 0;
+    case CflType::MultiHypothesis:
+        return 1 + size_t{choice.mh_dir};
+    case CflType::Explicit:
+        break;
+    }
+    int const pair = ((choice.alpha_u + cfl_alphabet_size) * cfl_alpha_values) + choice.alpha_v
+                     + cfl_alphabet_size;
+    return size_t{1 + mhccp_direction_count} + static_cast<size_t>(pair);
+}
+
+[[nodiscard]] constexpr CflChoice cfl_choice_of_index(size_t index) NY_PRE(
+    index < cfl_choice_count
+) {
+    if (index == 0) {
+        return {.type = CflType::DerivedAlpha};
+    }
+    if (index <= mhccp_direction_count) {
+        return {.type = CflType::MultiHypothesis, .mh_dir = static_cast<uint8_t>(index - 1)};
+    }
+    int const pair = static_cast<int>(index) - 1 - mhccp_direction_count;
+    return {
+        .type = CflType::Explicit,
+        .alpha_u = static_cast<int8_t>((pair / cfl_alpha_values) - cfl_alphabet_size),
+        .alpha_v = static_cast<int8_t>((pair % cfl_alpha_values) - cfl_alphabet_size),
+    };
+}
 
 using PartitionCandidates = Candidates<PartitionType, partition_candidate_capacity>;
 using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
 using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
+using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
 // References, by their position in the frame's list (LAST_FRAME is 0).
@@ -196,6 +238,23 @@ struct ChromaModeFeatures {
     BlockFeatures block;
     // The block's luma decision.
     LumaMode luma;
+    // Whether the syntax can code UV_CFL_PRED for the block (spec cflAllowed or
+    // is_mhccp_allowed).
+    bool cfl_allowed = false;
+};
+
+// The search ranks the candidates by their prediction cost and codes the best `exact_count`.
+struct CflFeatures {
+    BlockFeatures block;
+    LumaMode luma;
+    // Of U and V: the explicit alpha (eighths) of the least-squares line from the block's
+    // reconstructed luma AC values to its source chroma minus the DC prediction, rounded and
+    // clipped to -8 to 8.
+    std::array<int8_t, 2> fitted{};
+    // Spec cflAllowed and is_mhccp_allowed: whether the syntax can code explicit and derived
+    // alphas, and multi-hypothesis predictions.
+    bool cfl_allowed = false;
+    bool mhccp_allowed = false;
 };
 
 struct TxPartitionFeatures {
@@ -307,6 +366,7 @@ class CandidatePolicy {
     [[nodiscard]] virtual ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const = 0;
+    [[nodiscard]] virtual CflCandidates cfl_choices(CflFeatures const& features) const = 0;
     [[nodiscard]] virtual TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const = 0;
@@ -334,6 +394,7 @@ class FullPolicy final : public CandidatePolicy {
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const override;
+    [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;
@@ -360,6 +421,7 @@ class PresetPolicy final : public CandidatePolicy {
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
     ) const override;
+    [[nodiscard]] CflCandidates cfl_choices(CflFeatures const& features) const override;
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override;

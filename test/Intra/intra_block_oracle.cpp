@@ -283,7 +283,9 @@ struct AvmBlockState {
     void set_current(IntraPredictionParams const& p) {
         xd.bd = static_cast<int>(p.depth);
         current.mode = static_cast<PREDICTION_MODE>(nyav2::to_index(p.mode));
-        current.uv_mode = static_cast<UV_PREDICTION_MODE>(nyav2::to_index(p.mode));
+        current.uv_mode = static_cast<UV_PREDICTION_MODE>(
+            p.cfl_dc ? int{UV_CFL_PRED} : nyav2::to_index(p.mode)
+        );
         current.mrl_index = static_cast<uint8_t>(p.mrl_index);
         current.multi_line_mrl = p.mrl_second_line;
         current.use_intra_dip = 0;
@@ -464,6 +466,7 @@ int check_builders(AvmWeights const& weights, std::mt19937& rng) {
     auto ref = std::make_unique<Dst>();
     auto ours = std::make_unique<Dst>();
     int cases = 0;
+    int large_cfl_dc_cases = 0;
     for (size_t t = 0; t < nyav2::tx_size_count; ++t) {
         TxSize const tx = tx_of(t);
         int const w = nyav2::tx_width(tx);
@@ -495,6 +498,12 @@ int check_builders(AvmWeights const& weights, std::mt19937& rng) {
                                 .enable_edge_filter = !r.chance(4),
                                 .depth = depth,
                             };
+                            bc.params.cfl_dc = bc.params.plane > 0
+                                               && bc.params.mode == PredictionMode::Dc
+                                               && r.chance(2);
+                            if (bc.params.cfl_dc && (w > 32 || h > 32)) {
+                                ++large_cfl_dc_cases;
+                            }
                             bc.neighbours = random_neighbours(w, h, r);
                             std::ranges::fill(ref->data, guard);
                             std::ranges::fill(ours->data, guard);
@@ -518,6 +527,8 @@ int check_builders(AvmWeights const& weights, std::mt19937& rng) {
             }
         }
     }
+    // The subsampled DC base runs only for chroma from luma wider or taller than 32.
+    CHECK(large_cfl_dc_cases > 0);
     return cases;
 }
 
@@ -736,6 +747,7 @@ IntraPredictionParams random_params(int plane, BitDepth depth, int& next_mode, R
         .mrl_index = mrl,
         .mrl_second_line = mrl > 0 && r.chance(2),
         .plane = plane,
+        .cfl_dc = plane > 0 && mode == PredictionMode::Dc && r.chance(2),
         .enable_ibp = !r.chance(3),
         .enable_edge_filter = !r.chance(4),
         .depth = depth,

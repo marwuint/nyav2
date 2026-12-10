@@ -17,6 +17,7 @@ constexpr std::array<std::string_view, decision_kind_count> kind_names{
     "inter_reference",
     "motion_centre",
     "compound_reference",
+    "cfl",
 };
 
 void field(std::string& out, int64_t value) {

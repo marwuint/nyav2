@@ -35,6 +35,11 @@ too. A cut of another clip, a street scene, codes compounds and skip mode where 
 codes cached decisions next to other neighbours than the search saw. Both decoders must
 output the reconstruction in display order.
 
+Each intra tool is forced on at both sizes and bit depths, on a cut of a textured clip whose
+chroma is rebuilt to need the tool; the decision log must show the search choosing it. The
+tool also gets a case on the clip as it is, one in the full search, and a recorded decision
+map replayed and garbled with the tool on.
+
 All the other cases code every picture as a key frame (--keyint 1).
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
@@ -50,6 +55,7 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -134,6 +140,11 @@ class Case:
     # first frame: the top left of the picture, or with a pan the middle.
     clip: str = CLIP
     origin: tuple[int, int] | None = None
+    # The cut's chroma replaced by lines through its luma (see chroma_from_luma).
+    chroma_from_luma: bool = False
+    # Decision kinds of the log, each with values one of which some decision of that kind must
+    # choose.
+    chooses: tuple[tuple[str, range], ...] = ()
 
 
 def cases() -> list[Case]:
@@ -153,7 +164,59 @@ def cases() -> list[Case]:
     )
     matrix += decision_cases(len(matrix))
     matrix += inter_cases(len(matrix))
+    matrix += intra_tool_cases(len(matrix))
     return matrix
+
+
+# A textured window of a clip, for the intra tools' content.
+TEXTURE = ("crowd_run_1080p50-48f-10b.y4m", (800, 500))
+# The chroma from luma choices: UV_CFL_PRED in the decision log's chroma_mode decisions, and
+# the derived alpha and the explicit alphas in its cfl decisions (cfl_choice_index in
+# Codec/candidate_policy.hpp).
+CHOOSES_CFL = (("chroma_mode", range(13, 14)), ("cfl", range(0, 1)), ("cfl", range(4, 293)))
+
+
+def intra_tool_cases(first: int) -> list[Case]:
+    """The intra tools, each forced on; `first` is the index of the first."""
+    clip, origin = TEXTURE
+    one = [*ALL_INTRA, "--frames", "1"]
+    cfl = [*ALL_INTRA, "--cfl", "1"]
+    record = first + 6
+    matrix = [
+        Case(size, depth, QPS[0], [*cfl, "--decision-log", "{log}"], clip=clip, origin=origin,
+             chroma_from_luma=True, chooses=CHOOSES_CFL)
+        for size in SIZES for depth in (8, 10)
+    ]
+    matrix += [
+        Case((202, 118), 10, FILTER_QP, cfl),
+        Case((72, 40), 8, QPS[0], ["--policy", "full", "--sb-size", "64", "--cfl", "1", *one], clip=clip,
+             origin=origin, chroma_from_luma=True),
+        Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-out", "{map_out}"], clip=clip, origin=origin,
+             chroma_from_luma=True),
+        Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
+             origin=origin, chroma_from_luma=True, map_from=record, same_stream_as=record),
+        Case((202, 118), 8, QPS[0], [*cfl, "--decision-map-in", "{map_in}"], clip=clip, origin=origin,
+             chroma_from_luma=True, map_from=record, garble=True),
+    ]
+    return matrix
+
+
+def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
+    """Each 10-bit frame with its chroma replaced by lines through its luma: U falls and V rises
+    with the sum of the 2x2 luma each chroma sample sits on, as CfL predicts them."""
+    (width, height), (chroma_width, chroma_height) = fmt.planes[0], fmt.planes[1]
+    out = []
+    for frame in frames:
+        luma = struct.unpack(f"<{width * height}H", frame[: 2 * width * height])
+        sums = [
+            luma[2 * y * width + 2 * x] + luma[2 * y * width + 2 * x + 1]
+            + luma[(2 * y + 1) * width + 2 * x] + luma[(2 * y + 1) * width + 2 * x + 1]
+            for y in range(chroma_height) for x in range(chroma_width)
+        ]
+        u = [min(max(900 - total // 8, 0), 1023) for total in sums]
+        v = [min(max(100 + total // 8, 0), 1023) for total in sums]
+        out.append(frame[: 2 * width * height] + struct.pack(f"<{len(u)}H", *u) + struct.pack(f"<{len(v)}H", *v))
+    return out
 
 
 def inter_cases(first: int) -> list[Case]:
@@ -354,6 +417,19 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
     target.write_bytes(bytes(out))
 
 
+def chosen_values(log: Path, kind: str) -> set[int]:
+    """The values the decision log's decisions of `kind` chose."""
+    lines = log.read_text().splitlines()
+    header = lines[0].split("\t")
+    kinds, chosen, candidates = (header.index(name) for name in ("kind", "chosen", "candidates"))
+    values = set()
+    for line in lines[1:]:
+        fields = line.split("\t")
+        if fields[kinds] == kind and int(fields[chosen]) >= 0:
+            values.add(int(fields[candidates].split(",")[int(fields[chosen])].split(":")[0]))
+    return values
+
+
 def full_search_marks(log: Path) -> set[str]:
     """The values of the decision log's full_search column."""
     lines = log.read_text().splitlines()
@@ -409,6 +485,11 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
     cut_frames = cut_frames[: case.frames]
     if case.pan is not None or case.origin is not None:
         cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, case.pan or (0, 0), case.edges, case.origin)
+    if case.chroma_from_luma:
+        if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
+            cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
+        cut_frames = chroma_from_luma(cut_fmt, cut_frames)
+        label += " chroma from luma"
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:
@@ -445,6 +526,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: list[Future]) -> Outc
         out.lines.append(f"{label}: the replayed map does not give the recorded stream")
     if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log-{THREADS[0]}.tsv"):
         out.lines.append(f"{label}: the log does not mark some superblocks sampled and some not")
+    for kind, values in case.chooses:
+        if not set(values) & chosen_values(scratch / f"log-{THREADS[0]}.tsv", kind):
+            out.lines.append(f"{label}: no {kind} decision chooses a value in {values}")
     judges = {judge: setup["decoders"][judge] for judge in case.judges}
     problems = judge(scratch / f"stream-{THREADS[0]}.ivf", scratch / f"recon-{THREADS[0]}.yuv", fmt, judges, scratch)
     if problems:

@@ -14,6 +14,8 @@
 #include <bit>
 #include <cstdint>
 #include <cstdlib>
+#include <span>
+#include <utility>
 
 namespace nyav2 {
 
@@ -135,7 +137,211 @@ void subsample_444(ConstPlaneView luma, PlaneView out) {
     }
 }
 
+// Spec 7.13.5: Cfl_Filters_420 and Cfl_Filters_422, by filter, dy + subY and dx + subX.
+constexpr std::array<std::array<std::array<int, 3>, 3>, 3> filters_420{
+    {
+        {{{0, 0, 0}, {0, 2, 2}, {0, 2, 2}}},
+        {{{0, 0, 0}, {1, 2, 1}, {1, 2, 1}}},
+        {{{0, 1, 0}, {1, 4, 1}, {0, 1, 0}}},
+    },
+};
+constexpr std::array<std::array<int, 3>, 3> filters_422{{{0, 4, 4}, {2, 4, 2}, {0, 8, 0}}};
+
+// The spec's `t`: the luma around one chroma position filtered to 3 fractional bits.
+// `row(dy)` and `column(dx)` are the luma row and column read at each offset.
+template<typename Row, typename Column>
+[[nodiscard]] int filtered_luma(
+    ConstPlaneView luma,
+    CflPlace const& place,
+    Row row,
+    Column column
+) {
+    int const ssx = subsampling_x(place.format);
+    int const ssy = subsampling_y(place.format);
+    auto const filter = static_cast<size_t>(place.filter);
+    int t = 0;
+    for (int dy = -ssy; dy <= ssy; ++dy) {
+        for (int dx = -ssx; dx <= ssx; ++dx) {
+            int const v = luma.row(row(dy))[static_cast<size_t>(column(dx))];
+            auto const fy = static_cast<size_t>(dy) + static_cast<size_t>(ssy);
+            auto const fx = static_cast<size_t>(dx) + static_cast<size_t>(ssx);
+            if (ssx != 0 && ssy != 0) {
+                t += filters_420[filter][fy][fx] * v;
+            } else if (ssx != 0) {
+                t += filters_422[filter][fx] * v;
+            } else {
+                t += 8 * v;
+            }
+        }
+    }
+    return t;
+}
+
+// The neighbouring chroma of one side, with the spec's repeat past the coded picture: `count`
+// samples, `inside` of them read by `read(k)`.
+template<typename Read>
+void neighbour_chroma(std::span<int> samples, int inside, BitDepth depth, Read read) {
+    int previous = pow2(static_cast<int>(depth) - 1);
+    for (int k = 0; std::cmp_less(k, samples.size()); ++k) {
+        int const sample = k < inside ? read(k) : previous;
+        samples[static_cast<size_t>(k)] = sample;
+        previous = sample;
+    }
+}
+
 } // namespace
+
+CflNeighbours cfl_neighbour_luma(ConstPlaneView luma, CflPlace const& place) {
+    int const ssx = subsampling_x(place.format);
+    int const ssy = subsampling_y(place.format);
+    int const x = shl(place.x, ssx);
+    int const y = shl(place.y, ssy);
+    int const mid = pow2(static_cast<int>(place.depth) - 1);
+    CflNeighbours out;
+    int sum = 0;
+    int count = 0;
+    if (place.have_above) {
+        int const step = place.width > 32 ? 2 : 1;
+        int const inside = asr(place.coded_width - x, ssx);
+        int previous = mid;
+        for (int i = 0; i < place.width; ++i) {
+            int t = previous;
+            if (i < inside) {
+                t = filtered_luma(
+                    luma,
+                    place,
+                    [&](int dy) {
+                        return std::max(place.superblock_top - 1, y - 1 - ssy + dy);
+                    },
+                    [&](int dx) {
+                        return x + std::max(0, shl(i, ssx) + dx);
+                    }
+                );
+            }
+            if (i % step == 0) {
+                sum += t;
+                out.above[static_cast<size_t>(i)] = asr(t, cfl_luma_fraction_bits);
+            }
+            previous = t;
+        }
+        count += place.width / step;
+    }
+    if (place.have_left) {
+        int const step = place.height > 32 ? 2 : 1;
+        int const inside = asr(place.coded_height - y, ssy);
+        int previous = mid;
+        for (int j = 0; j < place.height; ++j) {
+            int t = previous;
+            if (j < inside) {
+                t = filtered_luma(
+                    luma,
+                    place,
+                    [&](int dy) {
+                        return y + std::max(0, shl(j, ssy) + dy);
+                    },
+                    [&](int dx) {
+                        return x - 1 - ssx + dx;
+                    }
+                );
+            }
+            if (j % step == 0) {
+                sum += t;
+                out.left[static_cast<size_t>(j)] = asr(t, cfl_luma_fraction_bits);
+            }
+            previous = t;
+        }
+        count += place.height / step;
+    }
+    out.luma_average_q3 = 8 * pow2(static_cast<int>(place.depth) - 1);
+    if (count > 0) {
+        // Spec approx_divide: Round2(num * scale, shift) with resolve_divisor.
+        int shift = 0;
+        int const scale = detail::resolve_divisor_32(static_cast<uint32_t>(count), shift);
+        // sum and scale are not negative.
+        uint64_t const scaled = (static_cast<uint64_t>(sum) * static_cast<uint64_t>(scale))
+                                + ((uint64_t{1} << static_cast<unsigned>(shift)) >> 1U);
+        int const limit = (8 * pow2(static_cast<int>(place.depth))) - 1;
+        out.luma_average_q3 =
+            std::min(limit, static_cast<int>(scaled >> static_cast<unsigned>(shift)));
+    }
+    return out;
+}
+
+int cfl_derived_alpha(
+    ConstPlaneView chroma,
+    CflPlace const& place,
+    CflNeighbours const& neighbours
+) {
+    int above = 0;
+    int left = 0;
+    if (place.have_above && place.have_left) {
+        if (place.width > place.height * 2) {
+            above = cfl_reference_samples;
+        } else if (place.height > place.width * 2) {
+            left = cfl_reference_samples;
+        } else {
+            above = cfl_reference_samples / 2;
+            left = cfl_reference_samples / 2;
+        }
+    } else {
+        above = place.have_above ? cfl_reference_samples : 0;
+        left = place.have_left ? cfl_reference_samples : 0;
+    }
+    above = std::min(above, place.width);
+    left = std::min(left, place.height);
+    int const ssx = subsampling_x(place.format);
+    int const ssy = subsampling_y(place.format);
+    int count = 0;
+    int sum_x = 0;
+    int sum_y = 0;
+    int sum_xy = 0;
+    int sum_xx = 0;
+    std::array<int, cfl_max_chroma_size> samples{};
+    auto const add = [&](int luma, int sample) {
+        sum_x += luma;
+        sum_y += sample;
+        sum_xy += luma * sample;
+        sum_xx += luma * luma;
+        ++count;
+    };
+    if (above > 0) {
+        int const step = place.width / above;
+        neighbour_chroma(
+            std::span{samples}.first(static_cast<size_t>(place.width)),
+            asr(place.coded_width, ssx) - place.x,
+            place.depth,
+            [&](int i) {
+                auto const column = static_cast<size_t>(place.x) + static_cast<size_t>(i);
+                return static_cast<int>(chroma.row(place.y - 1)[column]);
+            }
+        );
+        for (int i = step / 2; i < place.width; i += step) {
+            add(neighbours.above[static_cast<size_t>(i)], samples[static_cast<size_t>(i)]);
+        }
+    }
+    if (left > 0) {
+        int const step = place.height / left;
+        neighbour_chroma(
+            std::span{samples}.first(static_cast<size_t>(place.height)),
+            asr(place.coded_height, ssy) - place.y,
+            place.depth,
+            [&](int j) {
+                return int{chroma.row(place.y + j)[static_cast<size_t>(place.x - 1)]};
+            }
+        );
+        for (int j = step / 2; j < place.height; j += step) {
+            add(neighbours.left[static_cast<size_t>(j)], samples[static_cast<size_t>(j)]);
+        }
+    }
+    return derive_linear_parameters_alpha(
+        sum_x,
+        sum_y,
+        sum_xx,
+        sum_xy,
+        count,
+        cfl_luma_fraction_bits + cfl_add_bits_alpha
+    );
+}
 
 void subsample_luma(ConstPlaneView luma, PlaneView out_q3, ChromaFormat format, CflFilter filter) {
     switch (format) {

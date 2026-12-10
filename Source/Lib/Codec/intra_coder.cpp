@@ -61,4 +61,16 @@ void fill_coded_area(Picture& picture) {
     }
 }
 
+IntraFrameTools intra_frame_tools(SequenceControl const& sequence, bool frame_is_intra) {
+    return {
+        .sb_size = sequence.superblock_size,
+        .bit_depth = sequence.bit_depth,
+        .monochrome = sequence.format == ChromaFormat::Yuv400,
+        .ss_x = subsampling_x(sequence.format),
+        .ss_y = subsampling_y(sequence.format),
+        .enable_cfl_intra = sequence.intra_tools.cfl,
+        .frame_is_intra = frame_is_intra,
+    };
+}
+
 } // namespace nyav2

@@ -37,7 +37,8 @@ int64_t SuperblockSearch::predict(
     PartitionBlock const& block,
     TxBlockPlace const& place,
     PredictionMode mode,
-    int angle_delta
+    int angle_delta,
+    bool cfl_dc
 ) {
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
@@ -78,6 +79,7 @@ int64_t SuperblockSearch::predict(
             .mode = mode,
             .angle_delta = angle_delta,
             .plane = place.plane,
+            .cfl_dc = cfl_dc,
             .enable_ibp = true,
             .enable_edge_filter = true,
             .depth = sequence_.bit_depth,

@@ -101,6 +101,30 @@ void fill(nyav2::Picture& picture, uint64_t seed) {
     }
 }
 
+// fill()'s luma; each chroma sample a line through the 2x2 luma it sits on, falling for U and
+// rising for V, as CfL predicts it.
+void fill_chroma_from_luma(nyav2::Picture& picture, uint64_t seed) {
+    fill(picture, seed);
+    PlaneView const luma = picture.plane(0);
+    for (int plane = 1; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            for (int x = 0; x < view.width; ++x) {
+                int sum = 0;
+                for (int dy = 0; dy < 2; ++dy) {
+                    for (int dx = 0; dx < 2; ++dx) {
+                        int const column = (2 * x) + dx;
+                        sum += luma.row((2 * y) + dy)[static_cast<size_t>(column)];
+                    }
+                }
+                int const value = plane == 1 ? 900 - (sum / 8) : 100 + (sum / 8);
+                view.row(y)[static_cast<size_t>(x)] =
+                    static_cast<Sample>(std::clamp(value, 0, 1023));
+            }
+        }
+    }
+}
+
 class Collector final : public DecisionSink {
   public:
     void picture(PictureDecisions&& decisions) override {
@@ -115,8 +139,14 @@ struct Run {
     std::vector<PictureDecisions> decisions;
 };
 
-// Encodes `count` pictures. The decisions come back when the configuration asks for any.
-Run encode(EncoderConfig config, int count, uint64_t seed = 1) {
+// Encodes `count` pictures, each painted by `paint`. The decisions come back when the
+// configuration asks for any.
+Run encode(
+    EncoderConfig config,
+    int count,
+    uint64_t seed = 1,
+    void (*paint)(nyav2::Picture&, uint64_t) = fill
+) {
     Collector collector;
     config.decisions.sink = &collector;
     auto created = Encoder::create(config);
@@ -127,7 +157,7 @@ Run encode(EncoderConfig config, int count, uint64_t seed = 1) {
     std::unique_ptr<Encoder> const encoder = std::move(*created);
     for (int i = 0; i < count; ++i) {
         PicturePtr picture = encoder->acquire_picture();
-        fill(picture->source, seed + static_cast<uint64_t>(i));
+        paint(picture->source, seed + static_cast<uint64_t>(i));
         encoder->submit(std::move(picture));
     }
     encoder->finish();
@@ -223,6 +253,12 @@ class ProbePolicy final : public CandidatePolicy {
             out.items.push_back(UvPredictionMode::Dc);
         }
         return out;
+    }
+
+    [[nodiscard]] nyav2::CflCandidates cfl_choices(
+        nyav2::CflFeatures const& features
+    ) const override {
+        return full_.cfl_choices(features);
     }
 
     [[nodiscard]] TxPartitionCandidates tx_partitions(
@@ -455,15 +491,27 @@ void a_wider_partition_set_never_costs_more() {
 // the tile writer wrote (in-loop filters are off, so it writes nothing more). The final pass
 // codes each query into a fresh range coder, whose start-up rounding the continuous writer does
 // not pay, so the committed rate runs about 0.7% above the written one. The bounds, measured on
-// these pictures at presets 4, 8 and 13 with margin:
+// these pictures at presets 4, 8 and 13 with margin, and at preset 8 with chroma from luma on
+// a picture that needs it:
 //   written vs committed: within 1.5% per picture; within 4% + 8 bits per superblock;
 //   estimated vs committed: within 3% per picture; within 16% + 8 bits per superblock.
 void the_rates_agree_with_the_writer() {
-    for (int const preset : {4, 8, 13}) {
+    struct Point {
+        int preset;
+        bool cfl;
+    };
+
+    for (Point const point : {
+             Point{.preset = 4, .cfl = false},
+             Point{.preset = 8, .cfl = false},
+             Point{.preset = 13, .cfl = false},
+             Point{.preset = 8, .cfl = true},
+         }) {
         EncoderConfig config = all_intra(328, 200);
-        config.preset = preset;
+        config.preset = point.preset;
         config.thread_count = 3;
-        Run const run = encode(config, 2);
+        config.intra_tools.cfl = point.cfl ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+        Run const run = encode(config, 2, 1, point.cfl ? fill_chroma_from_luma : fill);
         CHECK(run.decisions.size() == 2);
         for (PictureDecisions const& picture : run.decisions) {
             int64_t estimated = 0;
@@ -573,6 +621,12 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         ChromaModeCandidates out;
         out.items.push_back(UvPredictionMode::Dc);
         return out;
+    }
+
+    [[nodiscard]] nyav2::CflCandidates cfl_choices(
+        nyav2::CflFeatures const& features
+    ) const override {
+        return full_.cfl_choices(features);
     }
 
     [[nodiscard]] TxPartitionCandidates tx_partitions(
@@ -817,6 +871,20 @@ class GarbagePolicy final : public CandidatePolicy {
         });
     }
 
+    // Types past the three, alphas past 8, both alphas zero, directions past 2.
+    [[nodiscard]] nyav2::CflCandidates cfl_choices(
+        nyav2::CflFeatures const& features
+    ) const override {
+        return answer<nyav2::CflCandidates>(features.block.rect, 21, 0, [](uint64_t h) {
+            return nyav2::CflChoice{
+                .type = static_cast<nyav2::CflType>(h % 4),
+                .alpha_u = static_cast<int8_t>(static_cast<int>((h >> 8U) % 21) - 10),
+                .alpha_v = static_cast<int8_t>(static_cast<int>((h >> 16U) % 21) - 10),
+                .mh_dir = static_cast<uint8_t>((h >> 24U) % 5),
+            };
+        });
+    }
+
     [[nodiscard]] TxPartitionCandidates tx_partitions(
         TxPartitionFeatures const& features
     ) const override {
@@ -921,6 +989,7 @@ void garbage_answers_still_code_a_stream() {
         GarbagePolicy const policy(seed);
         EncoderConfig config = all_intra(202, 118);
         config.decisions.custom_policy = &policy;
+        config.intra_tools.cfl = nyav2::ToolSwitch::On;
         Run const one = encode(config, 2, seed);
         config.thread_count = 3;
         Run const three = encode(config, 2, seed);
@@ -929,10 +998,12 @@ void garbage_answers_still_code_a_stream() {
     }
     EncoderConfig config = all_intra(202, 118);
     config.decisions.record = true;
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
     Run const recorded = encode(config, 2);
     for (uint64_t const seed : {7U, 8U}) {
         StoredDecisionMaps const maps(garbled(recorded_maps(recorded), seed));
         EncoderConfig replay = all_intra(202, 118);
+        replay.intra_tools.cfl = nyav2::ToolSwitch::On;
         replay.decisions.policy = PolicyKind::Map;
         replay.decisions.maps = &maps;
         Run const one = encode(replay, 2);
@@ -1067,8 +1138,8 @@ void the_search_takes_every_kind_of_choice() {
     // Per kind, a bit per chosen value.
     std::array<uint64_t, nyav2::decision_kind_count> chosen{};
     for (DecisionRecord const& record : run.decisions.front().log) {
-        if (record.chosen >= 0) {
-            uint8_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
+        if (record.chosen >= 0 && record.key.kind != DecisionKind::Cfl) {
+            uint16_t const value = record.candidates[static_cast<size_t>(record.chosen)].value;
             chosen[nyav2::to_index(record.key.kind)] |= uint64_t{1} << value;
         }
     }
@@ -1106,6 +1177,40 @@ void the_search_takes_every_kind_of_choice() {
     CHECK(tx_types != uint64_t{1} << static_cast<unsigned>(nyav2::TxType::DctDct));
 }
 
+// ---- Intra tools: each is picked on content built to need it.
+
+[[nodiscard]] bool chroma_mode_chosen(Run const& run, UvPredictionMode uv) {
+    return std::ranges::any_of(run.decisions, [&](PictureDecisions const& picture) {
+        return std::ranges::any_of(picture.log, [&](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::ChromaMode && record.chosen >= 0
+                   && record.candidates[static_cast<size_t>(record.chosen)].value
+                          == nyav2::to_index(uv);
+        });
+    });
+}
+
+[[nodiscard]] size_t stream_bytes(Run const& run) {
+    size_t bytes = 0;
+    for (Packet const& packet : run.packets) {
+        bytes += packet.data.size();
+    }
+    return bytes;
+}
+
+// With chroma a line through luma, the search codes CfL, and the stream is much smaller than
+// without it.
+void the_search_picks_cfl_where_chroma_follows_luma() {
+    EncoderConfig config = all_intra(128, 64);
+    config.decisions.log = true;
+    config.intra_tools.cfl = nyav2::ToolSwitch::Off;
+    Run const off = encode(config, 1, 1, fill_chroma_from_luma);
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    Run const on = encode(config, 1, 1, fill_chroma_from_luma);
+    CHECK(!chroma_mode_chosen(off, UvPredictionMode::Cfl));
+    CHECK(chroma_mode_chosen(on, UvPredictionMode::Cfl));
+    CHECK(stream_bytes(on) * 10 < stream_bytes(off) * 9);
+}
+
 } // namespace
 
 int main() {
@@ -1121,5 +1226,6 @@ int main() {
     full_search_samples_the_asked_share();
     the_log_marks_sampled_superblocks();
     the_search_takes_every_kind_of_choice();
+    the_search_picks_cfl_where_chroma_follows_luma();
     return check_result();
 }

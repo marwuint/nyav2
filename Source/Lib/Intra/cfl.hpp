@@ -6,6 +6,7 @@
 #include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
+#include <array>
 #include <cstdint>
 #include <limits>
 
@@ -31,7 +32,9 @@ namespace nyav2 {
 //      luma and chroma and calls `derive_linear_parameters_alpha`). Explicit alpha is
 //      `cfl_alpha_from_index` shifted left by `cfl_add_bits_alpha`.
 //   6. `predict_cfl` adds the scaled AC values to the DC prediction already in the block.
-// Steps 1, 2, 3 and the neighbour fetches are not ported here.
+// Steps 1 to 3 are the caller's: it passes the luma of the block to `subsample_luma`. The
+// neighbour fetches and the luma average follow the spec: `cfl_neighbour_luma` and
+// `cfl_derived_alpha`.
 
 // AVM: CFL_BUF_LINE. The widest and tallest luma block whose luma is stored for CfL.
 inline constexpr int cfl_max_luma_size = 128;
@@ -168,6 +171,72 @@ derive_block_alpha(ConstPlaneView luma_q3, ConstPlaneView chroma, BitDepth depth
     luma_q3.width > 0 && luma_q3.height > 0 && luma_q3.width == chroma.width
     && luma_q3.height == chroma.height
 ) NY_PRE(static_cast<int64_t>(luma_q3.width) * luma_q3.height * max_sample(depth) * max_sample(depth) <= std::numeric_limits<int32_t>::max());
+
+// The widest and tallest chroma block that may use chroma from luma (spec cflAllowed).
+inline constexpr int cfl_max_chroma_size = 64;
+
+// AVM: NUM_REF_SAM_CFL. Neighbouring samples a derived alpha fits its line to.
+inline constexpr int cfl_reference_samples = 8;
+
+// A chroma from luma transform block and what spec 7.13.5 reads around it.
+struct CflPlace {
+    // startX and startY: the top-left sample in the chroma plane. The size is the transform
+    // block's, which is the whole chroma block.
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    ChromaFormat format = ChromaFormat::Yuv420;
+    CflFilter filter = CflFilter::Default;
+    BitDepth depth = BitDepth::Eight;
+    // AvailUChroma and AvailLChroma.
+    bool have_above = false;
+    bool have_left = false;
+    // sbTop: the luma row of the top of the superblock.
+    int superblock_top = 0;
+    // MiCols * MI_SIZE and MiRows * MI_SIZE: luma beyond them is not read.
+    int coded_width = 0;
+    int coded_height = 0;
+};
+
+[[nodiscard]] constexpr bool is_valid(CflPlace const& place) {
+    int const ssx = subsampling_x(place.format);
+    int const ssy = subsampling_y(place.format);
+    return place.format != ChromaFormat::Yuv400 && place.width >= 4 && place.height >= 4
+           && place.width <= cfl_max_chroma_size && place.height <= cfl_max_chroma_size
+           && place.x >= 0 && place.y >= 0 && place.superblock_top >= 0
+           && place.superblock_top <= shl(place.y, ssy) && place.coded_width > shl(place.x, ssx)
+           && place.coded_height > shl(place.y, ssy);
+}
+
+// Spec 7.13.5: lumaAvg, lumaAbove and lumaLeft.
+struct CflNeighbours {
+    // lumaAvg, with 3 fractional bits.
+    int luma_average_q3 = 0;
+    // lumaAbove and lumaLeft: the filtered luma above and left of each chroma column and row,
+    // without fractional bits; 0 where the spec leaves them 0 (every second entry when the
+    // block is wider or taller than 32, or the whole side when it is not available).
+    std::array<int, cfl_max_chroma_size> above{};
+    std::array<int, cfl_max_chroma_size> left{};
+};
+
+// Spec 7.13.5, the first part: the reconstructed luma above and left of the block, filtered
+// to the chroma grid, and its average. `luma` is the luma plane in picture coordinates; the
+// rows above the block and the columns left of it must be reconstructed where the place says
+// they are available. AVM: cfl_implicit_fetch_neighbor_luma and cfl_calc_luma_dc, which repeat
+// from `pd->dst.width`, the 8-aligned frame width, which is MiCols * MI_SIZE.
+[[nodiscard]] CflNeighbours cfl_neighbour_luma(ConstPlaneView luma, CflPlace const& place) NY_PRE(
+    is_valid(place)
+);
+
+// Spec 7.13.5 implicitAlpha: the slope of the line through the neighbouring (luma, chroma)
+// pairs, for the chroma plane `chroma` in picture coordinates. AVM:
+// cfl_implicit_fetch_neighbor_chroma and cfl_derive_implicit_scaling_factor.
+[[nodiscard]] int cfl_derived_alpha(
+    ConstPlaneView chroma,
+    CflPlace const& place,
+    CflNeighbours const& neighbours
+) NY_PRE(is_valid(place));
 
 // Spec 7.13.8, get_division_scale_shift: `denom` is approximately 2^shift / scale * 2^16.
 struct DivisionScale {

@@ -84,7 +84,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .enable_dip = false,
         .enable_intra_edge_filter = true,
         .enable_mrls = false,
-        .enable_cfl_intra = false,
+        .enable_cfl_intra = sequence.intra_tools.cfl,
         .cfl_ds_filter_index = 0,
         .enable_mhccp = false,
         .enable_ibp = true,

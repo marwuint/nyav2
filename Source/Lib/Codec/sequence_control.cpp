@@ -215,6 +215,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.filters = config.filters;
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
+    auto const resolve = [](ToolSwitch choice, bool preset) {
+        return choice == ToolSwitch::Preset ? preset : choice == ToolSwitch::On;
+    };
+    // Chroma from luma needs chroma.
+    seq.intra_tools.cfl = config.format != ChromaFormat::Yuv400
+                          && resolve(config.intra_tools.cfl, features.intra_tools.cfl);
     seq.policy = make_policy(config.decisions);
     seq.decisions = config.decisions;
 

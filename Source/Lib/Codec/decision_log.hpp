@@ -48,8 +48,9 @@ struct LoggedFeatures {
 inline constexpr RdCost not_evaluated = -1;
 
 struct LoggedCandidate {
-    // The coded value, as in `DecisionAnswer`.
-    uint8_t value = 0;
+    // The coded value, as in `DecisionAnswer`; for a chroma from luma choice its
+    // `cfl_choice_index`.
+    uint16_t value = 0;
     // The prediction-cost stage, in its own scale (`satd_cost`).
     RdCost prediction_cost = not_evaluated;
     // A luma mode's exact cost with the plain transform, which ranks the modes for the
