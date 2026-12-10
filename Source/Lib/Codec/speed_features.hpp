@@ -102,6 +102,11 @@ struct PictureFeatures {
     // Inter candidates that reach the exact stage (transform search on the residual) after
     // the prediction-cost stage; 255 for all.
     uint8_t inter_exact_count = 3;
+    // Pairs of the ranked references the inter search tries as compounds (the plain average);
+    // 0 turns reference_select off.
+    uint8_t inter_compound_count = 2;
+    // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
+    uint8_t inter_skip_mode = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
     uint8_t cdef_level = 1;

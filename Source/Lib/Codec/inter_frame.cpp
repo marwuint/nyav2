@@ -5,6 +5,7 @@
 #include "Entropy/mv_writer.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
 
 namespace nyav2 {
@@ -87,6 +88,16 @@ InterFrame make_inter_frame(SequenceControl const& sequence, PictureControl cons
     prediction.drl_reorder = seq.drl_reorder;
     prediction.max_drl_bits_minus_1 = params.max_drl_bits - 1;
     prediction.max_bvp_drl_bits_minus_1 = seq.max_bvp_drl_bits - 1;
+    // skip_mode_params: the first two references, or the first twice where their distances
+    // differ by more than one picture (a restricted reference counts as distance 0).
+    if (refs > 1) {
+        auto const distance = [&](size_t i) {
+            return derived.order_hints[i] == restricted_order_hint
+                       ? 0
+                       : std::abs(prediction.frame_distance[i]);
+        };
+        out.skip_mode_frame = {0, std::abs(distance(0) - distance(1)) > 1 ? 0 : 1};
+    }
     out.field = make_motion_field(sequence.mi_rows, sequence.mi_cols);
     clear_mv_banks(out.banks);
     return out;
@@ -114,6 +125,22 @@ InterNeighbour inter_neighbour(
         .use_most_probable_precision = false,
         .precision = frame_precision,
     };
+}
+
+std::array<int, 2> skip_mode_refs(
+    InterNeighbours const& npos_buf,
+    std::array<int, 2> const skip_mode_frame
+) {
+    for (InterNeighbour const& neighbour : npos_buf.list()) {
+        if (is_inter_ref_frame(neighbour.ref_frames[0])
+            && is_inter_ref_frame(neighbour.ref_frames[1])) {
+            return neighbour.ref_frames;
+        }
+        if (is_inter_ref_frame(neighbour.ref_frames[0])) {
+            break;
+        }
+    }
+    return skip_mode_frame;
 }
 
 int new_mv_context(MvPredBlock const& block, MvPredFrame const& frame, MvRefGrid const& grid) {

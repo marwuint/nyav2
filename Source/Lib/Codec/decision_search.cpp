@@ -706,7 +706,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
             context_.coded
                 [((row + static_cast<size_t>(r)) * max_sb_mi) + col + static_cast<size_t>(c)] = 1;
             context_.skip[cell] = leaf.skip ? 1 : 0;
-            context_.skip_mode[cell] = 0;
+            context_.skip_mode[cell] = leaf.is_inter && leaf.inter.skip_mode ? 1 : 0;
         }
     }
     if (inter_ != nullptr) {
@@ -714,8 +714,21 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
     }
 }
 
-RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision const& leaf) {
+RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision const& decided) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
+    if (!decided.is_inter) {
+        place_block(block, decided);
+        return code_intra_block(block, decided);
+    }
+    // The mode info, the motion record, the prediction and the syntax all take the settled
+    // choice: neighbours read the first two, so a stale copy desynchronises the decoder.
+    LeafDecision leaf = decided;
+    ReferencePrediction const prediction = settle_inter(block, leaf.inter);
+    place_block(block, leaf);
+    return code_inter_block(block, leaf, prediction);
+}
+
+void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision const& leaf) {
     if (final_) {
         BlockModeInfo& info = coding_.mode_info.place(
             PlaneGroup::Luma,
@@ -728,6 +741,7 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
         // An inter block keeps DC_PRED in `mode`, which the intra mode contexts read; its
         // motion record holds the inter mode.
         info.skip = leaf.skip;
+        info.skip_mode = leaf.is_inter && leaf.inter.skip_mode;
         info.is_inter = leaf.is_inter;
         info.ref_frame = {static_cast<int8_t>(intra_frame), static_cast<int8_t>(no_ref_frame)};
         if (leaf.is_inter) {
@@ -749,10 +763,6 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
             );
         }
     }
-    if (leaf.is_inter) {
-        return code_inter_block(block, leaf);
-    }
-    return code_intra_block(block, leaf);
 }
 
 RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecision const& leaf) {

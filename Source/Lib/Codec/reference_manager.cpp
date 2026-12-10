@@ -81,6 +81,11 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
     if (header.inter) {
         frame.derived = derive_references(header_, frame.context, header);
         DerivedReferences const& derived = frame.derived;
+        // Neither choice changes what the decoder derives. A compound needs two references;
+        // skip mode predicts from the first twice when there is one.
+        frame.inter.reference_select =
+            picture.features.inter_compound_count > 0 && derived.num_total_refs >= 2;
+        frame.inter.skip_mode_present = picture.features.inter_skip_mode != 0;
         if (derived.primary_ref_frame != primary_ref_none
             && !derived.disable_cross_frame_cdf_init) {
             frame.cdf_sources.push_back(derived.primary_ref_frame);

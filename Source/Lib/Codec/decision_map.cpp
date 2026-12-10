@@ -177,6 +177,33 @@ DecisionAnswer to_answer(MotionCentres const& centres) {
     return out;
 }
 
+DecisionAnswer to_answer(CompoundCandidates const& candidates) {
+    DecisionAnswer out{
+        .candidates = {},
+        .exact_count = candidates.exact_count,
+        .refine_count = candidates.refine_count,
+        .early_exit = candidates.early_exit,
+    };
+    for (CompoundPair const pair : candidates.items) {
+        out.candidates.push_back(static_cast<uint8_t>((pair.first * refs_per_frame) + pair.second));
+    }
+    return out;
+}
+
+CompoundCandidates compound_references_of(DecisionAnswer const& answer) {
+    CompoundCandidates out;
+    copy_hints(answer, out);
+    for (uint8_t const value : answer.candidates) {
+        if (value < refs_per_frame * refs_per_frame && out.items.size() < max_compound_pairs) {
+            out.items.push_back({
+                .first = static_cast<uint8_t>(value / refs_per_frame),
+                .second = static_cast<uint8_t>(value % refs_per_frame),
+            });
+        }
+    }
+    return out;
+}
+
 MotionCentres motion_centres_of(DecisionAnswer const& answer) {
     MotionCentres out;
     std::span<uint8_t const> const bytes = answer.candidates;
@@ -376,6 +403,17 @@ InterReferenceCandidates MapPolicy::inter_references(InterFeatures const& featur
         }
     }
     return fallback_->inter_references(features);
+}
+
+CompoundCandidates MapPolicy::compound_references(CompoundFeatures const& features) const {
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr) {
+        if (DecisionAnswer const* const exact =
+                map->find(block_key(DecisionKind::CompoundReference, features.block.rect))) {
+            return compound_references_of(*exact);
+        }
+    }
+    return fallback_->compound_references(features);
 }
 
 MotionCentres MapPolicy::motion_centres(MotionFeatures const& features) const {

@@ -21,6 +21,7 @@
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/scan.hpp"
 #include "Entropy/tx_writer.hpp"
+#include "Inter/inter_types.hpp"
 #include "Inter/motion_search.hpp"
 #include "Inter/mv_prediction.hpp"
 #include "Intra/intra_block.hpp"
@@ -137,10 +138,31 @@ struct ModeDecisionScratch::Buffers {
         // RefFrame, numbered as InterModeSyntax numbers them; [1] is NONE for one reference.
         std::array<int8_t, 2> refs{0, no_ref_frame};
         PredictionMode mode = PredictionMode::GlobalMv;
-        uint8_t drl = 0; // RefMvIdx
+        // RefMvIdx in [0], or RefMvIdx0 and RefMvIdx1 for a mode with two (has_second_drl).
+        std::array<uint8_t, 2> drl{};
         std::array<Mv, 2> mv{};
+        // skip_mode: NEAR_NEARMV from the references skip_mode_frames gives, no residual.
+        bool skip_mode = false;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
+    };
+
+    // What the syntax of a block reads of motion vector prediction for one reference or a
+    // pair: find_mv_stack's stack for them and NewMvContext, and for a pair each reference's
+    // own stack vectors, which NEAR_NEARMV and NEAR_NEWMV take (RefStack0Mvs, RefStack1Mvs).
+    struct ReferencePrediction {
+        MvStack stack;
+        int new_mv_context = 0;
+        std::array<std::array<Mv, max_ref_mv_stack_size>, 2> list_mvs{};
+        std::array<int, 2> list_counts{};
+    };
+
+    // An inter candidate of the block being searched, the prediction it was made with (an
+    // index into `inter_predictions`) and its prediction cost.
+    struct InterCandidate {
+        InterChoice choice;
+        size_t prediction = 0;
+        RdCost score = 0;
     };
 
     // The decisions of one coded block. An inter block codes no luma or chroma mode (`luma`
@@ -301,6 +323,12 @@ struct ModeDecisionScratch::Buffers {
         for (std::vector<Sample>& plane : inter_prediction) {
             plane.resize(decision::max_block_samples);
         }
+        for (std::vector<InterPred>& list : compound_prediction) {
+            list.resize(decision::max_block_samples);
+        }
+        // Every reference, every pair and the skip mode pair.
+        inter_predictions.resize(refs_per_frame + max_compound_pairs + 1);
+        inter_candidates.reserve(512);
     }
 
     [[nodiscard]] RateModel& rates(RateModelKind kind) {
@@ -342,8 +370,14 @@ struct ModeDecisionScratch::Buffers {
     std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
     // The inter prediction of the block being coded, per plane, its width per row.
     std::array<std::vector<Sample>, 3> inter_prediction;
+    // A compound's prediction of each list (Preds) of one plane, before the average.
+    std::array<std::vector<InterPred>, 2> compound_prediction;
     // Motion estimation's vectors for the superblock.
     SuperblockMotion motion;
+    // The inter search of one block: what each reference and pair it tries reads of motion
+    // vector prediction (`SuperblockSearch::prediction_slots` of them), and its candidates.
+    std::vector<ReferencePrediction> inter_predictions;
+    std::vector<InterCandidate> inter_candidates;
 };
 
 namespace decision {
@@ -816,7 +850,10 @@ class SuperblockSearch {
     void finish_block(PartitionBlock const& block, LeafDecision const& leaf);
 
     // Codes a block with known decisions. Returns its cost.
-    RdCost code_block(PartitionBlock const& block, LeafDecision const& leaf);
+    RdCost code_block(PartitionBlock const& block, LeafDecision const& decided);
+
+    // Stores a final block's decisions in the mode info the writer and later blocks read.
+    void place_block(PartitionBlock const& block, LeafDecision const& leaf);
 
     // Codes an intra block with known decisions. Returns its cost.
     RdCost code_intra_block(PartitionBlock const& block, LeafDecision const& leaf);
@@ -914,11 +951,14 @@ class SuperblockSearch {
 
     // ---- Inter blocks (decision_inter.cpp).
 
-    // What the syntax of a block with one reference reads of motion vector prediction.
-    struct ReferencePrediction {
-        MvStack stack;
-        int new_mv_context = 0;
-    };
+    using ReferencePrediction = ModeDecisionScratch::Buffers::ReferencePrediction;
+    using InterCandidate = ModeDecisionScratch::Buffers::InterCandidate;
+
+    // Where the block's predictions lie in `inter_predictions`: each reference's at its
+    // position, then each compound pair's, then the skip mode pair's.
+    static constexpr size_t pair_predictions = refs_per_frame;
+    static constexpr size_t skip_mode_prediction = refs_per_frame + max_compound_pairs;
+    static constexpr size_t prediction_slots = skip_mode_prediction + 1;
 
     [[nodiscard]] MvPredBlock prediction_block(
         PartitionBlock const& block,
@@ -929,6 +969,24 @@ class SuperblockSearch {
         PartitionBlock const& block,
         int ref
     ) const;
+
+    // The prediction of the pair `refs` (a skip mode pair may name one reference twice), from
+    // the predictions of each reference alone.
+    [[nodiscard]] ReferencePrediction pair_prediction(
+        PartitionBlock const& block,
+        std::array<int8_t, 2> refs,
+        ReferencePrediction const& first,
+        ReferencePrediction const& second
+    ) const;
+
+    // The prediction `choice` reads where the block lies now: of its reference or pair.
+    [[nodiscard]] ReferencePrediction choice_prediction(
+        PartitionBlock const& block,
+        InterChoice const& choice
+    ) const;
+
+    // The references of a skip mode block here (skip_mode_frames).
+    [[nodiscard]] std::array<int8_t, 2> skip_mode_pair(PartitionBlock const& block) const;
 
     // NPos and NPosBuf of the block at (mi_row, mi_col) of `size`, from the decoded neighbours.
     [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
@@ -948,10 +1006,11 @@ class SuperblockSearch {
         ReferencePrediction const& prediction
     ) const;
 
-    // The choice the syntax codes for `choice` with `prediction`: a predictor index past the
-    // stack takes its last entry, NEARMV and GLOBALMV take their vector, a NEWMV vector off
-    // the precision's lattice around its predictor moves onto it, and one the syntax cannot
-    // code as a difference (or with none) turns into NEARMV.
+    // The choice the syntax codes for `choice` with `prediction`: a predictor index past a
+    // stack takes its last entry, the NEAR and GLOBAL lists take their vector, a NEW vector
+    // off the precision's lattice around its predictor moves onto it, and one the syntax
+    // cannot code as a difference turns the block into NEARMV (NEAR_NEARMV for a pair; a
+    // single NEWMV also without a difference).
     [[nodiscard]] InterChoice codable_choice(
         InterChoice choice,
         ReferencePrediction const& prediction
@@ -1027,36 +1086,39 @@ class SuperblockSearch {
         std::span<FullpelMv const> centres
     );
 
-    // An inter candidate and its prediction cost.
-    struct InterCandidate {
-        InterChoice choice;
-        RdCost score = 0;
-    };
+    // Adds `choice`, made with the prediction in slot `prediction`, to the block's candidates
+    // in the form the syntax codes, unless that is there already.
+    void add_inter_candidate(InterChoice const& choice, size_t prediction);
 
-    // Per reference: NEARMV and NEWMV from each stack entry, and GLOBALMV.
-    static constexpr size_t max_inter_candidates =
-        refs_per_frame * ((2 * size_t{max_ref_mv_stack_size}) + 1);
-    using InterCandidates = std::inplace_vector<InterCandidate, max_inter_candidates>;
+    // Adds the single-reference candidates of `motion.reference`: NEARMV from the first
+    // `predictors` entries of its stack, GLOBALMV, and NEWMV refined around each of those
+    // entries from the policy's motion centres. Returns the NEWMV vector refined around the
+    // first entry.
+    Mv add_reference_candidates(PartitionBlock const& block, MotionFeatures motion, int predictors);
 
-    // Adds the single-reference candidates of `motion.reference` that are not in `candidates`:
-    // NEARMV from the first `predictors` entries of its stack, GLOBALMV, and NEWMV refined
-    // around each of those entries from the policy's motion centres.
-    void add_reference_candidates(
-        PartitionBlock const& block,
-        MotionFeatures motion,
+    // Adds the candidates of the pair in prediction slot `slot`: GLOBAL_GLOBALMV, NEAR_NEARMV
+    // from the first `predictors` entries of each reference's stack, and with each
+    // reference's refined NEWMV vector in `new_mvs`, NEW_NEWMV, NEAR_NEWMV and NEW_NEARMV.
+    void add_compound_candidates(
+        std::array<int8_t, 2> refs,
+        size_t slot,
         int predictors,
-        ReferencePrediction const& prediction,
-        InterCandidates& candidates
+        std::array<Mv, 2> const& new_mvs
+    );
+
+    // The pairs of the block's references the policy has the search try, in the frame's
+    // order and as the syntax codes them, each in its prediction slot.
+    void search_compounds(
+        PartitionBlock const& block,
+        InterFeatures const& features,
+        std::span<int const> chosen,
+        int predictors,
+        std::span<Mv const> new_mvs
     );
 
     // Keeps the `keep` candidates of least prediction cost (luma SATD and the mode info rate
     // of the residual form), in that order; all of them, unranked, when there are no more.
-    void rank_inter_candidates(
-        PartitionBlock const& block,
-        std::span<ReferencePrediction const> predictions,
-        InterCandidates& candidates,
-        size_t keep
-    );
+    void rank_inter_candidates(PartitionBlock const& block, size_t keep);
 
     // The inter candidates of a block after its intra decision: the policy's references, their
     // NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by prediction cost; the
@@ -1072,8 +1134,21 @@ class SuperblockSearch {
         bool& saved
     );
 
-    // Codes an inter block with known decisions. Returns its cost.
-    RdCost code_inter_block(PartitionBlock const& block, LeafDecision const& decided);
+    // The inter choice of a cached decision derived again for the block's neighbours: a cached
+    // subtree coded again next to other neighbours may see other stacks (and another skip mode
+    // pair). Returns the stacks the settled choice codes against.
+    [[nodiscard]] ReferencePrediction settle_inter(
+        PartitionBlock const& block,
+        InterChoice& choice
+    ) const;
+
+    // Codes an inter block with its settled choice (`settle_inter`). Returns its cost; `leaf`
+    // takes what coding settles (the chroma trellis).
+    RdCost code_inter_block(
+        PartitionBlock const& block,
+        LeafDecision& leaf,
+        ReferencePrediction const& prediction
+    );
 
     // The motion record decode_block stores for the block.
     [[nodiscard]] static MvRefBlock motion_record(

@@ -247,6 +247,12 @@ class ProbePolicy final : public CandidatePolicy {
         return full_.motion_centres(features);
     }
 
+    [[nodiscard]] nyav2::CompoundCandidates compound_references(
+        nyav2::CompoundFeatures const& features
+    ) const override {
+        return full_.compound_references(features);
+    }
+
   private:
     FullPolicy full_;
     std::vector<PartitionType> root_;
@@ -591,6 +597,12 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         return full_.motion_centres(features);
     }
 
+    [[nodiscard]] nyav2::CompoundCandidates compound_references(
+        nyav2::CompoundFeatures const& features
+    ) const override {
+        return full_.compound_references(features);
+    }
+
   private:
     FullPolicy full_;
     std::vector<LumaMode> luma_;
@@ -853,6 +865,19 @@ class GarbagePolicy final : public CandidatePolicy {
             });
         }
         return out;
+    }
+
+    // Pairs of references past the frame's, of one reference twice, out of order or repeated:
+    // the search keeps those the syntax codes.
+    [[nodiscard]] nyav2::CompoundCandidates compound_references(
+        nyav2::CompoundFeatures const& features
+    ) const override {
+        return answer<nyav2::CompoundCandidates>(features.block.rect, 20, 0, [](uint64_t h) {
+            return nyav2::CompoundPair{
+                .first = static_cast<uint8_t>(h % 9),
+                .second = static_cast<uint8_t>((h >> 8U) % 9),
+            };
+        });
     }
 
   private:

@@ -23,6 +23,14 @@ namespace nyav2 {
     PictureControl const& picture
 ) NY_PRE(!picture.is_intra());
 
+// skip_mode_frames (5.20.7.10): the references of a skip mode block, from its decoded
+// neighbours in NPosBuf, else the frame's SkipModeFrame. The encoder enables no TIP, so no
+// neighbour predicts from TIP_FRAME.
+[[nodiscard]] std::array<int, 2> skip_mode_refs(
+    InterNeighbours const& npos_buf,
+    std::array<int, 2> skip_mode_frame
+);
+
 // 7.11.2 find_mode_ctx: NewMvContext of `block` (single prediction when `ref_frame[1]` is None),
 // from the decoded blocks `grid` holds. WarpMvCount and WarpSampleFound are not derived: the
 // encoder codes no warp syntax.

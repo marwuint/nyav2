@@ -134,6 +134,9 @@ struct InterFrame {
     // use_ref_frame_mvs) and the reference MV banks (empty without enable_refmvbank).
     MotionField field;
     MvBanks banks;
+    // SkipModeFrame (skip_mode_params, 5.18.8.2): the references of a skip mode block whose
+    // neighbours name no pair.
+    std::array<int, 2> skip_mode_frame{0, 0};
 };
 
 // The frame-level choices of an inter frame's header that inter mode decision reads.

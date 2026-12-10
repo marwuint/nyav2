@@ -18,14 +18,44 @@ namespace {
     return ref < 0 ? RefFrame::None : inter_ref(ref);
 }
 
-// The index of the choice's first reference.
-[[nodiscard]] size_t first_ref(InterChoice const& choice) {
-    NY_ASSERT(choice.refs[0] >= 0);
-    return static_cast<uint8_t>(choice.refs[0]);
+[[nodiscard]] bool is_compound(InterChoice const& choice) {
+    return choice.refs[1] != no_ref_frame;
 }
 
-[[nodiscard]] bool has_drl(PredictionMode const mode) {
-    return mode == PredictionMode::NearMv || mode == PredictionMode::NewMv;
+// Whether the mode codes a DRL index (has_newmv or has_nearmv; skip mode codes one too).
+[[nodiscard]] bool has_drl(InterChoice const& choice) {
+    switch (choice.mode) {
+    case PredictionMode::NearMv:
+    case PredictionMode::NewMv:
+    case PredictionMode::NearNearMv:
+    case PredictionMode::NearNewMv:
+    case PredictionMode::NewNearMv:
+    case PredictionMode::NewNewMv:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// has_second_drl: a DRL index per list, into each reference's own stack.
+[[nodiscard]] bool has_second_drl(InterChoice const& choice) {
+    return (choice.mode == PredictionMode::NearNearMv || choice.mode == PredictionMode::NearNewMv)
+           && !choice.skip_mode;
+}
+
+// Whether list `list` of the mode reads a difference (get_mode gives NEWMV).
+[[nodiscard]] bool new_list(InterChoice const& choice, size_t const list) {
+    switch (choice.mode) {
+    case PredictionMode::NewMv:
+    case PredictionMode::NewNearMv:
+        return list == 0;
+    case PredictionMode::NearNewMv:
+        return list == 1;
+    case PredictionMode::NewNewMv:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // The full-sample vector nearest to `mv`.
@@ -99,6 +129,47 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
     };
 }
 
+SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
+    PartitionBlock const& block,
+    std::array<int8_t, 2> const refs,
+    ReferencePrediction const& first,
+    ReferencePrediction const& second
+) const {
+    MvPredBlock const target = prediction_block(block, refs);
+    ReferencePrediction out{
+        .stack =
+            find_mv_stack(target, inter_->prediction, motion_grid_, inter_->field, inter_->banks),
+        .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
+        .list_counts = {first.stack.count, second.stack.count},
+    };
+    for (size_t i = 0; i < out.list_mvs[0].size(); ++i) {
+        out.list_mvs[0][i] = first.stack.candidates[i].mv[0];
+        out.list_mvs[1][i] = second.stack.candidates[i].mv[0];
+    }
+    return out;
+}
+
+SuperblockSearch::ReferencePrediction SuperblockSearch::choice_prediction(
+    PartitionBlock const& block,
+    InterChoice const& choice
+) const {
+    if (!is_compound(choice)) {
+        return reference_prediction(block, choice.refs[0]);
+    }
+    return pair_prediction(
+        block,
+        choice.refs,
+        reference_prediction(block, choice.refs[0]),
+        reference_prediction(block, choice.refs[1])
+    );
+}
+
+std::array<int8_t, 2> SuperblockSearch::skip_mode_pair(PartitionBlock const& block) const {
+    InterNeighbours const npos_buf = inter_neighbours(block.mi_row, block.mi_col, block.size)[1];
+    std::array<int, 2> const refs = skip_mode_refs(npos_buf, inter_->skip_mode_frame);
+    return {static_cast<int8_t>(refs[0]), static_cast<int8_t>(refs[1])};
+}
+
 std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
     int mi_row,
     int mi_col,
@@ -146,21 +217,26 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     intra.skip = skip;
     InterBlockSyntax syntax = inter_frame_syntax(intra);
     syntax.is_inter = true;
+    syntax.skip_mode = choice.skip_mode;
     InterModeSyntax& mode = syntax.inter;
     MvPrecision const precision = inter_->tools.frame_precision;
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
-    mode.ref_mv_idx = {has_drl(choice.mode) ? int{choice.drl} : 0, 0};
     mode.precision = precision;
-    if (choice.mode == PredictionMode::NewMv) {
-        mode.diffs[0] = mv_difference(
-            choice.mv[0],
-            prediction.stack.candidates[choice.drl].mv[0],
-            precision,
-            false
-        );
+    bool const second_drl = has_second_drl(choice);
+    if (second_drl) {
+        mode.ref_mv_idx = {choice.drl[0], choice.drl[1]};
+    } else if (has_drl(choice)) {
+        mode.ref_mv_idx = {choice.drl[0], 0};
     }
-    mode.interp_filter = InterpFilter::EightTap;
+    for (size_t list = 0; list < 2; ++list) {
+        if (new_list(choice, list)) {
+            Mv const pred = second_drl ? prediction.list_mvs[list][choice.drl[list]]
+                                       : prediction.stack.candidates[choice.drl[0]].mv[list];
+            mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, false);
+        }
+    }
+    mode.interp_filter = choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
     mode.new_mv_context = prediction.new_mv_context;
     return syntax;
 }
@@ -170,35 +246,98 @@ InterChoice SuperblockSearch::codable_choice(
     ReferencePrediction const& prediction
 ) const {
     MvStack const& stack = prediction.stack;
-    NY_ASSERT(stack.count >= 1);
-    int const entries = std::min(stack.count, inter_->tools.max_drl_bits + 1);
-    choice.drl = static_cast<uint8_t>(std::min<int>(choice.drl, entries - 1));
     MvPrecision const precision = inter_->tools.frame_precision;
-    switch (choice.mode) {
-    case PredictionMode::GlobalMv:
-        choice.drl = 0;
-        choice.mv[0] = stack.global_mvs[0];
-        break;
-    case PredictionMode::NewMv: {
-        Mv const pred = stack.candidates[choice.drl].mv[0];
+    // The last index the syntax can code into a stack of `count` entries.
+    auto const last = [&](int const count) {
+        return std::max(0, std::min(count, inter_->tools.max_drl_bits + 1) - 1);
+    };
+    auto const clamp_drl = [&](size_t const list, int const count) {
+        choice.drl[list] = static_cast<uint8_t>(std::min<int>(choice.drl[list], last(count)));
+    };
+    // A NEW list's vector as the syntax codes it around `pred`, or none.
+    auto const new_mv = [&](Mv const mv, Mv const pred) -> std::optional<Mv> {
         Mv const base = mv_difference(pred, Mv{}, precision, false);
-        Mv diff = mv_difference(choice.mv[0], pred, precision, false);
+        Mv diff = mv_difference(mv, pred, precision, false);
         if (!is_precision_compliant(diff, precision)) {
             diff = lower_mv_precision(diff, precision);
         }
-        if (mv_difference_codable(diff, precision, false) && diff != Mv{}) {
-            choice.mv[0] = {.row = base.row + diff.row, .col = base.col + diff.col};
-            break;
+        if (!mv_difference_codable(diff, precision, false)) {
+            return std::nullopt;
+        }
+        return Mv{.row = base.row + diff.row, .col = base.col + diff.col};
+    };
+    if (!is_compound(choice)) {
+        NY_ASSERT(stack.count >= 1);
+        choice.drl[1] = 0;
+        clamp_drl(0, stack.count);
+        if (choice.mode == PredictionMode::GlobalMv) {
+            choice.drl[0] = 0;
+            choice.mv[0] = stack.global_mvs[0];
+            return choice;
+        }
+        Mv const pred = stack.candidates[choice.drl[0]].mv[0];
+        if (choice.mode == PredictionMode::NewMv) {
+            std::optional<Mv> const mv = new_mv(choice.mv[0], pred);
+            if (mv && *mv != mv_difference(pred, Mv{}, precision, false)) {
+                choice.mv[0] = *mv;
+                return choice;
+            }
         }
         choice.mode = PredictionMode::NearMv;
         choice.mv[0] = pred;
+        return choice;
+    }
+    // Compound modes; skip mode is NEAR_NEARMV from the pair's own stack.
+    switch (choice.mode) {
+    case PredictionMode::GlobalGlobalMv:
+        choice.drl = {0, 0};
+        choice.mv = stack.global_mvs;
+        return choice;
+    case PredictionMode::NewNewMv:
+    case PredictionMode::NewNearMv: {
+        clamp_drl(0, stack.count);
+        choice.drl[1] = 0;
+        std::array<Mv, 2> const& pred = stack.candidates[choice.drl[0]].mv;
+        std::optional<Mv> const first = new_mv(choice.mv[0], pred[0]);
+        std::optional<Mv> const second = choice.mode == PredictionMode::NewNewMv
+                                             ? new_mv(choice.mv[1], pred[1])
+                                             : std::optional<Mv>(pred[1]);
+        if (first && second) {
+            choice.mv = {*first, *second};
+            return choice;
+        }
+        break;
+    }
+    case PredictionMode::NearNewMv: {
+        clamp_drl(0, prediction.list_counts[0]);
+        clamp_drl(1, prediction.list_counts[1]);
+        if (std::optional<Mv> const second =
+                new_mv(choice.mv[1], prediction.list_mvs[1][choice.drl[1]])) {
+            choice.mv = {prediction.list_mvs[0][choice.drl[0]], *second};
+            return choice;
+        }
         break;
     }
     default:
-        NY_ASSERT(choice.mode == PredictionMode::NearMv);
-        choice.mv[0] = stack.candidates[choice.drl].mv[0];
-        break;
+        NY_ASSERT(choice.mode == PredictionMode::NearNearMv);
+        if (choice.skip_mode) {
+            clamp_drl(0, stack.count);
+            choice.drl[1] = 0;
+            choice.mv = stack.candidates[choice.drl[0]].mv;
+            return choice;
+        }
+        clamp_drl(0, prediction.list_counts[0]);
+        clamp_drl(1, prediction.list_counts[1]);
+        choice.mv = {
+            prediction.list_mvs[0][choice.drl[0]],
+            prediction.list_mvs[1][choice.drl[1]],
+        };
+        return choice;
     }
+    // A difference the syntax cannot code: the pair's first predictors.
+    choice.mode = PredictionMode::NearNearMv;
+    choice.drl = {0, 0};
+    choice.mv = {prediction.list_mvs[0][0], prediction.list_mvs[1][0]};
     return choice;
 }
 
@@ -217,9 +356,9 @@ void SuperblockSearch::predict_inter_block(
     InterChoice const& choice,
     int planes
 ) {
-    NY_ASSERT(choice.refs[1] == no_ref_frame);
-    Picture const& reference =
-        picture_.references[static_cast<size_t>(choice.refs[0])]->reconstruction();
+    InterpFilter const filter =
+        choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    size_t const lists = is_compound(choice) ? 2 : 1;
     for (int plane = 0; plane < planes; ++plane) {
         int const sx = ss_x(plane);
         int const sy = ss_y(plane);
@@ -228,19 +367,43 @@ void SuperblockSearch::predict_inter_block(
         int const height = block_height(block.size) >> sy;
         PlaneView const
             dst(buffers_.inter_prediction[static_cast<size_t>(plane)].data(), width, width, height);
-        predict_inter(
-            reference.coded_plane(plane),
-            inter_position(
+        for (size_t list = 0; list < lists; ++list) {
+            Picture const& reference =
+                picture_.references[static_cast<uint8_t>(choice.refs[list])]->reconstruction();
+            InterPosition const position = inter_position(
                 (block.mi_col >> sx) * 4,
                 (block.mi_row >> sy) * 4,
-                choice.mv[0],
+                choice.mv[list],
                 MvUnit::EighthLuma,
                 {.x = sx, .y = sy}
-            ),
-            InterpFilter::EightTap,
-            dst,
-            sequence_.bit_depth
-        );
+            );
+            if (lists == 1) {
+                predict_inter(
+                    reference.coded_plane(plane),
+                    position,
+                    filter,
+                    dst,
+                    sequence_.bit_depth
+                );
+            } else {
+                predict_inter_compound(
+                    reference.coded_plane(plane),
+                    position,
+                    filter,
+                    InterPredView(buffers_.compound_prediction[list].data(), width, width, height),
+                    sequence_.bit_depth
+                );
+            }
+        }
+        if (lists == 2) {
+            compound_average(
+                ConstInterPredView(buffers_.compound_prediction[0].data(), width, width, height),
+                ConstInterPredView(buffers_.compound_prediction[1].data(), width, width, height),
+                cwp_equal,
+                dst,
+                sequence_.bit_depth
+            );
+        }
     }
 }
 
@@ -553,35 +716,38 @@ std::optional<MotionEstimate> SuperblockSearch::motion_estimate(
     );
 }
 
-void SuperblockSearch::add_reference_candidates(
+void SuperblockSearch::add_inter_candidate(InterChoice const& choice, size_t const prediction) {
+    InterChoice const codable = codable_choice(choice, buffers_.inter_predictions[prediction]);
+    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
+        return c.choice == codable;
+    });
+    if (!known) {
+        candidates.push_back({.choice = codable, .prediction = prediction});
+    }
+}
+
+Mv SuperblockSearch::add_reference_candidates(
     PartitionBlock const& block,
     MotionFeatures motion,
-    int predictors,
-    ReferencePrediction const& prediction,
-    InterCandidates& candidates
+    int predictors
 ) {
-    auto const add = [&](InterChoice const& choice) {
-        bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
-            return c.choice == choice;
-        });
-        if (!known) {
-            candidates.push_back({.choice = choice});
-        }
-    };
     int const ref = motion.reference.ref;
+    auto const slot = static_cast<size_t>(ref);
+    ReferencePrediction const& prediction = buffers_.inter_predictions[slot];
     int const entries = std::min(prediction.stack.count, inter_->tools.max_drl_bits + 1);
-    int const drls = std::min(entries, predictors);
-    std::array<int8_t, 2> const pair{
+    int const drls = std::max(1, std::min(entries, predictors));
+    std::array<int8_t, 2> const single{
         static_cast<int8_t>(ref),
         static_cast<int8_t>(no_ref_frame),
     };
     for (int drl = 0; drl < drls; ++drl) {
-        add(codable_choice(
-            {.refs = pair, .mode = PredictionMode::NearMv, .drl = static_cast<uint8_t>(drl)},
-            prediction
-        ));
+        add_inter_candidate(
+            {.refs = single, .mode = PredictionMode::NearMv, .drl = {static_cast<uint8_t>(drl), 0}},
+            slot
+        );
     }
-    add(codable_choice({.refs = pair, .mode = PredictionMode::GlobalMv}, prediction));
+    add_inter_candidate({.refs = single, .mode = PredictionMode::GlobalMv}, slot);
     if (std::optional<MotionEstimate> const estimate = motion_estimate(block, ref)) {
         for (FullpelMatch const& match : estimate->area) {
             motion.area.push_back(to_mv(match.mv));
@@ -593,37 +759,127 @@ void SuperblockSearch::add_reference_candidates(
     for (Mv const mv : answered) {
         centres.push_back(fullpel(mv));
     }
+    Mv first{};
     for (int drl = 0; drl < drls; ++drl) {
         Mv const pred = prediction.stack.candidates[static_cast<size_t>(drl)].mv[0];
-        InterChoice const choice = codable_choice(
-            {
-                .refs = pair,
-                .mode = PredictionMode::NewMv,
-                .drl = static_cast<uint8_t>(drl),
-                .mv = {search_new_mv(block, ref, pred, centres), Mv{}},
-            },
-            prediction
-        );
-        if (choice.mode == PredictionMode::NewMv) {
-            add(choice);
+        Mv const refined = search_new_mv(block, ref, pred, centres);
+        if (drl == 0) {
+            first = refined;
         }
+        add_inter_candidate(
+            {
+                .refs = single,
+                .mode = PredictionMode::NewMv,
+                .drl = {static_cast<uint8_t>(drl), 0},
+                .mv = {refined, Mv{}},
+            },
+            slot
+        );
+    }
+    return first;
+}
+
+void SuperblockSearch::add_compound_candidates(
+    std::array<int8_t, 2> const refs,
+    size_t const slot,
+    int const predictors,
+    std::array<Mv, 2> const& new_mvs
+) {
+    ReferencePrediction const& prediction = buffers_.inter_predictions[slot];
+    int const limit = std::min(predictors, max_compound_predictors);
+    auto const count = [&](int entries) {
+        return std::max(1, std::min({entries, inter_->tools.max_drl_bits + 1, limit}));
+    };
+    int const stack_drls = count(prediction.stack.count);
+    int const first_drls = count(prediction.list_counts[0]);
+    int const second_drls = count(prediction.list_counts[1]);
+    auto const add = [&](PredictionMode mode, int drl0, int drl1, std::array<Mv, 2> mv) {
+        add_inter_candidate(
+            {
+                .refs = refs,
+                .mode = mode,
+                .drl = {static_cast<uint8_t>(drl0), static_cast<uint8_t>(drl1)},
+                .mv = mv,
+            },
+            slot
+        );
+    };
+    add(PredictionMode::GlobalGlobalMv, 0, 0, {});
+    for (int i = 0; i < first_drls; ++i) {
+        for (int j = 0; j < second_drls; ++j) {
+            add(PredictionMode::NearNearMv, i, j, {});
+        }
+    }
+    for (int drl = 0; drl < stack_drls; ++drl) {
+        add(PredictionMode::NewNewMv, drl, 0, new_mvs);
+        add(PredictionMode::NewNearMv, drl, 0, new_mvs);
+    }
+    for (int drl = 0; drl < std::min(first_drls, second_drls); ++drl) {
+        add(PredictionMode::NearNewMv, drl, drl, new_mvs);
     }
 }
 
-void SuperblockSearch::rank_inter_candidates(
+void SuperblockSearch::search_compounds(
     PartitionBlock const& block,
-    std::span<ReferencePrediction const> predictions,
-    InterCandidates& candidates,
-    size_t keep
+    InterFeatures const& features,
+    std::span<int const> const chosen,
+    int const predictors,
+    std::span<Mv const> const new_mvs
 ) {
+    CompoundFeatures compound{.block = features.block, .references = {}};
+    for (int const ref : chosen) {
+        compound.references.push_back(features.references[static_cast<size_t>(ref)]);
+    }
+    CompoundCandidates const answer = policy_.compound_references(compound);
+    record(key(DecisionKind::CompoundReference, block), to_answer(answer));
+    int const refs = inter_->tools.num_total_refs;
+    int const compound_predictors =
+        std::max(1, static_cast<int>(std::min<uint8_t>(answer.refine_count, 8)));
+    std::inplace_vector<CompoundPair, max_compound_pairs> tried;
+    for (CompoundPair const asked : answer.items) {
+        // read_compound_ref: RefFrame[ 0 ] is one of the first three references and comes
+        // before RefFrame[ 1 ].
+        CompoundPair const pair{
+            .first = std::min(asked.first, asked.second),
+            .second = std::max(asked.first, asked.second),
+        };
+        if (pair.first == pair.second || pair.first > 2 || std::cmp_greater_equal(pair.second, refs)
+            || std::ranges::find(chosen, int{pair.first}) == chosen.end()
+            || std::ranges::find(chosen, int{pair.second}) == chosen.end()
+            || std::ranges::find(tried, pair) != tried.end()) {
+            continue;
+        }
+        size_t const slot = pair_predictions + tried.size();
+        tried.push_back(pair);
+        std::array<int8_t, 2> const pair_refs{
+            static_cast<int8_t>(pair.first),
+            static_cast<int8_t>(pair.second),
+        };
+        buffers_.inter_predictions[slot] = pair_prediction(
+            block,
+            pair_refs,
+            buffers_.inter_predictions[pair.first],
+            buffers_.inter_predictions[pair.second]
+        );
+        add_compound_candidates(
+            pair_refs,
+            slot,
+            std::min(predictors, compound_predictors),
+            {new_mvs[pair.first], new_mvs[pair.second]}
+        );
+    }
+}
+
+void SuperblockSearch::rank_inter_candidates(PartitionBlock const& block, size_t keep) {
+    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
     if (keep >= candidates.size()) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
-        ReferencePrediction const& prediction = predictions[first_ref(candidate.choice)];
+        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
         predict_inter_block(block, candidate.choice, 1);
         Rate const rate = rates_.inter_frame_mode_info(
-            inter_block_syntax(block, candidate.choice, false, prediction)
+            inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
         );
         candidate.score = satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
     }
@@ -657,34 +913,60 @@ void SuperblockSearch::search_inter(
     }
     int const predictors = std::max(1, static_cast<int>(std::min<uint8_t>(answer.refine_count, 8)));
 
-    std::array<ReferencePrediction, refs_per_frame> predictions{};
-    InterCandidates candidates;
+    buffers_.inter_candidates.clear();
+    std::array<Mv, refs_per_frame> new_mvs{};
     for (int const ref : chosen) {
         auto const at = static_cast<size_t>(ref);
-        predictions[at] = reference_prediction(block, ref);
-        add_reference_candidates(
+        buffers_.inter_predictions[at] = reference_prediction(block, ref);
+        new_mvs[at] = add_reference_candidates(
             block,
             {.block = features, .reference = inter_features.references[at], .area = {}},
-            predictors,
-            predictions[at],
-            candidates
+            predictors
         );
+    }
+    // Compounds and skip mode, on blocks of 8x8 and more (the syntax also allows thin ones).
+    bool const two_lists = std::min(block_width(block.size), block_height(block.size)) >= 8;
+    if (two_lists && inter_->tools.reference_select && chosen.size() >= 2) {
+        search_compounds(block, inter_features, chosen, predictors, new_mvs);
+    }
+    if (two_lists && inter_->tools.skip_mode_present) {
+        std::array<int8_t, 2> const pair = skip_mode_pair(block);
+        buffers_.inter_predictions[skip_mode_prediction] = pair_prediction(
+            block,
+            pair,
+            reference_prediction(block, pair[0]),
+            reference_prediction(block, pair[1])
+        );
+        int const entries = std::min(
+            buffers_.inter_predictions[skip_mode_prediction].stack.count,
+            inter_->tools.max_drl_bits + 1
+        );
+        for (int drl = 0; drl < std::max(1, std::min(entries, predictors)); ++drl) {
+            add_inter_candidate(
+                {
+                    .refs = pair,
+                    .mode = PredictionMode::NearNearMv,
+                    .drl = {static_cast<uint8_t>(drl), 0},
+                    .skip_mode = true,
+                },
+                skip_mode_prediction
+            );
+        }
     }
 
     // The prediction-cost stage: luma SATD and the mode info rate of the residual form.
-    rank_inter_candidates(
-        block,
-        predictions,
-        candidates,
-        stage_size(answer.exact_count, candidates.size())
-    );
+    rank_inter_candidates(block, stage_size(answer.exact_count, buffers_.inter_candidates.size()));
 
-    // The exact stage: each candidate skipped, then with its residual coded.
-    for (InterCandidate const& candidate : candidates) {
-        ReferencePrediction const& prediction = predictions[first_ref(candidate.choice)];
+    // The exact stage: each candidate skipped, then with its residual coded (skip mode only
+    // skipped).
+    for (InterCandidate const& candidate : buffers_.inter_candidates) {
+        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
         predict_inter_block(block, candidate.choice, planes_);
         bool stop = false;
         for (bool const skip : {true, false}) {
+            if (!skip && candidate.choice.skip_mode) {
+                break;
+            }
             restore_checkpoint();
             LeafDecision leaf{.is_inter = true, .skip = skip, .inter = candidate.choice};
             RdCost const limit = std::min(bound, best);
@@ -703,17 +985,24 @@ void SuperblockSearch::search_inter(
     }
 }
 
+SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(
+    PartitionBlock const& block,
+    InterChoice& choice
+) const {
+    if (choice.skip_mode) {
+        choice.refs = skip_mode_pair(block);
+    }
+    ReferencePrediction prediction = choice_prediction(block, choice);
+    choice = codable_choice(choice, prediction);
+    return prediction;
+}
+
 RdCost SuperblockSearch::code_inter_block(
     PartitionBlock const& block,
-    LeafDecision const& decided
+    LeafDecision& leaf,
+    ReferencePrediction const& prediction
 ) {
-    LeafDecision leaf = decided;
-    ReferencePrediction const prediction = reference_prediction(block, leaf.inter.refs[0]);
-    // A cached subtree coded again next to other neighbours may see another stack, so the
-    // choice is derived again (as the search derived it when it coded the subtree there).
-    InterChoice const choice = codable_choice(leaf.inter, prediction);
-    leaf.inter = choice;
-    predict_inter_block(block, choice, planes_);
+    predict_inter_block(block, leaf.inter, planes_);
     BlockFeatures const no_features{};
     RdCost const total =
         code_inter(block, no_features, prediction, leaf, infeasible_cost, true).cost;

@@ -406,10 +406,14 @@ class TileWriter {
             inter.npos = npos;
             inter.npos_buf = npos_buf;
             inter.is_inter = info->is_inter;
+            inter.skip_mode = info->skip_mode;
             if (info->is_inter) {
                 NY_ASSERT(!inter_modes_.empty());
                 inter.inter = inter_modes_.front();
                 inter_modes_ = inter_modes_.subspan(1);
+                // Later blocks read the mode info as neighbour context, so it must describe
+                // the block as written.
+                NY_ASSERT(std::ranges::equal(inter.inter.ref_frames, info->ref_frame));
             }
             write_inter_frame_mode_info(encoder_, *fc_, inter);
         } else {

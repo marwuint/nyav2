@@ -50,9 +50,10 @@ enum class DecisionKind : uint8_t {
     TxType,
     InterReference,
     MotionCentre,
+    CompoundReference,
 };
 
-inline constexpr size_t decision_kind_count = 8;
+inline constexpr size_t decision_kind_count = 9;
 
 [[nodiscard]] constexpr size_t to_index(DecisionKind kind) {
     return static_cast<size_t>(kind);
@@ -249,6 +250,9 @@ class MapPolicy final : public CandidatePolicy {
         InterFeatures const& features
     ) const override;
     [[nodiscard]] MotionCentres motion_centres(MotionFeatures const& features) const override;
+    [[nodiscard]] CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const override;
 
   private:
     std::shared_ptr<CandidatePolicy const> fallback_;
@@ -266,6 +270,9 @@ class MapPolicy final : public CandidatePolicy {
 [[nodiscard]] DecisionAnswer to_answer(InterReferenceCandidates const& candidates);
 [[nodiscard]] DecisionAnswer to_answer(MotionCentres const& centres);
 [[nodiscard]] MotionCentres motion_centres_of(DecisionAnswer const& answer);
+// A pair as one byte: first * refs_per_frame + second.
+[[nodiscard]] DecisionAnswer to_answer(CompoundCandidates const& candidates);
+[[nodiscard]] CompoundCandidates compound_references_of(DecisionAnswer const& answer);
 
 void append_picture_map(std::vector<uint8_t>& out, PictureMap const& picture);
 [[nodiscard]] std::vector<uint8_t> decision_map_file_header();

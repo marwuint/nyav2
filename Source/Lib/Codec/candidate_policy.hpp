@@ -249,6 +249,31 @@ struct InterFeatures {
     std::inplace_vector<InterReference, refs_per_frame> references;
 };
 
+// A pair of references a compound block averages (RefFrame[ 0 ] and RefFrame[ 1 ]), by their
+// position in the frame's list.
+struct CompoundPair {
+    uint8_t first = 0;
+    uint8_t second = 1;
+
+    friend constexpr bool operator==(CompoundPair, CompoundPair) = default;
+};
+
+// Every pair of two of the seven references.
+inline constexpr size_t max_compound_pairs = 21;
+using CompoundCandidates = Candidates<CompoundPair, max_compound_pairs>;
+
+// The `refine_count` of a compound answer: the vector predictors (DRL entries) of each list
+// that NEAR_NEARMV and NEAR_NEWMV combine and NEW_NEWMV and NEW_NEARMV start from, at most
+// `max_compound_predictors`. The search drops a pair the syntax cannot code and keeps the
+// references in the frame's order.
+inline constexpr int max_compound_predictors = 2;
+
+struct CompoundFeatures {
+    BlockFeatures block;
+    // The references the search tried alone, in the policy's order.
+    std::inplace_vector<InterReference, refs_per_frame> references;
+};
+
 // Where NEWMV searches in one reference besides around its vector predictors: start vectors
 // in 1/8 samples, best first. The search rounds them to whole samples and clamps them to
 // where the reference can be read.
@@ -290,6 +315,9 @@ class CandidatePolicy {
         InterFeatures const& features
     ) const = 0;
     [[nodiscard]] virtual MotionCentres motion_centres(MotionFeatures const& features) const = 0;
+    [[nodiscard]] virtual CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const = 0;
 };
 
 // Everything legal, in a fixed order, all of it exact, no early exit: the reference search
@@ -314,6 +342,9 @@ class FullPolicy final : public CandidatePolicy {
         InterFeatures const& features
     ) const override;
     [[nodiscard]] MotionCentres motion_centres(MotionFeatures const& features) const override;
+    [[nodiscard]] CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const override;
 };
 
 // The preset's heuristics: every rule reads one field of `DecisionPicture::speed`.
@@ -337,6 +368,9 @@ class PresetPolicy final : public CandidatePolicy {
         InterFeatures const& features
     ) const override;
     [[nodiscard]] MotionCentres motion_centres(MotionFeatures const& features) const override;
+    [[nodiscard]] CompoundCandidates compound_references(
+        CompoundFeatures const& features
+    ) const override;
 };
 
 // Every luma mode in the order FullPolicy lists them: the non-directional modes, then each

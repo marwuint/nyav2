@@ -16,8 +16,9 @@
 // a translating texture is predicted with the motion that moved it, NEWMV where the vector is
 // new and NEARMV once neighbours carry it, even where it moves further than the vector
 // predictors reach and where the blocks along the edges predict from the reference's border;
-// a still picture is skipped; a patch that appears in one picture is coded intra; and the
-// rates the search counts for inter superblocks agree with what the tile writer writes.
+// a still picture is skipped; a patch that appears in one picture is coded intra; the middle
+// of a cross-fade averages the pictures on either side; and the rates the search counts for
+// inter superblocks agree with what the tile writer writes.
 
 namespace {
 
@@ -350,6 +351,52 @@ void an_appearing_patch_is_coded_intra() {
     CHECK(outside_inter * 10 >= outside * 9);
 }
 
+// A cross-fade between two textures in random access with two layers: the middle picture is
+// the average of the pictures on either side, which it predicts from, so it takes both, as
+// compounds or in skip mode.
+void a_cross_fade_takes_both_references() {
+    constexpr int width = 128;
+    constexpr int height = 128;
+    EncoderConfig config = low_delay(width, height);
+    config.prediction_structure = StructureKind::RandomAccess;
+    config.hierarchical_levels = 2;
+    config.max_references = 2;
+    std::vector<PictureDecisions> const pictures =
+        encode(config, 3, [](int frame, int plane, int x, int y) {
+            int const from = texture(plane, x, y);
+            int const to = cells(plane, x, y);
+            switch (frame) {
+            case 0:
+                return from;
+            case 1:
+                return (from + to + 1) / 2;
+            default:
+                return to;
+            }
+        });
+    CHECK(pictures.size() == 3);
+    if (pictures.size() != 3) {
+        return;
+    }
+    int64_t total = 0;
+    int64_t compound = 0;
+    int64_t skip_mode = 0;
+    for (BlockModeInfo const& block : pictures[1].blocks) {
+        total += area(block);
+        if (block.is_inter && block.ref_frame[1] != nyav2::no_ref_frame) {
+            compound += area(block);
+            skip_mode += block.skip_mode ? area(block) : 0;
+        }
+    }
+    std::println(
+        "cross-fade: {} of {} samples from both references, {} in skip mode",
+        compound,
+        total,
+        skip_mode
+    );
+    CHECK(compound * 10 >= total * 9);
+}
+
 [[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
     // `bits` in 1/512 bit, times 256.
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
@@ -429,6 +476,7 @@ int main() {
     motion_into_the_border_is_taken();
     a_still_picture_is_skipped();
     an_appearing_patch_is_coded_intra();
+    a_cross_fade_takes_both_references();
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

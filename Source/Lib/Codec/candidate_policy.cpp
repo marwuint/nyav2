@@ -348,6 +348,19 @@ MotionCentres FullPolicy::motion_centres(MotionFeatures const& features) const {
     return out;
 }
 
+CompoundCandidates FullPolicy::compound_references(CompoundFeatures const& features) const {
+    CompoundCandidates out;
+    for (size_t i = 0; i < features.references.size(); ++i) {
+        for (size_t j = i + 1; j < features.references.size(); ++j) {
+            out.items.push_back({
+                .first = features.references[i].ref,
+                .second = features.references[j].ref,
+            });
+        }
+    }
+    return out;
+}
+
 // PresetPolicy
 
 SuperblockPrior PresetPolicy::superblock(SuperblockFeatures const& /*features*/) const {
@@ -552,6 +565,44 @@ MotionCentres PresetPolicy::motion_centres(MotionFeatures const& features) const
         add(features.area.front());
     }
     add(Mv{});
+    return out;
+}
+
+CompoundCandidates PresetPolicy::compound_references(CompoundFeatures const& features) const {
+    PictureFeatures const& speed = features.block.picture->speed;
+
+    // Pairs of the best ranked references first (by the sum of their ranks), a past and a
+    // future reference ahead of two on one side.
+    struct Ranked {
+        CompoundPair pair;
+        size_t rank = 0;
+        bool same_side = false;
+    };
+
+    std::inplace_vector<Ranked, max_compound_pairs> ranked;
+    std::span<InterReference const> const refs = features.references;
+    for (size_t i = 0; i < refs.size(); ++i) {
+        for (size_t j = i + 1; j < refs.size(); ++j) {
+            ranked.push_back({
+                .pair = {.first = refs[i].ref, .second = refs[j].ref},
+                .rank = i + j,
+                .same_side = (refs[i].distance > 0) == (refs[j].distance > 0),
+            });
+        }
+    }
+    std::ranges::stable_sort(ranked, [](Ranked const& a, Ranked const& b) {
+        if (a.same_side != b.same_side) {
+            return !a.same_side;
+        }
+        return a.rank < b.rank;
+    });
+    CompoundCandidates out;
+    for (Ranked const& r : ranked) {
+        if (out.items.size() < speed.inter_compound_count) {
+            out.items.push_back(r.pair);
+        }
+    }
+    out.refine_count = speed.inter_predictor_count;
     return out;
 }
 
