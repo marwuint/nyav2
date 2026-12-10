@@ -6,6 +6,7 @@
 #include "Common/syntax_limits.hpp"
 #include "Filter/ccso_frame.hpp"
 #include "Filter/gdf_frame.hpp"
+#include "Kernel/kernel_table.hpp"
 #include "Quant/quantizer.hpp"
 
 #include <algorithm>
@@ -303,6 +304,7 @@ void save_gdf_rows(
     params.ss_x = subsampling_x(sequence.format);
     params.ss_y = subsampling_y(sequence.format);
     params.apply = df.apply;
+    params.kernels = deblock_kernels(*sequence.kernels);
     std::ranges::transform(df.delta_q, params.delta_q.begin(), [](int8_t delta) -> int {
         return delta;
     });
@@ -725,7 +727,14 @@ void cdef_superblock_row(SequenceControl const& sequence, PictureControl& pictur
     int const units_per_row = superblock_samples(sequence) / cdef_unit_luma_size;
     int const first = sb_row * units_per_row;
     int const count = std::min(units_per_row, cdef_unit_rows(sequence.mi_rows) - first);
-    cdef_filter_unit_rows(input, source, destination, first, count);
+    cdef_filter_unit_rows(
+        input,
+        source,
+        destination,
+        first,
+        count,
+        cdef_kernels(*sequence.kernels)
+    );
 }
 
 // Filters the rows of CdefFrame in the superblock row in place, reading the deblocked luma one
@@ -739,6 +748,7 @@ void ccso_superblock_row(SequenceControl const& sequence, PictureControl& pictur
     int const ss_x = subsampling_x(sequence.format);
     int const ss_y = subsampling_y(sequence.format);
     CcsoFrame frame;
+    frame.kernels = ccso_kernels(*sequence.kernels);
     frame.geometry = {
         .mi_cols = sequence.mi_cols,
         .mi_rows = sequence.mi_rows,
@@ -805,7 +815,12 @@ void restore_superblock_row(SequenceControl const& sequence, PictureControl& pic
         state.lr_boundaries,
         params.restoration_units,
         blocks,
-        {.sb_size = superblock_samples(sequence), .begin = sb_row, .end = sb_row + 1}
+        {
+            .sb_size = superblock_samples(sequence),
+            .begin = sb_row,
+            .end = sb_row + 1,
+            .kernels = restoration_kernels(*sequence.kernels),
+        }
     );
 }
 
@@ -839,6 +854,7 @@ void gdf_superblock_row(SequenceControl const& sequence, PictureControl& picture
         .ref_dst_idx = gdf_ref_dst_idx(picture.is_intra(), distances),
         .scale = gdf.pic_scale_idx + 1,
         .across_tiles_disabled = sequence.filters.independent_tiles,
+        .kernels = gdf_kernels(*sequence.kernels),
     };
     int const width = coded_width(sequence);
     int const height = coded_height(sequence);

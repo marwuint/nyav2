@@ -135,14 +135,21 @@ BlockSkips block_skips(CdefFrameInput const& input, BlockPos pos) {
     };
 }
 
+// The frames a block reads and writes, and the kernels that filter it.
+struct BlockContext {
+    CdefSource const& src;
+    CdefDestination const& dst;
+    CdefKernels const& kernels;
+};
+
 void filter_block(
     CdefFrameInput const& input,
-    CdefSource const& src,
-    CdefDestination const& dst,
+    BlockContext const& context,
     CdefStrengths const& strength,
     BlockPos pos,
     CdefWindow& window
 ) {
+    auto const& [src, dst, kernels] = context;
     CdefFrameParams const& p = input.params;
     BlockSkips const skips = block_skips(input, pos);
     if (skips.luma) {
@@ -152,7 +159,7 @@ void filter_block(
 
     // Direction and variance come from the luma samples of the frame before CDEF.
     CdefDirection const luma_dir =
-        cdef_find_dir(src[0].subview(pos.c * 4, pos.r * 4, 8, 8), p.depth);
+        kernels.find_dir(src[0].subview(pos.c * 4, pos.r * 4, 8, 8), p.depth);
 
     auto const run_plane =
         [&](int plane, int pri_strength, int sec_strength, int dir, int damping) {
@@ -172,7 +179,7 @@ void filter_block(
                 .right = cdef_shr(cols.end * 4, sub_x),
             };
             window.load(src[i], x0, y0, width, height, region);
-            cdef_filter_block(
+            kernels.filter_block(
                 cdef_filter_kind(pri_strength, sec_strength),
                 dst[i].subview(x0, y0, width, height),
                 window.view(width, height),
@@ -220,7 +227,8 @@ void cdef_filter_unit_rows(
     CdefSource const& src,
     CdefDestination const& dst,
     int const first_unit_row,
-    int const unit_row_count
+    int const unit_row_count,
+    CdefKernels const& kernels
 ) {
     CdefFrameParams const& p = input.params;
     // Every sample of the written rows starts as a copy. The blocks that CDEF applies to
@@ -232,6 +240,7 @@ void cdef_filter_unit_rows(
 
     int const unit_cols = cdef_unit_cols(p.mi_cols);
     CdefWindow window;
+    BlockContext const context{.src = src, .dst = dst, .kernels = kernels};
     for (int unit_row = first_unit_row; unit_row < first_unit_row + unit_row_count; ++unit_row) {
         for (int unit_col = 0; unit_col < unit_cols; ++unit_col) {
             int8_t const unit =
@@ -248,7 +257,7 @@ void cdef_filter_unit_rows(
             int const col_end = std::min((unit_col + 1) * cdef_unit_mi, p.mi_cols);
             for (int r = unit_row * cdef_unit_mi; r < row_end; r += 2) {
                 for (int c = unit_col * cdef_unit_mi; c < col_end; c += 2) {
-                    filter_block(input, src, dst, strength, {.r = r, .c = c}, window);
+                    filter_block(input, context, strength, {.r = r, .c = c}, window);
                 }
             }
         }

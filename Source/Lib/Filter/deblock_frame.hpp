@@ -80,6 +80,7 @@ struct DeblockFrameParams {
     std::span<uint16_t const> tile_row_starts;
     // BruModes[ ][ ] == BRU_ACTIVE for each superblock in raster order; empty when use_bru is 0.
     std::span<bool const> active_superblocks;
+    DeblockKernels kernels = {}; // the edge kernel, the scalar one by default
 };
 
 // The block layout: `units` holds MiRows x MiCols entries in raster order, and `tx[plane]`

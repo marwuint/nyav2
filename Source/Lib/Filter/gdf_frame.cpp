@@ -171,7 +171,7 @@ void compensate(
     ConstResidualView err
 ) {
     if (picture.lossless.data == nullptr) {
-        gdf_compensation_unit(unit, err, params.depth, params.scale);
+        params.kernels.compensation(unit, err, params.depth, params.scale);
         return;
     }
     for (int row = 0; row < unit.height; row += 4) {
@@ -182,7 +182,7 @@ void compensate(
             }
             int const rows = std::min(4, unit.height - row);
             int const cols = std::min(4, unit.width - col);
-            gdf_compensation_unit(
+            params.kernels.compensation(
                 unit.subview(col, row, cols, rows),
                 err.subview(col, row, cols, rows),
                 params.depth,
@@ -228,9 +228,10 @@ void filter_unit(
             PlaneView{scratch.lap.at(dir).data(), group_width, group_width, group_height};
     }
     features.cls = GdfClassView{scratch.cls.data(), group_width, group_width, group_height};
-    gdf_set_lap_and_cls_unit(window, params.depth, features);
+    params.kernels.lap_and_cls(window, params.depth, features);
     ResidualView const err{scratch.err.data(), width, width, height};
-    gdf_inference_unit(window, params.depth, params.qp_idx, params.ref_dst_idx, features, err);
+    params.kernels
+        .inference(window, params.depth, params.qp_idx, params.ref_dst_idx, features, err);
     compensate(
         params,
         picture,

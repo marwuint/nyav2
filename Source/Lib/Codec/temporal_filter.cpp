@@ -87,7 +87,8 @@ constexpr uint32_t centre_weight = 32;
 
 } // namespace
 
-void FilterAccumulator::start(ConstPlaneView const own) {
+void FilterAccumulator::start(ConstPlaneView const own, KernelTable const& kernels) {
+    kernels_ = &kernels;
     width_ = own.width;
     height_ = own.height;
     for (int r = 0; r < height_; ++r) {
@@ -106,45 +107,24 @@ void FilterAccumulator::add(
     int const block_weight,
     int const strength
 ) {
-    int const block_width = centre.width;
-    int const block_height = centre.height;
-    std::array<int32_t, static_cast<size_t>(sub_block_side) * sub_block_side> squares{};
-    for (int r = 0; r < block_height; ++r) {
-        for (int c = 0; c < block_width; ++c) {
-            int32_t const diff = static_cast<int32_t>(centre.row(r)[static_cast<size_t>(c)])
-                                 - static_cast<int32_t>(predicted.row(r)[static_cast<size_t>(c)]);
-            squares[raster(r, c, block_width)] = diff * diff;
-        }
-    }
-    int const rounding = strength > 0 ? 1 << (strength - 1) : 0;
-    for (int r = 0; r < block_height; ++r) {
-        for (int c = 0; c < block_width; ++c) {
-            int64_t window = 0;
-            int samples = 0;
-            for (int dr = std::max(r - 1, 0); dr <= std::min(r + 1, block_height - 1); ++dr) {
-                for (int dc = std::max(c - 1, 0); dc <= std::min(c + 1, block_width - 1); ++dc) {
-                    window += squares[raster(dr, dc, block_width)];
-                    ++samples;
-                }
-            }
-            int64_t const modifier =
-                std::min<int64_t>(((window * 3 / samples) + rounding) >> strength, 16);
-            auto const weight = static_cast<uint32_t>((16 - modifier) * block_weight);
-            size_t const at = raster(y + r, x + c, width_);
-            count_[at] = static_cast<uint16_t>(count_[at] + weight);
-            total_[at] += weight * predicted.row(r)[static_cast<size_t>(c)];
-        }
-    }
+    // The block's place in the sums of the area.
+    auto const at = (static_cast<ptrdiff_t>(y) * width_) + x;
+    kernels_->filter_add(
+        centre,
+        predicted,
+        {count_.data() + at, width_, centre.width, centre.height},
+        {total_.data() + at, width_, centre.width, centre.height},
+        block_weight,
+        strength
+    );
 }
 
 void FilterAccumulator::finish(PlaneView const target) const {
-    for (int r = 0; r < height_; ++r) {
-        for (int c = 0; c < width_; ++c) {
-            size_t const at = raster(r, c, width_);
-            target.row(r)[static_cast<size_t>(c)] =
-                static_cast<Sample>((total_[at] + (count_[at] / 2U)) / count_[at]);
-        }
-    }
+    kernels_->filter_finish(
+        {count_.data(), width_, width_, height_},
+        {total_.data(), width_, width_, height_},
+        target
+    );
 }
 
 bool temporal_filter_enabled(SequenceControl const& sequence) {
@@ -243,12 +223,15 @@ void filter_strip(
         for (int p = 0; p < planes; ++p) {
             int const ss_x = p == 0 ? 0 : chroma.x;
             int const ss_y = p == 0 ? 0 : chroma.y;
-            sums[static_cast<size_t>(p)].start(centre.coded_plane(p).subview(
-                area.x >> ss_x,
-                area.y >> ss_y,
-                area.width >> ss_x,
-                area.height >> ss_y
-            ));
+            sums[static_cast<size_t>(p)].start(
+                centre.coded_plane(p).subview(
+                    area.x >> ss_x,
+                    area.y >> ss_y,
+                    area.width >> ss_x,
+                    area.height >> ss_y
+                ),
+                kernels
+            );
         }
         for (int y = area.y; y < area.y + area.height; y += sub_block_side) {
             for (int x = area.x; x < area.x + area.width; x += sub_block_side) {

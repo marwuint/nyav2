@@ -1,5 +1,6 @@
 #include "Dsp/hadamard.hpp"
 #include "Kernel/dsp_variants.hpp"
+#include "Kernel/filter_variants.hpp"
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/intra_variants.hpp"
 #include "Kernel/kernel_table.hpp"
@@ -72,6 +73,16 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.cdef_find_dir != nullptr);
     CHECK(table.cdef_filter_block != nullptr);
     CHECK(table.deblock_edge != nullptr);
+    CHECK(table.ccso_filter_block != nullptr);
+    CHECK(table.gdf_set_lap_and_cls_unit != nullptr);
+    CHECK(table.gdf_inference_unit != nullptr);
+    CHECK(table.gdf_compensation_unit != nullptr);
+    CHECK(table.convolve_nonsep != nullptr);
+    CHECK(table.convolve_nonsep_dual != nullptr);
+    CHECK(table.pc_wiener_classify != nullptr);
+    CHECK(table.pc_wiener_filter != nullptr);
+    CHECK(table.filter_add != nullptr);
+    CHECK(table.filter_finish != nullptr);
     CHECK(table.forward_transform_2d != nullptr);
     CHECK(table.inverse_transform_2d_add != nullptr);
     CHECK(table.convolve_horizontal != nullptr);
@@ -356,9 +367,6 @@ constexpr std::array entries{
     ),
     entry<&KernelTable::predict_cfl>("predict_cfl", nyav2::test::check_predict_cfl),
     entry<&KernelTable::sample_sums>("sample_sums", nyav2::test::check_sample_sums),
-    entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
-    entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),
-    entry<&KernelTable::deblock_edge>("deblock_edge"),
     entry<&KernelTable::forward_transform_2d>(
         "forward_transform_2d",
         nyav2::test::check_forward_transform_2d
@@ -375,6 +383,43 @@ constexpr std::array entries{
         "inverse_secondary_transform",
         nyav2::test::check_inverse_secondary_transform
     ),
+    entry<&KernelTable::cdef_find_dir>("cdef_find_dir", nyav2::test::check_cdef_find_dir),
+    entry<&KernelTable::cdef_filter_block>(
+        "cdef_filter_block",
+        nyav2::test::check_cdef_filter_block
+    ),
+    entry<&KernelTable::deblock_edge>("deblock_edge", nyav2::test::check_deblock_edge),
+    entry<&KernelTable::ccso_filter_block>(
+        "ccso_filter_block",
+        nyav2::test::check_ccso_filter_block
+    ),
+    entry<&KernelTable::gdf_set_lap_and_cls_unit>(
+        "gdf_set_lap_and_cls_unit",
+        nyav2::test::check_gdf_lap_and_cls
+    ),
+    entry<&KernelTable::gdf_inference_unit>(
+        "gdf_inference_unit",
+        nyav2::test::check_gdf_inference
+    ),
+    entry<&KernelTable::gdf_compensation_unit>(
+        "gdf_compensation_unit",
+        nyav2::test::check_gdf_compensation
+    ),
+    entry<&KernelTable::convolve_nonsep>("convolve_nonsep", nyav2::test::check_convolve_nonsep),
+    entry<&KernelTable::convolve_nonsep_dual>(
+        "convolve_nonsep_dual",
+        nyav2::test::check_convolve_nonsep_dual
+    ),
+    entry<&KernelTable::pc_wiener_classify>(
+        "pc_wiener_classify",
+        nyav2::test::check_pc_wiener_classify
+    ),
+    entry<&KernelTable::pc_wiener_filter>(
+        "pc_wiener_filter",
+        nyav2::test::check_pc_wiener_filter
+    ),
+    entry<&KernelTable::filter_add>("filter_add", nyav2::test::check_filter_add),
+    entry<&KernelTable::filter_finish>("filter_finish", nyav2::test::check_filter_finish),
     entry<&KernelTable::convolve_horizontal>(
         "convolve_horizontal",
         nyav2::test::check_convolve_horizontal

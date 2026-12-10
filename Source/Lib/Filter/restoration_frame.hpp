@@ -172,10 +172,12 @@ class LrStripeBoundaries {
 };
 
 // A range of superblock rows: [begin, end) in superblocks of `sb_size` luma samples.
+// `kernels` are the block kernels that filter them, the scalar ones by default.
 struct LrSbRows {
     int sb_size = 64;
     int begin = 0;
     int end = 0;
+    RestorationKernels kernels = {};
 };
 
 // Loop restoration of the stripes that end in the superblock rows `rows`:

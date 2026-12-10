@@ -81,4 +81,23 @@ void deblock_edge(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& pa
     is_edge_segment(dir, edge)
 ) NY_PRE(is_valid_edge_params(params));
 
+// The AVX2 variant (deblock_kernels_avx2.cpp): the same contract and output, but the samples it
+// reads on a side whose filter is at most 8 long are four, not the three of the scalar
+// kernel's shortest read, and the edges of a picture, on the 4-sample grid inside the plane,
+// always have four.
+namespace avx2 {
+
+void deblock_edge(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& params) NY_PRE(
+    is_edge_segment(dir, edge)
+) NY_PRE(is_valid_edge_params(params));
+
+} // namespace avx2
+
+// The kernel `deblock_superblock_rows` runs: the scalar one by default, the encoder's dispatch
+// table's when it passes it (`deblock_kernels` in Kernel/kernel_table.hpp; Filter cannot
+// include Kernel).
+struct DeblockKernels {
+    void (*edge)(EdgeDirection, PlaneView, DeblockEdgeParams const&) = deblock_edge;
+};
+
 } // namespace nyav2

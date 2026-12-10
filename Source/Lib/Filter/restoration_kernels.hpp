@@ -69,19 +69,50 @@ struct NonsepReach {
 
 [[nodiscard]] NonsepReach nonsep_reach(std::span<NonsepTap const> taps);
 
+[[nodiscard]] constexpr bool nonsep_block_valid(PlaneView dst, ConstPlaneView src) {
+    return dst.width == src.width && dst.height == src.height && src.width >= 1 && src.width <= 8
+           && src.height >= 1 && src.height <= 8;
+}
+
+[[nodiscard]] constexpr bool convolve_nonsep_args_valid(
+    PlaneView dst,
+    ConstPlaneView src,
+    NonsepFilterConfig const& config
+) {
+    return config.taps2.empty() && nonsep_block_valid(dst, src);
+}
+
+[[nodiscard]] constexpr bool convolve_nonsep_dual_args_valid(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstPlaneView src2
+) {
+    return nonsep_block_valid(dst, src) && src2.width == src.width && src2.height == src.height;
+}
+
 // Filters `src` into `dst` (same width and height, 1..8 samples each way). `src` points at
 // the block's top left sample inside a plane whose samples within `nonsep_reach` of the block
-// are readable. `filter` holds the coefficients, indexed by `pos`.
+// are readable. `filter` holds the coefficients, indexed by `pos`; the sums are in 32 bits and
+// the coefficients are 16 bits wide.
 // (av2_convolve_nonsep_blk4x4_highbd and av2_convolve_nonsep_blk8x8_highbd)
-void convolve_nonsep(PlaneView dst, ConstPlaneView src, NonsepFilterConfig const& config, std::span<int16_t const> filter, BitDepth depth) NY_PRE(
-    config.taps2.empty()
-) NY_PRE(dst.width == src.width && dst.height == src.height) NY_PRE(src.width >= 1 && src.width <= 8 && src.height >= 1 && src.height <= 8);
+void convolve_nonsep(
+    PlaneView dst,
+    ConstPlaneView src,
+    NonsepFilterConfig const& config,
+    std::span<int16_t const> filter,
+    BitDepth depth
+) NY_PRE(convolve_nonsep_args_valid(dst, src, config));
 
 // The same with a second plane, for the cross-component filter of chroma: `taps2` index
 // `src2`, which has the geometry of `src`. (av2_convolve_nonsep_dual_highbd)
-void convolve_nonsep_dual(PlaneView dst, ConstPlaneView src, ConstPlaneView src2, NonsepFilterConfig const& config, std::span<int16_t const> filter, BitDepth depth) NY_PRE(
-    dst.width == src.width && dst.height == src.height
-) NY_PRE(src2.width == src.width && src2.height == src.height) NY_PRE(src.width >= 1 && src.width <= 8 && src.height >= 1 && src.height <= 8);
+void convolve_nonsep_dual(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstPlaneView src2,
+    NonsepFilterConfig const& config,
+    std::span<int16_t const> filter,
+    BitDepth depth
+) NY_PRE(convolve_nonsep_dual_args_valid(dst, src, src2));
 
 // Luma samples at chroma resolution for the cross-component taps (the filters of spec
 // get_luma_sample, without the clamping at the frame edge). `dst` is the chroma block and `src`
@@ -243,6 +274,28 @@ struct PcWienerQvalLut {
 // `qstep` is the AC quantizer step of the frame (spec get_q(qindex, 0), AVM av2_ac_quant_QTX).
 [[nodiscard]] PcWienerQvalLut make_pc_wiener_qval_lut(int qstep, BitDepth depth) NY_PRE(qstep > 0);
 
+[[nodiscard]] constexpr bool pc_wiener_classify_args_valid(
+    ByteView classes,
+    ConstPlaneView src,
+    ConstByteView tskip
+) {
+    return src.width >= 4 && src.width <= pc_wiener_max_width && src.width % 4 == 0
+           && src.height >= 4 && src.height % 4 == 0 && classes.width == src.width / 4
+           && classes.height == src.height / 4 && tskip.width == classes.width
+           && tskip.height == classes.height;
+}
+
+[[nodiscard]] constexpr bool pc_wiener_filter_args_valid(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstByteView classes,
+    int set_index
+) {
+    return set_index >= 0 && set_index < pc_wiener_filter_sets && dst.width == src.width
+           && dst.height == src.height && src.width % 4 == 0 && src.height % 4 == 0
+           && classes.width == src.width / 4 && classes.height == src.height / 4;
+}
+
 // Classifies every 4x4 block of a region and stores the class in `classes`, one byte per block
 // (spec 7.20.4 with skipFilter equal to 1; AVM apply_pc_wiener_highbd with classify_only).
 //
@@ -251,15 +304,86 @@ struct PcWienerQvalLut {
 // applied spec get_source_sample, so the rows beyond the stripe are the saved ones. `tskip`
 // holds the transform-skip flag of every 4x4 block of the region; reads of it clamp to the
 // region, as the spec clamps to the stripe and the 64x64 area.
-void pc_wiener_classify(ByteView classes, ConstPlaneView src, ConstByteView tskip, PcWienerQvalLut const& lut, BitDepth depth) NY_PRE(src.width >= 4 && src.width <= pc_wiener_max_width && src.width % 4 == 0) NY_PRE(src.height >= 4 && src.height % 4 == 0) NY_PRE(classes.width == src.width / 4 && classes.height == src.height / 4) NY_PRE(
-    tskip.width == classes.width && tskip.height == classes.height
-);
+void pc_wiener_classify(
+    ByteView classes,
+    ConstPlaneView src,
+    ConstByteView tskip,
+    PcWienerQvalLut const& lut,
+    BitDepth depth
+) NY_PRE(pc_wiener_classify_args_valid(classes, src, tskip));
 
 // Filters a region with the filter its classes select (spec 7.20.4 with skipFilter equal to
 // 0). `src` and `dst` have the geometry of `classify`'s region and `classes` is its output.
 // `set_index` is `pc_wiener_filter_set_index` of the frame's quantizer index.
-void pc_wiener_filter(PlaneView dst, ConstPlaneView src, ConstByteView classes, int set_index, BitDepth depth) NY_PRE(set_index >= 0 && set_index < pc_wiener_filter_sets) NY_PRE(
-    dst.width == src.width && dst.height == src.height
-) NY_PRE(src.width % 4 == 0 && src.height % 4 == 0) NY_PRE(classes.width == src.width / 4 && classes.height == src.height / 4);
+void pc_wiener_filter(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstByteView classes,
+    int set_index,
+    BitDepth depth
+) NY_PRE(pc_wiener_filter_args_valid(dst, src, classes, set_index));
+
+// The AVX2 variants (restoration_kernels_avx2.cpp): the same contracts and output.
+namespace avx2 {
+
+void convolve_nonsep(
+    PlaneView dst,
+    ConstPlaneView src,
+    NonsepFilterConfig const& config,
+    std::span<int16_t const> filter,
+    BitDepth depth
+) NY_PRE(convolve_nonsep_args_valid(dst, src, config));
+
+void convolve_nonsep_dual(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstPlaneView src2,
+    NonsepFilterConfig const& config,
+    std::span<int16_t const> filter,
+    BitDepth depth
+) NY_PRE(convolve_nonsep_dual_args_valid(dst, src, src2));
+
+void pc_wiener_classify(
+    ByteView classes,
+    ConstPlaneView src,
+    ConstByteView tskip,
+    PcWienerQvalLut const& lut,
+    BitDepth depth
+) NY_PRE(pc_wiener_classify_args_valid(classes, src, tskip));
+
+void pc_wiener_filter(
+    PlaneView dst,
+    ConstPlaneView src,
+    ConstByteView classes,
+    int set_index,
+    BitDepth depth
+) NY_PRE(pc_wiener_filter_args_valid(dst, src, classes, set_index));
+
+} // namespace avx2
+
+// The kernels `loop_restore_sb_rows` runs: the scalar ones by default, the encoder's dispatch
+// table's when it passes them (`restoration_kernels` in Kernel/kernel_table.hpp; Filter cannot
+// include Kernel).
+struct RestorationKernels {
+    void (*convolve)(
+        PlaneView,
+        ConstPlaneView,
+        NonsepFilterConfig const&,
+        std::span<int16_t const>,
+        BitDepth
+    ) = nyav2::convolve_nonsep;
+    void (*convolve_dual)(
+        PlaneView,
+        ConstPlaneView,
+        ConstPlaneView,
+        NonsepFilterConfig const&,
+        std::span<int16_t const>,
+        BitDepth
+    ) = nyav2::convolve_nonsep_dual;
+    void (*classify)(ByteView, ConstPlaneView, ConstByteView, PcWienerQvalLut const&, BitDepth) =
+        nyav2::pc_wiener_classify;
+    void (*pc_filter)(PlaneView, ConstPlaneView, ConstByteView, int, BitDepth) =
+        nyav2::pc_wiener_filter;
+};
 
 } // namespace nyav2

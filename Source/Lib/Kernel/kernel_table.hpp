@@ -3,8 +3,12 @@
 #include "Common/sample.hpp"
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
+#include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
+#include "Filter/gdf_block.hpp"
+#include "Filter/restoration_kernels.hpp"
+#include "Filter/temporal_kernels.hpp"
 #include "Inter/blend.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
@@ -95,6 +99,61 @@ struct KernelTable {
         CdefFilterParams const& params
     );
     void (*deblock_edge)(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& params);
+    void (*ccso_filter_block)(
+        PlaneView dst,
+        ConstPlaneView luma,
+        CcsoOffsets const& offsets,
+        CcsoBlockParams const& params
+    );
+    void (*gdf_set_lap_and_cls_unit)(ConstPlaneView window, BitDepth depth, GdfFeatures const& out);
+    void (*gdf_inference_unit)(
+        ConstPlaneView window,
+        BitDepth depth,
+        int qp_idx,
+        int ref_dst_idx,
+        ConstGdfFeatures const& features,
+        ResidualView err
+    );
+    void (*gdf_compensation_unit)(PlaneView rec, ConstResidualView err, BitDepth depth, int scale);
+    void (*convolve_nonsep)(
+        PlaneView dst,
+        ConstPlaneView src,
+        NonsepFilterConfig const& config,
+        std::span<int16_t const> filter,
+        BitDepth depth
+    );
+    void (*convolve_nonsep_dual)(
+        PlaneView dst,
+        ConstPlaneView src,
+        ConstPlaneView src2,
+        NonsepFilterConfig const& config,
+        std::span<int16_t const> filter,
+        BitDepth depth
+    );
+    void (*pc_wiener_classify)(
+        ByteView classes,
+        ConstPlaneView src,
+        ConstByteView tskip,
+        PcWienerQvalLut const& lut,
+        BitDepth depth
+    );
+    void (*pc_wiener_filter)(
+        PlaneView dst,
+        ConstPlaneView src,
+        ConstByteView classes,
+        int set_index,
+        BitDepth depth
+    );
+
+    void (*filter_add)(
+        ConstPlaneView centre,
+        ConstPlaneView predicted,
+        FilterCountView count,
+        FilterTotalView total,
+        int block_weight,
+        int strength
+    );
+    void (*filter_finish)(ConstFilterCountView count, ConstFilterTotalView total, PlaneView target);
 
     // Transform
     void (*forward_transform_2d)(
@@ -213,6 +272,40 @@ struct KernelTable {
     return {
         .forward = table.forward_secondary_transform,
         .inverse = table.inverse_secondary_transform,
+    };
+}
+
+// The CDEF kernels of `table`, for `cdef_filter_unit_rows`.
+[[nodiscard]] inline CdefKernels cdef_kernels(KernelTable const& table) {
+    return {.find_dir = table.cdef_find_dir, .filter_block = table.cdef_filter_block};
+}
+
+// The deblocking kernel of `table`, for `DeblockFrameParams`.
+[[nodiscard]] inline DeblockKernels deblock_kernels(KernelTable const& table) {
+    return {.edge = table.deblock_edge};
+}
+
+// The GDF kernels of `table`, for `GdfFrameParams`.
+[[nodiscard]] inline GdfKernels gdf_kernels(KernelTable const& table) {
+    return {
+        .lap_and_cls = table.gdf_set_lap_and_cls_unit,
+        .inference = table.gdf_inference_unit,
+        .compensation = table.gdf_compensation_unit,
+    };
+}
+
+// The CCSO kernel of `table`, for `CcsoFrame`.
+[[nodiscard]] inline CcsoKernels ccso_kernels(KernelTable const& table) {
+    return {.filter_block = table.ccso_filter_block};
+}
+
+// The restoration kernels of `table`, for `loop_restore_sb_rows`.
+[[nodiscard]] inline RestorationKernels restoration_kernels(KernelTable const& table) {
+    return {
+        .convolve = table.convolve_nonsep,
+        .convolve_dual = table.convolve_nonsep_dual,
+        .classify = table.pc_wiener_classify,
+        .pc_filter = table.pc_wiener_filter,
     };
 }
 

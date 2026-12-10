@@ -90,6 +90,21 @@ struct CcsoBlockParams {
     int sub_y = 0;
 };
 
+// Preconditions of `ccso_filter_block`: the parameters are in their ranges and `luma` is `dst`
+// scaled by the subsampling.
+[[nodiscard]] constexpr bool ccso_block_args_valid(
+    PlaneView dst,
+    ConstPlaneView luma,
+    CcsoBlockParams const& params
+) {
+    return params.filter_support >= 0 && params.filter_support < ccso_filter_support_count
+           && params.max_band_log2 >= 0 && params.max_band_log2 <= 6
+           && (params.edge_clf == 0 || params.edge_clf == 1) && params.quant_step >= 0
+           && (params.sub_x == 0 || params.sub_x == 1) && (params.sub_y == 0 || params.sub_y == 1)
+           && luma.width == dst.width * (1 + params.sub_x)
+           && luma.height == dst.height * (1 + params.sub_y);
+}
+
 // Filters one block of a plane in place (ccso_filter_block_hbd_wo_buf_c, and
 // ccso_filter_block_hbd_wo_buf_bo_only_c when `params.bo_only` is set; they agree for it).
 //
@@ -99,15 +114,34 @@ struct CcsoBlockParams {
 // subsampling, and the border that `ccso_classify` reaches must be readable and hold the
 // frame edge replicated (`ccso_extend_border`) or the tile edge. Luma samples must not exceed
 // `max_sample(depth)`, which keeps the band below `1 << max_band_log2`.
-void ccso_filter_block(PlaneView dst, ConstPlaneView luma, CcsoOffsets const& offsets, CcsoBlockParams const& params)
-    NY_PRE(params.filter_support >= 0 && params.filter_support < ccso_filter_support_count)
-        NY_PRE(params.max_band_log2 >= 0 && params.max_band_log2 <= 6)
-            NY_PRE(params.edge_clf == 0 || params.edge_clf == 1)
-                NY_PRE(params.quant_step >= 0)
-                    NY_PRE(params.sub_x == 0 || params.sub_x == 1)
-                        NY_PRE(params.sub_y == 0 || params.sub_y == 1)
-                            NY_PRE(luma.width == dst.width * (1 + params.sub_x))
-                                NY_PRE(luma.height == dst.height * (1 + params.sub_y));
+void ccso_filter_block(
+    PlaneView dst,
+    ConstPlaneView luma,
+    CcsoOffsets const& offsets,
+    CcsoBlockParams const& params
+) NY_PRE(ccso_block_args_valid(dst, luma, params));
+
+// The AVX2 variant (ccso_block_avx2.cpp): the same contract and output. It reads whole vectors
+// of luma: a subsampled block of 16 or more samples reads one luma column more on the right
+// than the scalar kernel, still inside the two columns `ccso_classify` may reach.
+namespace avx2 {
+
+void ccso_filter_block(
+    PlaneView dst,
+    ConstPlaneView luma,
+    CcsoOffsets const& offsets,
+    CcsoBlockParams const& params
+) NY_PRE(ccso_block_args_valid(dst, luma, params));
+
+} // namespace avx2
+
+// The kernel `ccso_filter_rows` runs for a block without lossless parts: the scalar one by
+// default, the encoder's dispatch table's when it passes it (`ccso_kernels` in
+// Kernel/kernel_table.hpp; Filter cannot include Kernel).
+struct CcsoKernels {
+    void (*filter_block)(PlaneView, ConstPlaneView, CcsoOffsets const&, CcsoBlockParams const&) =
+        ccso_filter_block;
+};
 
 // Same, but skips the minimum blocks that are lossless (ccso_filter_block_hbd_wo_buf_4x4_c).
 // A minimum block is one mode info unit, 4x4 luma samples, so `4 >> sub_x` by `4 >> sub_y`
