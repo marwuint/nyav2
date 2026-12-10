@@ -585,6 +585,29 @@ struct LevelContexts {
     return Rate::bits(p.c_max + (2 * length) - 1 - k);
 }
 
+// The cost of `rate` in `rd_cost` units at the multiplier `rdmult`, rounded: what a trellis
+// quantizer adds to a distortion term.
+[[nodiscard]] constexpr int64_t rate_cost(int64_t const rdmult, int32_t const rate) {
+    return ((int64_t{rate} * rdmult) + (int64_t{1} << (rate_shift - 1))) >> rate_shift;
+}
+
+// Bytes of the right padded levels buffer the contexts of the block read.
+[[nodiscard]] inline size_t levels_extent(CoeffRateContext const& ctx) {
+    return (static_cast<size_t>(ctx.height + tx_pad_bottom)
+            * static_cast<size_t>(levels_stride(ctx.bwl)))
+           + static_cast<size_t>(tx_pad_end);
+}
+
+// What a levels buffer holds for `level` at raster position `pos`: its coded part.
+[[nodiscard]] inline uint8_t coded_level(int32_t const level, int const pos, CoeffRateContext const& ctx)
+    NY_PRE(level >= 0) {
+    int const row = pos >> ctx.bwl;
+    bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
+    return static_cast<uint8_t>(
+        split_level(level, coeff_max_level(lf, ctx.plane), ctx.use_tcq).coded
+    );
+}
+
 // The coefficient rate of a transform block by element kind; the transform type syntax that
 // sits between the end of block and the levels is not included.
 struct CoeffRate {

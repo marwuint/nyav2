@@ -16,24 +16,11 @@ namespace nyav2 {
 namespace {
 
 constexpr int64_t no_cost = rdoq_no_cost;
-// The all-zero view of the TCQ trellis (views 0 to 7 are per state).
-constexpr uint8_t zero_view = rdoq_tcq_states;
 // Largest TCQ index the decoder accepts (it rejects `qIdx >> 20 != 0`).
 constexpr int32_t max_tcq_index = (1 << 20) - 1;
 
 [[nodiscard]] size_t as_index(int const i) {
     return static_cast<size_t>(i);
-}
-
-[[nodiscard]] int64_t rate_cost(int64_t const rdmult, int32_t const rate) {
-    return ((int64_t{rate} * rdmult) + (int64_t{1} << (rate_shift - 1))) >> rate_shift;
-}
-
-// Bytes of a right padded levels buffer the contexts of the block read.
-[[nodiscard]] size_t levels_extent(CoeffRateContext const& ctx) {
-    return (static_cast<size_t>(ctx.height + tx_pad_bottom)
-            * static_cast<size_t>(levels_stride(ctx.bwl)))
-           + static_cast<size_t>(tx_pad_end);
 }
 
 [[nodiscard]] size_t padded(int const pos, int const bwl) {
@@ -369,14 +356,6 @@ struct LevelCost {
         sign_rate(ctx, pos, false, hidden).value,
         sign_rate(ctx, pos, true, hidden).value,
     };
-}
-
-[[nodiscard]] uint8_t coded_level(int32_t const level, int const pos, CoeffRateContext const& ctx) {
-    int const row = pos >> ctx.bwl;
-    bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
-    return static_cast<uint8_t>(
-        split_level(level, coeff_max_level(lf, ctx.plane), ctx.use_tcq).coded
-    );
 }
 
 [[nodiscard]] CoeffBlock with_levels(RdoqBlock const& block, std::span<Coeff const> levels) {
@@ -1298,341 +1277,76 @@ RdoqResult rdoq_quantize(
 }
 
 // ------------------------------------------------------------------------------------------
-// The TCQ search.
+// The TCQ search (Quant/tcq_search.hpp).
 
 namespace {
 
-// One survivor of the trellis.
-struct Node {
-    int64_t cost = no_cost;
-    int32_t rate = 0;
-    int32_t hr_level_avg = 0;
-    uint8_t view = zero_view;
-};
-
-using Nodes = std::array<Node, rdoq_tcq_states>;
-
-// The candidates of one quantizer under one view's contexts: the rate of each without its
-// escape, the escape (-1 for none), and, where there is no escape, the cost it adds.
-struct ViewRates {
-    std::array<int32_t, 4> rate;
-    std::array<int, 4> escape;
-    std::array<int64_t, 4> cost;
-};
-
-// Written in place: a returned copy would be read back with wider loads than the stores that
-// built it, which the store buffer cannot forward.
-void fill_view_rates(
-    ViewRates& vr,
-    LevelRates const& lr,
-    Candidates const& cands,
-    int const q,
-    int32_t const sign,
-    int64_t const rdmult
+// The input of the search for the scan indices of `out`: each coefficient's candidates per
+// quantizer, and the paths that start at it. `zeros` is an all-zero levels buffer.
+void fill_tcq_coefficients(
+    RdoqBlock const& block,
+    Facts const& facts,
+    RdoqOptions const& options,
+    std::span<uint8_t const> const zeros,
+    std::span<TcqCoefficient> const out
 ) {
-    for (int i = 0; i < cands.count; ++i) {
-        int32_t const level = cands.level[as_index(i)];
-        SplitLevel const split = split_level(level, lr.max_level, true);
-        int32_t rate = lr.coded_rate(split.coded, q).value;
-        if (level != 0) {
-            rate += sign;
-        }
-        vr.rate[as_index(i)] = rate;
-        vr.escape[as_index(i)] = level != 0 ? split.escape : -1;
-        vr.cost[as_index(i)] = cands.delta[as_index(i)] + rate_cost(rdmult, rate);
-    }
-}
-
-// Scan index range of each anti-diagonal of a 2D scan.
-struct Diagonals {
-    std::array<int16_t, 64> start{};
-    int count = 0;
-};
-
-[[nodiscard]] int diagonal_of(int const pos, int const bwl) {
-    int const row = pos >> bwl;
-    return row + (pos - (row << bwl));
-}
-
-[[nodiscard]] Diagonals diagonals(CoeffRateContext const& ctx) {
-    Diagonals d;
+    CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
-    int previous = -1;
-    for (int c = 0; c < ctx.seg_eob; ++c) {
-        int const diag = diagonal_of(scan[as_index(c)], ctx.bwl);
-        if (diag != previous) {
-            // The 2D scan walks the anti-diagonals in order (scan.cpp `Diagonal`).
-            NY_ASSERT(diag == previous + 1);
-            d.start[as_index(diag)] = static_cast<int16_t>(c);
-            previous = diag;
-        }
-    }
-    d.count = previous + 1;
-    d.start[as_index(d.count)] = static_cast<int16_t>(ctx.seg_eob);
-    return d;
-}
-
-class Trellis {
-  public:
-    Trellis(
-        RdoqBlock const& block,
-        Facts const& facts,
-        RdoqOptions const& options,
-        RdoqWorkspace& work
-    )
-        : block_(block)
-        , facts_(facts)
-        , ctx_(*block.rate)
-        , options_(options)
-        , work_(work)
-        , extent_(levels_extent(ctx_))
-        , diagonals_(diagonals(ctx_))
-        , dc_only_(dc_only_allowed(block.syntax)) {}
-
-    Trellis(Trellis const&) = delete;
-    Trellis& operator=(Trellis const&) = delete;
-
-    // The views are zero between searches (RdoqWorkspace): clear the bytes below `written_`,
-    // past which this search wrote only zeros (the copies of the diagonal above the first
-    // rebuilt one copy zeros). A block with few coded positions clears few.
-    ~Trellis() {
-        for (auto& generation : work_.views) {
-            for (auto& view : generation) {
-                std::fill_n(view.begin(), written_, uint8_t{0});
-            }
-        }
-    }
-
-    // Runs the search; returns the best end state, or -1 when no path codes anything.
-    int run(int const end) {
-        std::span<int16_t const> const scan = ctx_.scan.scan;
-        int const window_low =
-            options_.search_positions > 0 ? std::max(0, end - options_.search_positions) : 0;
-        int diagonal = end > 0 ? diagonal_of(scan[as_index(end - 1)], ctx_.bwl) : 0;
-        // Two generations of nodes, swapped instead of copied.
-        std::array<Nodes, 2> nodes{};
-        size_t now = 0;
-        for (int c = end - 1; c >= 0; --c) {
-            int const pos = scan[as_index(c)];
-            int const diag = diagonal_of(pos, ctx_.bwl);
-            if (diag != diagonal) {
-                rebuild_views(nodes[now], diagonal, end);
-                diagonal = diag;
-            }
-            Nodes& next = nodes[1 - now];
-            next.fill(Node{});
-            step(nodes[now], next, c, pos, c >= window_low, c > 0 || dc_only_);
-            now = 1 - now;
-        }
-        Nodes const& cur = nodes[now];
-        int best = -1;
-        for (int s = 0; s < rdoq_tcq_states; ++s) {
-            if (cur[as_index(s)].cost != no_cost
-                && (best < 0 || cur[as_index(s)].cost < cur[as_index(best)].cost)) {
-                best = s;
-            }
-        }
-        if (best >= 0) {
-            best_rate_ = cur[as_index(best)].rate;
-        }
-        return best;
-    }
-
-    [[nodiscard]] int32_t best_rate() const {
-        return best_rate_;
-    }
-
-  private:
-    [[nodiscard]] std::span<uint8_t const> view(uint8_t const v) const {
-        if (v == zero_view) {
-            return std::span{work_.zero_view}.first(extent_);
-        }
-        return std::span{work_.views[as_index(generation_)][as_index(v)]}.first(extent_);
-    }
-
-    void relax(
-        Node& node,
-        Node const& candidate,
-        int const c,
-        int const to,
-        int32_t const level,
-        int const from
-    ) {
-        if (candidate.cost < node.cost) {
-            node = candidate;
-            work_.trellis_level[as_index(c)][as_index(to)] = level;
-            work_.trellis_from[as_index(c)][as_index(to)] =
-                from < 0 ? RdoqWorkspace::path_start : static_cast<uint8_t>(from);
-        }
-    }
-
-    void step(
-        Nodes const& cur,
-        Nodes& next,
-        int const c,
-        int const pos,
-        bool const searched,
-        bool const may_start
-    ) {
-        ScanCoeff const p(block_, pos, true, facts_);
-        int64_t const rdmult = block_.rdmult;
+    int const end = static_cast<int>(out.size());
+    int const window_low =
+        options.search_positions > 0 ? std::max(0, end - options.search_positions) : 0;
+    bool const dc_only = dc_only_allowed(block.syntax);
+    for (int c = 0; c < end; ++c) {
+        int const pos = scan[as_index(c)];
+        ScanCoeff const p(block, pos, true, facts);
+        bool const searched = c >= window_low;
         std::array<Candidates, 2> const cands{
-            tcq_candidates(p, 0, options_.candidates, searched),
-            tcq_candidates(p, 1, options_.candidates, searched),
+            tcq_candidates(p, 0, options.candidates, searched),
+            tcq_candidates(p, 1, options.candidates, searched),
         };
-        int32_t const sign = sign_rate(ctx_, pos, p.negative(), false).value;
-        // The rows of a view, and the rates of a view and quantizer, which depend on the state
-        // only through the escape predictor: computed once for the states that share them.
-        // Filled before use (`have_rows`, `have_rates`); zeroing them, as the hardened build
-        // does with locals, would cost more than the step.
-        // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
-        [[gnu::uninitialized]] std::array<LevelRates, rdoq_tcq_states + 1> rows;
-        [[gnu::uninitialized]] std::array<ViewRates, static_cast<size_t>(2 * (rdoq_tcq_states + 1))>
-            rates;
-        // NOLINTEND(cppcoreguidelines-pro-type-member-init)
-        uint32_t have_rows = 0;
-        uint32_t have_rates = 0;
-        for (int s = 0; s < rdoq_tcq_states; ++s) {
-            Node const& node = cur[as_index(s)];
-            if (node.cost == no_cost) {
-                continue;
-            }
-            int const q = (s >> 1) & 1;
-            Candidates const& qc = cands[as_index(q)];
-            unsigned const key = (2U * node.view) + static_cast<unsigned>(q);
-            ViewRates& vr = rates[key];
-            if ((have_rates & (1U << key)) == 0) {
-                LevelRates& lr = rows[node.view];
-                if ((have_rows & (1U << node.view)) == 0) {
-                    lr = level_rates(ctx_, view(node.view), {.scan_idx = c, .is_last = false}, pos);
-                    have_rows |= 1U << node.view;
-                }
-                fill_view_rates(vr, lr, qc, q, sign, rdmult);
-                have_rates |= 1U << key;
-            }
+        int const row = pos >> ctx.bwl;
+        int const max_level =
+            coeff_max_level(lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane), ctx.plane);
+        TcqCoefficient& k = out[as_index(c)];
+        for (size_t q = 0; q < 2; ++q) {
+            Candidates const& qc = cands[q];
+            k.count[q] = static_cast<uint8_t>(qc.count);
             for (int i = 0; i < qc.count; ++i) {
                 int32_t const level = qc.level[as_index(i)];
-                int32_t rate = vr.rate[as_index(i)];
-                int64_t added = vr.cost[as_index(i)];
-                int hr = node.hr_level_avg;
-                if (int const escape = vr.escape[as_index(i)]; escape >= 0) {
-                    rate += escape_rate(escape, hr).value;
-                    hr = (escape + hr) >> 1;
-                    added = qc.delta[as_index(i)] + rate_cost(rdmult, rate);
-                }
-                Node const candidate{
-                    .cost = node.cost + added,
-                    .rate = node.rate + rate,
-                    .hr_level_avg = hr,
-                    .view = node.view,
-                };
-                int const to = next_tcq_state(s, level);
-                relax(next[as_index(to)], candidate, c, to, level, s);
+                SplitLevel const split = split_level(level, max_level, true);
+                k.level[as_index(i)][q] = level;
+                k.delta[as_index(i)][q] = qc.delta[as_index(i)];
+                k.coded[as_index(i)][q] = static_cast<uint8_t>(split.coded);
+                k.escape[as_index(i)][q] = level != 0 ? split.escape : -1;
             }
         }
-        if (!may_start) {
-            return;
+        k.pos = static_cast<int16_t>(pos);
+        k.sign = sign_rate(ctx, pos, p.negative(), false).value;
+        k.start_count = 0;
+        k.start_bound = no_cost;
+        if (c == 0 && !dc_only) {
+            continue;
         }
         // A path whose last coefficient is this one starts in state 0 (quantizer 0).
-        int32_t const eob_bits = eob_rate(ctx_, c + 1).value;
-        if (c > 1) {
-            int64_t worst = std::numeric_limits<int64_t>::min();
-            for (Node const& node : next) {
-                worst = std::max(worst, node.cost);
-            }
-            if (start_bound(cands[0], rdmult, eob_bits) >= worst) {
-                return;
-            }
-        }
-        LevelRates const lr =
-            level_rates(ctx_, view(zero_view), {.scan_idx = c, .is_last = true}, pos);
-        for_each_last_level(cands[0], c, dc_only_, [&](int32_t const level, int64_t delta) {
+        int32_t const eob_bits = eob_rate(ctx, c + 1).value;
+        k.start_bound = start_bound(cands[0], block.rdmult, eob_bits);
+        LevelRates const lr = level_rates(ctx, zeros, {.scan_idx = c, .is_last = true}, pos);
+        for_each_last_level(cands[0], c, dc_only, [&](int32_t const level, int64_t delta) {
             if (delta == no_cost) {
                 delta = p.delta_of(tcq_index(level, 0));
             }
-            LevelCost const lc = level_cost(lr, level, 0, sign, 0, true);
+            LevelCost const lc = level_cost(lr, level, 0, k.sign, 0, true);
             int32_t const rate = eob_bits + lc.rate;
-            Node const candidate{
-                .cost = delta + rate_cost(rdmult, rate),
-                .rate = rate,
-                .hr_level_avg = lc.hr_level_avg,
-                .view = zero_view,
-            };
-            int const to = next_tcq_state(0, level);
-            relax(next[as_index(to)], candidate, c, to, level, -1);
+            size_t const i = k.start_count;
+            k.start_level[i] = level;
+            k.start_coded[i] = coded_level(level, pos, ctx);
+            k.start_rate[i] = rate;
+            k.start_hr[i] = lc.hr_level_avg;
+            k.start_cost[i] = delta + rate_cost(block.rdmult, rate);
+            ++k.start_count;
         });
     }
-
-    // After anti-diagonal `d` (scan indices from `start` up, those below `end` searched): each
-    // surviving state gets a buffer with its path's levels on `d` and `d + 1`, which is what
-    // the contexts of anti-diagonal `d - 1` read.
-    void rebuild_views(Nodes& cur, int const d, int const end) {
-        std::span<int16_t const> const scan = ctx_.scan.scan;
-        int const start = diagonals_.start[as_index(d)];
-        int const stop = std::min<int>(diagonals_.start[as_index(d + 1)], end);
-        int const above_start = diagonals_.start[as_index(std::min(d + 1, diagonals_.count))];
-        int const above_stop = diagonals_.start[as_index(std::min(d + 2, diagonals_.count))];
-        int const fresh = 1 - generation_;
-        int best = -1;
-        if (!options_.exact_tcq_contexts) {
-            for (int s = 0; s < rdoq_tcq_states; ++s) {
-                if (cur[as_index(s)].cost != no_cost
-                    && (best < 0 || cur[as_index(s)].cost < cur[as_index(best)].cost)) {
-                    best = s;
-                }
-            }
-        }
-        for (int s = 0; s < rdoq_tcq_states; ++s) {
-            Node const& node = cur[as_index(s)];
-            if (node.cost == no_cost || (best >= 0 && s != best)) {
-                continue;
-            }
-            std::span<uint8_t> const target =
-                std::span{work_.views[as_index(fresh)][as_index(s)]}.first(extent_);
-            std::span<uint8_t const> const origin = view(node.view);
-            for (int k = above_start; k < above_stop; ++k) {
-                size_t const i = padded(scan[as_index(k)], ctx_.bwl);
-                target[i] = origin[i];
-            }
-            int state = s;
-            int k = start;
-            for (; k < stop; ++k) {
-                int const pos = scan[as_index(k)];
-                size_t const i = padded(pos, ctx_.bwl);
-                target[i] =
-                    coded_level(work_.trellis_level[as_index(k)][as_index(state)], pos, ctx_);
-                written_ = std::max(written_, i + 1);
-                uint8_t const from = work_.trellis_from[as_index(k)][as_index(state)];
-                if (from == RdoqWorkspace::path_start) {
-                    ++k;
-                    break;
-                }
-                state = from;
-            }
-            for (; k < diagonals_.start[as_index(d + 1)]; ++k) {
-                target[padded(scan[as_index(k)], ctx_.bwl)] = 0;
-            }
-        }
-        for (int s = 0; s < rdoq_tcq_states; ++s) {
-            if (cur[as_index(s)].cost != no_cost) {
-                cur[as_index(s)].view = static_cast<uint8_t>(best >= 0 ? best : s);
-            }
-        }
-        generation_ = fresh;
-    }
-
-    RdoqBlock const& block_;
-    Facts const& facts_;
-    CoeffRateContext const& ctx_;
-    RdoqOptions const& options_;
-    RdoqWorkspace& work_;
-    size_t extent_;
-    Diagonals diagonals_;
-    bool dc_only_;
-    int generation_ = 0;
-    int32_t best_rate_ = 0;
-    size_t written_ = 0; // bytes at the start of a view where a level may have been written
-};
+}
 
 } // namespace
 
@@ -1648,17 +1362,31 @@ RdoqResult tcq_quantize(
     std::ranges::fill(out.qcoeff, 0);
     Facts const facts = compute_facts(block, true, work.step, work.scaled);
     int const end = search_end(block, facts, true);
-    Trellis trellis(block, facts, options, work);
-    int const best = trellis.run(end);
+    std::span<TcqCoefficient> const coeffs = std::span{work.tcq_coeffs}.first(as_index(end));
+    fill_tcq_coefficients(
+        block,
+        facts,
+        options,
+        std::span{work.zero_view}.first(levels_extent(ctx)),
+        coeffs
+    );
+    TcqSearchResult const found = block.kernels->tcq_search(
+        {.rate = &ctx,
+         .coeffs = coeffs,
+         .rdmult = block.rdmult,
+         .exact_contexts = options.exact_tcq_contexts},
+        work.trellis,
+        work.tcq
+    );
     int eob = 0;
-    if (best >= 0) {
-        int state = best;
+    if (found.best_state >= 0) {
+        int state = found.best_state;
         for (int c = 0; c < end; ++c) {
-            int32_t const level = work.trellis_level[as_index(c)][as_index(state)];
-            uint8_t const from = work.trellis_from[as_index(c)][as_index(state)];
+            int32_t const level = work.trellis.level[as_index(c)][as_index(state)];
+            uint8_t const from = work.trellis.from[as_index(c)][as_index(state)];
             bool const negative = block.coeff[as_index(scan[as_index(c)])] < 0;
             out.qcoeff[as_index(scan[as_index(c)])] = negative ? -level : level;
-            if (from == RdoqWorkspace::path_start) {
+            if (from == tcq_path_start) {
                 work.states[as_index(c)] = 0;
                 eob = c + 1;
                 break;
@@ -1673,7 +1401,7 @@ RdoqResult tcq_quantize(
         facts,
         work,
         out,
-        {.states = states, .rate = trellis.best_rate(), .found = best >= 0}
+        {.states = states, .rate = found.rate, .found = found.best_state >= 0}
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);

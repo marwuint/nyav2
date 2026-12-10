@@ -15,6 +15,7 @@
 #include "Kernel/cpu_features.hpp"
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantize.hpp"
+#include "Quant/tcq_search.hpp"
 #include "Transform/forward_2d.hpp"
 #include "Transform/inverse_2d.hpp"
 
@@ -62,6 +63,7 @@ struct KernelTable {
         int bits,
         std::span<int64_t> out
     );
+    TcqSearchResult (*tcq_search)(TcqSearchArgs const& args, TcqTrellis& trellis, TcqScratch& scratch);
 
     // Intra: indexed by `IntraPredictor`.
     std::array<IntraPredictFn, intra_predictor_count> predict_intra;
