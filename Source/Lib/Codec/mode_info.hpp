@@ -104,8 +104,7 @@ inline constexpr size_t ist_choice_count = size_t{ist_set_count} * ist_kernel_co
 // What the bitstream says about one coded block. Mode decision fills it, entropy coding and
 // the in-loop filters read it, and later blocks read it as neighbour context.
 //
-// The mode fields are raw numbers until the mode enums are ported. Keep the record within one
-// cache line.
+// The mode fields are raw numbers until the mode enums are ported.
 struct BlockModeInfo {
     uint16_t mi_row = 0;
     uint16_t mi_col = 0;
@@ -115,11 +114,7 @@ struct BlockModeInfo {
     uint8_t mode = 0;
     // AngleDeltaY; AngleDeltaUV follows from it (AV2 spec 5.20.5.8).
     int8_t angle_delta = 0;
-    // mrl_index; mrl_sec_index is 0.
-    uint8_t mrl_index = 0;
     uint8_t uv_mode = 0;
-    // With UV_CFL_PRED.
-    CflChoice cfl{};
     // The luma transform partition (TxPartition).
     uint8_t tx_partition = 0;
     uint8_t segment_id = 0;
@@ -131,9 +126,15 @@ struct BlockModeInfo {
     std::array<Mv, 2> mv{};
     // YMode of an inter block (`mode` stays DC_PRED, as the intra mode contexts read it).
     PredictionMode inter_mode = PredictionMode::Dc;
+    // mrl_index; mrl_sec_index is 0.
+    uint8_t mrl_index = 0;
+    // With UV_CFL_PRED.
+    CflChoice cfl{};
 };
 
-static_assert(sizeof(BlockModeInfo) <= 64);
+// A picture holds a record per 4x4 position and plane group, so each byte costs 0.26 MB at
+// 1080p.
+static_assert(sizeof(BlockModeInfo) <= 40);
 
 // AV2 codes luma and chroma with separate partition trees in intra pictures (semi-decoupled
 // partitioning). Each tree has its own neighbour context.
