@@ -629,6 +629,46 @@ int32_t round_to(int64_t sum, int bits) {
 
 } // namespace
 
+// AV2 spec 7.13.3.21, setup_shear. AVM: av2_get_shear_params.
+ShearParams setup_shear(WarpModel const& model) {
+    using namespace detail::warp;
+    auto const& p = model.params;
+    int64_t const max_value = 32767 - (1 << (warp_param_reduce_bits - 1));
+    int64_t const alpha0 = clip3(-32768, max_value, int64_t{p[2]} - warpedmodel_one);
+    int64_t const beta0 = clip3(-32768, max_value, p[3]);
+    Divisor const divisor = resolve_divisor(p[2]);
+    int64_t const v = int64_t{p[4]} * warpedmodel_one;
+    int64_t const gamma0 =
+        clip3(-32768, max_value, round2_signed(v * divisor.factor, divisor.shift));
+    int64_t const w = int64_t{p[3]} * p[4];
+    int64_t const delta0 = clip3(
+        -32768,
+        max_value,
+        int64_t{p[5]} - round2_signed(w * divisor.factor, divisor.shift) - warpedmodel_one
+    );
+    auto const reduce = [](int64_t value) {
+        return static_cast<int32_t>(
+            round2_signed(value, warp_param_reduce_bits) * (1 << warp_param_reduce_bits)
+        );
+    };
+    ShearParams shear{
+        .valid = true,
+        .alpha = reduce(alpha0),
+        .beta = reduce(beta0),
+        .gamma = reduce(gamma0),
+        .delta = reduce(delta0),
+    };
+    auto const magnitude = [](int32_t value) {
+        return int64_t{value < 0 ? -value : value};
+    };
+    int64_t const limit = int64_t{3} << warpedmodel_prec_bits;
+    if ((4 * magnitude(shear.alpha)) + (7 * magnitude(shear.beta)) >= limit
+        || (4 * magnitude(shear.gamma)) + (4 * magnitude(shear.delta)) >= limit) {
+        shear.valid = false;
+    }
+    return shear;
+}
+
 WarpModel reduce_warp_model(WarpModel const& model) {
     Params64 params{};
     std::ranges::copy(model.params, params.begin());
@@ -965,18 +1005,20 @@ void warp_extended(
     }
 }
 
+// NOLINTNEXTLINE(readability-function-size): the kernels follow the six arguments of the call.
 void warp_predict(
     ConstPlaneView ref,
     WarpModel const& model,
     WarpTarget const& target,
     RefScale scale,
     std::span<WarpBox const> boxes,
-    InterRounding rounding
+    InterRounding rounding,
+    WarpKernels const& kernels
 ) {
     if (uses_extended_warp(model, target.pred.width, target.pred.height, scale)) {
-        warp_extended(ref, model, target, scale, boxes, rounding);
+        kernels.extended(ref, model, target, scale, boxes, rounding);
     } else {
-        warp_affine(ref, model, target, rounding);
+        kernels.affine(ref, model, target, rounding);
     }
 }
 

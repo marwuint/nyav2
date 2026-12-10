@@ -195,54 +195,71 @@ namespace {
 
 // --- Mask weights --------------------------------------------------------------------------
 
-// The weights of `N` consecutive columns of a plane row, as 16-bit values (N is 16, 8 or 4;
-// a register of 16 lanes for 16, the low lanes of one of 8 otherwise). The mask row `m` is the
-// first of the rows that cover the plane row, and reads exactly the N << Sx bytes the columns
-// cover in each of its Sy + 1 rows. A sample takes the rounded mean of the weights it covers.
-template<int N, int Sx, int Sy>
-[[nodiscard]] auto mask_weights(MaskWeight const* m, ptrdiff_t stride) {
-    constexpr int bytes = N << Sx;
-    auto const load = [](MaskWeight const* p) {
-        if constexpr (bytes == 32) {
-            return yy_loadu_256(p);
-        } else if constexpr (bytes == 16) {
-            return xx_loadu_128(p);
-        } else if constexpr (bytes == 8) {
-            return xx_loadl_64(p);
-        } else {
-            return xx_loadl_32(p);
-        }
-    };
-    if constexpr (Sx == 0) {
-        static_assert(Sy == 0, "a mask halved vertically only does not occur");
-        if constexpr (N == 16) {
-            return _mm256_cvtepu8_epi16(load(m));
-        } else {
-            return _mm_cvtepu8_epi16(load(m));
-        }
-    } else if constexpr (Sy == 0) {
-        // Pairs of weights add up, then halve with rounding: (a + b + 1) >> 1.
-        if constexpr (N == 16) {
-            return _mm256_avg_epu16(
-                _mm256_maddubs_epi16(load(m), _mm256_set1_epi8(1)),
-                _mm256_setzero_si256()
-            );
-        } else {
-            return _mm_avg_epu16(_mm_maddubs_epi16(load(m), _mm_set1_epi8(1)), _mm_setzero_si128());
-        }
-    } else {
-        // Two rows add up (saturating: 2 * 64 fits a byte), then pairs of columns, then
-        // (sum + 2) >> 2.
-        if constexpr (N == 16) {
-            __m256i const rows = _mm256_adds_epu8(load(m), load(m + stride));
-            __m256i const pairs = _mm256_maddubs_epi16(rows, _mm256_set1_epi8(1));
-            return _mm256_srli_epi16(_mm256_add_epi16(pairs, _mm256_set1_epi16(2)), 2);
-        } else {
-            __m128i const rows = _mm_adds_epu8(load(m), load(m + stride));
-            __m128i const pairs = _mm_maddubs_epi16(rows, _mm_set1_epi8(1));
-            return _mm_srli_epi16(_mm_add_epi16(pairs, _mm_set1_epi16(2)), 2);
-        }
+// The weights of 16 consecutive columns of a plane row as 16-bit values. The mask row `m` is
+// the first of the rows that cover the plane row; the call reads exactly the 16 << sub.x bytes
+// the columns cover in each of its sub.y + 1 rows. A sample takes the rounded mean of the
+// weights it covers.
+[[nodiscard]] __m256i mask_weights_16(MaskWeight const* m, ptrdiff_t stride, PlaneSubsampling sub) {
+    if (sub.x == 0) {
+        return _mm256_cvtepu8_epi16(xx_loadu_128(m));
     }
+    __m256i const ones = _mm256_set1_epi8(1);
+    if (sub.y == 0) {
+        // Pairs of weights add up, then halve with rounding: (a + b + 1) >> 1.
+        return _mm256_avg_epu16(
+            _mm256_maddubs_epi16(yy_loadu_256(m), ones),
+            _mm256_setzero_si256()
+        );
+    }
+    // Two rows add up (saturating: 2 * 64 fits a byte), then pairs of columns, then
+    // (sum + 2) >> 2.
+    __m256i const rows = _mm256_adds_epu8(yy_loadu_256(m), yy_loadu_256(m + stride));
+    __m256i const pairs = _mm256_maddubs_epi16(rows, ones);
+    return _mm256_srli_epi16(_mm256_add_epi16(pairs, _mm256_set1_epi16(2)), 2);
+}
+
+// The same for 8 columns (`count` 8, the result's eight lanes) or 4 (`count` 4, its low four).
+[[nodiscard]] __m128i mask_weights_small(
+    MaskWeight const* m,
+    ptrdiff_t stride,
+    PlaneSubsampling sub,
+    int count
+) {
+    auto const load = [&](MaskWeight const* p) {
+        int const bytes = count << sub.x;
+        if (bytes == 16) {
+            return xx_loadu_128(p);
+        }
+        return bytes == 8 ? xx_loadl_64(p) : xx_loadl_32(p);
+    };
+    if (sub.x == 0) {
+        return _mm_cvtepu8_epi16(load(m));
+    }
+    __m128i const ones = _mm_set1_epi8(1);
+    if (sub.y == 0) {
+        return _mm_avg_epu16(_mm_maddubs_epi16(load(m), ones), _mm_setzero_si128());
+    }
+    __m128i const rows = _mm_adds_epu8(load(m), load(m + stride));
+    __m128i const pairs = _mm_maddubs_epi16(rows, ones);
+    return _mm_srli_epi16(_mm_add_epi16(pairs, _mm_set1_epi16(2)), 2);
+}
+
+// The weight of column `c` of a plane row, for the columns the vector steps leave.
+[[nodiscard]] int mask_weight_at(
+    MaskWeight const* m,
+    ptrdiff_t stride,
+    PlaneSubsampling sub,
+    int c
+) {
+    MaskWeight const* const at = m + (c << sub.x);
+    int sum = at[0];
+    if (sub.x == 1) {
+        sum += at[1];
+    }
+    if (sub.y == 1) {
+        sum += at[stride] + at[stride + 1];
+    }
+    return static_cast<int>(round2(sum, sub.x + sub.y));
 }
 
 // --- blend_compound ------------------------------------------------------------------------
@@ -252,12 +269,12 @@ struct CompoundBlend {
     int max_value = 0;
 };
 
-template<int Sx, int Sy>
 void blend_compound_rows(
     PlaneView dst,
     ConstInterPredView pred0,
     ConstInterPredView pred1,
     ConstMaskView mask,
+    PlaneSubsampling sub,
     CompoundBlend params
 ) {
     int const shift = params.shift;
@@ -269,10 +286,10 @@ void blend_compound_rows(
         InterPred const* const p0 = pred0.data + (r * pred0.stride);
         InterPred const* const p1 = pred1.data + (r * pred1.stride);
         Sample* const out = dst.data + (r * dst.stride);
-        MaskWeight const* const m = mask.data + ((r << Sy) * mask.stride);
+        MaskWeight const* const m = mask.data + ((r << sub.y) * mask.stride);
         int c = 0;
         for (; c + step_wide <= dst.width; c += step_wide) {
-            __m256i const w = mask_weights<16, Sx, Sy>(m + (c << Sx), mask.stride);
+            __m256i const w = mask_weights_16(m + (c << sub.x), mask.stride, sub);
             __m256i const lo = weighted_8(
                 load_pred_8(p0 + c),
                 load_pred_8(p1 + c),
@@ -292,7 +309,7 @@ void blend_compound_rows(
             store_clip_16(out + c, lo, hi, max_16);
         }
         if (c + step_mid <= dst.width) {
-            __m128i const w = mask_weights<8, Sx, Sy>(m + (c << Sx), mask.stride);
+            __m128i const w = mask_weights_small(m + (c << sub.x), mask.stride, sub, step_mid);
             __m256i const v = weighted_8(
                 load_pred_8(p0 + c),
                 load_pred_8(p1 + c),
@@ -305,7 +322,7 @@ void blend_compound_rows(
             c += step_mid;
         }
         if (c + step_narrow <= dst.width) {
-            __m128i const w = mask_weights<4, Sx, Sy>(m + (c << Sx), mask.stride);
+            __m128i const w = mask_weights_small(m + (c << sub.x), mask.stride, sub, step_narrow);
             __m128i const v = weighted_4(
                 load_pred_4(p0 + c),
                 load_pred_4(p1 + c),
@@ -318,19 +335,9 @@ void blend_compound_rows(
             c += step_narrow;
         }
         for (; c < dst.width; ++c) {
-            int m_sum = m[c << Sx];
-            if constexpr (Sx == 1) {
-                m_sum += m[(c << Sx) + 1];
-            }
-            if constexpr (Sy == 1) {
-                m_sum += m[(c << Sx) + mask.stride];
-                m_sum += m[(c << Sx) + 1 + mask.stride];
-            }
-            int const weight = static_cast<int>(round2(m_sum, Sx + Sy));
-            int64_t const blended = round2(
-                (weight * p0[c]) + ((mask_weight_max - weight) * p1[c]),
-                shift
-            );
+            int const weight = mask_weight_at(m, mask.stride, sub, c);
+            int64_t const blended =
+                round2((weight * p0[c]) + ((mask_weight_max - weight) * p1[c]), shift);
             out[c] = static_cast<Sample>(std::clamp<int64_t>(blended, 0, params.max_value));
         }
     }
@@ -343,14 +350,10 @@ void blend_compound_rows(
 [[nodiscard]] __m256i blend_intra_16(__m256i inter, __m256i intra, __m256i weight) {
     __m256i const rest = _mm256_sub_epi16(_mm256_set1_epi16(mask_weight_max), weight);
     // The unpacks and the pack work per 128-bit lane and cancel each other out.
-    __m256i const lo = _mm256_madd_epi16(
-        _mm256_unpacklo_epi16(intra, inter),
-        _mm256_unpacklo_epi16(weight, rest)
-    );
-    __m256i const hi = _mm256_madd_epi16(
-        _mm256_unpackhi_epi16(intra, inter),
-        _mm256_unpackhi_epi16(weight, rest)
-    );
+    __m256i const lo =
+        _mm256_madd_epi16(_mm256_unpacklo_epi16(intra, inter), _mm256_unpacklo_epi16(weight, rest));
+    __m256i const hi =
+        _mm256_madd_epi16(_mm256_unpackhi_epi16(intra, inter), _mm256_unpackhi_epi16(weight, rest));
     __m256i const round = _mm256_set1_epi32(1 << (mask_weight_bits - 1));
     return _mm256_packus_epi32(
         _mm256_srai_epi32(_mm256_add_epi32(lo, round), mask_weight_bits),
@@ -371,12 +374,16 @@ void blend_compound_rows(
     );
 }
 
-template<int Sx, int Sy>
-void blend_inter_intra_rows(PlaneView dst, ConstPlaneView intra, ConstMaskView mask) {
+void blend_inter_intra_rows(
+    PlaneView dst,
+    ConstPlaneView intra,
+    ConstMaskView mask,
+    PlaneSubsampling sub
+) {
     for (int r = 0; r < dst.height; ++r) {
         Sample* const inter = dst.data + (r * dst.stride);
         Sample const* const in = intra.data + (r * intra.stride);
-        MaskWeight const* const m = mask.data + ((r << Sy) * mask.stride);
+        MaskWeight const* const m = mask.data + ((r << sub.y) * mask.stride);
         int c = 0;
         for (; c + step_wide <= dst.width; c += step_wide) {
             yy_storeu_256(
@@ -384,7 +391,7 @@ void blend_inter_intra_rows(PlaneView dst, ConstPlaneView intra, ConstMaskView m
                 blend_intra_16(
                     yy_loadu_256(inter + c),
                     yy_loadu_256(in + c),
-                    mask_weights<16, Sx, Sy>(m + (c << Sx), mask.stride)
+                    mask_weights_16(m + (c << sub.x), mask.stride, sub)
                 )
             );
         }
@@ -394,7 +401,7 @@ void blend_inter_intra_rows(PlaneView dst, ConstPlaneView intra, ConstMaskView m
                 blend_intra_8(
                     xx_loadu_128(inter + c),
                     xx_loadu_128(in + c),
-                    mask_weights<8, Sx, Sy>(m + (c << Sx), mask.stride)
+                    mask_weights_small(m + (c << sub.x), mask.stride, sub, step_mid)
                 )
             );
             c += step_mid;
@@ -406,25 +413,16 @@ void blend_inter_intra_rows(PlaneView dst, ConstPlaneView intra, ConstMaskView m
                 blend_intra_8(
                     xx_loadl_64(inter + c),
                     xx_loadl_64(in + c),
-                    mask_weights<4, Sx, Sy>(m + (c << Sx), mask.stride)
+                    mask_weights_small(m + (c << sub.x), mask.stride, sub, step_narrow)
                 )
             );
             c += step_narrow;
         }
         for (; c < dst.width; ++c) {
-            int m_sum = m[c << Sx];
-            if constexpr (Sx == 1) {
-                m_sum += m[(c << Sx) + 1];
-            }
-            if constexpr (Sy == 1) {
-                m_sum += m[(c << Sx) + mask.stride];
-                m_sum += m[(c << Sx) + 1 + mask.stride];
-            }
-            int const weight = static_cast<int>(round2(m_sum, Sx + Sy));
-            inter[c] = static_cast<Sample>(round2(
-                (weight * in[c]) + ((mask_weight_max - weight) * inter[c]),
-                mask_weight_bits
-            ));
+            int const weight = mask_weight_at(m, mask.stride, sub, c);
+            inter[c] = static_cast<Sample>(
+                round2((weight * in[c]) + ((mask_weight_max - weight) * inter[c]), mask_weight_bits)
+            );
         }
     }
 }
@@ -439,17 +437,17 @@ void blend_compound(
     PlaneSubsampling mask_subsampling,
     BitDepth depth
 ) {
-    CompoundBlend const params{
-        .shift = mask_weight_bits + inter_rounding(depth, true).post_round,
-        .max_value = max_sample(depth),
-    };
-    if (mask_subsampling.x == 0) {
-        blend_compound_rows<0, 0>(dst, pred0, pred1, mask, params);
-    } else if (mask_subsampling.y == 0) {
-        blend_compound_rows<1, 0>(dst, pred0, pred1, mask, params);
-    } else {
-        blend_compound_rows<1, 1>(dst, pred0, pred1, mask, params);
-    }
+    blend_compound_rows(
+        dst,
+        pred0,
+        pred1,
+        mask,
+        mask_subsampling,
+        CompoundBlend{
+            .shift = mask_weight_bits + inter_rounding(depth, true).post_round,
+            .max_value = max_sample(depth),
+        }
+    );
 }
 
 void blend_inter_intra(
@@ -458,13 +456,7 @@ void blend_inter_intra(
     ConstMaskView mask,
     PlaneSubsampling subsampling
 ) {
-    if (subsampling.x == 0) {
-        blend_inter_intra_rows<0, 0>(dst, intra, mask);
-    } else if (subsampling.y == 0) {
-        blend_inter_intra_rows<1, 0>(dst, intra, mask);
-    } else {
-        blend_inter_intra_rows<1, 1>(dst, intra, mask);
-    }
+    blend_inter_intra_rows(dst, intra, mask, subsampling);
 }
 
 } // namespace nyav2::avx2

@@ -357,6 +357,41 @@ struct Bench {
                    kernels.blend_compound(dst, view0, view1, mask_view, {}, depth);
                    return static_cast<uint64_t>(dst.data[i % side]);
                }));
+        // A chroma block of a 4:2:0 stream: the mask covers twice the plane's samples.
+        std::vector<nyav2::MaskWeight> luma_mask(count * 4);
+        constexpr int luma_side = side * 2;
+        nyav2::MaskView const luma_mask_view(luma_mask.data(), luma_side, luma_side, luma_side);
+        nyav2::wedge_mask(nyav2::BlockSize::Block32x32, 5, 0, luma_mask_view);
+        report(
+            "blend_compound_16x16_420",
+            measure(repeats, iterations, [&](int64_t i) {
+                kernels.blend_compound(dst, view0, view1, luma_mask_view, {.x = 1, .y = 1}, depth);
+                return static_cast<uint64_t>(dst.data[i % side]);
+            })
+        );
+        ConstPlaneView const intra(data.b.data(), plane_size, side, side);
+        report("blend_inter_intra_16x16", measure(repeats, iterations, [&](int64_t i) {
+                   kernels.blend_inter_intra(dst, intra, mask_view, {});
+                   return static_cast<uint64_t>(dst.data[i % side]);
+               }));
+        // The extended filter: a block of 16x16 with four boxes, each the whole plane.
+        std::vector<nyav2::WarpBox> const boxes(
+            nyav2::warp_box_count(side, side),
+            nyav2::WarpBox{
+                .first_x = 0,
+                .first_y = 0,
+                .last_x = plane_size - 1,
+                .last_y = plane_size - 1,
+            }
+        );
+        report("warp_extended_16x16", measure(repeats, iterations, [&](int64_t i) {
+                   Position const at = position(i);
+                   nyav2::WarpTarget const target{.pred = view1, .x = at.x, .y = at.y, .sub = {}};
+                   kernels.warp_extended(ref, model, target, {}, boxes, rounding);
+                   return static_cast<uint64_t>(
+                       static_cast<uint32_t>(pred1[static_cast<size_t>(i) % count])
+                   );
+               }));
     }
 
     // The two sub-pixel passes of one `side` x `side` block, each on its own.

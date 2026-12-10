@@ -164,6 +164,11 @@ struct KernelTable {
     };
 }
 
+// The warp filters of `table`, for `warp_predict`.
+[[nodiscard]] inline WarpKernels warp_kernels(KernelTable const& table) {
+    return {.affine = table.warp_affine, .extended = table.warp_extended};
+}
+
 // The table of one level. Valid for the whole program.
 [[nodiscard]] KernelTable const& kernel_table(CpuLevel level);
 

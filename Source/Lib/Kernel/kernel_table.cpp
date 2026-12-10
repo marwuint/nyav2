@@ -56,6 +56,8 @@ constexpr KernelTable avx2_table = [] {
     table.compound_average = avx2::compound_average;
     table.blend_compound = avx2::blend_compound;
     table.blend_inter_intra = avx2::blend_inter_intra;
+    table.warp_affine = avx2::warp_affine;
+    table.warp_extended = avx2::warp_extended;
 #endif
     return table;
 }();
