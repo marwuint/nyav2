@@ -20,52 +20,73 @@ namespace nyav2 {
 
 namespace {
 
-// AV2 spec 7.5: slot `nsymbs` of a CDF holds its symbol count, which becomes (3 * count) >> 2.
-template<size_t M>
-void reduce_counter(std::array<CdfProb, M>& cdf, size_t const nsymbs) {
-    NY_ASSERT(cdf_size(static_cast<int>(nsymbs)) <= M);
-    cdf[nsymbs] = static_cast<CdfProb>((3U * cdf[nsymbs]) >> 2U);
+// The CDF visitor: `f(nsymbs, cdf, others...)` for every CDF of a member and the CDFs at the
+// same place in the same member of other contexts, in memory order. `cdf` spans the CDF's slots
+// (see `Entropy/cdf.hpp`), `nsymbs` is its alphabet size.
+template<class F, class... Others>
+void visit_cdfs(F& f, NmvComponent& s, Others&... others);
+template<class F, class... Others>
+void visit_cdfs(F& f, NmvContext& s, Others&... others);
+template<class F, class... Others>
+void visit_cdfs(F& f, SegmentationProbs& s, Others&... others);
+template<class F, class... Others>
+void visit_cdfs(F& f, FrameContext& fc, Others&... others);
+
+template<class F, size_t M, class... Others>
+void visit_cdfs(F& f, std::array<CdfProb, M>& cdf, Others&... others) {
+    f(M - 4, std::span<CdfProb>(cdf), std::span<CdfProb const>(others)...);
 }
 
-// A CDF array whose CDFs all have the alphabet size their slot is declared for.
-template<size_t M>
-void reduce_counters(std::array<CdfProb, M>& cdf) {
-    reduce_counter(cdf, M - 4);
-}
-
-template<class T, size_t K>
-void reduce_counters(std::array<T, K>& cdfs) {
-    for (T& cdf : cdfs) {
-        reduce_counters(cdf);
+template<class F, class T, size_t K, class... Others>
+void visit_cdfs(F& f, std::array<T, K>& cdfs, Others&... others) {
+    for (size_t k = 0; k < K; ++k) {
+        visit_cdfs(f, cdfs[k], others[k]...);
     }
 }
 
 // A CDF array with narrower CDFs in some slots: `alphabets` gives each slot's alphabet size in
 // memory order, 0 for a slot that holds no CDF.
-template<size_t M>
-void reduce_next(std::array<CdfProb, M>& cdf, std::span<uint8_t const>& alphabets) {
+template<class F, size_t M, class... Others>
+void visit_next(
+    F& f,
+    std::span<uint8_t const>& alphabets,
+    std::array<CdfProb, M>& cdf,
+    Others&... others
+) {
     if (alphabets.front() != 0) {
-        reduce_counter(cdf, alphabets.front());
+        NY_ASSERT(cdf_size(alphabets.front()) <= M);
+        f(size_t{alphabets.front()}, std::span<CdfProb>(cdf), std::span<CdfProb const>(others)...);
     }
     alphabets = alphabets.subspan(1);
 }
 
-template<class T, size_t K>
-void reduce_next(std::array<T, K>& cdfs, std::span<uint8_t const>& alphabets) {
-    for (T& cdf : cdfs) {
-        reduce_next(cdf, alphabets);
+template<class F, class T, size_t K, class... Others>
+void visit_next(
+    F& f,
+    std::span<uint8_t const>& alphabets,
+    std::array<T, K>& cdfs,
+    Others&... others
+) {
+    for (size_t k = 0; k < K; ++k) {
+        visit_next(f, alphabets, cdfs[k], others[k]...);
     }
 }
 
-template<class T, size_t K, size_t S>
-void reduce_counters(std::array<T, K>& cdfs, std::array<uint8_t, S> const& alphabets) {
+template<class F, size_t S, class T, size_t K, class... Others>
+void visit_mixed(
+    F& f,
+    std::array<uint8_t, S> const& alphabets,
+    std::array<T, K>& cdfs,
+    Others&... others
+) {
     std::span<uint8_t const> rest = alphabets;
-    reduce_next(cdfs, rest);
+    visit_next(f, rest, cdfs, others...);
     NY_ASSERT(rest.empty());
 }
 
-void reduce_counters(NmvComponent& s) {
-    reduce_counters(s.amvd_indices_cdf);
+template<class F, class... Others>
+void visit_cdfs(F& f, NmvComponent& s, Others&... others) {
+    visit_cdfs(f, s.amvd_indices_cdf, others.amvd_indices_cdf...);
 }
 
 constexpr std::array<uint8_t, 7> nmv_context_joint_shell_class_cdf_0_alphabets{
@@ -88,29 +109,39 @@ constexpr std::array<uint8_t, 7> nmv_context_joint_shell_class_cdf_1_alphabets{
     8,
 };
 
-void reduce_counters(NmvContext& s) {
-    reduce_counters(s.joint_shell_set_cdf);
-    reduce_counters(s.joint_shell_class_cdf_0, nmv_context_joint_shell_class_cdf_0_alphabets);
-    reduce_counters(s.joint_shell_class_cdf_1, nmv_context_joint_shell_class_cdf_1_alphabets);
-    reduce_counters(s.joint_shell_last_two_classes_cdf);
-    reduce_counters(s.shell_offset_low_class_cdf);
-    reduce_counters(s.shell_offset_class2_cdf);
-    reduce_counters(s.shell_offset_other_class_cdf);
-    reduce_counters(s.col_mv_greater_flags_cdf);
-    reduce_counters(s.col_mv_index_cdf);
-    reduce_counters(s.amvd_joints_cdf);
-    for (NmvComponent& item : s.comps) {
-        reduce_counters(item);
-    }
+template<class F, class... Others>
+void visit_cdfs(F& f, NmvContext& s, Others&... others) {
+    visit_cdfs(f, s.joint_shell_set_cdf, others.joint_shell_set_cdf...);
+    visit_mixed(
+        f,
+        nmv_context_joint_shell_class_cdf_0_alphabets,
+        s.joint_shell_class_cdf_0,
+        others.joint_shell_class_cdf_0...
+    );
+    visit_mixed(
+        f,
+        nmv_context_joint_shell_class_cdf_1_alphabets,
+        s.joint_shell_class_cdf_1,
+        others.joint_shell_class_cdf_1...
+    );
+    visit_cdfs(f, s.joint_shell_last_two_classes_cdf, others.joint_shell_last_two_classes_cdf...);
+    visit_cdfs(f, s.shell_offset_low_class_cdf, others.shell_offset_low_class_cdf...);
+    visit_cdfs(f, s.shell_offset_class2_cdf, others.shell_offset_class2_cdf...);
+    visit_cdfs(f, s.shell_offset_other_class_cdf, others.shell_offset_other_class_cdf...);
+    visit_cdfs(f, s.col_mv_greater_flags_cdf, others.col_mv_greater_flags_cdf...);
+    visit_cdfs(f, s.col_mv_index_cdf, others.col_mv_index_cdf...);
+    visit_cdfs(f, s.amvd_joints_cdf, others.amvd_joints_cdf...);
+    visit_cdfs(f, s.comps, others.comps...);
 }
 
-void reduce_counters(SegmentationProbs& s) {
-    reduce_counters(s.pred_cdf);
-    reduce_counters(s.tree_cdf);
-    reduce_counters(s.tree_cdf1);
-    reduce_counters(s.spatial_pred_seg_cdf);
-    reduce_counters(s.spatial_pred_seg_cdf1);
-    reduce_counters(s.seg_id_ext_flag_cdf);
+template<class F, class... Others>
+void visit_cdfs(F& f, SegmentationProbs& s, Others&... others) {
+    visit_cdfs(f, s.pred_cdf, others.pred_cdf...);
+    visit_cdfs(f, s.tree_cdf, others.tree_cdf...);
+    visit_cdfs(f, s.tree_cdf1, others.tree_cdf1...);
+    visit_cdfs(f, s.spatial_pred_seg_cdf, others.spatial_pred_seg_cdf...);
+    visit_cdfs(f, s.spatial_pred_seg_cdf1, others.spatial_pred_seg_cdf1...);
+    visit_cdfs(f, s.seg_id_ext_flag_cdf, others.seg_id_ext_flag_cdf...);
 }
 
 constexpr std::array<uint8_t, 35> frame_context_palette_y_color_index_cdf_alphabets{
@@ -146,6 +177,181 @@ constexpr std::array<uint8_t, 60> frame_context_inter_ext_tx_cdf_alphabets{
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
 };
+
+template<class F, class... Others>
+void visit_cdfs(F& f, FrameContext& fc, Others&... others) {
+    visit_cdfs(f, fc.txb_skip_cdf, others.txb_skip_cdf...);
+    visit_cdfs(f, fc.v_txb_skip_cdf, others.v_txb_skip_cdf...);
+    visit_cdfs(f, fc.eob_extra_cdf, others.eob_extra_cdf...);
+    visit_cdfs(f, fc.dc_sign_cdf, others.dc_sign_cdf...);
+    visit_cdfs(f, fc.eob_flag_cdf16, others.eob_flag_cdf16...);
+    visit_cdfs(f, fc.eob_flag_cdf32, others.eob_flag_cdf32...);
+    visit_cdfs(f, fc.eob_flag_cdf64, others.eob_flag_cdf64...);
+    visit_cdfs(f, fc.eob_flag_cdf128, others.eob_flag_cdf128...);
+    visit_cdfs(f, fc.eob_flag_cdf256, others.eob_flag_cdf256...);
+    visit_cdfs(f, fc.eob_flag_cdf512, others.eob_flag_cdf512...);
+    visit_cdfs(f, fc.eob_flag_cdf1024, others.eob_flag_cdf1024...);
+    visit_cdfs(f, fc.coeff_base_lf_cdf, others.coeff_base_lf_cdf...);
+    visit_cdfs(f, fc.coeff_base_lf_eob_cdf, others.coeff_base_lf_eob_cdf...);
+    visit_cdfs(f, fc.coeff_base_cdf, others.coeff_base_cdf...);
+    visit_cdfs(f, fc.coeff_base_eob_cdf, others.coeff_base_eob_cdf...);
+    visit_cdfs(f, fc.coeff_br_lf_cdf, others.coeff_br_lf_cdf...);
+    visit_cdfs(f, fc.coeff_br_cdf, others.coeff_br_cdf...);
+    visit_cdfs(f, fc.coeff_base_lf_uv_cdf, others.coeff_base_lf_uv_cdf...);
+    visit_cdfs(f, fc.coeff_base_lf_eob_uv_cdf, others.coeff_base_lf_eob_uv_cdf...);
+    visit_cdfs(f, fc.coeff_base_uv_cdf, others.coeff_base_uv_cdf...);
+    visit_cdfs(f, fc.coeff_base_eob_uv_cdf, others.coeff_base_eob_uv_cdf...);
+    visit_cdfs(f, fc.coeff_br_uv_cdf, others.coeff_br_uv_cdf...);
+    visit_cdfs(f, fc.idtx_sign_cdf, others.idtx_sign_cdf...);
+    visit_cdfs(f, fc.coeff_base_cdf_idtx, others.coeff_base_cdf_idtx...);
+    visit_cdfs(f, fc.coeff_br_cdf_idtx, others.coeff_br_cdf_idtx...);
+    visit_cdfs(f, fc.coeff_base_bob_cdf, others.coeff_base_bob_cdf...);
+    visit_cdfs(f, fc.coeff_base_ph_cdf, others.coeff_base_ph_cdf...);
+    visit_cdfs(f, fc.inter_single_mode_cdf, others.inter_single_mode_cdf...);
+    visit_cdfs(f, fc.inter_warp_mode_cdf, others.inter_warp_mode_cdf...);
+    visit_cdfs(f, fc.is_warpmv_or_warp_newmv_cdf, others.is_warpmv_or_warp_newmv_cdf...);
+    visit_cdfs(f, fc.drl_cdf, others.drl_cdf...);
+    visit_cdfs(f, fc.skip_drl_cdf, others.skip_drl_cdf...);
+    visit_cdfs(f, fc.tip_drl_cdf, others.tip_drl_cdf...);
+    visit_cdfs(f, fc.refinemv_flag_cdf, others.refinemv_flag_cdf...);
+    visit_cdfs(f, fc.use_optflow_cdf, others.use_optflow_cdf...);
+    visit_cdfs(f, fc.inter_compound_mode_is_joint_cdf, others.inter_compound_mode_is_joint_cdf...);
+    visit_cdfs(
+        f,
+        fc.inter_compound_mode_non_joint_type_cdf,
+        others.inter_compound_mode_non_joint_type_cdf...
+    );
+    visit_cdfs(
+        f,
+        fc.inter_compound_mode_same_refs_cdf,
+        others.inter_compound_mode_same_refs_cdf...
+    );
+    visit_cdfs(f, fc.amvd_mode_cdf, others.amvd_mode_cdf...);
+    visit_cdfs(f, fc.cwp_idx_cdf, others.cwp_idx_cdf...);
+    visit_cdfs(f, fc.jmvd_scale_mode_cdf, others.jmvd_scale_mode_cdf...);
+    visit_cdfs(f, fc.jmvd_amvd_scale_mode_cdf, others.jmvd_amvd_scale_mode_cdf...);
+    visit_cdfs(f, fc.compound_type_cdf, others.compound_type_cdf...);
+    visit_cdfs(f, fc.wedge_quad_cdf, others.wedge_quad_cdf...);
+    visit_cdfs(f, fc.wedge_angle_cdf, others.wedge_angle_cdf...);
+    visit_cdfs(f, fc.wedge_dist_cdf, others.wedge_dist_cdf...);
+    visit_cdfs(f, fc.wedge_dist_cdf2, others.wedge_dist_cdf2...);
+    visit_cdfs(f, fc.warp_interintra_cdf, others.warp_interintra_cdf...);
+    visit_cdfs(f, fc.interintra_cdf, others.interintra_cdf...);
+    visit_cdfs(f, fc.wedge_interintra_cdf, others.wedge_interintra_cdf...);
+    visit_cdfs(f, fc.interintra_mode_cdf, others.interintra_mode_cdf...);
+    visit_cdfs(f, fc.warp_causal_cdf, others.warp_causal_cdf...);
+    visit_cdfs(f, fc.warp_ref_idx_cdf, others.warp_ref_idx_cdf...);
+    visit_cdfs(f, fc.warpmv_with_mvd_flag_cdf, others.warpmv_with_mvd_flag_cdf...);
+    visit_cdfs(f, fc.warp_precision_idx_cdf, others.warp_precision_idx_cdf...);
+    visit_cdfs(f, fc.warp_delta_param_cdf, others.warp_delta_param_cdf...);
+    visit_cdfs(f, fc.warp_param_sign_cdf, others.warp_param_sign_cdf...);
+    visit_cdfs(f, fc.warp_delta_param_high_cdf, others.warp_delta_param_high_cdf...);
+    visit_cdfs(f, fc.warp_extend_cdf, others.warp_extend_cdf...);
+    visit_cdfs(f, fc.bawp_cdf, others.bawp_cdf...);
+    visit_cdfs(f, fc.explicit_bawp_cdf, others.explicit_bawp_cdf...);
+    visit_cdfs(f, fc.explicit_bawp_scale_cdf, others.explicit_bawp_scale_cdf...);
+    visit_cdfs(f, fc.tip_cdf, others.tip_cdf...);
+    visit_cdfs(f, fc.tip_pred_mode_cdf, others.tip_pred_mode_cdf...);
+    visit_cdfs(f, fc.palette_y_size_cdf, others.palette_y_size_cdf...);
+    visit_cdfs(f, fc.palette_uv_size_cdf, others.palette_uv_size_cdf...);
+    visit_cdfs(f, fc.identity_row_cdf_y, others.identity_row_cdf_y...);
+    visit_cdfs(f, fc.identity_row_cdf_uv, others.identity_row_cdf_uv...);
+    visit_mixed(
+        f,
+        frame_context_palette_y_color_index_cdf_alphabets,
+        fc.palette_y_color_index_cdf,
+        others.palette_y_color_index_cdf...
+    );
+    visit_cdfs(f, fc.palette_y_mode_cdf, others.palette_y_mode_cdf...);
+    visit_cdfs(f, fc.palette_uv_mode_cdf, others.palette_uv_mode_cdf...);
+    visit_cdfs(f, fc.comp_inter_cdf, others.comp_inter_cdf...);
+    visit_cdfs(f, fc.single_ref_cdf, others.single_ref_cdf...);
+    visit_cdfs(f, fc.comp_ref0_cdf, others.comp_ref0_cdf...);
+    visit_cdfs(f, fc.comp_ref1_cdf, others.comp_ref1_cdf...);
+    visit_cdfs(f, fc.txfm_do_partition_cdf, others.txfm_do_partition_cdf...);
+    visit_cdfs(f, fc.txfm_2or3_way_partition_type_cdf, others.txfm_2or3_way_partition_type_cdf...);
+    visit_cdfs(f, fc.txfm_4way_partition_type_cdf, others.txfm_4way_partition_type_cdf...);
+    visit_cdfs(f, fc.lossless_tx_size_cdf, others.lossless_tx_size_cdf...);
+    visit_cdfs(f, fc.lossless_inter_tx_type_cdf, others.lossless_inter_tx_type_cdf...);
+    visit_cdfs(f, fc.comp_group_idx_cdf, others.comp_group_idx_cdf...);
+    visit_cdfs(f, fc.bru_mode_cdf, others.bru_mode_cdf...);
+    visit_cdfs(f, fc.skip_mode_cdfs, others.skip_mode_cdfs...);
+    visit_cdfs(f, fc.skip_txfm_cdfs, others.skip_txfm_cdfs...);
+    visit_cdfs(f, fc.intra_inter_cdf, others.intra_inter_cdf...);
+    visit_cdfs(f, fc.nmvc, others.nmvc...);
+    visit_cdfs(f, fc.ndvc, others.ndvc...);
+    visit_cdfs(f, fc.intrabc_cdf, others.intrabc_cdf...);
+    visit_cdfs(f, fc.intrabc_mode_cdf, others.intrabc_mode_cdf...);
+    visit_cdfs(f, fc.intrabc_bv_precision_cdf, others.intrabc_bv_precision_cdf...);
+    visit_cdfs(f, fc.morph_pred_cdf, others.morph_pred_cdf...);
+    visit_cdfs(f, fc.seg, others.seg...);
+    visit_cdfs(f, fc.intra_dip_cdf, others.intra_dip_cdf...);
+    visit_cdfs(f, fc.intra_dip_mode_n6_cdf, others.intra_dip_mode_n6_cdf...);
+    visit_cdfs(f, fc.switchable_flex_restore_cdf, others.switchable_flex_restore_cdf...);
+    visit_cdfs(f, fc.ccso_cdf, others.ccso_cdf...);
+    visit_cdfs(f, fc.cdef_strength_index0_cdf, others.cdef_strength_index0_cdf...);
+    visit_mixed(f, frame_context_cdef_cdf_alphabets, fc.cdef_cdf, others.cdef_cdf...);
+    visit_cdfs(f, fc.gdf_cdf, others.gdf_cdf...);
+    visit_cdfs(f, fc.wienerns_restore_cdf, others.wienerns_restore_cdf...);
+    visit_cdfs(f, fc.wienerns_length_cdf, others.wienerns_length_cdf...);
+    visit_cdfs(f, fc.wienerns_uv_sym_cdf, others.wienerns_uv_sym_cdf...);
+    visit_cdfs(f, fc.wienerns_4part_cdf, others.wienerns_4part_cdf...);
+    visit_cdfs(f, fc.pc_wiener_restore_cdf, others.pc_wiener_restore_cdf...);
+    visit_cdfs(f, fc.mrl_index_cdf, others.mrl_index_cdf...);
+    visit_cdfs(f, fc.multi_line_mrl_cdf, others.multi_line_mrl_cdf...);
+    visit_cdfs(f, fc.dpcm_cdf, others.dpcm_cdf...);
+    visit_cdfs(f, fc.dpcm_vert_horz_cdf, others.dpcm_vert_horz_cdf...);
+    visit_cdfs(f, fc.dpcm_uv_cdf, others.dpcm_uv_cdf...);
+    visit_cdfs(f, fc.dpcm_uv_vert_horz_cdf, others.dpcm_uv_vert_horz_cdf...);
+    visit_cdfs(f, fc.fsc_mode_cdf, others.fsc_mode_cdf...);
+    visit_cdfs(f, fc.cfl_mhccp_cdf, others.cfl_mhccp_cdf...);
+    visit_cdfs(f, fc.cfl_index_cdf, others.cfl_index_cdf...);
+    visit_cdfs(f, fc.filter_dir_cdf, others.filter_dir_cdf...);
+    visit_cdfs(f, fc.y_mode_set_cdf, others.y_mode_set_cdf...);
+    visit_cdfs(f, fc.y_mode_idx_cdf, others.y_mode_idx_cdf...);
+    visit_cdfs(f, fc.y_mode_idx_offset_cdf, others.y_mode_idx_offset_cdf...);
+    visit_cdfs(f, fc.uv_mode_cdf, others.uv_mode_cdf...);
+    visit_cdfs(f, fc.cfl_cdf, others.cfl_cdf...);
+    visit_cdfs(f, fc.do_split_cdf, others.do_split_cdf...);
+    visit_cdfs(f, fc.do_square_split_cdf, others.do_square_split_cdf...);
+    visit_cdfs(f, fc.rect_type_cdf, others.rect_type_cdf...);
+    visit_cdfs(f, fc.region_type_cdf, others.region_type_cdf...);
+    visit_cdfs(f, fc.do_ext_partition_cdf, others.do_ext_partition_cdf...);
+    visit_cdfs(f, fc.do_uneven_4way_partition_cdf, others.do_uneven_4way_partition_cdf...);
+    visit_cdfs(f, fc.switchable_interp_cdf, others.switchable_interp_cdf...);
+    visit_cdfs(f, fc.delta_q_cdf, others.delta_q_cdf...);
+    visit_mixed(
+        f,
+        frame_context_intra_ext_tx_cdf_alphabets,
+        fc.intra_ext_tx_cdf,
+        others.intra_ext_tx_cdf...
+    );
+    visit_mixed(
+        f,
+        frame_context_inter_ext_tx_cdf_alphabets,
+        fc.inter_ext_tx_cdf,
+        others.inter_ext_tx_cdf...
+    );
+    visit_cdfs(f, fc.inter_tx_type_set, others.inter_tx_type_set...);
+    visit_cdfs(f, fc.inter_tx_type_idx, others.inter_tx_type_idx...);
+    visit_cdfs(f, fc.inter_tx_type_offset_1, others.inter_tx_type_offset_1...);
+    visit_cdfs(f, fc.inter_tx_type_offset_2, others.inter_tx_type_offset_2...);
+    visit_cdfs(f, fc.tx_ext_32_cdf, others.tx_ext_32_cdf...);
+    visit_cdfs(f, fc.intra_ext_tx_short_side_cdf, others.intra_ext_tx_short_side_cdf...);
+    visit_cdfs(f, fc.inter_ext_tx_short_side_cdf, others.inter_ext_tx_short_side_cdf...);
+    visit_cdfs(f, fc.cfl_sign_cdf, others.cfl_sign_cdf...);
+    visit_cdfs(f, fc.cfl_alpha_cdf, others.cfl_alpha_cdf...);
+    visit_cdfs(f, fc.stx_cdf, others.stx_cdf...);
+    visit_cdfs(f, fc.most_probable_stx_set_cdf, others.most_probable_stx_set_cdf...);
+    visit_cdfs(
+        f,
+        fc.most_probable_stx_set_cdf_adst_adst,
+        others.most_probable_stx_set_cdf_adst_adst...
+    );
+    visit_cdfs(f, fc.pb_mv_mpp_flag_cdf, others.pb_mv_mpp_flag_cdf...);
+    visit_cdfs(f, fc.pb_mv_precision_cdf, others.pb_mv_precision_cdf...);
+    visit_cdfs(f, fc.cctx_type_cdf, others.cctx_type_cdf...);
+}
 
 NmvContext default_nmv_context() {
     NmvContext nmv{};
@@ -333,153 +539,43 @@ void init_non_coeff_cdfs(FrameContext& fc, bool const reduced_tx_part_set) {
 
 // AV2 spec 7.5. Each CDF's alphabet size is the one its default table gives it.
 void reset_symbol_counters(FrameContext& fc) {
-    reduce_counters(fc.txb_skip_cdf);
-    reduce_counters(fc.v_txb_skip_cdf);
-    reduce_counters(fc.eob_extra_cdf);
-    reduce_counters(fc.dc_sign_cdf);
-    reduce_counters(fc.eob_flag_cdf16);
-    reduce_counters(fc.eob_flag_cdf32);
-    reduce_counters(fc.eob_flag_cdf64);
-    reduce_counters(fc.eob_flag_cdf128);
-    reduce_counters(fc.eob_flag_cdf256);
-    reduce_counters(fc.eob_flag_cdf512);
-    reduce_counters(fc.eob_flag_cdf1024);
-    reduce_counters(fc.coeff_base_lf_cdf);
-    reduce_counters(fc.coeff_base_lf_eob_cdf);
-    reduce_counters(fc.coeff_base_cdf);
-    reduce_counters(fc.coeff_base_eob_cdf);
-    reduce_counters(fc.coeff_br_lf_cdf);
-    reduce_counters(fc.coeff_br_cdf);
-    reduce_counters(fc.coeff_base_lf_uv_cdf);
-    reduce_counters(fc.coeff_base_lf_eob_uv_cdf);
-    reduce_counters(fc.coeff_base_uv_cdf);
-    reduce_counters(fc.coeff_base_eob_uv_cdf);
-    reduce_counters(fc.coeff_br_uv_cdf);
-    reduce_counters(fc.idtx_sign_cdf);
-    reduce_counters(fc.coeff_base_cdf_idtx);
-    reduce_counters(fc.coeff_br_cdf_idtx);
-    reduce_counters(fc.coeff_base_bob_cdf);
-    reduce_counters(fc.coeff_base_ph_cdf);
-    reduce_counters(fc.inter_single_mode_cdf);
-    reduce_counters(fc.inter_warp_mode_cdf);
-    reduce_counters(fc.is_warpmv_or_warp_newmv_cdf);
-    reduce_counters(fc.drl_cdf);
-    reduce_counters(fc.skip_drl_cdf);
-    reduce_counters(fc.tip_drl_cdf);
-    reduce_counters(fc.refinemv_flag_cdf);
-    reduce_counters(fc.use_optflow_cdf);
-    reduce_counters(fc.inter_compound_mode_is_joint_cdf);
-    reduce_counters(fc.inter_compound_mode_non_joint_type_cdf);
-    reduce_counters(fc.inter_compound_mode_same_refs_cdf);
-    reduce_counters(fc.amvd_mode_cdf);
-    reduce_counters(fc.cwp_idx_cdf);
-    reduce_counters(fc.jmvd_scale_mode_cdf);
-    reduce_counters(fc.jmvd_amvd_scale_mode_cdf);
-    reduce_counters(fc.compound_type_cdf);
-    reduce_counters(fc.wedge_quad_cdf);
-    reduce_counters(fc.wedge_angle_cdf);
-    reduce_counters(fc.wedge_dist_cdf);
-    reduce_counters(fc.wedge_dist_cdf2);
-    reduce_counters(fc.warp_interintra_cdf);
-    reduce_counters(fc.interintra_cdf);
-    reduce_counters(fc.wedge_interintra_cdf);
-    reduce_counters(fc.interintra_mode_cdf);
-    reduce_counters(fc.warp_causal_cdf);
-    reduce_counters(fc.warp_ref_idx_cdf);
-    reduce_counters(fc.warpmv_with_mvd_flag_cdf);
-    reduce_counters(fc.warp_precision_idx_cdf);
-    reduce_counters(fc.warp_delta_param_cdf);
-    reduce_counters(fc.warp_param_sign_cdf);
-    reduce_counters(fc.warp_delta_param_high_cdf);
-    reduce_counters(fc.warp_extend_cdf);
-    reduce_counters(fc.bawp_cdf);
-    reduce_counters(fc.explicit_bawp_cdf);
-    reduce_counters(fc.explicit_bawp_scale_cdf);
-    reduce_counters(fc.tip_cdf);
-    reduce_counters(fc.tip_pred_mode_cdf);
-    reduce_counters(fc.palette_y_size_cdf);
-    reduce_counters(fc.palette_uv_size_cdf);
-    reduce_counters(fc.identity_row_cdf_y);
-    reduce_counters(fc.identity_row_cdf_uv);
-    reduce_counters(
-        fc.palette_y_color_index_cdf,
-        frame_context_palette_y_color_index_cdf_alphabets
-    );
-    reduce_counters(fc.palette_y_mode_cdf);
-    reduce_counters(fc.palette_uv_mode_cdf);
-    reduce_counters(fc.comp_inter_cdf);
-    reduce_counters(fc.single_ref_cdf);
-    reduce_counters(fc.comp_ref0_cdf);
-    reduce_counters(fc.comp_ref1_cdf);
-    reduce_counters(fc.txfm_do_partition_cdf);
-    reduce_counters(fc.txfm_2or3_way_partition_type_cdf);
-    reduce_counters(fc.txfm_4way_partition_type_cdf);
-    reduce_counters(fc.lossless_tx_size_cdf);
-    reduce_counters(fc.lossless_inter_tx_type_cdf);
-    reduce_counters(fc.comp_group_idx_cdf);
-    reduce_counters(fc.bru_mode_cdf);
-    reduce_counters(fc.skip_mode_cdfs);
-    reduce_counters(fc.skip_txfm_cdfs);
-    reduce_counters(fc.intra_inter_cdf);
-    reduce_counters(fc.nmvc);
-    reduce_counters(fc.ndvc);
-    reduce_counters(fc.intrabc_cdf);
-    reduce_counters(fc.intrabc_mode_cdf);
-    reduce_counters(fc.intrabc_bv_precision_cdf);
-    reduce_counters(fc.morph_pred_cdf);
-    reduce_counters(fc.seg);
-    reduce_counters(fc.intra_dip_cdf);
-    reduce_counters(fc.intra_dip_mode_n6_cdf);
-    reduce_counters(fc.switchable_flex_restore_cdf);
-    reduce_counters(fc.ccso_cdf);
-    reduce_counters(fc.cdef_strength_index0_cdf);
-    reduce_counters(fc.cdef_cdf, frame_context_cdef_cdf_alphabets);
-    reduce_counters(fc.gdf_cdf);
-    reduce_counters(fc.wienerns_restore_cdf);
-    reduce_counters(fc.wienerns_length_cdf);
-    reduce_counters(fc.wienerns_uv_sym_cdf);
-    reduce_counters(fc.wienerns_4part_cdf);
-    reduce_counters(fc.pc_wiener_restore_cdf);
-    reduce_counters(fc.mrl_index_cdf);
-    reduce_counters(fc.multi_line_mrl_cdf);
-    reduce_counters(fc.dpcm_cdf);
-    reduce_counters(fc.dpcm_vert_horz_cdf);
-    reduce_counters(fc.dpcm_uv_cdf);
-    reduce_counters(fc.dpcm_uv_vert_horz_cdf);
-    reduce_counters(fc.fsc_mode_cdf);
-    reduce_counters(fc.cfl_mhccp_cdf);
-    reduce_counters(fc.cfl_index_cdf);
-    reduce_counters(fc.filter_dir_cdf);
-    reduce_counters(fc.y_mode_set_cdf);
-    reduce_counters(fc.y_mode_idx_cdf);
-    reduce_counters(fc.y_mode_idx_offset_cdf);
-    reduce_counters(fc.uv_mode_cdf);
-    reduce_counters(fc.cfl_cdf);
-    reduce_counters(fc.do_split_cdf);
-    reduce_counters(fc.do_square_split_cdf);
-    reduce_counters(fc.rect_type_cdf);
-    reduce_counters(fc.region_type_cdf);
-    reduce_counters(fc.do_ext_partition_cdf);
-    reduce_counters(fc.do_uneven_4way_partition_cdf);
-    reduce_counters(fc.switchable_interp_cdf);
-    reduce_counters(fc.delta_q_cdf);
-    reduce_counters(fc.intra_ext_tx_cdf, frame_context_intra_ext_tx_cdf_alphabets);
-    reduce_counters(fc.inter_ext_tx_cdf, frame_context_inter_ext_tx_cdf_alphabets);
-    reduce_counters(fc.inter_tx_type_set);
-    reduce_counters(fc.inter_tx_type_idx);
-    reduce_counters(fc.inter_tx_type_offset_1);
-    reduce_counters(fc.inter_tx_type_offset_2);
-    reduce_counters(fc.tx_ext_32_cdf);
-    reduce_counters(fc.intra_ext_tx_short_side_cdf);
-    reduce_counters(fc.inter_ext_tx_short_side_cdf);
-    reduce_counters(fc.cfl_sign_cdf);
-    reduce_counters(fc.cfl_alpha_cdf);
-    reduce_counters(fc.stx_cdf);
-    reduce_counters(fc.most_probable_stx_set_cdf);
-    reduce_counters(fc.most_probable_stx_set_cdf_adst_adst);
-    reduce_counters(fc.pb_mv_mpp_flag_cdf);
-    reduce_counters(fc.pb_mv_precision_cdf);
-    reduce_counters(fc.cctx_type_cdf);
+    auto reduce = [](size_t nsymbs, std::span<CdfProb> cdf) {
+        cdf[nsymbs] = static_cast<CdfProb>((3U * cdf[nsymbs]) >> 2U);
+    };
+    visit_cdfs(reduce, fc);
+}
+
+// The probabilities of a CDF and its symbol count are slots 0 to nsymbs, all mixed the same way
+// (AVM avg_cdf_symbol); the inverted form mixes like the spec's.
+void blend_cdfs(FrameContext& fc, FrameContext const& saved) {
+    auto blend = [](size_t nsymbs, std::span<CdfProb> cdf, std::span<CdfProb const> other) {
+        for (size_t i = 0; i <= nsymbs; ++i) {
+            cdf[i] = static_cast<CdfProb>(((7U * cdf[i]) + other[i] + 4U) >> 3U);
+        }
+    };
+    visit_cdfs(blend, fc, saved);
+}
+
+void average_tile_cdfs(
+    FrameContext& fc,
+    std::span<FrameContext const> const tiles,
+    int const tiles_log2
+) {
+    auto const shift = static_cast<unsigned>(tiles_log2);
+    auto first = [shift](size_t nsymbs, std::span<CdfProb> cdf, std::span<CdfProb const> tile) {
+        for (size_t i = 0; i < cdf.size(); ++i) {
+            cdf[i] = static_cast<CdfProb>(i <= nsymbs ? tile[i] >> shift : tile[i]);
+        }
+    };
+    visit_cdfs(first, fc, tiles.front());
+    auto add = [shift](size_t nsymbs, std::span<CdfProb> cdf, std::span<CdfProb const> tile) {
+        for (size_t i = 0; i <= nsymbs; ++i) {
+            cdf[i] = static_cast<CdfProb>(cdf[i] + (tile[i] >> shift));
+        }
+    };
+    for (FrameContext const& tile : tiles.subspan(1)) {
+        visit_cdfs(add, fc, tile);
+    }
 }
 
 void init_default(FrameContext& fc, int const base_qindex, bool const reduced_tx_part_set) {

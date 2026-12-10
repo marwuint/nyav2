@@ -19,6 +19,7 @@
 #include <random>
 #include <regex>
 #include <string>
+#include <vector>
 
 extern "C" {
 #include "av2/common/av2_common_int.h"
@@ -1358,10 +1359,73 @@ void check_reset(Avm& avm) {
 
 } // namespace
 
+// Random probabilities and counts below CDF_PROB_TOP in every live slot, so that a mix
+// touching the wrong slot, or missing one, shows; AVM asserts each mixed value stays below it.
+void fill_mixable(FrameContext& fc, std::mt19937& rng) {
+    fill_live(fc, rng);
+    std::array<CdfProb, sizeof(FrameContext) / sizeof(CdfProb)> slots{};
+    std::memcpy(slots.data(), &fc, sizeof(FrameContext));
+    for (CdfProb& v : slots) {
+        v = static_cast<CdfProb>(v & 0x7fffU);
+    }
+    std::memcpy(&fc, slots.data(), sizeof(FrameContext));
+}
+
+// The primary and secondary blend of AVM's decoder (avg_primary_secondary_references).
+void check_blend(Avm& avm) {
+    std::mt19937 rng(22);
+    auto ours = std::make_unique<FrameContext>();
+    auto saved = std::make_unique<FrameContext>();
+    auto avm_saved = zeroed<FRAME_CONTEXT>();
+    for (int round = 0; round < 4; ++round) {
+        avm.init(60 * round, false);
+        nyav2::init_default(*ours, 60 * round, false);
+        nyav2::init_default(*saved, 300 - (60 * round), false);
+        fill_mixable(*ours, rng);
+        fill_mixable(*saved, rng);
+        std::memcpy(avm.fc.get(), ours.get(), sizeof(FrameContext));
+        std::memcpy(avm_saved.get(), saved.get(), sizeof(FrameContext));
+        av2_avg_cdf_symbols(avm.fc.get(), avm_saved.get(), 7, 1);
+        nyav2::blend_cdfs(*ours, *saved);
+        check_context(std::format("blend round {}", round), *ours, *avm.fc);
+    }
+}
+
+// The tile average of AVM's decoder (decoder_avg_tiles_cdfs).
+void check_tile_average(Avm& avm) {
+    std::mt19937 rng(23);
+    for (int const log2 : {0, 1, 2, 3}) {
+        size_t const count = size_t{1} << static_cast<unsigned>(log2);
+        std::vector<FrameContext> tiles(count);
+        std::vector<std::unique_ptr<FRAME_CONTEXT, FreeDeleter>> avm_tiles;
+        for (FrameContext& tile : tiles) {
+            nyav2::init_default(tile, static_cast<int>(rng() % 256), false);
+            fill_mixable(tile, rng);
+            avm_tiles.push_back(zeroed<FRAME_CONTEXT>());
+            std::memcpy(avm_tiles.back().get(), &tile, sizeof(FrameContext));
+        }
+        avm.init(100, false);
+        std::memcpy(avm.fc.get(), avm_tiles.front().get(), sizeof(FrameContext));
+        av2_shift_cdf_symbols(avm.fc.get(), static_cast<unsigned>(log2));
+        for (size_t i = 1; i < count; ++i) {
+            av2_cumulative_avg_cdf_symbols(
+                avm.fc.get(),
+                avm_tiles[i].get(),
+                static_cast<unsigned>(log2)
+            );
+        }
+        auto ours = std::make_unique<FrameContext>();
+        nyav2::average_tile_cdfs(*ours, tiles, log2);
+        check_context(std::format("tile average of {}", count), *ours, *avm.fc);
+    }
+}
+
 int main() {
     check_layout();
     Avm avm;
     check_init(avm);
     check_reset(avm);
+    check_blend(avm);
+    check_tile_average(avm);
     return check_result();
 }
