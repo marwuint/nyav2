@@ -8,10 +8,8 @@
 // specification. Samples are below 2^12.
 //
 // What the port changes:
-// - `sad_kernel_8xm_16bit_avx2` is upstream's 16-bit SAD of a block 8 wide; a grid cell is
-//   one such block, so `sad_grid` calls it once per cell. Strides are `ptrdiff_t` and
-//   pointers are `const`. Nothing else differs: `min`, `max` and a saturating subtract give
-//   |a - b| exactly for samples below 2^12, and the unpacks against zero widen it to 32 bits.
+// - `sad_kernel_8xm_16bit_avx2` (Dsp/sad_avx2.hpp) is upstream's 16-bit SAD of a block 8
+//   wide; a grid cell is one such block, so `sad_grid` calls it once per cell.
 // - `svt_aom_downsample_2d_avx2` is upstream's 8-bit routine for a decimation step of 2, which
 //   is the only step `downsample_2x2` takes (the parameter is gone, which brings the routine
 //   to six). Samples are 16 bits wide, so upstream's `unpack` of bytes to words is gone, a
@@ -26,6 +24,7 @@
 
 #include "Common/sample.hpp"
 #include "Dsp/block_match.hpp"
+#include "Dsp/sad_avx2.hpp"
 #include "Dsp/synonyms_avx2.hpp"
 
 #include <immintrin.h>
@@ -39,49 +38,6 @@
 namespace nyav2::avx2 {
 
 namespace {
-
-uint32_t sad_final_8_val_avx2(__m256i const sad) {
-    __m128i const sad_lo = _mm256_castsi256_si128(sad);
-    __m128i const sad_hi = _mm256_extracti128_si256(sad, 1);
-    __m128i const sum = _mm_add_epi32(sad_lo, sad_hi);
-    __m128i const sum_hi = _mm_srli_si128(sum, 8);
-    __m128i const d = _mm_add_epi32(sum, sum_hi);
-    return static_cast<uint32_t>(_mm_cvtsi128_si32(d))
-           + static_cast<uint32_t>(_mm_extract_epi32(d, 1));
-}
-
-uint32_t sad_kernel_8xm_16bit_avx2(
-    Sample const* src, // input parameter, source samples Ptr
-    ptrdiff_t const src_stride, // input parameter, source stride
-    Sample const* ref, // input parameter, reference samples Ptr
-    ptrdiff_t const ref_stride, // input parameter, reference stride
-    uint32_t const height, // input parameter, block height (M), even
-    uint32_t const width // input parameter, block width (N), 8
-) {
-    (void)width;
-    __m256i sad = _mm256_setzero_si256();
-    __m256i const zero = _mm256_setzero_si256();
-
-    for (uint32_t y = 0; y < height; y += 2) {
-        __m256i const src0 = yy_loadu2_128(src + src_stride, src);
-        __m256i const ref0 = yy_loadu2_128(ref + ref_stride, ref);
-
-        __m256i const min = _mm256_min_epu16(src0, ref0);
-        __m256i const max = _mm256_max_epu16(src0, ref0);
-        __m256i const sad_tmp = _mm256_subs_epu16(max, min);
-
-        __m256i const diff_l = _mm256_unpacklo_epi16(sad_tmp, zero);
-        __m256i const diff_h = _mm256_unpackhi_epi16(sad_tmp, zero);
-
-        __m256i const diff = _mm256_add_epi32(diff_l, diff_h);
-        sad = _mm256_add_epi32(sad, diff);
-
-        src += 2 * src_stride;
-        ref += 2 * ref_stride;
-    }
-
-    return sad_final_8_val_avx2(sad);
-}
 
 // The rounded 2x2 averages of 32 columns of two rows, in order: 16 samples. `in_lo` and
 // `in_hi` are the first and last 16 columns of one row, `prev_*` those of the row above.
@@ -217,7 +173,7 @@ void sad_grid(ConstPlaneView src, ConstPlaneView ref, int cell_rows, std::span<u
                 src.stride,
                 b + x,
                 ref.stride,
-                static_cast<uint32_t>(cell_rows),
+                cell_rows,
                 sad_grid_cell_width
             );
         }

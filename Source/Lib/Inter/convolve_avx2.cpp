@@ -130,22 +130,12 @@ void prepare_coeffs_8tap_avx2(SubpelKernel filter, __m256i* const coeffs /* [4] 
 }
 
 // The coefficient registers of a kernel with `Taps` taps (one pair per register), and the
-// first of its taps: the sample or row the window starts at.
+// first of its taps: the sample or row the window starts at. Made by `prepare_coeffs`.
 template<int Taps>
 struct Coeffs {
     static constexpr size_t pairs = Taps / 2;
     static constexpr int lead = (subpel_taps - Taps) / 2;
     __m256i c[pairs]{};
-
-    explicit Coeffs(SubpelKernel filter) {
-        if constexpr (Taps == 8) {
-            prepare_coeffs_8tap_avx2(filter, c);
-        } else if constexpr (Taps == 6) {
-            prepare_coeffs_6tap_avx2(filter, c);
-        } else {
-            prepare_coeffs_4tap_avx2(filter, c);
-        }
-    }
 
     [[nodiscard]] __m256i convolve(__m256i const* ss) const {
         if constexpr (Taps == 8) {
@@ -157,6 +147,19 @@ struct Coeffs {
         }
     }
 };
+
+template<int Taps>
+[[nodiscard]] Coeffs<Taps> prepare_coeffs(SubpelKernel filter) {
+    Coeffs<Taps> k;
+    if constexpr (Taps == 8) {
+        prepare_coeffs_8tap_avx2(filter, k.c);
+    } else if constexpr (Taps == 6) {
+        prepare_coeffs_6tap_avx2(filter, k.c);
+    } else {
+        prepare_coeffs_4tap_avx2(filter, k.c);
+    }
+    return k;
+}
 
 // Byte shuffles that move the samples of a register down by k (0 to 8), zeroing the top.
 constexpr std::array<std::array<uint8_t, 16>, 9> shift_down_samples = [] {
@@ -311,7 +314,7 @@ void convolve_horizontal_taps(
     InterIntermediateView dst,
     BitDepth depth
 ) {
-    Coeffs<Taps> const coeffs_x(kernel);
+    Coeffs<Taps> const coeffs_x = prepare_coeffs<Taps>(kernel);
     Rounding const round_x(inter_rounding(depth, false).round0);
     Sample const* const src_ptr = src.data + Coeffs<Taps>::lead;
     int const im_h = dst.height;
@@ -393,7 +396,7 @@ void convolve_vertical_taps(
     PlaneView dst,
     BitDepth depth
 ) {
-    Coeffs<Taps> const coeffs_y(kernel);
+    Coeffs<Taps> const coeffs_y = prepare_coeffs<Taps>(kernel);
     Rounding const round_y(inter_rounding(depth, false).round1);
     __m256i const clip_pixel = _mm256_set1_epi16(static_cast<int16_t>(max_sample(depth)));
     __m256i const zero = _mm256_setzero_si256();
@@ -420,7 +423,7 @@ void convolve_vertical_compound_taps(
     InterPredView dst,
     BitDepth depth
 ) {
-    Coeffs<Taps> const coeffs_y(kernel);
+    Coeffs<Taps> const coeffs_y = prepare_coeffs<Taps>(kernel);
     Rounding const round_y(inter_rounding(depth, true).round1);
     int const h = dst.height;
     for (int j = 0; j < dst.width; j += 8) {
