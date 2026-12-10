@@ -1,12 +1,15 @@
 #pragma once
 
+#include "Inter/blend.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
+#include "Inter/masks.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <print>
@@ -188,6 +191,229 @@ inline void check_convolve_vertical_compound(KernelTable const& table, std::mt19
         table.convolve_vertical_compound,
         rng
     );
+}
+
+// --- The combinations of two predictions ----------------------------------------------------
+//
+// Every width and every height from 1 to 256 (the other side small and random), every bit
+// depth, the extreme values of the predictions and of the mask, and for the mask blends every
+// subsampling the mask can have.
+
+// One shape of a combination.
+struct CombineCase {
+    int width = 0;
+    int height = 0;
+    PlaneSubsampling sub;
+    BitDepth depth = BitDepth::Ten;
+    Fill fill = Fill::Random;
+    int pad = 0;
+    int weight = 0;
+};
+
+inline void report(char const* kernel, CombineCase const& c) {
+    std::println(
+        stderr,
+        "  {}: {}x{}, subsampling {}{}, {} bits, fill {}, pad {}, weight {}",
+        kernel,
+        c.width,
+        c.height,
+        c.sub.x,
+        c.sub.y,
+        bit_count(c.depth),
+        static_cast<int>(c.fill),
+        c.pad,
+        c.weight
+    );
+}
+
+inline constexpr std::array<PlaneSubsampling, 3> every_mask_subsampling{
+    PlaneSubsampling{.x = 0, .y = 0},
+    PlaneSubsampling{.x = 1, .y = 0},
+    PlaneSubsampling{.x = 1, .y = 1},
+};
+
+template<typename F>
+void for_each_combine_case(bool subsampled, std::mt19937& rng, F const& f) {
+    std::uniform_int_distribution<int> small(1, 24);
+    std::uniform_int_distribution<int> fill(0, static_cast<int>(every_fill.size()) - 1);
+    std::uniform_int_distribution<int> pad(0, 9);
+    std::uniform_int_distribution<int> weight(cwp_weight_min, cwp_weight_max);
+    std::uniform_int_distribution<int> sub(0, static_cast<int>(every_mask_subsampling.size()) - 1);
+    auto const make = [&](int width, int height, BitDepth depth, Fill how, int w) {
+        return CombineCase{
+            .width = width,
+            .height = height,
+            .sub = subsampled ? every_mask_subsampling[static_cast<size_t>(sub(rng))]
+                              : PlaneSubsampling{},
+            .depth = depth,
+            .fill = how,
+            .pad = pad(rng),
+            .weight = w,
+        };
+    };
+    for (BitDepth const depth : every_depth) {
+        for (int side = 1; side <= max_inter_block_size; ++side) {
+            f(make(side, small(rng), depth, every_fill[static_cast<size_t>(fill(rng))], weight(rng))
+            );
+            f(make(small(rng), side, depth, every_fill[static_cast<size_t>(fill(rng))], weight(rng))
+            );
+        }
+        // The extreme weights and every fill on shapes of each step width.
+        for (int const w : {cwp_weight_min, 0, cwp_weight_max}) {
+            for (Fill const how : every_fill) {
+                for (int const width : {4, 8, 12, 16, 23, 32, 40, 64}) {
+                    f(make(width, 5, depth, how, w));
+                }
+            }
+        }
+    }
+}
+
+// Runs `scalar` and the variant on guarded copies of the inputs `inputs` describes, and
+// compares the destinations. `Dst` is the destination's element type.
+inline void check_compound_average(KernelTable const& table, std::mt19937& rng) {
+    for_each_combine_case(false, rng, [&](CombineCase const& c) {
+        InterPredRange const range = compound_pred_range(c.depth);
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Guarded<InterPred> const pred0(c.width, c.height, c.pad, flush, 0x5A5A5A5A);
+            Guarded<InterPred> const pred1(c.width, c.height, c.pad, flush, 0x5A5A5A5A);
+            fill(pred0, c.fill, range.min, range.max, rng);
+            fill(pred1, c.fill == Fill::Alternate ? Fill::Extremes : c.fill, range.min, range.max, rng);
+            Guarded<Sample> const want(c.width, c.height, c.pad, flush, 0);
+            compound_average(pred0.cview(), pred1.cview(), c.weight, want.view(), c.depth);
+            for (InterPred const guard : guard_values<InterPred>) {
+                Guarded<InterPred> const in0(c.width, c.height, c.pad, flush, guard);
+                Guarded<InterPred> const in1(c.width, c.height, c.pad, flush, guard);
+                in0.copy_from(pred0);
+                in1.copy_from(pred1);
+                Guarded<Sample> const got(
+                    c.width,
+                    c.height,
+                    c.pad,
+                    flush,
+                    static_cast<Sample>(guard)
+                );
+                table.compound_average(in0.cview(), in1.cview(), c.weight, got.view(), c.depth);
+                bool const ok = got.same_samples(want) && got.intact();
+                CHECK(ok);
+                if (!ok) {
+                    report("compound_average", c);
+                }
+            }
+        }
+    });
+}
+
+// A mask that covers `c`'s block at its subsampling, with weights in [0, 64].
+inline void check_blend_compound(KernelTable const& table, std::mt19937& rng) {
+    for_each_combine_case(true, rng, [&](CombineCase const& c) {
+        InterPredRange const range = compound_pred_range(c.depth);
+        int const mask_width = mask_extent(c.width, c.sub.x);
+        int const mask_height = mask_extent(c.height, c.sub.y);
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Guarded<InterPred> const pred0(c.width, c.height, c.pad, flush, 0x5A5A5A5A);
+            Guarded<InterPred> const pred1(c.width, c.height, c.pad, flush, 0x5A5A5A5A);
+            Guarded<MaskWeight> const mask(mask_width, mask_height, c.pad, flush, 0x5A);
+            fill(pred0, c.fill, range.min, range.max, rng);
+            fill(pred1, c.fill, range.min, range.max, rng);
+            fill(mask, c.fill, 0, mask_weight_max, rng);
+            Guarded<Sample> const want(c.width, c.height, c.pad, flush, 0);
+            blend_compound(
+                want.view(),
+                pred0.cview(),
+                pred1.cview(),
+                mask.cview(),
+                c.sub,
+                c.depth
+            );
+            for (InterPred const guard : guard_values<InterPred>) {
+                Guarded<InterPred> const in0(c.width, c.height, c.pad, flush, guard);
+                Guarded<InterPred> const in1(c.width, c.height, c.pad, flush, guard);
+                Guarded<MaskWeight> const in_mask(
+                    mask_width,
+                    mask_height,
+                    c.pad,
+                    flush,
+                    static_cast<MaskWeight>(guard)
+                );
+                in0.copy_from(pred0);
+                in1.copy_from(pred1);
+                in_mask.copy_from(mask);
+                Guarded<Sample> const got(
+                    c.width,
+                    c.height,
+                    c.pad,
+                    flush,
+                    static_cast<Sample>(guard)
+                );
+                table.blend_compound(
+                    got.view(),
+                    in0.cview(),
+                    in1.cview(),
+                    in_mask.cview(),
+                    c.sub,
+                    c.depth
+                );
+                bool const ok = got.same_samples(want) && got.intact();
+                CHECK(ok);
+                if (!ok) {
+                    report("blend_compound", c);
+                }
+            }
+        }
+    });
+}
+
+// `dst` is read and written: the test runs both kernels on equal copies of it.
+inline void check_blend_inter_intra(KernelTable const& table, std::mt19937& rng) {
+    for_each_combine_case(true, rng, [&](CombineCase const& c) {
+        int const mask_width = mask_extent(c.width, c.sub.x);
+        int const mask_height = mask_extent(c.height, c.sub.y);
+        int const top = max_sample(c.depth);
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Guarded<Sample> const inter(c.width, c.height, c.pad, flush, 0x5A5A);
+            Guarded<Sample> const intra(c.width, c.height, c.pad, flush, 0x5A5A);
+            Guarded<MaskWeight> const mask(mask_width, mask_height, c.pad, flush, 0x5A);
+            fill(inter, c.fill, 0, top, rng);
+            fill(intra, c.fill == Fill::Alternate ? Fill::Extremes : c.fill, 0, top, rng);
+            fill(mask, c.fill, 0, mask_weight_max, rng);
+            Guarded<Sample> const want(c.width, c.height, c.pad, flush, 0);
+            want.copy_from(inter);
+            blend_inter_intra(want.view(), intra.cview(), mask.cview(), c.sub);
+            for (InterPred const guard : guard_values<InterPred>) {
+                Guarded<Sample> const in_intra(
+                    c.width,
+                    c.height,
+                    c.pad,
+                    flush,
+                    static_cast<Sample>(guard)
+                );
+                Guarded<MaskWeight> const in_mask(
+                    mask_width,
+                    mask_height,
+                    c.pad,
+                    flush,
+                    static_cast<MaskWeight>(guard)
+                );
+                in_intra.copy_from(intra);
+                in_mask.copy_from(mask);
+                Guarded<Sample> const got(
+                    c.width,
+                    c.height,
+                    c.pad,
+                    flush,
+                    static_cast<Sample>(guard)
+                );
+                got.copy_from(inter);
+                table.blend_inter_intra(got.view(), in_intra.cview(), in_mask.cview(), c.sub);
+                bool const ok = got.same_samples(want) && got.intact();
+                CHECK(ok);
+                if (!ok) {
+                    report("blend_inter_intra", c);
+                }
+            }
+        }
+    });
 }
 
 } // namespace nyav2::test

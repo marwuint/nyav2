@@ -336,9 +336,18 @@ constexpr std::array entries{
         "convolve_vertical_compound",
         nyav2::test::check_convolve_vertical_compound
     ),
-    entry<&KernelTable::compound_average>("compound_average"),
-    entry<&KernelTable::blend_compound>("blend_compound"),
-    entry<&KernelTable::blend_inter_intra>("blend_inter_intra"),
+    entry<&KernelTable::compound_average>(
+        "compound_average",
+        nyav2::test::check_compound_average
+    ),
+    entry<&KernelTable::blend_compound>(
+        "blend_compound",
+        nyav2::test::check_blend_compound
+    ),
+    entry<&KernelTable::blend_inter_intra>(
+        "blend_inter_intra",
+        nyav2::test::check_blend_inter_intra
+    ),
     entry<&KernelTable::warp_affine>("warp_affine"),
     entry<&KernelTable::warp_extended>("warp_extended"),
 };
