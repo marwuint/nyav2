@@ -79,8 +79,6 @@ namespace avx512 {
 [[nodiscard]] int64_t hadamard_satd(ConstResidualView diff)
     NY_PRE(hadamard_satd_args_valid(diff));
 
-[[nodiscard]] int satd(std::span<Coeff const> coeff);
-
 } // namespace avx512
 
 // Rounded mean of a block (avm_highbd_avg_{4x4,8x8}_c).

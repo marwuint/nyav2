@@ -81,17 +81,15 @@ bool residual_takes_avx512(View const view) {
     return view.width >= residual_chunk && view.height > 0;
 }
 
-} // namespace
-
-void compute_residual(
+// The wide paths are functions of their own, so that the exported functions are a compare and
+// a jump for a narrow block: the compiler sets up the wide path's frame (a 64-byte aligned
+// stack, the callee-saved registers) before the width test otherwise, which cost 6% of a
+// narrow `compute_residual_sse` (`nyav2-kernel-bench`).
+[[gnu::noinline]] void residual_wide(
     ConstPlaneView const source,
     ConstPlaneView const prediction,
     ResidualView const residual
 ) {
-    if (!residual_takes_avx512(source)) {
-        avx2::compute_residual(source, prediction, residual);
-        return;
-    }
     for (int y = 0; y < source.height; ++y) {
         residual_row(
             source.data + (y * source.stride),
@@ -103,14 +101,11 @@ void compute_residual(
     }
 }
 
-int64_t compute_residual_sse(
+[[gnu::noinline]] int64_t residual_sse_wide(
     ConstPlaneView const source,
     ConstPlaneView const prediction,
     ResidualView const residual
 ) {
-    if (!residual_takes_avx512(source)) {
-        return avx2::compute_residual_sse(source, prediction, residual);
-    }
     int const rows_per_fold = std::max(1, 128 / residual_chunks_of(source.width));
     __m512i sum = _mm512_setzero_si512();
     for (int y = 0; y < source.height; y += rows_per_fold) {
@@ -132,10 +127,7 @@ int64_t compute_residual_sse(
     return _mm512_reduce_add_epi64(sum);
 }
 
-uint32_t residual_abs_sum(ConstResidualView const residual) {
-    if (!residual_takes_avx512(residual)) {
-        return avx2::residual_abs_sum(residual);
-    }
+[[gnu::noinline]] uint32_t residual_abs_sum_wide(ConstResidualView const residual) {
     __m512i const zero = _mm512_setzero_si512();
     __m512i sum = _mm512_setzero_si512();
     auto const add = [&](__m512i v) {
@@ -159,6 +151,38 @@ uint32_t residual_abs_sum(ConstResidualView const residual) {
         }
     }
     return static_cast<uint32_t>(_mm512_reduce_add_epi32(sum));
+}
+
+} // namespace
+
+void compute_residual(
+    ConstPlaneView const source,
+    ConstPlaneView const prediction,
+    ResidualView const residual
+) {
+    if (!residual_takes_avx512(source)) {
+        avx2::compute_residual(source, prediction, residual);
+        return;
+    }
+    residual_wide(source, prediction, residual);
+}
+
+int64_t compute_residual_sse(
+    ConstPlaneView const source,
+    ConstPlaneView const prediction,
+    ResidualView const residual
+) {
+    if (!residual_takes_avx512(source)) {
+        return avx2::compute_residual_sse(source, prediction, residual);
+    }
+    return residual_sse_wide(source, prediction, residual);
+}
+
+uint32_t residual_abs_sum(ConstResidualView const residual) {
+    if (!residual_takes_avx512(residual)) {
+        return avx2::residual_abs_sum(residual);
+    }
+    return residual_abs_sum_wide(residual);
 }
 
 } // namespace nyav2::avx512

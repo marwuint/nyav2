@@ -364,6 +364,110 @@ struct Bench {
         );
     }
 
+    // The SATD of a block of 8x8 tiles in one call, against a Hadamard and a SATD per tile.
+    void hadamard_block(int size, int64_t iterations) const {
+        report(
+            std::format("hadamard_satd_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                return static_cast<uint64_t>(kernels.hadamard_satd(
+                    {data.residual.data() + offset(at), plane_size, size, size}
+                ));
+            })
+        );
+        report(
+            std::format("hadamard_8x8_satd_tiles_{0}x{0}", size),
+            measure(repeats, iterations, [&](int64_t i) {
+                Position const at = position(i);
+                ConstResidualView const block(
+                    data.residual.data() + offset(at),
+                    plane_size,
+                    size,
+                    size
+                );
+                uint64_t sum = 0;
+                for (int y = 0; y < size; y += 8) {
+                    for (int x = 0; x < size; x += 8) {
+                        kernels.hadamard_8x8(block.subview(x, y, 8, 8), data.hadamard);
+                        sum += static_cast<uint64_t>(kernels.satd(data.hadamard));
+                    }
+                }
+                return sum;
+            })
+        );
+    }
+
+    // The refinement kernels of ticket 81, on the blocks the refinement runs them on.
+    void refinement(int64_t iterations) const {
+        constexpr int side = 16;
+        std::array<Residual, side * side> tmp{};
+        std::array<Residual, side * side> pdiff{};
+        std::array<Residual, side * side> gx{};
+        std::array<Residual, side * side> gy{};
+        for (int const size : {16, 8, 4}) {
+            report(
+                std::format("opfl_difference_{0}x{0}", size),
+                measure(repeats, iterations, [&](int64_t i) {
+                    kernels.opfl_difference(
+                        {data.a.data() + offset(position(i)), plane_size, size, size},
+                        {data.b.data() + offset(position(i + 5)), plane_size, size, size},
+                        {.d0 = 1, .d1 = 2},
+                        {tmp.data(), size, size, size},
+                        {pdiff.data(), size, size, size},
+                        depth
+                    );
+                    return static_cast<uint64_t>(tmp[static_cast<size_t>(size) + 1])
+                           + static_cast<uint64_t>(pdiff[static_cast<size_t>(size) + 2]);
+                })
+            );
+        }
+        std::ranges::generate(tmp, [n = 0]() mutable {
+            return static_cast<Residual>(((n++ * 37) % 1537) - 768);
+        });
+        for (int const size : {16, 8, 4}) {
+            report(
+                std::format("opfl_gradients_{0}x{0}", size),
+                measure(repeats, iterations, [&](int64_t) {
+                    kernels.opfl_gradients(
+                        {tmp.data(), size, size, size},
+                        {gx.data(), size, size, size},
+                        {gy.data(), size, size, size}
+                    );
+                    return static_cast<uint64_t>(gx[static_cast<size_t>(size) + 1])
+                           + static_cast<uint64_t>(gy[static_cast<size_t>(size) + 2]);
+                })
+            );
+        }
+        for (int const size : {12, 20}) {
+            report(
+                std::format("refinemv_sad_{0}x{0}", size),
+                measure(repeats, iterations, [&](int64_t i) {
+                    return static_cast<uint64_t>(kernels.refinemv_sad(
+                        {data.a.data() + offset(position(i)), plane_size, size, size},
+                        {data.b.data() + offset(position(i + 5)), plane_size, size, size},
+                        depth
+                    ));
+                })
+            );
+        }
+        for (int const size : {8, 16, 32, 64}) {
+            report(
+                std::format("apply_bawp_{0}x{0}", size),
+                measure(repeats, iterations / (std::max(size, 16) / 16), [&](int64_t i) {
+                    PlaneView const block(
+                        data.out.data() + offset(position(i)),
+                        plane_size,
+                        size,
+                        size
+                    );
+                    // The identity model, so that the block is the same on every call.
+                    kernels.apply_bawp(block, {.alpha = 256, .beta = 0}, depth);
+                    return static_cast<uint64_t>(block.row(size - 1)[static_cast<size_t>(size) - 1]);
+                })
+            );
+        }
+    }
+
     // The same SAD body without a contract, under the two argument conventions.
     void conventions(int size, int64_t iterations) const {
         report(
@@ -1267,6 +1371,10 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
             std::max<int64_t>((base * scale * 64) / (int64_t{width} * height), 1000)
         );
     }
+    for (int const size : {8, 16, 32, 64}) {
+        bench.hadamard_block(size, std::max<int64_t>((base * scale * 16) / (int64_t{size} * size), 500));
+    }
+    bench.refinement(base * scale / 4);
     bench.intra(8, base * scale);
     bench.intra(16, base * scale / 2);
     bench.intra_wave(8, base * scale / 4);

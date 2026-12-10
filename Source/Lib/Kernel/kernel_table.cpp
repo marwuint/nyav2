@@ -146,7 +146,6 @@ constexpr KernelTable avx512_table = [] {
 #ifdef __x86_64__
     table.sad = avx512::sad;
     table.sse = avx512::sse;
-    table.satd = avx512::satd;
     table.hadamard_satd = avx512::hadamard_satd;
     table.compute_residual = avx512::compute_residual;
     table.compute_residual_sse = avx512::compute_residual_sse;
