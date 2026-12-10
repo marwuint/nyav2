@@ -20,14 +20,12 @@ namespace nyav2 {
 namespace {
 
 // The block process runs on tiles of at most this side, so the source and intermediate
-// buffers stay small. Each output sample depends only on its own position, and the kernels
-// are chosen from the whole block's size, so tiling does not change the result.
-constexpr int tile_side = 64;
-constexpr int tile_source_side = tile_side + subpel_taps - 1;
+// buffers stay small (InterWorkspace). Each output sample depends only on its own position,
+// and the kernels are chosen from the whole block's size, so tiling does not change the
+// result.
+constexpr int tile_side = InterWorkspace::tile_side;
 
-using SourceBuffer = std::array<Sample, static_cast<size_t>(tile_source_side) * tile_source_side>;
-using IntermediateBuffer =
-    std::array<InterIntermediate, static_cast<size_t>(tile_source_side) * tile_side>;
+using SourceBuffer = decltype(InterWorkspace::source);
 
 // The `width` x `height` reference samples whose top-left is (left, top) in `reference`
 // coordinates. Inside the reference that is a subview; otherwise `buffer` receives the
@@ -57,10 +55,10 @@ ConstPlaneView source_region(
     return padded;
 }
 
-// 7.13.3.18 for one block, one tile at a time, with the passes of `kernels`: the second is
-// the single or the compound one by the type of `dst`.
+// 7.13.3.18 for one block, one tile at a time, with the passes of `kernels` in `work`: the
+// second pass is the single or the compound one by the type of `dst`.
 template<typename View>
-void predict_block(
+void predict_tiles(
     ConstPlaneView reference,
     InterPosition position,
     InterpFilter filter,
@@ -68,6 +66,7 @@ void predict_block(
     BitDepth depth,
     ConvolveKernels const& kernels
 ) {
+    InterWorkspace& work = *kernels.workspace;
     constexpr int phase_shift = scale_subpel_bits - subpel_bits;
     int const x0 = position.x >> scale_subpel_bits;
     int const y0 = position.y >> scale_subpel_bits;
@@ -77,12 +76,6 @@ void predict_block(
         subpel_kernel(filter, dst.height, (position.y >> phase_shift) & (subpel_phases - 1));
     constexpr int lead = (subpel_taps / 2) - 1;
 
-    // Each tile writes the part of a buffer it reads, so neither is cleared (28 KB per call,
-    // for blocks down to 4x4).
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
-    [[gnu::uninitialized]] SourceBuffer source;
-    [[gnu::uninitialized]] IntermediateBuffer intermediate;
-    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     for (int ty = 0; ty < dst.height; ty += tile_side) {
         int const th = std::min(tile_side, dst.height - ty);
         for (int tx = 0; tx < dst.width; tx += tile_side) {
@@ -93,9 +86,9 @@ void predict_block(
                 y0 + ty - lead,
                 tw + subpel_taps - 1,
                 th + inter_extra_rows,
-                source
+                work.source
             );
-            InterIntermediateView const im(intermediate.data(), tw, tw, th + inter_extra_rows);
+            InterIntermediateView const im(work.intermediate.data(), tw, tw, th + inter_extra_rows);
             kernels.horizontal(src, kernel_x, im, depth);
             View const out = dst.subview(tx, ty, tw, th);
             if constexpr (std::is_same_v<View, PlaneView>) {
@@ -104,6 +97,39 @@ void predict_block(
                 kernels.vertical_compound(ConstInterIntermediateView(im), kernel_y, out, depth);
             }
         }
+    }
+}
+
+// `predict_tiles` for a caller without a workspace. Kept out of line so that the frame of
+// `predict_block` stays small: a frame this large is probed page by page on every call.
+template<typename View>
+[[gnu::noinline]] void predict_with_stack_workspace(
+    ConstPlaneView reference,
+    InterPosition position,
+    InterpFilter filter,
+    View dst,
+    BitDepth depth,
+    ConvolveKernels kernels
+) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] InterWorkspace local;
+    kernels.workspace = &local;
+    predict_tiles(reference, position, filter, dst, depth, kernels);
+}
+
+template<typename View>
+void predict_block(
+    ConstPlaneView reference,
+    InterPosition position,
+    InterpFilter filter,
+    View dst,
+    BitDepth depth,
+    ConvolveKernels const& kernels
+) {
+    if (kernels.workspace == nullptr) {
+        predict_with_stack_workspace(reference, position, filter, dst, depth, kernels);
+    } else {
+        predict_tiles(reference, position, filter, dst, depth, kernels);
     }
 }
 

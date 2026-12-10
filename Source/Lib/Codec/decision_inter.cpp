@@ -391,7 +391,7 @@ void SuperblockSearch::predict_inter_block(
                     filter,
                     dst,
                     sequence_.bit_depth,
-                    convolve_kernels(*sequence_.kernels)
+                    convolve_kernels(*sequence_.kernels, buffers_.inter.get())
                 );
             } else {
                 predict_inter_compound(
@@ -400,7 +400,7 @@ void SuperblockSearch::predict_inter_block(
                     filter,
                     InterPredView(buffers_.compound_prediction[list].data(), width, width, height),
                     sequence_.bit_depth,
-                    convolve_kernels(*sequence_.kernels)
+                    convolve_kernels(*sequence_.kernels, buffers_.inter.get())
                 );
             }
         }

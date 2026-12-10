@@ -150,12 +150,17 @@ struct KernelTable {
     }
 };
 
-// The sub-pixel passes of `table`, for `predict_inter` and `predict_inter_compound`.
-[[nodiscard]] inline ConvolveKernels convolve_kernels(KernelTable const& table) {
+// The sub-pixel passes of `table`, for `predict_inter` and `predict_inter_compound`, working
+// in the caller's `workspace` when it has one.
+[[nodiscard]] inline ConvolveKernels convolve_kernels(
+    KernelTable const& table,
+    InterWorkspace* workspace = nullptr
+) {
     return {
         .horizontal = table.convolve_horizontal,
         .vertical = table.convolve_vertical,
         .vertical_compound = table.convolve_vertical_compound,
+        .workspace = workspace,
     };
 }
 

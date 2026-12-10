@@ -7,6 +7,8 @@
 #include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 // Positions and offsets are signed; their shifts are arithmetic (floor), as in the spec.
@@ -221,6 +223,18 @@ inline constexpr int max_reference_offset = 1 << 20;
            && is_inter_block_side(height) && offset_ok(position.x) && offset_ok(position.y);
 }
 
+// The buffers `predict_inter` and `predict_inter_compound` work in, one tile of at most
+// `tile_side` square at a time: the reference samples of a tile at a picture edge (inside the
+// picture the passes read the reference itself) and the tile's intermediate array. A worker
+// owns one and passes it in `ConvolveKernels`; nothing in it carries over between calls, so it
+// is never cleared.
+struct InterWorkspace {
+    static constexpr int tile_side = 64;
+    static constexpr int tile_source_side = tile_side + subpel_taps - 1;
+    alignas(32) std::array<Sample, size_t{tile_source_side} * tile_source_side> source;
+    alignas(32) std::array<InterIntermediate, size_t{tile_source_side} * tile_side> intermediate;
+};
+
 // The passes `predict_inter` and `predict_inter_compound` run: the scalar kernels by default,
 // the encoder's dispatch table's when it passes them (`convolve_kernels` in
 // Kernel/kernel_table.hpp; Inter cannot include Kernel).
@@ -231,6 +245,8 @@ struct ConvolveKernels {
         convolve_vertical;
     void (*vertical_compound)(ConstInterIntermediateView, SubpelKernel, InterPredView, BitDepth) =
         convolve_vertical_compound;
+    // The caller's buffers; without them a call puts its own on the stack.
+    InterWorkspace* workspace = nullptr;
 };
 
 // AV2 spec 7.13.3.18 with xStep = yStep = 1 << scale_subpel_bits: the single prediction of

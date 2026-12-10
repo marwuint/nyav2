@@ -21,6 +21,7 @@
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/scan.hpp"
 #include "Entropy/tx_writer.hpp"
+#include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
 #include "Inter/motion_search.hpp"
 #include "Inter/mv_prediction.hpp"
@@ -310,7 +311,8 @@ struct ModeDecisionScratch::Buffers {
         , cache_stamp(decision::cache_cells)
         , sums(size_t{decision::max_sb_mi} * decision::max_sb_mi)
         , type_coeffs(tx_type_count * decision::max_coded_coeffs)
-        , rdoq(std::make_unique<RdoqWorkspace>()) {
+        , rdoq(std::make_unique<RdoqWorkspace>())
+        , inter(std::make_unique_for_overwrite<InterWorkspace>()) {
         // Enough for the deepest partition path without growing: every level saves at most
         // the superblock's area of each plane, and the stack holds a few levels per depth.
         for (StateStack* stack : {&saved, &best}) {
@@ -365,6 +367,8 @@ struct ModeDecisionScratch::Buffers {
     // The residual transformed with each type, a slot of `max_coded_coeffs` per type.
     std::vector<Coeff> type_coeffs;
     std::unique_ptr<RdoqWorkspace> rdoq;
+    // The sub-pixel prediction's buffers; filled before every read, so left uninitialized.
+    std::unique_ptr<InterWorkspace> inter;
     std::array<Coeff, decision::max_coded_coeffs> qcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
