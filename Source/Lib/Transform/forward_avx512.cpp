@@ -14,6 +14,11 @@
 //   a step, with the 16x16 transposes of `transform_avx512.hpp`. A pass of eight lines, the
 //   column pass of a block 8 wide and the row pass of a block 8 high, runs on 256-bit
 //   registers in this file; the two passes of a block choose their register independently.
+// - The DCT's column pass at 8 and 10 bits multiplies the odd outputs in pairs of 16-bit values
+//   with `vpmaddwd` (`dct2_forward`, which has the bound that makes it exact): it halves the
+//   multiplies and adds of the dominant part of the pass and is 13 to 18% faster at 16x16 and
+//   64x64. The same form for the ADST-like kernels measured no faster and was dropped; the row
+//   pass has operands of more than 16 bits.
 // - A block with a side of 4, or 8 by 8, has no pass with sixteen lines to gain from and runs
 //   the AVX2 variant, which costs one call; so does the lossless 4x4 block.
 // - No 4-point kernel is instantiated, as the passes of those blocks are never run here.
@@ -29,6 +34,7 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +66,19 @@ constexpr std::array<int, 256> fdst_size16 = tx_kernel::fdst_size16;
 constexpr std::array<int, 16> ddtx_size4 = tx_kernel::ddtx_size4;
 constexpr std::array<int, 64> ddtx_size8 = tx_kernel::ddtx_size8;
 constexpr std::array<int, 256> ddtx_size16 = tx_kernel::ddtx_size16;
+
+// The matrix entries that `vpmaddwd` takes as 16-bit values.
+template<size_t count>
+[[nodiscard]] constexpr bool fits_16_bits(std::array<int, count> const& entries) {
+    return std::ranges::all_of(entries, [](int const entry) {
+        return entry >= -32768 && entry <= 32767;
+    });
+}
+
+static_assert(
+    fits_16_bits(dct2_size8) && fits_16_bits(dct2_size16) && fits_16_bits(dct2_size32)
+    && fits_16_bits(dct2_size64)
+);
 
 // The shifts of the passes, copied for the same reason.
 constexpr std::array<int, tx_size_count> column_shifts = forward_column_shifts;
@@ -130,11 +149,20 @@ template<class R>
     return {splat<R>(shift > 0 ? 1 << (shift - 1) : 0), shift};
 }
 
+// With `narrow`, the odd outputs are sums of pairs of products, two terms to a `vpmaddwd` on
+// the pairs of 16-bit differences `b` that are packed once per level and used by every odd
+// output. That is exact when the matrix entries and every difference fit 16 bits: the
+// residuals are at most `max_sample` (1023 at 10 bits, which the caller guarantees), the
+// inputs at level `n` of a `full`-point transform are sums of `full / n` of them, and their
+// differences are at most `2 * (full / n) * 1023`, which is 32736 at the most (`n` of 4 in a
+// 64-point transform). At 12 bits that bound is 4 times larger: those blocks multiply in 32
+// bits.
+//
 // The first `need` outputs of the `n`-point sub-transform of the DCT2 matrix `m` (`full` by
 // `full`), whose output `k` is matrix row `k * (full / n)`: the even/odd split of
 // `dct2_forward_partial` in forward_1d.cpp, on one register per input. `x` has `n` inputs;
 // the outputs are the unrounded sums.
-template<size_t full, size_t n, size_t need, class R>
+template<size_t full, size_t n, size_t need, bool narrow, class R>
 void dct2_forward(int const* const m, R const* const x, R* const out) {
     constexpr size_t step = full / n;
     static_assert(need >= 1 && need <= n);
@@ -154,17 +182,33 @@ void dct2_forward(int const* const m, R const* const x, R* const out) {
             b[k] = sub(x[k], x[n - 1 - k]);
         }
         [[gnu::uninitialized]] R even[even_need];
-        dct2_forward<full, half, even_need>(m, a, even);
+        dct2_forward<full, half, even_need, narrow>(m, a, even);
         for (size_t k = 0; k < even_need; ++k) {
             out[2 * k] = even[k];
         }
-        for (size_t k = 1; k < need; k += 2) {
-            int const* const row = m + (k * step * full);
-            R sum = mul_by(b[0], row[0]);
-            for (size_t i = 1; i < half; ++i) {
-                sum = add(sum, mul_by(b[i], row[i]));
+        if constexpr (narrow) {
+            // The odd outputs as sums of pairs of products, two terms to a `vpmaddwd`.
+            [[gnu::uninitialized]] R pairs[half / 2];
+            for (size_t i = 0; i < half / 2; ++i) {
+                pairs[i] = pack_pair(b[2 * i], b[(2 * i) + 1]);
             }
-            out[k] = sum;
+            for (size_t k = 1; k < need; k += 2) {
+                int const* const row = m + (k * step * full);
+                R sum = madd_pair(pairs[0], row[0], row[1]);
+                for (size_t i = 1; i < half / 2; ++i) {
+                    sum = add(sum, madd_pair(pairs[i], row[2 * i], row[(2 * i) + 1]));
+                }
+                out[k] = sum;
+            }
+        } else {
+            for (size_t k = 1; k < need; k += 2) {
+                int const* const row = m + (k * step * full);
+                R sum = mul_by(b[0], row[0]);
+                for (size_t i = 1; i < half; ++i) {
+                    sum = add(sum, mul_by(b[i], row[i]));
+                }
+                out[k] = sum;
+            }
         }
     }
 }
@@ -173,12 +217,14 @@ void dct2_forward(int const* const m, R const* const x, R* const out) {
 // coded block does.
 template<size_t length>
 struct Dct2 {
+    // The column pass has a form with `vpmaddwd` (see `dct2_forward`).
+    static constexpr bool pairs = true;
     static constexpr size_t size = length;
     static constexpr size_t outputs = length > 32 ? 32 : length;
 
-    template<class R>
+    template<bool narrow, class R>
     static void apply(R const* const x, R* const out, Round<R> const& round) {
-        dct2_forward<length, length, outputs>(dct2_matrix<length>(), x, out);
+        dct2_forward<length, length, outputs, narrow>(dct2_matrix<length>(), x, out);
         for (size_t k = 0; k < outputs; ++k) {
             out[k] = round(out[k]);
         }
@@ -188,11 +234,12 @@ struct Dct2 {
 // Upstream fwd_txfm_idtx_size{4,8,16,32}_avx2.
 template<size_t length>
 struct Idtx {
+    static constexpr bool pairs = false;
     static constexpr size_t size = length;
     static constexpr size_t outputs = length;
     static constexpr int scale = idtx_scale(length);
 
-    template<class R>
+    template<bool, class R>
     static void apply(R const* const x, R* const out, Round<R> const& round) {
         for (size_t k = 0; k < length; ++k) {
             out[k] = round(mul_by(x[k], scale));
@@ -204,10 +251,11 @@ struct Idtx {
 // with row `j` of the matrix, which FDDT reads in reverse column order.
 template<size_t length, Kernel1d kernel>
 struct MatrixKernel {
+    static constexpr bool pairs = false;
     static constexpr size_t size = length;
     static constexpr size_t outputs = length;
 
-    template<class R>
+    template<bool, class R>
     static void apply(R const* const x, R* const out, Round<R> const& round) {
         constexpr bool reversed = kernel == Kernel1d::Fddt;
         int const* const m = matrix_of<length, kernel>();
@@ -305,7 +353,7 @@ template<class R>
 
 // The pass down the columns (`Kern::size` is the height). Each group of lanes is that many
 // columns; the outputs, transposed, are `scratch[column * Kern::outputs + k]`.
-template<class R, class Kern>
+template<class R, class Kern, bool narrow>
 void column_pass(ConstResidualView const residual, int* const scratch, int const shift) {
     constexpr size_t height = Kern::size;
     constexpr size_t outputs = Kern::outputs;
@@ -318,7 +366,7 @@ void column_pass(ConstResidualView const residual, int* const scratch, int const
             in[y] =
                 load_residual<R>(residual.data + (static_cast<ptrdiff_t>(y) * residual.stride) + x);
         }
-        Kern::apply(in, out, round);
+        Kern::template apply<narrow>(in, out, round);
         store_transposed<R, outputs>(
             out,
             scratch + (static_cast<ptrdiff_t>(x) * static_cast<ptrdiff_t>(outputs)),
@@ -349,7 +397,7 @@ void row_pass(
         for (size_t k = 0; k < width; ++k) {
             in[k] = load_values<R>(scratch + (static_cast<ptrdiff_t>(k) * lines) + line);
         }
-        Kern::apply(in, out, round);
+        Kern::template apply<false>(in, out, round);
         if (scale_sqrt2) {
             for (size_t k = 0; k < outputs; ++k) {
                 out[k] = scale_round_shift(
@@ -366,6 +414,31 @@ void row_pass(
             static_cast<ptrdiff_t>(outputs)
         );
     }
+}
+
+// The column pass on the register that fits the width: 256 bits for a block 8 wide, else 512,
+// with the `vpmaddwd` form where `Kern` has one and `narrow` says the residuals fit it.
+template<class Kern>
+void column_pass_with(
+    ConstResidualView const residual,
+    int* const scratch,
+    int const shift,
+    bool const narrow
+) {
+    auto const run = [&]<bool pairs> {
+        if (residual.width == 8) {
+            column_pass<__m256i, Kern, pairs>(residual, scratch, shift);
+        } else {
+            column_pass<__m512i, Kern, pairs>(residual, scratch, shift);
+        }
+    };
+    if constexpr (Kern::pairs) {
+        if (narrow) {
+            run.template operator()<true>();
+            return;
+        }
+    }
+    run.template operator()<false>();
 }
 
 // The two passes of one block with `scratch` of at least `coded height * width` values.
@@ -391,14 +464,13 @@ void transform_block(
         params.use_ddt
     );
     bool const scale_sqrt2 = shape.odd_log2_area;
+    // The residuals of 8 and 10 bits, and the sums and differences of up to 32 of them that
+    // the DCT forms, fit 16 bits: the column pass multiplies in pairs (see `dct2_forward`).
+    bool const narrow = params.bit_depth != BitDepth::Twelve;
 
     with_kernel(column_kernel, height, [&](auto kernel) {
         using Kern = decltype(kernel);
-        if (width == 8) {
-            column_pass<__m256i, Kern>(residual, scratch, column_shifts[index]);
-        } else {
-            column_pass<__m512i, Kern>(residual, scratch, column_shifts[index]);
-        }
+        column_pass_with<Kern>(residual, scratch, column_shifts[index], narrow);
     });
     with_kernel(row_kernel, width, [&](auto kernel) {
         using Kern = decltype(kernel);

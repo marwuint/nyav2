@@ -15,6 +15,8 @@
 //   runs on 256-bit registers in this file; the two passes of a block choose independently.
 // - The sixteen results of a column pass narrow to 16-bit with one `vpmovsdw`, and a 64-wide
 //   block repeats them twice along the row with one `vpermw`.
+// - No `vpmaddwd` form: the operands of both passes have bd + 8 bits, which fit 16 only at 8
+//   bits, and the kernel bench runs 10-bit blocks.
 // - A block with a coded side of 4, or 8 by 8, has no pass with sixteen lines to gain from and
 //   runs the AVX2 variant, which costs one call; so does the lossless 4x4 block.
 // - No 4-point kernel is instantiated, as the passes of those blocks are never run here.

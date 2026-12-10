@@ -155,6 +155,32 @@ template<class R>
     return _mm256_max_epi32(a, b);
 }
 
+// Two 16-bit values in each 32-bit lane, `low` below and `high` above: the operand of
+// `madd_pair`. Both must fit 16 bits (the high half of `low` is dropped).
+[[nodiscard]] inline __m512i pack_pair(__m512i const low, __m512i const high) {
+    return _mm512_mask_blend_epi16(0xAAAAAAAAU, low, _mm512_slli_epi32(high, 16));
+}
+
+[[nodiscard]] inline __m256i pack_pair(__m256i const low, __m256i const high) {
+    return _mm256_mask_blend_epi16(0xAAAAU, low, _mm256_slli_epi32(high, 16));
+}
+
+// The two 16-bit constants of a `madd_pair` as one 32-bit lane.
+[[nodiscard]] constexpr int pair_constant(int const low, int const high) {
+    return static_cast<int>(
+        (static_cast<uint32_t>(high) << 16) | (static_cast<uint32_t>(low) & 0xFFFFU)
+    );
+}
+
+// `pair.low * low + pair.high * high` in each lane, exactly (`vpmaddwd`).
+[[nodiscard]] inline __m512i madd_pair(__m512i const pair, int const low, int const high) {
+    return _mm512_madd_epi16(pair, _mm512_set1_epi32(pair_constant(low, high)));
+}
+
+[[nodiscard]] inline __m256i madd_pair(__m256i const pair, int const low, int const high) {
+    return _mm256_madd_epi16(pair, _mm256_set1_epi32(pair_constant(low, high)));
+}
+
 // (value * scale + rounding) >> bits with a 64-bit product, as the scalar kernels' scaling of
 // 2:1 rectangles: a value near the limit of `int` times a 13-bit scale overflows 32 bits. The
 // result is what the scalar kernel stores as an `int`, so it fits 32 bits and the low half of

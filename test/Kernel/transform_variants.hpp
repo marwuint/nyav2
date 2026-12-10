@@ -9,6 +9,7 @@
 #include "Transform/secondary.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -85,6 +86,90 @@ void for_each_transform_case(Supported const& supported, std::mt19937& rng, F co
     }
 }
 
+// The row a sample of a column of `length` samples lands on after the DCT's folds (sample j
+// is summed with sample length - 1 - j, then the halves the same way) down to four rows.
+inline int dct_fold(int index, int length) {
+    while (length > 4) {
+        index = std::min(index, length - 1 - index);
+        length /= 2;
+    }
+    return index;
+}
+
+// A variant may multiply the DCT's differences in 16 bits when the residuals are at most
+// `max_sample` (the 10-bit bound is 32736 of 32767, in a column of 64): columns whose folded
+// rows 0 and 3 are the two extremes make that bound tight, in both signs.
+inline void check_forward_transform_pair_bound(KernelTable const& table, std::mt19937& rng) {
+    for (size_t s = 0; s < tx_size_count; ++s) {
+        auto const size = static_cast<TxSize>(s);
+        for (BitDepth const depth : transform_depths) {
+            ForwardTransformParams const params{
+                .tx_size = size,
+                .tx_type = TxType::DctDct,
+                .bit_depth = depth,
+                .lossless = false,
+                .use_ddt = false,
+            };
+            int const width = tx_width(size);
+            int const height = tx_height(size);
+            if (!forward_transform_supported(size, params.tx_type) || height < 8) {
+                continue;
+            }
+            int const limit = max_sample(depth);
+            std::uniform_int_distribution<int> any(0, 1);
+            for (int const sign : {1, -1}) {
+                Guarded<Residual> const residual(width, height, 1, Flush::End, 0x5A5A);
+                for (int y = 0; y < height; ++y) {
+                    int const folded = dct_fold(y, height);
+                    for (int x = 0; x < width; ++x) {
+                        int extreme = (any(rng) * 2) - 1;
+                        if (folded == 0) {
+                            extreme = 1;
+                        } else if (folded == 3) {
+                            extreme = -1;
+                        }
+                        residual
+                            [(static_cast<size_t>(y) * static_cast<size_t>(width))
+                             + static_cast<size_t>(x)] =
+                                static_cast<Residual>(sign * extreme * limit);
+                    }
+                }
+                if (!forward_transform_args_valid(
+                        residual.cview(),
+                        static_cast<size_t>(tx_area(size)),
+                        params
+                    )) {
+                    continue;
+                }
+                int const coded_width = coded_tx_width(size);
+                int const coded_height = coded_tx_height(size);
+                auto const count =
+                    static_cast<size_t>(coded_width) * static_cast<size_t>(coded_height);
+                Guarded<Coeff> const want(coded_width, coded_height, 0, Flush::End, 0);
+                forward_transform_2d(residual.cview(), std::span(want.view().data, count), params);
+                Guarded<Coeff> const got(coded_width, coded_height, 0, Flush::End, -1);
+                table.forward_transform_2d(
+                    residual.cview(),
+                    std::span(got.view().data, count),
+                    params
+                );
+                bool const ok = got.same_samples(want) && got.intact();
+                CHECK(ok);
+                if (!ok) {
+                    std::println(
+                        stderr,
+                        "  forward_transform_2d pair bound: {}x{}, {} bits, sign {}",
+                        width,
+                        height,
+                        bit_count(depth),
+                        sign
+                    );
+                }
+            }
+        }
+    }
+}
+
 inline void check_forward_transform_2d(KernelTable const& table, std::mt19937& rng) {
     for_each_transform_case(
         [](TxSize size, TxType type) {
@@ -130,6 +215,8 @@ inline void check_forward_transform_2d(KernelTable const& table, std::mt19937& r
             }
         }
     );
+
+    check_forward_transform_pair_bound(table, rng);
 
     // The lossless Walsh-Hadamard transform.
     for (BitDepth const depth : transform_depths) {
