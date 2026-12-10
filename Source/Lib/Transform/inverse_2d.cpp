@@ -226,8 +226,11 @@ void inverse_transform_2d_add(
 
     bool const sqrt2 = ((tx_width_log2(tx_size) + tx_height_log2(tx_size)) % 2) != 0;
 
-    std::array<int, max_coded_area> block{};
-    std::array<int, max_coded_area> tmp{};
+    // Both passes write the whole coded area before it is read (inverse_1d.hpp).
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<int, max_coded_area> block;
+    [[gnu::uninitialized]] std::array<int, max_coded_area> tmp;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
     for (size_t i = 0; i < coded_area; ++i) {
         int value = coeffs[i];

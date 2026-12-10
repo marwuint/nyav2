@@ -361,9 +361,12 @@ void filter_edges(EdgeBuffers& edges, EdgeSpec const& s, int angle, bool apply_i
     }
 }
 
-// A prediction buffer of the largest transform size.
+// A prediction buffer of the largest transform size. A predictor writes every sample of the
+// view before anything reads it, so a buffer is declared `[[gnu::uninitialized]]`: zeroing
+// 8 KB on every prediction would flush the L1 cache.
 struct BlockBuffer {
-    std::array<Sample, static_cast<size_t>(64 * 64)> data{};
+    std::array<Sample, static_cast<size_t>(64 * 64)>
+        data; // NOLINT(cppcoreguidelines-pro-type-member-init)
 
     [[nodiscard]] PlaneView view(int width, int height) {
         return {data.data(), width, width, height};
@@ -391,7 +394,7 @@ void blend_ibp(PlaneView dst, EdgeBuffers& edges, int angle, BitDepth depth) {
     if (!ibp_mode_is_enabled(mode_index)) {
         return;
     }
-    BlockBuffer second;
+    [[gnu::uninitialized]] BlockBuffer second; // NOLINT(cppcoreguidelines-pro-type-member-init)
     PlaneView const second_view = second.view(dst.width, dst.height);
     predict_ibp_second_idif(second_view, edges.above(), edges.left(), angle, depth);
     if (zone1) {
@@ -412,7 +415,7 @@ void predict_directional_block(
     predict_line(dst, edges, angle, p.mrl_index, p);
     bool const is_4x4 = dst.width == 4 && dst.height == 4;
     if (p.mrl_second_line && !is_4x4) {
-        BlockBuffer line0;
+        [[gnu::uninitialized]] BlockBuffer line0; // NOLINT(cppcoreguidelines-pro-type-member-init)
         PlaneView const line0_view = line0.view(dst.width, dst.height);
         predict_line(line0_view, line0_edges, angle, 0, p);
         for (int r = 0; r < dst.height; ++r) {

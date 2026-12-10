@@ -390,6 +390,38 @@ DecisionKey SuperblockSearch::key(DecisionKind kind, PartitionBlock const& block
     };
 }
 
+template<typename Visit>
+void SuperblockSearch::for_each_context_run(BlockRect const& rect, Visit const& visit) {
+    auto const row = static_cast<size_t>(rect.mi_row - root_.mi_row);
+    auto const col = static_cast<size_t>(rect.mi_col - root_.mi_col);
+    auto const rows = static_cast<size_t>(block_height_mi(rect.size));
+    auto const cols = static_cast<size_t>(block_width_mi(rect.size));
+    visit(std::as_writable_bytes(std::span{context_.above_sizes}.subspan(col, cols)));
+    visit(std::as_writable_bytes(std::span{context_.left_sizes}.subspan(row, rows)));
+    // A plane's units of the block: those it starts in up to those it ends in.
+    auto const units = [](size_t first, size_t count, int shift) {
+        auto const s = static_cast<unsigned>(shift);
+        size_t const begin = first >> s;
+        size_t const end = (first + count + (size_t{1} << s) - 1) >> s;
+        return std::pair{begin, end - begin};
+    };
+    for (int plane = 0; plane < planes_; ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        auto const [x, width] = units(col, cols, ss_x(plane));
+        auto const [y, height] = units(row, rows, ss_y(plane));
+        visit(std::as_writable_bytes(std::span{context_.above_coefficients[p]}.subspan(x, width)));
+        visit(std::as_writable_bytes(std::span{context_.left_coefficients[p]}.subspan(y, height)));
+    }
+    for (size_t r = row; r < row + rows; ++r) {
+        size_t const cell = ((r + 1) * grid_stride) + col + 1;
+        visit(std::as_writable_bytes(std::span{context_.joint}.subspan(cell, cols)));
+        visit(std::as_writable_bytes(std::span{context_.flags}.subspan(cell, cols)));
+        visit(
+            std::as_writable_bytes(std::span{context_.coded}.subspan((r * max_sb_mi) + col, cols))
+        );
+    }
+}
+
 void SuperblockSearch::push_state(
     StateStack& stack,
     PartitionBlock const& block,
@@ -398,6 +430,7 @@ void SuperblockSearch::push_state(
 ) {
     Checkpoint const checkpoint{
         .samples = stack.samples.size(),
+        .context = stack.context.size(),
         .units = stack.units.size(),
         .motion = stack.motion.size(),
         .planes_begin = planes_begin,
@@ -431,8 +464,10 @@ void SuperblockSearch::push_state(
             stack.samples.insert(stack.samples.end(), row.begin(), row.end());
         }
     }
+    for_each_context_run(checkpoint.rect, [&](std::span<std::byte const> run) {
+        stack.context.insert(stack.context.end(), run.begin(), run.end());
+    });
     stack.checkpoints.push_back(checkpoint);
-    stack.contexts.push_back(context_);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
@@ -451,7 +486,15 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
             offset += width;
         }
     }
-    context_ = stack.contexts.back();
+    size_t context = checkpoint.context;
+    for_each_context_run(checkpoint.rect, [&](std::span<std::byte> run) {
+        std::copy_n(
+            stack.context.begin() + static_cast<ptrdiff_t>(context),
+            run.size(),
+            run.begin()
+        );
+        context += run.size();
+    });
     if (inter_ != nullptr) {
         ModeInfoGrid& grid = coding_.mode_info;
         BlockRect const& rect = checkpoint.rect;
@@ -472,10 +515,10 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
 void SuperblockSearch::pop_state(StateStack& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
     stack.samples.resize(checkpoint.samples);
+    stack.context.resize(checkpoint.context);
     stack.units.resize(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
     stack.checkpoints.pop_back();
-    stack.contexts.pop_back();
 }
 
 void SuperblockSearch::push_checkpoint(

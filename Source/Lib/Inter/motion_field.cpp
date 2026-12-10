@@ -24,7 +24,6 @@ namespace {
 constexpr int mf_refmvs_limit = (1 << 11) - 1; // REFMVS_LIMIT
 constexpr int mf_stack_size = 4; // MFMV_STACK_SIZE
 constexpr int mf_tip_stack_size = 3; // TIP_MFMV_STACK_SIZE
-constexpr int mf_phases = 3;
 constexpr int no_ref = -1; // NONE as a reference index
 
 constexpr size_t mf_index(int const value) {
@@ -54,13 +53,6 @@ struct MfPosition {
     int x8 = 0;
 };
 
-// MfTrajPos and TrajPosValid at one position.
-struct MfTrajPos {
-    bool valid = false;
-    int y8 = 0;
-    int x8 = 0;
-};
-
 // The saved vector at one position, as the projection reads it: `mv` uncompressed, `end_frame`
 // startRefMap[ srcRef ] and `ref_offset` refOffset.
 struct MfCandidate {
@@ -83,14 +75,18 @@ class MotionFieldEstimator {
     MotionFieldEstimator(
         MvPredFrame const& frame,
         MotionFieldParams const& params,
-        std::span<SavedMotionField const* const> refs
+        std::span<SavedMotionField const* const> refs,
+        MotionFieldScratch& scratch,
+        MotionField& field
     )
         : frame_(frame)
         , params_(params)
         , refs_(refs)
         , w8_(frame.mi_cols >> 1)
         , h8_(frame.mi_rows >> 1)
-        , field_(make_motion_field(frame.mi_rows, frame.mi_cols)) {
+        , field_(field)
+        , traj_pos_(scratch.traj_pos) {
+        reset_motion_field(field_, frame.mi_rows, frame.mi_cols);
         for (auto& phase : traj_pos_) {
             for (auto& plane : phase) {
                 plane.assign(field_.samples.size(), MfTrajPos{});
@@ -176,8 +172,8 @@ class MotionFieldEstimator {
     std::span<SavedMotionField const* const> refs_;
     int w8_;
     int h8_;
-    MotionField field_;
-    std::array<std::array<std::vector<MfTrajPos>, refs_per_frame>, mf_phases> traj_pos_;
+    MotionField& field_;
+    std::array<std::array<std::vector<MfTrajPos>, refs_per_frame>, mf_phases>& traj_pos_;
 
     std::array<int, refs_per_frame> sort_ref_{};
     int cur_idx_ = no_ref;
@@ -756,7 +752,6 @@ ProjectedMotionField MotionFieldEstimator::run() {
         trace_.terminated_early = 1;
         // ClosestPast and ClosestFuture keep their 7.8 values, which OrigClosest* copied.
         return {
-            .field = std::move(field_),
             .closest_past = frame_.orig_closest_past,
             .closest_future = frame_.orig_closest_future,
             .trace = trace_,
@@ -775,7 +770,6 @@ ProjectedMotionField MotionFieldEstimator::run() {
         fill_traj_gap();
     }
     return {
-        .field = std::move(field_),
         .closest_past = closest_past_,
         .closest_future = closest_future_,
         .trace = trace_,
@@ -806,9 +800,11 @@ bool motion_field_params_valid(MvPredFrame const& frame, MotionFieldParams const
 ProjectedMotionField project_motion_field(
     MvPredFrame const& frame,
     MotionFieldParams const& params,
-    std::span<SavedMotionField const* const> refs
+    std::span<SavedMotionField const* const> refs,
+    MotionFieldScratch& scratch,
+    MotionField& field
 ) {
-    return MotionFieldEstimator(frame, params, refs).run();
+    return MotionFieldEstimator(frame, params, refs, scratch, field).run();
 }
 
 } // namespace nyav2

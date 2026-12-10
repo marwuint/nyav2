@@ -6,7 +6,8 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <new>
+#include <optional>
+#include <utility>
 
 namespace nyav2 {
 
@@ -17,7 +18,6 @@ constexpr int max_border = 512;
 constexpr int border_multiple = 32;
 // Sample counts: 64 bytes of 16-bit samples.
 constexpr ptrdiff_t row_alignment = 32;
-constexpr std::align_val_t allocation_alignment{64};
 
 [[nodiscard]] constexpr ptrdiff_t align_up(ptrdiff_t value, ptrdiff_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
@@ -51,10 +51,6 @@ void extend_plane(PlaneView const plane, int border_x, int border_y) {
 }
 
 } // namespace
-
-void Picture::AlignedDeleter::operator()(Sample* data) const {
-    ::operator delete(data, allocation_alignment);
-}
 
 std::expected<Picture, PictureError> Picture::create(
     int width,
@@ -96,19 +92,20 @@ std::expected<Picture, PictureError> Picture::create(
         total += rows * layout.stride;
     }
 
-    auto const bytes = static_cast<size_t>(total) * sizeof(Sample);
-    void* const raw = ::operator new(bytes, allocation_alignment, std::nothrow);
-    if (raw == nullptr) {
+    // Page aligned and zero, so nothing is written here.
+    std::optional<ZeroedPages> storage =
+        ZeroedPages::allocate(static_cast<size_t>(total) * sizeof(Sample));
+    if (!storage) {
         return std::unexpected(PictureError::OutOfMemory);
     }
-    auto* const samples = static_cast<Sample*>(raw);
-    std::fill_n(samples, total, Sample{0});
-    picture.data_.reset(samples);
+    picture.storage_ = std::move(*storage);
     return picture;
 }
 
 Sample* Picture::origin(int index) const {
-    return data_.get() + planes_.at(static_cast<size_t>(index)).origin_offset;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the block holds samples.
+    return reinterpret_cast<Sample*>(storage_.data())
+           + planes_.at(static_cast<size_t>(index)).origin_offset;
 }
 
 PlaneView Picture::plane(int index) {
