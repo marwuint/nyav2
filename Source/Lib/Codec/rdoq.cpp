@@ -45,6 +45,32 @@ static_assert([] {
     return true;
 }());
 
+// The next states out of every state of a position, as nibbles (`(t >> 4 * state) & 7`), when
+// its level is `l0` in quantizer 0 (states 0, 1, 4 and 5) and `l1` in quantizer 1. A chain of
+// states then takes three operations a step, and what a state picks stays off the chain.
+[[nodiscard]] constexpr uint32_t tcq_transitions(int32_t const l0, int32_t const l1) {
+    return 0x37265140U ^ ((l0 & 1) != 0 ? 0x00440044U : 0U)
+           ^ ((l1 & 1) != 0 ? 0x44004400U : 0U);
+}
+
+[[nodiscard]] constexpr int tcq_step(uint32_t const transitions, int const state) {
+    return static_cast<int>((transitions >> (4 * state)) & 7U);
+}
+
+static_assert([] {
+    for (int state = 0; state < rdoq_tcq_states; ++state) {
+        for (int32_t l0 = 0; l0 < 2; ++l0) {
+            for (int32_t l1 = 0; l1 < 2; ++l1) {
+                int32_t const level = ((state >> 1) & 1) != 0 ? l1 : l0;
+                if (tcq_step(tcq_transitions(l0, l1), state) != next_tcq_state(state, level)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}());
+
 // Spec `parityHiding` without the count of non-zero levels.
 [[nodiscard]] bool parity_hiding_on(CoeffBlock const& syntax) {
     return syntax.flags.allow_parity_hiding && !syntax.flags.lossless && syntax.plane == 0
@@ -440,14 +466,17 @@ struct Evaluated {
     CoeffRate rate;
     int64_t distortion = 0;
     int64_t cost = no_cost;
+    int64_t zero_distortion = 0; // the distortion of all-zero levels
 };
 
-// `rdoq_dequantize` of levels that end at `eob`.
+// `rdoq_dequantize` of levels that end at `eob`. With TCQ, `states` (by scan index, as
+// `SearchPath::states`) are the states the levels visit, when the caller has them.
 int dequantize_levels(
     RdoqBlock const& block,
     std::span<Coeff const> levels,
     int const eob,
-    std::span<Coeff> dqcoeff
+    std::span<Coeff> dqcoeff,
+    std::span<uint8_t const> states = {}
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
@@ -459,13 +488,22 @@ int dequantize_levels(
         // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1).
         std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
         std::ranges::fill(signed_indices, 0);
-        int state = 0;
-        for (int c = eob - 1; c >= 0; --c) {
+        auto const store = [&](int const c, int const state) {
             auto const pos = as_index(scan[as_index(c)]);
-            int32_t const level = std::abs(levels[pos]);
-            int32_t const index = tcq_index(level, (state >> 1) & 1);
+            int32_t const index = tcq_index(std::abs(levels[pos]), (state >> 1) & 1);
             signed_indices[pos] = levels[pos] < 0 ? -index : index;
-            state = tcq_next_state(state, level);
+        };
+        if (!states.empty()) {
+            for (int c = 0; c < eob; ++c) {
+                store(c, states[as_index(c)]);
+            }
+        } else {
+            int state = 0;
+            for (int c = eob - 1; c >= 0; --c) {
+                store(c, state);
+                int32_t const level = levels[as_index(scan[as_index(c)])];
+                state = tcq_step(tcq_transitions(level, level), state);
+            }
         }
         indices = signed_indices;
     }
@@ -495,7 +533,8 @@ Evaluated evaluate(
         block,
         levels,
         eob >= 0 ? eob : end_of_block(levels, ctx.scan.scan),
-        dqcoeff
+        dqcoeff,
+        states
     );
     NY_ASSERT(e.eob == end_of_block(levels, ctx.scan.scan));
     if (!states.empty()) {
@@ -505,18 +544,17 @@ Evaluated evaluate(
             state = tcq_next_state(state, std::abs(levels[as_index(ctx.scan.scan[as_index(c)])]));
         }
     }
+    // Errors scaled by 2^log_scale, squared.
+    int const scale = 2 * block.quant.log_scale;
+    CoeffError const sums =
+        block.kernels->coeff_error(block.coeff.first(levels.size()), dqcoeff.first(levels.size()));
+    e.zero_distortion = sums.energy << scale;
     if (!codable_levels(block, levels, e.eob)) {
         return e;
     }
-    int64_t distortion = 0;
-    for (size_t i = 0; i < levels.size(); ++i) {
-        int64_t const error =
-            (int64_t{block.coeff[i]} - dqcoeff[i]) * (int64_t{1} << block.quant.log_scale);
-        distortion += error * error;
-    }
-    e.distortion = distortion;
+    e.distortion = sums.error << scale;
     e.rate = coeff_rate(ctx, with_levels(block, levels), {.first = 0, .end = e.eob});
-    e.cost = rd_cost(block.rdmult, e.rate.total(), distortion);
+    e.cost = rd_cost(block.rdmult, e.rate.total(), e.distortion);
     return e;
 }
 
@@ -533,8 +571,14 @@ Evaluated evaluate(
 }
 
 // Writes `levels` (plain rounding of every coefficient, TCQ-aware) and returns the end of
-// block. With parity hiding the DC moves to the nearer level of the hidden parity.
-int plain_rounding(RdoqBlock const& block, Facts const& facts, std::span<Coeff> levels) {
+// block. With parity hiding the DC moves to the nearer level of the hidden parity. With TCQ,
+// `states` receives the state before each scan index below the end of block.
+int plain_rounding(
+    RdoqBlock const& block,
+    Facts const& facts,
+    std::span<Coeff> levels,
+    std::span<uint8_t> states
+) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::ranges::fill(levels, 0);
@@ -554,13 +598,18 @@ int plain_rounding(RdoqBlock const& block, Facts const& facts, std::span<Coeff> 
                 break;
             }
         }
+        // Both quantizers' levels: the state only picks one.
         int state = 0;
         for (int c = eob - 1; c >= 0; --c) {
             int const pos = scan[as_index(c)];
-            int32_t const level =
-                round_tcq(facts.scaled[as_index(pos)], (state >> 1) & 1, block.rounding.at(pos));
+            int64_t const scaled = facts.scaled[as_index(pos)];
+            int const rounding = block.rounding.at(pos);
+            int32_t const l0 = round_tcq(scaled, 0, rounding);
+            int32_t const l1 = round_tcq(scaled, 1, rounding);
+            int32_t const level = ((state >> 1) & 1) != 0 ? l1 : l0;
             levels[as_index(pos)] = block.coeff[as_index(pos)] < 0 ? -level : level;
-            state = tcq_next_state(state, level);
+            states[as_index(c)] = static_cast<uint8_t>(state);
+            state = tcq_step(tcq_transitions(l0, l1), state);
         }
         return eob;
     }
@@ -612,24 +661,29 @@ RdoqResult pick_best(
 ) {
     CoeffRateContext const& ctx = *block.rate;
     auto const n = static_cast<size_t>(ctx.seg_eob);
+    NY_ASSERT(out.qcoeff.size() == n); // the search's `zero_distortion` covers the block
     Evaluated const search = evaluate(block, out.qcoeff, out.dqcoeff, path.states, path.eob);
     NY_ASSERT(search.cost != no_cost);
     std::span<Coeff> const round_q = std::span{work.round_qcoeff}.first(n);
     std::span<Coeff> const round_dq = std::span{work.round_dqcoeff}.first(n);
-    int const round_eob = plain_rounding(block, facts, round_q);
+    std::span<uint8_t> const round_states = std::span{work.round_states}.first(n);
+    int const round_eob = plain_rounding(block, facts, round_q, round_states);
 
     Evaluated zero;
     zero.rate.all_zero = {.value = ctx.all_zero[1]};
-    for (size_t i = 0; i < n; ++i) {
-        int64_t const error = int64_t{block.coeff[i]} * (int64_t{1} << block.quant.log_scale);
-        zero.distortion += error * error;
-    }
+    zero.distortion = search.zero_distortion;
     zero.cost = rd_cost(block.rdmult, zero.rate.total(), zero.distortion);
 
     RdoqResult result = to_result(search, RdoqChoice::Search);
     // Rounding to the search's own levels costs the same, which does not beat it.
     if (!std::ranges::equal(round_q, out.qcoeff)) {
-        if (Evaluated const rounding = evaluate(block, round_q, round_dq, {}, round_eob);
+        if (Evaluated const rounding = evaluate(
+                block,
+                round_q,
+                round_dq,
+                ctx.use_tcq ? round_states.first(as_index(round_eob)) : std::span<uint8_t>{},
+                round_eob
+            );
             rounding.cost < result.cost) {
             result = to_result(rounding, RdoqChoice::Rounding);
             std::ranges::copy(round_q, out.qcoeff.begin());
@@ -738,26 +792,31 @@ void log_samples(
 // ------------------------------------------------------------------------------------------
 // The search without TCQ.
 
-// The choice at one position among up to four levels: the cheapest, and the cheapest other
-// level that changes what parity hiding sees (the parity of `min(level, 6)`, or whether the
-// level is zero).
+// Whether level `b` changes what parity hiding sees against level `a`: the parity of
+// `min(level, 6)`, or whether the level is zero.
 [[nodiscard]] bool changes_hiding(int32_t const a, int32_t const b) {
     return parity_term(a) != parity_term(b) || (a == 0) != (b == 0);
 }
 
-struct Choice {
-    std::array<int32_t, 5> levels{};
-    std::array<int32_t, 5> rates{};
-    std::array<int64_t, 5> costs{};
-    std::array<int, 5> hrs{};
-    int count = 0;
-
+// The choice at one position: the cheapest level, and the cheapest other level that changes
+// what parity hiding sees. Small and separate from the levels tried (`Choice`), so that
+// returning it copies no arrays the tries just wrote element by element.
+struct Pick {
     int32_t level = 0;
     int32_t rate = 0;
     int64_t cost = no_cost;
     int hr_level_avg = 0;
     int32_t alt_level = -1;
     int64_t alt_cost = no_cost;
+};
+
+// The levels tried at one position (up to five) with their rates and costs.
+struct Choice {
+    std::array<int32_t, 5> levels{};
+    std::array<int32_t, 5> rates{};
+    std::array<int64_t, 5> costs{};
+    std::array<int, 5> hrs{};
+    int count = 0;
 
     void add(int32_t const l, int32_t const r, int64_t const c, int const hr) {
         levels[as_index(count)] = l;
@@ -768,7 +827,8 @@ struct Choice {
     }
 
     // Picks the cheapest (the first on a tie) and its alternative.
-    void finish() {
+    [[nodiscard]] Pick finish() const {
+        Pick pick;
         int best = -1;
         for (int i = 0; i < count; ++i) {
             if (best < 0 || costs[as_index(i)] < costs[as_index(best)]) {
@@ -776,18 +836,20 @@ struct Choice {
             }
         }
         if (best < 0) {
-            return;
+            return pick;
         }
-        level = levels[as_index(best)];
-        rate = rates[as_index(best)];
-        cost = costs[as_index(best)];
-        hr_level_avg = hrs[as_index(best)];
+        pick.level = levels[as_index(best)];
+        pick.rate = rates[as_index(best)];
+        pick.cost = costs[as_index(best)];
+        pick.hr_level_avg = hrs[as_index(best)];
         for (int i = 0; i < count; ++i) {
-            if (changes_hiding(level, levels[as_index(i)]) && costs[as_index(i)] < alt_cost) {
-                alt_level = levels[as_index(i)];
-                alt_cost = costs[as_index(i)];
+            if (changes_hiding(pick.level, levels[as_index(i)])
+                && costs[as_index(i)] < pick.alt_cost) {
+                pick.alt_level = levels[as_index(i)];
+                pick.alt_cost = costs[as_index(i)];
             }
         }
+        return pick;
     }
 };
 
@@ -799,7 +861,7 @@ struct DcInput {
     int parity = 0;
 };
 
-Choice choose_dc(RdoqBlock const& block, ScanCoeff const& p, DcInput const& in, int const count) {
+Pick choose_dc(RdoqBlock const& block, ScanCoeff const& p, DcInput const& in, int const count) {
     CoeffRateContext const& ctx = *block.rate;
     Choice choice;
     int64_t const rdmult = block.rdmult;
@@ -819,8 +881,7 @@ Choice choose_dc(RdoqBlock const& block, ScanCoeff const& p, DcInput const& in, 
                 lc.hr_level_avg
             );
         }
-        choice.finish();
-        return choice;
+        return choice.finish();
     }
     // AV2 spec 5.20.7.27 with `isHidden && c == 0`: `coeff_base_ph` codes min(level >> 1, 3),
     // the sign uses the hidden `dc_sign` row and the escape counts in steps of 2.
@@ -845,8 +906,7 @@ Choice choose_dc(RdoqBlock const& block, ScanCoeff const& p, DcInput const& in, 
     if (in.parity == 0 && nearest > 1) {
         choice.add(0, ph_row[0], rate_cost(rdmult, ph_row[0]), in.hr_level_avg);
     }
-    choice.finish();
-    return choice;
+    return choice.finish();
 }
 
 // The hidden-parity status of the levels after the DC of a path ending at `eob`.
@@ -1031,14 +1091,13 @@ class Greedy {
     }
 
     // Continuing the path through scan index c.
-    [[nodiscard]] Choice continue_at(
+    [[nodiscard]] Pick continue_at(
         int const c,
         ScanCoeff const& p,
         Candidates const& cands
     ) const {
-        Choice cont;
         if (!alive_) {
-            return cont;
+            return {};
         }
         if (c == 0 && hiding_) {
             HidingStatus const s = hiding_status(out_.qcoeff, scan_, eob_);
@@ -1057,6 +1116,7 @@ class Greedy {
         int32_t const sign = sign_rates(ctx_, p.pos(), hidden_guess_)[p.negative() ? 1 : 0];
         LevelRates const lr =
             level_rates(ctx_, levels_, {.scan_idx = c, .is_last = false}, p.pos());
+        Choice cont;
         for (int i = 0; i < cands.count; ++i) {
             int32_t const level = cands.level[as_index(i)];
             LevelCost const lc = level_cost(lr, level, 0, sign, hr_level_avg_, false);
@@ -1067,30 +1127,29 @@ class Greedy {
                 lc.hr_level_avg
             );
         }
-        cont.finish();
-        return cont;
+        return cont.finish();
     }
 
     // Ending the block at scan index c: the end of block rate and the last coefficient's rows.
     // Skipped when even its lower bound loses to continuing.
-    [[nodiscard]] Choice start_at(
+    [[nodiscard]] Pick start_at(
         int const c,
         ScanCoeff const& p,
         Candidates const& cands,
         int64_t const cont_cost
     ) const {
-        Choice start;
         if (c == 0 && !dc_only_) {
-            return start;
+            return {};
         }
         int32_t const eob_bits = eob_rate(ctx_, c + 1).value;
         if (alive_ && c > 1 && cont_cost != no_cost
             && start_bound(cands, block_.rdmult, eob_bits) >= path_cost_ + cont_cost) {
-            return start;
+            return {};
         }
         int32_t const sign = sign_rates(ctx_, p.pos(), hidden_guess_)[p.negative() ? 1 : 0];
         // The last coefficient's contexts read nothing after it: an all-zero buffer.
         LevelRates const lr = level_rates(ctx_, zeros_, {.scan_idx = c, .is_last = true}, p.pos());
+        Choice start;
         for_each_last_level(cands, c, dc_only_, [&](int32_t const level, int64_t delta) {
             if (delta == no_cost) {
                 delta = p.delta_of(level);
@@ -1099,17 +1158,16 @@ class Greedy {
             int32_t const rate = eob_bits + lc.rate;
             start.add(level, rate, delta + rate_cost(block_.rdmult, rate), lc.hr_level_avg);
         });
-        start.finish();
-        return start;
+        return start.finish();
     }
 
     void step(int const c, bool const searched) {
         int const pos = scan_[as_index(c)];
         ScanCoeff const p(block_, pos, false, facts_);
         Candidates const cands = plain_candidates(p, options_.candidates, searched);
-        Choice const cont = continue_at(c, p, cands);
-        Choice const start = start_at(c, p, cands, cont.cost);
-        Choice const* chosen = nullptr;
+        Pick const cont = continue_at(c, p, cands);
+        Pick const start = start_at(c, p, cands, cont.cost);
+        Pick const* chosen = nullptr;
         if (start.cost != no_cost && (!alive_ || start.cost < path_cost_ + cont.cost)) {
             // The new path: the coefficients after this one are zero.
             for (int k = c + 1; k < eob_; ++k) {
@@ -1211,7 +1269,7 @@ class Greedy {
         std::array<int, max_parity_candidates> tried{};
         int const tried_count = cheapest_alternatives(tried);
         int best_c = -1;
-        Choice best_dc;
+        Pick best_dc;
         int64_t best_gain = 0;
         for (int k = 0; k < tried_count; ++k) {
             int const c = tried[as_index(k)];
@@ -1223,7 +1281,7 @@ class Greedy {
             s.parity ^= parity_term(alt) ^ parity_term(old_level);
             uint8_t const saved = levels_[padded(pos, ctx_.bwl)];
             levels_[padded(pos, ctx_.bwl)] = coded_level(alt, pos, ctx_);
-            Choice const dc_choice = choose_dc(
+            Pick const dc_choice = choose_dc(
                 block_,
                 dc,
                 {
@@ -1285,10 +1343,22 @@ RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> steps;
     [[gnu::uninitialized]] std::array<int64_t, rdoq_max_coeffs> scaled;
+    [[gnu::uninitialized]] std::array<uint8_t, rdoq_max_coeffs> states;
     // NOLINTEND(cppcoreguidelines-pro-type-member-init)
-    int const eob =
-        plain_rounding(block, compute_facts(block, block.rate->use_tcq, steps, scaled), out.qcoeff);
-    Evaluated e = evaluate(block, out.qcoeff, out.dqcoeff, {}, eob);
+    bool const tcq = block.rate->use_tcq;
+    int const eob = plain_rounding(
+        block,
+        compute_facts(block, tcq, steps, scaled),
+        out.qcoeff,
+        states
+    );
+    Evaluated e = evaluate(
+        block,
+        out.qcoeff,
+        out.dqcoeff,
+        tcq ? std::span{states}.first(as_index(eob)) : std::span<uint8_t>{},
+        eob
+    );
     if (e.cost == no_cost) {
         // Not codable (see the header): report the rate as if it were, for the caller's tally.
         e.rate =

@@ -21,6 +21,7 @@ constexpr KernelTable scalar_table{
     .dequantize_block = dequantize_block,
     .scale_coefficients = scale_coefficients,
     .tcq_search = tcq_search,
+    .coeff_error = coeff_error,
     .predict_intra = scalar_intra_predictors,
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,
@@ -52,6 +53,7 @@ constexpr KernelTable avx2_table = [] {
     table.dequantize_block = avx2::dequantize_block;
     table.scale_coefficients = avx2::scale_coefficients;
     table.tcq_search = avx2::tcq_search;
+    table.coeff_error = avx2::coeff_error;
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;

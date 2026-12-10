@@ -417,4 +417,16 @@ void scale_coefficients(
     }
 }
 
+CoeffError coeff_error(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff) {
+    CoeffError sums;
+    for (size_t i = 0; i < coeff.size(); ++i) {
+        NY_ASSERT(coeff[i] >= -max_error_value && coeff[i] <= max_error_value);
+        NY_ASSERT(dqcoeff[i] >= -max_error_value && dqcoeff[i] <= max_error_value);
+        int64_t const difference = int64_t{coeff[i]} - dqcoeff[i];
+        sums.error += difference * difference;
+        sums.energy += int64_t{coeff[i]} * coeff[i];
+    }
+    return sums;
+}
+
 } // namespace nyav2

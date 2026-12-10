@@ -144,6 +144,38 @@ inline void check_scale_coefficients(KernelTable const& table, std::mt19937& rng
     }
 }
 
+// Every length, every fill, against an inaccessible page at either end: values up to
+// `max_error_value` where the sums stay in 63 bits (short spans), else up to the coded range.
+inline void check_coeff_error(KernelTable const& table, std::mt19937& rng) {
+    for (int length = 0; length <= max_quant_length; ++length) {
+        for (int const trial : {0, 1}) {
+            Flush const flush = trial == 0 ? Flush::End : Flush::Start;
+            auto const n = static_cast<size_t>(length);
+            int32_t const top = length <= 16 ? max_error_value : (1 << 24) - 1;
+            Guarded<Coeff> const coeff(length, 1, 0, flush, 0x5A5A5A5A);
+            Guarded<Coeff> const dqcoeff(length, 1, 0, flush, 0x5A5A5A5A);
+            fill(coeff, every_fill[static_cast<size_t>(length + trial) % every_fill.size()], -top, top, rng);
+            fill(dqcoeff, every_fill[static_cast<size_t>(length) % every_fill.size()], -top, top, rng);
+            if (length % 3 == 0) {
+                // Reconstructions near the values, as a quantizer makes them.
+                std::uniform_int_distribution<int32_t> off(-300, 300);
+                for (size_t i = 0; i < n; ++i) {
+                    dqcoeff[i] = std::clamp(coeff[i] + off(rng), -top, top);
+                }
+            }
+            std::span<Coeff const> const values(coeff.view().data, n);
+            std::span<Coeff const> const reconstructed(dqcoeff.view().data, n);
+            CoeffError const want = coeff_error(values, reconstructed);
+            CoeffError const got = table.coeff_error(values, reconstructed);
+            bool const ok = got.error == want.error && got.energy == want.energy;
+            CHECK(ok);
+            if (!ok) {
+                std::println(stderr, "  coeff_error: length {}, trial {}", length, trial);
+            }
+        }
+    }
+}
+
 // What a random TCQ search draws from: ties (a few small distortions and rates, often a zero
 // multiplier), typical values, and extremes (escapes up to the largest index, large
 // distortions and multipliers).

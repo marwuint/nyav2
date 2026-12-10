@@ -319,6 +319,7 @@ constexpr std::array entries{
         nyav2::test::check_scale_coefficients
     ),
     entry<&KernelTable::tcq_search>("tcq_search", nyav2::test::check_tcq_search),
+    entry<&KernelTable::coeff_error>("coeff_error", nyav2::test::check_coeff_error),
     entry<&KernelTable::predict_intra>("predict_intra"),
     entry<&KernelTable::cdef_find_dir>("cdef_find_dir"),
     entry<&KernelTable::cdef_filter_block>("cdef_filter_block"),
