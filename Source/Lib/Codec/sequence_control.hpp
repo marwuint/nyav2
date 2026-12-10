@@ -106,8 +106,8 @@ enum class CoefficientTool : uint8_t {
 
 // How mode decision chooses a transform block's levels (see Codec/rdoq.hpp).
 enum class QuantizerChoice : uint8_t {
-    // The preset's `PictureFeatures::quantizer_level`.
-    Preset,
+    // The speed feature `PictureFeatures::quantizer_level`.
+    SpeedFeature,
     // Plain rounding.
     Rounding,
     // The trellis with its fast options.
@@ -123,7 +123,7 @@ struct DecisionConfig {
     // TCQ by measurement (ticket 63): 2 to 5 points of BD-rate over no tool for 30% to 50%
     // more time; parity hiding gains nothing over no tool.
     CoefficientTool coefficient_tool = CoefficientTool::Tcq;
-    QuantizerChoice quantizer = QuantizerChoice::Preset;
+    QuantizerChoice quantizer = QuantizerChoice::SpeedFeature;
     // Answers what a map leaves out. Full or Preset.
     PolicyKind map_fallback = PolicyKind::Preset;
     // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.

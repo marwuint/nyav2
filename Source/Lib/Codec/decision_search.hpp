@@ -114,14 +114,23 @@ inline FullPolicy const full_policy{};
 } // namespace decision
 
 struct ModeDecisionScratch::Buffers {
+    // How the luma transform blocks of a block were coded, in coding order.
+    struct LumaTx {
+        // The type each block was quantized with.
+        std::array<TxType, max_tx_partition_blocks> types{};
+        // The blocks whose levels came from the trellis rather than from plain rounding, one
+        // bit per block: coding the block again runs only that quantizer.
+        uint8_t trellis = 0;
+    };
+
     // The decisions of one coded block.
     struct LeafDecision {
         LumaMode luma;
         UvPredictionMode uv = UvPredictionMode::Dc;
         TxPartition tx_partition = TxPartition::None;
-        // The type of each luma transform block in coding order; DCT_DCT where it has no
-        // coefficients.
-        std::array<TxType, max_tx_partition_blocks> tx_types{};
+        LumaTx luma_tx{};
+        // The chroma transform blocks, U's then V's, whose levels came from the trellis.
+        uint8_t chroma_trellis = 0;
     };
 
     // A rectangle's best subtree: its partition, and its decisions when that is PARTITION_NONE.
@@ -289,6 +298,7 @@ struct ModeDecisionScratch::Buffers {
 
 namespace decision {
 
+using LumaTx = ModeDecisionScratch::Buffers::LumaTx;
 using LeafDecision = ModeDecisionScratch::Buffers::LeafDecision;
 using CacheNode = ModeDecisionScratch::Buffers::CacheNode;
 using BlockContext = ModeDecisionScratch::Buffers::BlockContext;
@@ -570,6 +580,18 @@ class SuperblockSearch {
         // but coding the block again must use this one: DCT_DCT may keep coefficients.
         TxType type = TxType::DctDct;
         int eob = 0;
+        // Whether the levels came from the trellis.
+        bool trellis = false;
+    };
+
+    // How `finish_tx_block` finds the levels of a type.
+    enum class TxQuantizer : uint8_t {
+        // Plain rounding ranks the types, then the trellis quantizes the best that coded
+        // something again (when the search runs one: `quantizer_level_`).
+        Search,
+        // One quantizer alone: coding a decided block again.
+        Rounding,
+        Trellis,
     };
 
     // What `finish_tx_block` tries for one transform block.
@@ -578,9 +600,8 @@ class SuperblockSearch {
         std::span<TxType const> types;
         // Stop after a type that codes nothing.
         EarlyExit early_exit = EarlyExit::None;
-        // Whether the trellis quantizes the best `trellis_count` types again after plain
-        // rounding ranked them (when the search runs one: `quantizer_level_`).
-        bool trellis = true;
+        TxQuantizer quantizer = TxQuantizer::Search;
+        // With `Search`: how many of the rounded types the trellis quantizes again.
         uint8_t trellis_count = all_candidates;
         // V: whether U coded a coefficient, a context of V's coefficient syntax.
         bool eob_u_nonzero = false;
@@ -652,11 +673,11 @@ class SuperblockSearch {
 
     // Transforms, quantizes and reconstructs the predicted transform block with each type of
     // `search.types` (luma) or DCT_DCT (chroma), keeps the cheapest, and writes its
-    // reconstruction and context bytes. Each type is quantized by plain rounding; the trellis
-    // then quantizes the best `search.trellis_count` again, and a type keeps the cheaper of its
-    // two results, so the trellis never costs more than rounding. Stops after a type that codes
-    // nothing when `search.early_exit` says so, and at a cost of `search.bound` or more (then
-    // the block is not written).
+    // reconstruction and context bytes. In a search each type is quantized by plain rounding;
+    // the trellis then quantizes the best `search.trellis_count` of those that coded something
+    // again, and a type keeps the cheaper of its two results, so the trellis never costs more
+    // than rounding. Stops after a type that codes nothing when `search.early_exit` says so,
+    // and at a cost of `search.bound` or more (then the block is not written).
     TxOutcome finish_tx_block(
         PartitionBlock const& block,
         TxBlockPlace const& place,
@@ -668,20 +689,20 @@ class SuperblockSearch {
 
     struct LumaOutcome {
         RdCost cost = infeasible_cost;
-        std::array<TxType, max_tx_partition_blocks> types{};
+        LumaTx tx{};
         bool has_coefficients = false;
     };
 
-    // Codes the luma transform blocks of `partition`: with `fixed` types, or searching the
-    // policy's types for each. Returns the sum of their costs, infeasible from `bound` on.
+    // Codes the luma transform blocks of `partition`: with `fixed` types and quantizers, or
+    // searching the policy's types for each. Returns the sum of their costs, infeasible from
+    // `bound` on.
     LumaOutcome code_luma_blocks(
         PartitionBlock const& block,
         BlockFeatures const& features,
         LumaMode luma,
         TxPartition partition,
-        std::array<TxType, max_tx_partition_blocks> const* fixed,
-        RdCost bound,
-        bool rounding_only = false
+        LumaTx const* fixed,
+        RdCost bound
     );
 
     // The legal transform partitions of a block, as bits.
@@ -691,7 +712,7 @@ class SuperblockSearch {
         RdCost cost = infeasible_cost;
         LumaMode luma;
         TxPartition partition = TxPartition::None;
-        std::array<TxType, max_tx_partition_blocks> types{};
+        LumaTx tx{};
         bool has_coefficients = false;
     };
 
@@ -715,12 +736,21 @@ class SuperblockSearch {
         LumaMode luma
     );
 
-    // Codes U then V of the block with `uv`. Returns their cost, infeasible from `bound` on.
-    std::pair<RdCost, bool> code_chroma_blocks(
+    struct ChromaOutcome {
+        RdCost cost = 0;
+        bool has_coefficients = false;
+        // As `LeafDecision::chroma_trellis`.
+        uint8_t trellis = 0;
+    };
+
+    // Codes U then V of the block with `uv`, searching the quantizer of each transform block or
+    // with the `fixed` ones. Returns their cost, infeasible from `bound` on.
+    ChromaOutcome code_chroma_blocks(
         PartitionBlock const& block,
         LumaMode luma,
         UvPredictionMode uv,
-        RdCost bound
+        RdCost bound,
+        std::optional<uint8_t> fixed = std::nullopt
     );
 
     // ---- Blocks.
@@ -791,6 +821,7 @@ class SuperblockSearch {
         RdCost cost = infeasible_cost;
         UvPredictionMode uv = UvPredictionMode::Dc;
         bool has_coefficients = false;
+        uint8_t trellis = 0;
     };
 
     // Searches the chroma modes of a block next to `luma`; leaves its chroma coded with the

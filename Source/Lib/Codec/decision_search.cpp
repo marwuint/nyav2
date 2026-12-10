@@ -10,7 +10,7 @@ namespace {
 
 [[nodiscard]] uint8_t quantizer_level(QuantizerChoice choice, PictureFeatures const& features) {
     switch (choice) {
-    case QuantizerChoice::Preset:
+    case QuantizerChoice::SpeedFeature:
         return features.quantizer_level;
     case QuantizerChoice::Rounding:
         return 0;
@@ -657,13 +657,15 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
         no_features,
         leaf.luma,
         leaf.tx_partition,
-        &leaf.tx_types,
+        &leaf.luma_tx,
         infeasible_cost
     );
     RdCost total = cost(luma_only + tx_size, 0) + luma.cost;
     if (chroma) {
-        total += cost(mode_info - luma_only, 0)
-                 + code_chroma_blocks(block, leaf.luma, leaf.uv, infeasible_cost).first;
+        total +=
+            cost(mode_info - luma_only, 0)
+            + code_chroma_blocks(block, leaf.luma, leaf.uv, infeasible_cost, leaf.chroma_trellis)
+                  .cost;
     }
     finish_block(block, leaf);
     return total;

@@ -373,7 +373,7 @@ constexpr std::array<std::pair<std::string_view, CoefficientTool>, 3> coefficien
 
 constexpr std::array<std::pair<std::string_view, QuantizerChoice>, 4> quantizer_choices{
     {
-        {"preset", QuantizerChoice::Preset},
+        {"preset", QuantizerChoice::SpeedFeature},
         {"rounding", QuantizerChoice::Rounding},
         {"fast-trellis", QuantizerChoice::FastTrellis},
         {"trellis", QuantizerChoice::Trellis},

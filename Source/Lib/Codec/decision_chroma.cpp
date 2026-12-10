@@ -15,16 +15,18 @@ std::pair<PredictionMode, int> SuperblockSearch::chroma_prediction(
     return {mode, delta};
 }
 
-std::pair<RdCost, bool> SuperblockSearch::code_chroma_blocks(
+SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
     PartitionBlock const& block,
     LumaMode luma,
     UvPredictionMode uv,
-    RdCost bound
+    RdCost bound,
+    std::optional<uint8_t> fixed
 ) {
     auto const [mode, delta] = chroma_prediction(uv, luma);
-    RdCost total = 0;
-    bool has_coefficients = false;
+    ChromaOutcome out;
+    RdCost& total = out.cost;
     int eob_u = 0;
+    int index = 0;
     constexpr std::array<TxType, 1> dct{TxType::DctDct};
     for (int plane = 1; plane < planes_ && total < infeasible_cost; ++plane) {
         for_each_plane_tx_block(
@@ -37,25 +39,40 @@ std::pair<RdCost, bool> SuperblockSearch::code_chroma_blocks(
                     return;
                 }
                 static_cast<void>(predict(block, place, mode, delta));
+                NY_ASSERT(index < 8);
+                auto const bit = static_cast<uint8_t>(1U << index);
+                ++index;
+                TxQuantizer quantizer = TxQuantizer::Search;
+                if (fixed) {
+                    quantizer = (*fixed & bit) != 0 ? TxQuantizer::Trellis : TxQuantizer::Rounding;
+                }
                 TxOutcome const result = finish_tx_block(
                     block,
                     place,
                     luma,
-                    {.types = dct, .eob_u_nonzero = eob_u != 0, .bound = bound - total}
+                    {
+                        .types = dct,
+                        .quantizer = quantizer,
+                        .eob_u_nonzero = eob_u != 0,
+                        .bound = bound - total,
+                    }
                 );
                 if (result.cost >= infeasible_cost) {
                     total = infeasible_cost;
                     return;
                 }
                 total += result.cost;
-                has_coefficients = has_coefficients || result.eob > 0;
+                out.has_coefficients = out.has_coefficients || result.eob > 0;
+                if (result.trellis) {
+                    out.trellis = static_cast<uint8_t>(out.trellis | bit);
+                }
                 if (plane == 1) {
                     eob_u = result.eob;
                 }
             }
         );
     }
-    return {total, has_coefficients};
+    return out;
 }
 
 SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
@@ -151,13 +168,18 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
         if (header >= limit) {
             continue;
         }
-        auto const [blocks, coded] = code_chroma_blocks(block, luma, list.modes[i], limit - header);
-        RdCost const total = blocks >= infeasible_cost ? infeasible_cost : header + blocks;
+        ChromaOutcome const coded = code_chroma_blocks(block, luma, list.modes[i], limit - header);
+        RdCost const total = coded.cost >= infeasible_cost ? infeasible_cost : header + coded.cost;
         if (log_ != nullptr) {
             chroma_note.cost(static_cast<uint8_t>(list.modes[i]), total);
         }
         if (total < best.cost) {
-            best = {.cost = total, .uv = list.modes[i], .has_coefficients = coded};
+            best = {
+                .cost = total,
+                .uv = list.modes[i],
+                .has_coefficients = coded.has_coefficients,
+                .trellis = coded.trellis,
+            };
             keep_best(saved, block, 1, planes_);
         }
     }

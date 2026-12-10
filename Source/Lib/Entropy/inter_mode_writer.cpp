@@ -805,7 +805,7 @@ void write_cwp_index(Encoder& encoder, FrameContext& fc, InterBlockSyntax const&
 }
 
 // AV2 spec 5.20.7.6: optical flow under REFINE_ALL, set after the CWP index.
-[[nodiscard]] bool implicit_optflow(InterBlockSyntax const& b) {
+[[nodiscard, maybe_unused]] bool implicit_optflow(InterBlockSyntax const& b) {
     InterModeSyntax const& in = b.inter;
     return is_compound(in) && b.tools.opfl_refine == OpflRefine::All
            && in.compound_type == CompoundType::Average && in.mode != GlobalGlobalMv && !b.skip_mode

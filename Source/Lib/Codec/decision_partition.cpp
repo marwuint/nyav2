@@ -19,7 +19,7 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
                 .luma = luma.luma,
                 .uv = UvPredictionMode::Dc,
                 .tx_partition = luma.partition,
-                .tx_types = luma.types,
+                .luma_tx = luma.tx,
             },
         .has_coefficients = luma.has_coefficients,
     };
@@ -32,6 +32,7 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
             return infeasible_cost;
         }
         out.leaf.uv = chroma.uv;
+        out.leaf.chroma_trellis = chroma.trellis;
         out.has_coefficients = out.has_coefficients || chroma.has_coefficients;
         chroma_cost = chroma.cost;
     }

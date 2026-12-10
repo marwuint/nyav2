@@ -310,25 +310,25 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     uint8_t best_context = 0;
     bool tried_empty = false;
     bool tried_dct = false;
-    // The cost of each type that rounding could code, in the order tried.
+    // The cost of each type the first pass could code, in the order tried.
     std::inplace_vector<std::pair<RdCost, TxType>, tx_type_count> rounded;
-    // Quantizes `type` (with the trellis or by rounding), costs the levels and keeps them when
-    // cheapest. Empty when there is nothing new to cost: the levels code nothing and the empty
-    // block was tried already (it costs the same whatever the type), or the trellis kept the
-    // rounded levels. An infeasible cost when the syntax cannot carry them.
-    auto const try_levels = [&](TxType const type,
-                                bool const trellis) -> std::optional<TxCandidate> {
+    // Quantizes `type` (with the trellis or by rounding; `again` from its transform of the
+    // first pass), costs the levels and keeps them when cheapest. Empty when there is nothing
+    // new to cost: the levels code nothing and the empty block was tried already (it costs the
+    // same whatever the type), or the trellis run again kept the rounded levels. An infeasible
+    // cost when the syntax cannot carry them.
+    auto const try_levels =
+        [&](TxType const type, bool const trellis, bool const again) -> std::optional<TxCandidate> {
         std::span<Coeff const> const coeffs =
-            trellis ? std::span<Coeff const>{buffers_.type_coeffs}.subspan(
-                          to_index(type) * max_coded_coeffs,
-                          coded_coefficients(place.size)
-                      )
-                    : transform(place, type);
+            again ? std::span<Coeff const>{buffers_.type_coeffs}.subspan(
+                        to_index(type) * max_coded_coeffs,
+                        coded_coefficients(place.size)
+                    )
+                  : transform(place, type);
         CoeffBlock const syntax = coeff_block(block, place, type, search, neighbours);
         CoeffRateContext const rate_context = coeff_rate_context(*buffers_.tables, syntax);
         RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis);
-        if ((trellis && levels.choice == RdoqChoice::Rounding)
-            || (levels.eob == 0 && tried_empty)) {
+        if ((again && levels.choice == RdoqChoice::Rounding) || (levels.eob == 0 && tried_empty)) {
             return std::nullopt;
         }
         TxCandidate const candidate = evaluate_levels(place, syntax, type_context, levels, type);
@@ -337,16 +337,18 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         }
         tried_empty = tried_empty || levels.eob == 0;
         if (candidate.cost < best.cost) {
-            best = {.cost = candidate.cost, .type = type, .eob = candidate.eob};
+            best = {.cost = candidate.cost, .type = type, .eob = candidate.eob, .trellis = trellis};
             best_context = candidate.context;
             keep_best_tx(place);
         }
         return candidate;
     };
-    // Rounds `type`; true to stop trying types.
-    auto const round_type = [&](TxType const type) {
+    // The first pass over `type`: rounding, or the one quantizer asked for. True to stop
+    // trying types.
+    bool const first_trellis = search.quantizer == TxQuantizer::Trellis;
+    auto const first_pass = [&](TxType const type) {
         tried_dct = tried_dct || type == TxType::DctDct;
-        std::optional<TxCandidate> const candidate = try_levels(type, false);
+        std::optional<TxCandidate> const candidate = try_levels(type, first_trellis, false);
         if (!candidate) {
             return false;
         }
@@ -360,21 +362,23 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         return search.early_exit == EarlyExit::OnZeroResidual && candidate->eob == 0;
     };
     for (TxType const type : search.types) {
-        if (round_type(type)) {
+        if (first_pass(type)) {
             break;
         }
     }
     // Every type left only the first coefficient, which the syntax reads as DCT_DCT. A
     // decision made next to other neighbours meets this when it is coded again.
     if (rounded.empty() && !tried_dct) {
-        static_cast<void>(round_type(TxType::DctDct));
+        static_cast<void>(first_pass(TxType::DctDct));
     }
-    if (quantizer_level_ > 0 && search.trellis) {
+    // The trellis runs on empty roundings too: skipping them (as svt-av1 does) saves 2% of the
+    // time at preset 8 and costs 0.5% BD-rate, 1.8% on one clip (ticket 63).
+    if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
         std::ranges::stable_sort(rounded, {}, &std::pair<RdCost, TxType>::first);
         size_t const survivors = stage_size(search.trellis_count, rounded.size());
         for (size_t i = 0; i < survivors; ++i) {
             auto const [rounded_cost, type] = rounded[i];
-            std::optional<TxCandidate> const candidate = try_levels(type, true);
+            std::optional<TxCandidate> const candidate = try_levels(type, true, true);
             if (note != nullptr && candidate && candidate->cost < rounded_cost) {
                 note->cost(static_cast<uint8_t>(type), candidate->cost);
             }
