@@ -41,8 +41,8 @@ EncoderPools::EncoderPools(
       )
     , reference_entries(
           sequence.reference_entry_count,
-          [](size_t) -> ReferenceEntry {
-              return {};
+          [&](size_t) {
+              return ReferenceEntry(sequence);
           }
       )
     , coding_states(

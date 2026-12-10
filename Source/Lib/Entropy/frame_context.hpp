@@ -11,6 +11,8 @@
 #include "Globals/contracts.hpp"
 
 #include <array>
+#include <cstddef>
+#include <span>
 
 namespace nyav2 {
 
@@ -403,5 +405,20 @@ void init_default(FrameContext& fc, int base_qindex, bool reduced_tx_part_set) N
 // AV2 spec 7.5 (AVM av2_reset_cdf_symbol_counters): the symbol count of every CDF becomes
 // (3 * count) >> 2.
 void reset_symbol_counters(FrameContext& fc);
+
+// AV2 spec 6.17.2 blend_cdfs (AVM av2_avg_cdf_symbols with AVG_CDF_WEIGHT_PRIMARY 7 and
+// AVG_CDF_WEIGHT_NON_PRIMARY 1): every probability and symbol count of `fc` becomes
+// (7 * own + saved + 4) >> 3. The adaptation rates stay.
+void blend_cdfs(FrameContext& fc, FrameContext const& saved);
+
+// AV2 spec 8.2.4 avg_cdf for the tiles of `tiles` (AVM av2_shift_cdf_symbols and
+// av2_cumulative_avg_cdf_symbols): `fc` becomes the sum of each tile's probabilities and symbol
+// counts shifted right by tiles_log2, with the first tile's adaptation rates. `tiles` holds
+// 1 << tiles_log2 contexts.
+void average_tile_cdfs(
+    FrameContext& fc,
+    std::span<FrameContext const> tiles,
+    int tiles_log2
+) NY_PRE(tiles_log2 >= 0 && tiles_log2 <= 3) NY_PRE(tiles.size() == (size_t{1} << tiles_log2));
 
 } // namespace nyav2

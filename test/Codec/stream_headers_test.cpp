@@ -51,17 +51,20 @@ void frames_each_tile_but_the_last_with_its_size() {
 
     std::vector<std::vector<uint8_t>> const tiles{{0xA0, 0xA1, 0xA2}, {0xB0, 0xB1}};
     std::vector<uint8_t> out;
-    nyav2::write_key_frame_temporal_unit(out, header, frame, tiles);
+    nyav2::write_frame_temporal_unit(out, header, {}, frame, tiles);
     std::array<uint8_t, 9> const tail{2, 0, 0, 0, 0xA0, 0xA1, 0xA2, 0xB0, 0xB1};
     CHECK(std::ranges::ends_with(out, tail));
 }
 
 // The header signals the configured superblock size; intra frames of a 256x256 sequence are
-// coded in 128x128 superblocks all the same (SbSize, AV2 spec 5.18.2).
+// coded in 128x128 superblocks all the same (SbSize, AV2 spec 5.18.2). Inter frames would use
+// 256x256 ones, and the encoder codes every frame with one size, so only an all-intra stream
+// may ask for 256x256.
 void signals_the_configured_superblock_size() {
     EncoderConfig config = two_tile_columns();
     config.superblock_size = 256;
     config.tile_columns = 1;
+    config.intra_period = 1;
     auto const sequence = SequenceControl::create(config);
     CHECK(sequence.has_value());
     if (!sequence) {
@@ -70,6 +73,13 @@ void signals_the_configured_superblock_size() {
     CHECK(sequence->superblock_size == nyav2::BlockSize::Block128x128);
     nyav2::SequenceHeader const header = nyav2::make_sequence_header(*sequence);
     CHECK(header.partition.sb_size == nyav2::SuperblockSize::Sb256);
+
+    config.intra_period = 0;
+    auto const inter = SequenceControl::create(config);
+    CHECK(!inter.has_value());
+    if (!inter) {
+        CHECK(inter.error() == nyav2::ConfigError::SuperblockSize);
+    }
 }
 
 } // namespace

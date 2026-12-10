@@ -29,6 +29,8 @@ struct Input {
     int picture_count = 0;
     // Picture and sample whose value is changed, to show that the output depends on the input.
     int spoiled_picture = -1;
+    // Picture marked as a scene cut.
+    int forced_key = -1;
 };
 
 void fill(nyav2::Picture& picture, int index, bool spoil) {
@@ -66,6 +68,7 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
         for (int i = 0; i < input.picture_count; ++i) {
             PicturePtr picture = encoder->acquire_picture();
             fill(picture->source, i, i == input.spoiled_picture);
+            picture->force_key = i == input.forced_key;
             encoder->submit(std::move(picture));
         }
         encoder->finish();
@@ -238,6 +241,30 @@ void decode_order_differs_from_display_order() {
     CHECK(packets[1].qindex < packets[4].qindex);
 }
 
+// A picture the caller marks as a scene cut is a key picture, and the pictures before it end
+// their mini-GOP ahead of it.
+void a_scene_cut_is_a_key_picture() {
+    constexpr int count = 21;
+    constexpr int cut = 11;
+    std::vector<Packet> const plain = encode(hierarchical(), 4, {.picture_count = count});
+    std::vector<Packet> const packets =
+        encode(hierarchical(), 4, {.picture_count = count, .forced_key = cut});
+    check_stream(packets, count);
+    auto const type_of = [](std::vector<Packet> const& stream, int64_t display_order) {
+        auto const it = std::ranges::find(stream, display_order, &Packet::display_order);
+        return it == stream.end() ? FrameType::Inter : it->type;
+    };
+    CHECK(type_of(plain, cut) == FrameType::Inter);
+    CHECK(type_of(packets, cut) == FrameType::Key);
+    std::vector<int64_t> display(packets.size());
+    std::ranges::transform(packets, display.begin(), &Packet::display_order);
+    CHECK((display == std::vector<int64_t>{0,  8,  4,  2,  1,  3,  6,  5,  7,  10, 9,
+                                           11, 19, 15, 13, 12, 14, 17, 16, 18, 20}));
+    std::vector<Packet> const many =
+        encode(hierarchical(), 8, {.picture_count = count, .forced_key = cut});
+    CHECK(std::ranges::equal(packets, many, same));
+}
+
 void shutdown_is_clean() {
     // No pictures at all.
     CHECK(encode(hierarchical(), 4, {.picture_count = 0}).empty());
@@ -275,6 +302,7 @@ int main() {
     );
     output_depends_on_input();
     decode_order_differs_from_display_order();
+    a_scene_cut_is_a_key_picture();
     shutdown_is_clean();
     return check_result();
 }

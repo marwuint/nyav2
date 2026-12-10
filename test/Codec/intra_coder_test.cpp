@@ -45,6 +45,8 @@ void partitions_cover_the_picture_with_codable_blocks() {
         config.height = shape.height;
         config.format = shape.format;
         config.superblock_size = shape.superblock;
+        // A 256x256 sequence is all intra.
+        config.intra_period = 1;
         config.thread_count = 1;
         auto const sequence = SequenceControl::create(config);
         CHECK(sequence.has_value());

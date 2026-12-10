@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Bitstream/frame_header.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/decision_map.hpp"
 #include "Codec/loop_filter.hpp"
@@ -13,6 +14,7 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/motion_field.hpp"
 #include "Quant/quantize.hpp"
 #include "Runtime/object_pool.hpp"
 
@@ -20,52 +22,104 @@
 #include <atomic>
 #include <cstdint>
 #include <inplace_vector>
+#include <memory>
 #include <vector>
 
 namespace nyav2 {
 
-// A reconstructed picture as other pictures see it: an entry of the decoded picture buffer.
+// A coded picture as other pictures see it: an entry of the decoded picture buffer, with what
+// the reference frame update process (AV2 spec 7.23) saves besides the header values.
 //
 // The entry exists from the moment its picture reaches the picture manager, so later pictures
-// can name it before it is coded. The picture that owns it writes the reconstruction into a
-// buffer of its own and publishes the buffer here when the last in-loop filter is done. From
-// then on nobody writes it.
+// can name it before it is coded. The picture that owns it publishes two things, each once:
+// the reconstruction with its saved motion field when the last in-loop filter is done, and the
+// saved CDFs when entropy coding is done. From then on nobody writes them. The entry, and with
+// it the reconstruction, goes back to its pool when no slot and no picture holds it.
 class ReferenceEntry {
   public:
+    explicit ReferenceEntry(SequenceControl const& sequence);
+
+    // The motion field (7.22) the owner writes before it publishes the reconstruction.
+    [[nodiscard]] SavedMotionField& motion_field() NY_PRE(!reconstruction_ready()) {
+        return motion_field_;
+    }
+
     // Hands over the finished reconstruction. Called once per use, by the owning picture.
-    void publish(PoolPtr<Picture> reconstruction, uint64_t digest) NY_PRE(!ready()) NY_PRE(
-        static_cast<bool>(reconstruction)
-    ) {
+    void publish_reconstruction(PoolPtr<Picture> reconstruction, uint64_t digest) NY_PRE(
+        !reconstruction_ready()
+    ) NY_PRE(static_cast<bool>(reconstruction)) {
         reconstruction_ = std::move(reconstruction);
         digest_ = digest;
-        ready_.store(true, std::memory_order_release);
+        reconstruction_ready_.store(true, std::memory_order_release);
     }
 
-    [[nodiscard]] bool ready() const {
-        return ready_.load(std::memory_order_acquire);
+    [[nodiscard]] bool reconstruction_ready() const {
+        return reconstruction_ready_.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] Picture const& reconstruction() const NY_PRE(ready()) {
+    [[nodiscard]] Picture const& reconstruction() const NY_PRE(reconstruction_ready()) {
         return *reconstruction_;
     }
 
+    [[nodiscard]] SavedMotionField const& saved_motion_field() const NY_PRE(
+        reconstruction_ready()
+    ) {
+        return motion_field_;
+    }
+
     // Skeleton only: a hash of everything the owning picture's stages computed.
-    [[nodiscard]] uint64_t digest() const NY_PRE(ready()) {
+    [[nodiscard]] uint64_t digest() const NY_PRE(reconstruction_ready()) {
         return digest_;
+    }
+
+    // The CDFs save_cdfs stores: the tile average or copy after the symbol count reset of 7.5.
+    // The owner writes them before it publishes them.
+    [[nodiscard]] FrameContext& cdfs() NY_PRE(!entropy_ready()) {
+        return *cdfs_;
+    }
+
+    void publish_entropy() NY_PRE(!entropy_ready()) {
+        entropy_ready_.store(true, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool entropy_ready() const {
+        return entropy_ready_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] FrameContext const& saved_cdfs() const NY_PRE(entropy_ready()) {
+        return *cdfs_;
     }
 
     void recycle() {
         reconstruction_.reset();
-        ready_.store(false, std::memory_order_relaxed);
+        reconstruction_ready_.store(false, std::memory_order_relaxed);
+        entropy_ready_.store(false, std::memory_order_relaxed);
         display_order = -1;
     }
 
     int64_t display_order = -1;
 
   private:
-    std::atomic<bool> ready_ = false;
+    std::atomic<bool> reconstruction_ready_ = false;
+    std::atomic<bool> entropy_ready_ = false;
     PoolPtr<Picture> reconstruction_;
     uint64_t digest_ = 0;
+    SavedMotionField motion_field_;
+    std::unique_ptr<FrameContext> cdfs_;
+};
+
+// What the picture manager sets up for a picture's frame header, in decode order: the decoder
+// state the header is read with, the OrderHint, and for an inter frame the references the
+// decoder derives (7.7, 7.8). The header itself follows from these, the plan, the quantizer
+// and the in-loop filters (`make_frame_header`).
+struct FrameSetup {
+    FrameHeaderContext context;
+    uint32_t order_hint = 0;
+    DerivedReferences derived;
+    // The references whose saved CDFs the frame's entropy state starts from (set_primary_ref_
+    // frame_and_ctx), as indexes of `PictureControl::references`: none (the default CDFs), the
+    // primary reference, or the primary reference and the one blended with it.
+    std::inplace_vector<uint8_t, 2> cdf_sources;
 };
 
 // Per-superblock results that later stages of the same picture read.
@@ -123,6 +177,11 @@ struct CodingState {
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
+    // The CDFs every tile starts from (set_primary_ref_frame_and_ctx and init_coeff_cdfs), and
+    // the final CDFs of the tiles the frame's saved CDFs come from: the first tile (the
+    // context_update_tile_id the encoder signals) or the first 1 << numLog2 tiles to average.
+    std::unique_ptr<FrameContext> initial_cdfs;
+    std::vector<FrameContext> tile_cdfs;
     // The in-loop filters: block facts, parameters and the buffers besides the reconstruction.
     LoopFilterState filters;
     DecisionContexts decisions;
@@ -143,35 +202,34 @@ struct PictureControl {
     // Index of this object in its pool. Fixed for the object's lifetime.
     int slot;
 
-    // Input.
+    // Input. The caller sets `force_key` for a scene cut.
     Picture source;
     int64_t display_order = -1;
+    bool force_key = false;
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
     // Motion estimation: open-loop cost of each superblock.
     std::vector<uint32_t> sb_motion;
 
-    // Picture decision.
+    // Picture decision: the plan, and the frame type and temporal layer it gives.
     int64_t decode_order = -1;
+    PicturePlan plan;
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
-    bool is_reference = true;
-    // Slot of the decoded picture buffer this picture is stored in. -1 for none.
-    int refresh_slot = -1;
-    // Display order of each picture this one refers to.
-    std::inplace_vector<int64_t, max_references> reference_display_orders;
     PictureFeatures features;
 
-    // Picture manager: what the picture needs to be coded.
+    // Picture manager: the quantizer (later frame headers read it, so it is chosen in decode
+    // order), the frame header setup, the entries of the references in reference order, this
+    // picture's own entry, and when the picture starts what it needs to be coded.
+    int qindex = 0;
+    FrameSetup frame;
+    std::inplace_vector<PoolRef<ReferenceEntry const>, max_references> references;
+    PoolRef<ReferenceEntry> reference;
     PoolPtr<CodingState> coding;
     // The reconstruction while this picture writes it.
     PoolPtr<Picture> reconstruction;
-    PoolRef<ReferenceEntry> reference;
-    std::inplace_vector<PoolRef<ReferenceEntry const>, max_references> references;
 
-    // ExactRate control.
-    int qindex = 0;
     // Mode decision configuration: the quantizer and lambda of `qindex`, and the picture's
     // decision map, null for none.
     QuantizerTables quantizer;

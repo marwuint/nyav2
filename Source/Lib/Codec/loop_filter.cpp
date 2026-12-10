@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <inplace_vector>
 #include <span>
 #include <utility>
 
@@ -817,12 +818,24 @@ void gdf_superblock_row(SequenceControl const& sequence, PictureControl& picture
         return;
     }
     GdfParams const& gdf = *params.gdf;
+    // FrameDistance of the first two references that are not restricted (refDstIdx, 7.20.5).
+    std::inplace_vector<int, 2> distances;
+    DerivedReferences const& references = picture.frame.derived;
+    for (size_t i = 0; i < std::min<size_t>(references.num_total_refs, 2); ++i) {
+        int32_t const hint = references.order_hints[i];
+        if (hint != restricted_order_hint) {
+            distances.push_back(
+                relative_dist(static_cast<int32_t>(picture.frame.order_hint), hint)
+            );
+        }
+    }
     GdfFrameParams const frame_params{
         .depth = sequence.bit_depth,
         .per_block = gdf.per_block,
         .block_size = params.gdf_block_size,
-        .qp_idx = gdf_qp_idx(picture.qindex, true, sequence.bit_depth, gdf.pic_qc_idx),
-        .ref_dst_idx = gdf_ref_dst_idx(true, {}),
+        .qp_idx =
+            gdf_qp_idx(picture.qindex, picture.is_intra(), sequence.bit_depth, gdf.pic_qc_idx),
+        .ref_dst_idx = gdf_ref_dst_idx(picture.is_intra(), distances),
         .scale = gdf.pic_scale_idx + 1,
         .across_tiles_disabled = sequence.filters.independent_tiles,
     };

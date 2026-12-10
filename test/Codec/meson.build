@@ -9,6 +9,7 @@ module_tests = [
   'rdoq_oracle',
   'rdoq_test',
   'rate_model_test',
+  'reference_manager_test',
   'sequence_control_test',
   'speed_features_test',
   'stream_headers_test',

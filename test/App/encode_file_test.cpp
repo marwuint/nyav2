@@ -229,8 +229,8 @@ void parses_the_command_line() {
     if (options) {
         CHECK(options->input_path == "clip.y4m");
         CHECK(options->output_path == "out.ivf");
-        // The encoder codes every picture as a key frame, so the App defaults to all intra.
-        CHECK(options->config.intra_period == 1);
+        // Only the first picture is a key unless asked.
+        CHECK(options->config.intra_period == 0);
         CHECK(options->config.preset == 4);
         CHECK(options->config.qp == 110);
         CHECK(options->frame_limit == 8);
@@ -246,11 +246,32 @@ void parses_the_command_line() {
     CHECK(nyav2::parse_options(not_a_number).error() == "--qp: 'abc' is not a valid number");
     std::array<char const*, 2> const no_input{"--qp", "100"};
     CHECK(nyav2::parse_options(no_input).error() == "no input file; give one with -i");
-    // Every picture is a key frame, so a stream is written only for all intra.
-    std::array<char const*, 6> const inter{"-i", "clip.y4m", "-o", "out.ivf", "--keyint", "0"};
-    CHECK(nyav2::parse_options(inter).error().starts_with("-o needs --keyint 1"));
-    std::array<char const*, 4> const no_stream{"-i", "clip.y4m", "--keyint", "0"};
-    CHECK(nyav2::parse_options(no_stream).has_value());
+    // The prediction structure options.
+    std::array<char const*, 10> const structure{
+        "-i",
+        "clip.y4m",
+        "--pred-structure",
+        "ld",
+        "--open-gop",
+        "1",
+        "--refs",
+        "2",
+        "--cdf-averaging",
+        "frames",
+    };
+    auto const parsed = nyav2::parse_options(structure);
+    CHECK(parsed.has_value());
+    if (parsed) {
+        CHECK(parsed->config.prediction_structure == nyav2::StructureKind::LowDelay);
+        CHECK(parsed->config.open_gop);
+        CHECK(parsed->config.max_references == 2);
+        CHECK(parsed->config.cdf_averaging == nyav2::CdfAveraging::Frames);
+    }
+    std::array<char const*, 4> const bad_structure{"-i", "clip.y4m", "--pred-structure", "x"};
+    CHECK(
+        nyav2::parse_options(bad_structure).error()
+        == "--pred-structure: 'x' is not of the form <ra|ld>"
+    );
     CHECK(nyav2::usage().contains("--preset"));
 }
 

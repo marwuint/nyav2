@@ -776,7 +776,7 @@ def padded_note(m: Member, alphabets: list[int]) -> str:
 def emit_fc_header(structs, alphabets, cpp_names) -> str:
     out = [FC_LICENSE, FC_DERIVED, GENERATED, "\n#pragma once\n\n"]
     out.append('#include "Entropy/cdf.hpp"\n#include "Globals/contracts.hpp"\n\n')
-    out.append("#include <array>\n\nnamespace nyav2 {\n\n")
+    out.append("#include <array>\n#include <cstddef>\n#include <span>\n\nnamespace nyav2 {\n\n")
     for _, struct, cpp in STRUCTS:
         out.append(f"// AVM: {struct}. Members keep AVM's names (lower case), order and layout.\n")
         if struct == "FRAME_CONTEXT":
@@ -836,6 +836,18 @@ void init_default(FrameContext& fc, int base_qindex, bool reduced_tx_part_set)
 // (3 * count) >> 2.
 void reset_symbol_counters(FrameContext& fc);
 
+// AV2 spec 6.17.2 blend_cdfs (AVM av2_avg_cdf_symbols with AVG_CDF_WEIGHT_PRIMARY 7 and
+// AVG_CDF_WEIGHT_NON_PRIMARY 1): every probability and symbol count of `fc` becomes
+// (7 * own + saved + 4) >> 3. The adaptation rates stay.
+void blend_cdfs(FrameContext& fc, FrameContext const& saved);
+
+// AV2 spec 8.2.4 avg_cdf for the tiles of `tiles` (AVM av2_shift_cdf_symbols and
+// av2_cumulative_avg_cdf_symbols): `fc` becomes the sum of each tile's probabilities and symbol
+// counts shifted right by tiles_log2, with the first tile's adaptation rates. `tiles` holds
+// 1 << tiles_log2 contexts.
+void average_tile_cdfs(FrameContext& fc, std::span<FrameContext const> tiles, int tiles_log2)
+    NY_PRE(tiles_log2 >= 0 && tiles_log2 <= 3) NY_PRE(tiles.size() == (size_t{1} << tiles_log2));
+
 """
 
 FC_SOURCE_HEAD = """\
@@ -843,48 +855,105 @@ namespace nyav2 {
 
 namespace {
 
-// AV2 spec 7.5: slot `nsymbs` of a CDF holds its symbol count, which becomes (3 * count) >> 2.
-template<size_t M>
-void reduce_counter(std::array<CdfProb, M>& cdf, size_t const nsymbs) {
-    NY_ASSERT(cdf_size(static_cast<int>(nsymbs)) <= M);
-    cdf[nsymbs] = static_cast<CdfProb>((3U * cdf[nsymbs]) >> 2U);
+// The CDF visitor: `f(nsymbs, cdf, others...)` for every CDF of a member and the CDFs at the
+// same place in the same member of other contexts, in memory order. `cdf` spans the CDF's slots
+// (see `Entropy/cdf.hpp`), `nsymbs` is its alphabet size.
+{struct_declarations}
+template<class F, size_t M, class... Others>
+void visit_cdfs(F& f, std::array<CdfProb, M>& cdf, Others&... others) {
+    f(M - 4, std::span<CdfProb>(cdf), std::span<CdfProb const>(others)...);
 }
 
-// A CDF array whose CDFs all have the alphabet size their slot is declared for.
-template<size_t M>
-void reduce_counters(std::array<CdfProb, M>& cdf) {
-    reduce_counter(cdf, M - 4);
-}
-
-template<class T, size_t K>
-void reduce_counters(std::array<T, K>& cdfs) {
-    for (T& cdf : cdfs) {
-        reduce_counters(cdf);
+template<class F, class T, size_t K, class... Others>
+void visit_cdfs(F& f, std::array<T, K>& cdfs, Others&... others) {
+    for (size_t k = 0; k < K; ++k) {
+        visit_cdfs(f, cdfs[k], others[k]...);
     }
 }
 
 // A CDF array with narrower CDFs in some slots: `alphabets` gives each slot's alphabet size in
 // memory order, 0 for a slot that holds no CDF.
-template<size_t M>
-void reduce_next(std::array<CdfProb, M>& cdf, std::span<uint8_t const>& alphabets) {
+template<class F, size_t M, class... Others>
+void visit_next(
+    F& f,
+    std::span<uint8_t const>& alphabets,
+    std::array<CdfProb, M>& cdf,
+    Others&... others
+) {
     if (alphabets.front() != 0) {
-        reduce_counter(cdf, alphabets.front());
+        NY_ASSERT(cdf_size(alphabets.front()) <= M);
+        f(size_t{alphabets.front()}, std::span<CdfProb>(cdf), std::span<CdfProb const>(others)...);
     }
     alphabets = alphabets.subspan(1);
 }
 
-template<class T, size_t K>
-void reduce_next(std::array<T, K>& cdfs, std::span<uint8_t const>& alphabets) {
-    for (T& cdf : cdfs) {
-        reduce_next(cdf, alphabets);
+template<class F, class T, size_t K, class... Others>
+void visit_next(
+    F& f,
+    std::span<uint8_t const>& alphabets,
+    std::array<T, K>& cdfs,
+    Others&... others
+) {
+    for (size_t k = 0; k < K; ++k) {
+        visit_next(f, alphabets, cdfs[k], others[k]...);
     }
 }
 
-template<class T, size_t K, size_t S>
-void reduce_counters(std::array<T, K>& cdfs, std::array<uint8_t, S> const& alphabets) {
+template<class F, size_t S, class T, size_t K, class... Others>
+void visit_mixed(
+    F& f,
+    std::array<uint8_t, S> const& alphabets,
+    std::array<T, K>& cdfs,
+    Others&... others
+) {
     std::span<uint8_t const> rest = alphabets;
-    reduce_next(cdfs, rest);
+    visit_next(f, rest, cdfs, others...);
     NY_ASSERT(rest.empty());
+}
+
+"""
+
+
+FC_SOURCE_FUNCTIONS = """\
+// AV2 spec 7.5. Each CDF's alphabet size is the one its default table gives it.
+void reset_symbol_counters(FrameContext& fc) {
+    auto reduce = [](size_t nsymbs, std::span<CdfProb> cdf) {
+        cdf[nsymbs] = static_cast<CdfProb>((3U * cdf[nsymbs]) >> 2U);
+    };
+    visit_cdfs(reduce, fc);
+}
+
+// The probabilities of a CDF and its symbol count are slots 0 to nsymbs, all mixed the same way
+// (AVM avg_cdf_symbol); the inverted form mixes like the spec's.
+void blend_cdfs(FrameContext& fc, FrameContext const& saved) {
+    auto blend = [](size_t nsymbs, std::span<CdfProb> cdf, std::span<CdfProb const> other) {
+        for (size_t i = 0; i <= nsymbs; ++i) {
+            cdf[i] = static_cast<CdfProb>(((7U * cdf[i]) + other[i] + 4U) >> 3U);
+        }
+    };
+    visit_cdfs(blend, fc, saved);
+}
+
+void average_tile_cdfs(
+    FrameContext& fc,
+    std::span<FrameContext const> const tiles,
+    int const tiles_log2
+) {
+    auto const shift = static_cast<unsigned>(tiles_log2);
+    auto first = [shift](size_t nsymbs, std::span<CdfProb> cdf, std::span<CdfProb const> tile) {
+        for (size_t i = 0; i < cdf.size(); ++i) {
+            cdf[i] = static_cast<CdfProb>(i <= nsymbs ? tile[i] >> shift : tile[i]);
+        }
+    };
+    visit_cdfs(first, fc, tiles.front());
+    auto add = [shift](size_t nsymbs, std::span<CdfProb> cdf, std::span<CdfProb const> tile) {
+        for (size_t i = 0; i <= nsymbs; ++i) {
+            cdf[i] = static_cast<CdfProb>(cdf[i] + (tile[i] >> shift));
+        }
+    };
+    for (FrameContext const& tile : tiles.subspan(1)) {
+        visit_cdfs(add, fc, tile);
+    }
 }
 
 """
@@ -908,33 +977,32 @@ def emit_fc_source(structs, copies, tables, alphabets, cpp_names) -> str:
     out.append('#include "Entropy/cdf.hpp"\n#include "Entropy/default_cdfs.hpp"\n')
     out.append('#include "Globals/contracts.hpp"\n\n')
     out.append("#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <span>\n\n")
-    out.append(FC_SOURCE_HEAD)
-    # The reset, one function per struct; the alphabet lists of padded members first.
+    declarations = "".join(
+        f"template<class F, class... Others>\nvoid visit_cdfs(F& f, {cpp}& {'fc' if struct == 'FRAME_CONTEXT' else 's'}, Others&... others);\n"
+        for _, struct, cpp in STRUCTS
+    )
+    out.append(FC_SOURCE_HEAD.replace("{struct_declarations}", declarations))
+    # The visitor, one function per struct; the alphabet lists of padded members first.
     for _, struct, cpp in STRUCTS:
         var = "fc" if struct == "FRAME_CONTEXT" else "s"
         body = []
         for m in structs[struct]:
             if not m.is_cdf:
-                if m.dims:
-                    assert len(m.dims) == 1, m
-                    item = cpp_names[m.ctype]
-                    body.append(f"    for ({item}& item : {var}.{m.name}) {{")
-                    body.append("        reduce_counters(item);\n    }")
-                else:
-                    body.append(f"    reduce_counters({var}.{m.name});")
+                body.append(f"    visit_cdfs(f, {var}.{m.name}, others.{m.name}...);")
                 continue
             slots = alphabets[(struct, m.avm_name)]
             if all(a == m.dims[-1] - 4 for a in slots):
-                body.append(f"    reduce_counters({var}.{m.name});")
+                body.append(f"    visit_cdfs(f, {var}.{m.name}, others.{m.name}...);")
                 continue
             name = f"{struct.lower()}_{m.name}_alphabets"
             values = "".join(f"{a}," for a in slots)
             out.append(f"constexpr std::array<uint8_t, {len(slots)}> {name}{{{values}}};\n\n")
-            body.append(f"    reduce_counters({var}.{m.name}, {name});")
-        if struct == "FRAME_CONTEXT":
-            continue
-        out.append(f"void reduce_counters({cpp}& {var}) {{\n" + "\n".join(body) + "\n}\n\n")
-    fc_reset = body
+            body.append(f"    visit_mixed(f, {name}, {var}.{m.name}, others.{m.name}...);")
+        out.append(
+            f"template<class F, class... Others>\nvoid visit_cdfs(F& f, {cpp}& {var}, Others&... others) {{\n"
+            + "\n".join(body)
+            + "\n}\n\n"
+        )
     # default_nmv_context, assembled from the per-field tables.
     out.append("NmvContext default_nmv_context() {\n    NmvContext nmv{};\n")
     for t in tables.values():
@@ -970,10 +1038,7 @@ def emit_fc_source(structs, copies, tables, alphabets, cpp_names) -> str:
             else:
                 out.append(f"    {dst} = {src};\n")
         out.append("}\n\n")
-    out.append(
-        "// AV2 spec 7.5. Each CDF's alphabet size is the one its default table gives it.\n"
-    )
-    out.append("void reset_symbol_counters(FrameContext& fc) {\n" + "\n".join(fc_reset) + "\n}\n\n")
+    out.append(FC_SOURCE_FUNCTIONS)
     out.append(FC_SOURCE_TAIL)
     return "".join(out)
 
@@ -998,6 +1063,7 @@ FC_ORACLE_TEMPLATE = """\
 #include <random>
 #include <regex>
 #include <string>
+#include <vector>
 
 extern "C" {{
 #include "av2/common/av2_common_int.h"
@@ -1183,11 +1249,70 @@ void check_reset(Avm& avm) {{
 
 }} // namespace
 
+// Random probabilities and counts below CDF_PROB_TOP in every live slot, so that a mix
+// touching the wrong slot, or missing one, shows; AVM asserts each mixed value stays below it.
+void fill_mixable(FrameContext& fc, std::mt19937& rng) {{
+    fill_live(fc, rng);
+    std::array<CdfProb, sizeof(FrameContext) / sizeof(CdfProb)> slots{{}};
+    std::memcpy(slots.data(), &fc, sizeof(FrameContext));
+    for (CdfProb& v : slots) {{
+        v = static_cast<CdfProb>(v & 0x7fffU);
+    }}
+    std::memcpy(&fc, slots.data(), sizeof(FrameContext));
+}}
+
+// The primary and secondary blend of AVM's decoder (avg_primary_secondary_references).
+void check_blend(Avm& avm) {{
+    std::mt19937 rng(22);
+    auto ours = std::make_unique<FrameContext>();
+    auto saved = std::make_unique<FrameContext>();
+    auto avm_saved = zeroed<FRAME_CONTEXT>();
+    for (int round = 0; round < 4; ++round) {{
+        avm.init(60 * round, false);
+        nyav2::init_default(*ours, 60 * round, false);
+        nyav2::init_default(*saved, 300 - (60 * round), false);
+        fill_mixable(*ours, rng);
+        fill_mixable(*saved, rng);
+        std::memcpy(avm.fc.get(), ours.get(), sizeof(FrameContext));
+        std::memcpy(avm_saved.get(), saved.get(), sizeof(FrameContext));
+        av2_avg_cdf_symbols(avm.fc.get(), avm_saved.get(), 7, 1);
+        nyav2::blend_cdfs(*ours, *saved);
+        check_context(std::format("blend round {{}}", round), *ours, *avm.fc);
+    }}
+}}
+
+// The tile average of AVM's decoder (decoder_avg_tiles_cdfs).
+void check_tile_average(Avm& avm) {{
+    std::mt19937 rng(23);
+    for (int const log2 : {{0, 1, 2, 3}}) {{
+        size_t const count = size_t{{1}} << static_cast<unsigned>(log2);
+        std::vector<FrameContext> tiles(count);
+        std::vector<std::unique_ptr<FRAME_CONTEXT, FreeDeleter>> avm_tiles;
+        for (FrameContext& tile : tiles) {{
+            nyav2::init_default(tile, static_cast<int>(rng() % 256), false);
+            fill_mixable(tile, rng);
+            avm_tiles.push_back(zeroed<FRAME_CONTEXT>());
+            std::memcpy(avm_tiles.back().get(), &tile, sizeof(FrameContext));
+        }}
+        avm.init(100, false);
+        std::memcpy(avm.fc.get(), avm_tiles.front().get(), sizeof(FrameContext));
+        av2_shift_cdf_symbols(avm.fc.get(), static_cast<unsigned>(log2));
+        for (size_t i = 1; i < count; ++i) {{
+            av2_cumulative_avg_cdf_symbols(avm.fc.get(), avm_tiles[i].get(), static_cast<unsigned>(log2));
+        }}
+        auto ours = std::make_unique<FrameContext>();
+        nyav2::average_tile_cdfs(*ours, tiles, log2);
+        check_context(std::format("tile average of {{}}", count), *ours, *avm.fc);
+    }}
+}}
+
 int main() {{
     check_layout();
     Avm avm;
     check_init(avm);
     check_reset(avm);
+    check_blend(avm);
+    check_tile_average(avm);
     return check_result();
 }}
 """

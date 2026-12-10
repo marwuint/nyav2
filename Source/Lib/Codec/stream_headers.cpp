@@ -105,7 +105,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_cctx = false;
     tools.tcq = TcqMode::Disabled;
     tools.enable_parity_hiding = false;
-    tools.cdf_averaging = CdfAveraging::Off;
+    tools.cdf_averaging = sequence.cdf_averaging;
     LoopFilterConfig const& filters = sequence.filters;
     header.filter = {
         .disable_loopfilters_across_tiles = filters.independent_tiles,
@@ -120,6 +120,17 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(filters)),
     };
     header.film_grain_params_present = false;
+    // The references are the planner's slots (`ref_frame_idx`). TIP, global motion and BRU
+    // stay off until inter mode decision can use them; the other inter tools keep the
+    // sequence defaults, which an intra block never reads.
+    InterTools& inter = header.inter;
+    inter.explicit_ref_frame_map = true;
+    inter.num_ref_frames = reference_slot_count;
+    inter.tip = TipMode::Disabled;
+    inter.enable_tip_hole_fill = false;
+    inter.enable_tip_refinemv = false;
+    inter.enable_global_motion = false;
+    inter.enable_bru = false;
     return header;
 }
 
@@ -158,14 +169,56 @@ FrameHeader make_key_frame_header(
     return frame;
 }
 
-void write_key_frame_temporal_unit(
+FrameHeader make_frame_header(
+    SequenceControl const& sequence,
+    SequenceHeader const& header,
+    PicturePlan const& plan,
+    int qindex,
+    uint32_t order_hint,
+    LoopFilterParams const& filters
+) {
+    FrameHeader frame =
+        make_key_frame_header(sequence, header, qindex, plan.display_order, filters);
+    frame.order_hint = order_hint;
+    uint32_t const refresh =
+        plan.refresh_slot >= 0 ? 1U << static_cast<unsigned>(plan.refresh_slot) : 0;
+    switch (plan.kind) {
+    case PictureKind::ClosedKey:
+        return frame;
+    case PictureKind::OpenKey:
+        frame.obu_type = ObuType::OpenLoopKey;
+        frame.immediate_output = false;
+        frame.implicit_output = true;
+        frame.refresh_frame_flags = refresh;
+        return frame;
+    case PictureKind::Inter:
+        break;
+    }
+    frame.obu_type = plan.leading ? ObuType::LeadingTileGroup : ObuType::RegularTileGroup;
+    frame.frame_type = FrameType::Inter;
+    frame.immediate_output = !plan.implicit_output;
+    frame.implicit_output = plan.implicit_output;
+    frame.refresh_frame_flags = refresh;
+    InterFrameParams& inter = frame.inter.emplace();
+    inter.primary_ref_frame = primary_ref_choose;
+    inter.ref_frame_idx.emplace(plan.reference_slots.begin(), plan.reference_slots.end());
+    inter.use_ref_frame_mvs = false;
+    inter.opfl_refine = header.inter.opfl_refine;
+    inter.mv_precision = MvPrecision::EighthPel;
+    return frame;
+}
+
+void write_frame_temporal_unit(
     std::vector<uint8_t>& out,
     SequenceHeader const& header,
+    FrameHeaderContext const& context,
     FrameHeader const& frame,
     std::span<std::vector<uint8_t> const> tiles
 ) {
     write_obu(out, {.type = ObuType::TemporalDelimiter}, {});
-    write_sequence_header_obu(out, header, 0);
+    if (frame.frame_type == FrameType::Key) {
+        write_sequence_header_obu(out, header, 0);
+    }
     // AV2 spec 5.20.1: every tile but the last starts with tile_size_minus_1 in TileSizeBytes
     // little-endian bytes.
     std::vector<uint8_t> payload;
@@ -181,19 +234,21 @@ void write_key_frame_temporal_unit(
         }
         payload.insert(payload.end(), tile.begin(), tile.end());
     }
-    write_frame_header_obu(out, header, FrameHeaderContext{}, frame, payload);
+    write_frame_header_obu(out, header, context, frame, payload);
 }
 
 void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture) {
     SequenceHeader const header = make_sequence_header(sequence);
-    write_key_frame_temporal_unit(
+    write_frame_temporal_unit(
         picture.temporal_unit,
         header,
-        make_key_frame_header(
+        picture.frame.context,
+        make_frame_header(
             sequence,
             header,
+            picture.plan,
             picture.qindex,
-            picture.display_order,
+            picture.frame.order_hint,
             picture.coding->filters.params
         ),
         picture.coding->tiles

@@ -116,6 +116,10 @@ constexpr int picture_border = 288;
     if (config.hierarchical_levels < 0 || config.hierarchical_levels > max_hierarchical_levels) {
         return std::unexpected(ConfigError::HierarchicalLevels);
     }
+    if (config.max_references < 1 || config.max_references > max_references
+        || (config.open_gop && config.prediction_structure == StructureKind::LowDelay)) {
+        return std::unexpected(ConfigError::Structure);
+    }
     if (config.lookahead < -1 || config.lookahead > max_lookahead) {
         return std::unexpected(ConfigError::Lookahead);
     }
@@ -171,12 +175,15 @@ std::string_view config_error_message(ConfigError error) {
         return "intra period must not be negative";
     case ConfigError::HierarchicalLevels:
         return "hierarchical levels must be between 1 and 6, or 0 for the preset's choice";
+    case ConfigError::Structure:
+        return "references must be between 1 and 7, and an open GOP needs random access";
     case ConfigError::Lookahead:
         return "lookahead must be between 0 and 120, or -1 for the preset's choice";
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
     case ConfigError::SuperblockSize:
-        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice";
+        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice; 256 "
+               "needs an all-intra stream (keyint 1)";
     case ConfigError::TileCount:
         return "tile rows and columns must be at least 1 and at most the superblock count";
     case ConfigError::LoopFilter:
@@ -211,9 +218,15 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.policy = make_policy(config.decisions);
     seq.decisions = config.decisions;
 
-    int const sb_samples =
-        config.superblock_size != 0 ? config.superblock_size : features.superblock_size;
-    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)) {
+    // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128
+    // ones; the encoder codes every frame of a stream with one size.
+    bool const all_intra = config.intra_period == 1;
+    int sb_samples = config.superblock_size;
+    if (sb_samples == 0) {
+        sb_samples = !all_intra && features.superblock_size == 256 ? 128 : features.superblock_size;
+    }
+    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)
+        || (!all_intra && sb_samples == 256)) {
         return std::unexpected(ConfigError::SuperblockSize);
     }
     seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
@@ -240,8 +253,14 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     } else if (config.hierarchical_levels != 0) {
         levels = config.hierarchical_levels;
     }
-    seq.structure = PredictionStructure::hierarchical(levels);
-    seq.intra_period = config.intra_period;
+    seq.structure = {
+        .kind = config.prediction_structure,
+        .levels = levels,
+        .key_interval = config.intra_period,
+        .open_gop = config.open_gop,
+        .max_references = config.max_references,
+    };
+    seq.cdf_averaging = config.cdf_averaging;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
     seq.rate_control = {.mode = RateControlMode::Crf, .qp = config.qp};
     seq.kernels = &select_kernel_table(config.max_cpu_level);
@@ -253,11 +272,13 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     // lets a picture go on, so the input pool must be larger than both together.
     seq.coding_state_count =
         static_cast<size_t>(std::clamp(seq.thread_count, 2, max_coding_states));
-    seq.picture_count =
-        static_cast<size_t>(seq.structure.size() + seq.lookahead) + (2 * seq.coding_state_count);
-    seq.reconstruction_count =
-        static_cast<size_t>(reference_slot_count) + seq.coding_state_count + 1;
-    seq.reference_entry_count = seq.picture_count + static_cast<size_t>(reference_slot_count) + 1;
+    seq.picture_count = static_cast<size_t>(mini_gop_size(seq.structure) + seq.lookahead)
+                        + (2 * seq.coding_state_count);
+    // Room for every coding state to be busy while the earliest picture in flight waits for
+    // its references, and as many again to start when it finishes.
+    seq.decode_window = 2 * seq.coding_state_count;
+    seq.reconstruction_count = static_cast<size_t>(reference_slot_count) + seq.decode_window;
+    seq.reference_entry_count = seq.reconstruction_count;
     return seq;
 }
 

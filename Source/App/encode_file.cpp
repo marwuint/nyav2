@@ -53,12 +53,17 @@ constexpr std::array int_options{
     IntOption{
         .name = "--keyint",
         .field = &EncoderConfig::intra_period,
-        .help = "pictures between key pictures, 0 for the first only, 1 for all intra (default)",
+        .help = "pictures between key pictures, 0 for the first only (default), 1 for all intra",
     },
     IntOption{
         .name = "--hierarchical-levels",
         .field = &EncoderConfig::hierarchical_levels,
         .help = "temporal layers, 1 to 6, 0 for the preset's choice",
+    },
+    IntOption{
+        .name = "--refs",
+        .field = &EncoderConfig::max_references,
+        .help = "references a picture names at most, 1 to 7 (default 4)",
     },
     IntOption{
         .name = "--lookahead",
@@ -357,6 +362,54 @@ constexpr std::array filter_options{
 }
 
 // Mode decision's options: they fill `EncoderConfig::decisions` and the decision file paths.
+// An option of the prediction structure or the entropy state across frames.
+struct StructureOption {
+    std::string_view name;
+    std::string_view value;
+    bool (*parse)(std::string_view, EncoderConfig&);
+    std::string_view help;
+};
+
+constexpr std::array structure_options{
+    StructureOption{
+        .name = "--pred-structure",
+        .value = "<ra|ld>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, StructureKind>>({
+                    {"ra", StructureKind::RandomAccess},
+                    {"ld", StructureKind::LowDelay},
+                });
+                return parse_name(text, names, config.prediction_structure);
+            },
+        .help = "random access (hierarchical mini-GOPs, default) or low delay",
+    },
+    StructureOption{
+        .name = "--open-gop",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.open_gop);
+            },
+        .help = "keys after the first are open loop keys (default 0); random access only",
+    },
+    StructureOption{
+        .name = "--cdf-averaging",
+        .value = "<off|frames|tiles>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, CdfAveraging>>({
+                    {"off", CdfAveraging::Off},
+                    {"frames", CdfAveraging::Frames},
+                    {"tiles", CdfAveraging::Tiles},
+                });
+                return parse_name(text, names, config.cdf_averaging);
+            },
+        .help = "saved CDFs: of the first tile, blended with a second reference's, or the "
+                "average of the tiles (default)",
+    },
+};
+
 struct DecisionOption {
     std::string_view name;
     std::string_view value;
@@ -637,6 +690,13 @@ std::string usage() {
             option.help
         );
     }
+    for (StructureOption const& option : structure_options) {
+        text += std::format(
+            "  {:<25} {}\n",
+            std::format("{} {}", option.name, option.value),
+            option.help
+        );
+    }
     for (DecisionOption const& option : decision_options) {
         text += std::format(
             "  {:<25} {}\n",
@@ -649,9 +709,6 @@ std::string usage() {
 
 std::expected<EncodeOptions, std::string> parse_options(std::span<char const* const> arguments) {
     EncodeOptions options;
-    // The encoder codes every picture as a key frame, in decode order, so the App defaults to
-    // all intra: with another key picture interval a decoder shows them in decode order.
-    options.config.intra_period = 1;
     for (size_t i = 0; i < arguments.size(); ++i) {
         std::string_view const name = arguments[i];
         if (name == "--verbose") {
@@ -697,6 +754,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                 parsed = true;
             }
         }
+        for (StructureOption const& option : structure_options) {
+            if (name == option.name) {
+                if (!option.parse(value, options.config)) {
+                    return std::unexpected(
+                        std::format("{}: '{}' is not of the form {}", name, value, option.value)
+                    );
+                }
+                known = true;
+                parsed = true;
+            }
+        }
         for (DecisionOption const& option : decision_options) {
             if (name == option.name) {
                 if (!option.parse(value, options)) {
@@ -720,12 +788,6 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
     }
     if (options.config.decisions.policy == PolicyKind::Map && options.decision_map_input.empty()) {
         return std::unexpected("--policy map needs --decision-map-in");
-    }
-    if (!options.output_path.empty() && options.config.intra_period != 1) {
-        return std::unexpected(
-            "-o needs --keyint 1: every picture is coded as a key frame, so with another interval "
-            "a decoder would show the pictures in decode order"
-        );
     }
     return options;
 }

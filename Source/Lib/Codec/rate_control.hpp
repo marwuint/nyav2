@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Codec/prediction_structure.hpp"
+#include "Bitstream/frame_type.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
 #include "Quant/quantizer.hpp"

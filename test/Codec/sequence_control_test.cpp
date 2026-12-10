@@ -20,6 +20,7 @@ EncoderConfig valid() {
 void derives_the_block_grid() {
     EncoderConfig config = valid();
     config.superblock_size = 256;
+    config.intra_period = 1;
     config.tile_columns = 2;
     config.tile_rows = 2;
     auto const sequence = SequenceControl::create(config);
@@ -74,13 +75,23 @@ void pool_sizes_cover_the_structure() {
             if (!sequence) {
                 continue;
             }
-            CHECK(sequence->structure.levels() == levels);
+            CHECK(sequence->structure.levels == levels);
             CHECK(sequence->coding_state_count >= 2);
             CHECK(
-                std::cmp_greater(sequence->picture_count, sequence->structure.size() + lookahead)
+                std::cmp_greater(
+                    sequence->picture_count,
+                    nyav2::mini_gop_size(sequence->structure) + lookahead
+                )
             );
-            CHECK(sequence->reconstruction_count > nyav2::reference_slot_count);
-            CHECK(sequence->reference_entry_count > sequence->picture_count);
+            // The picture manager's window holds every coding state busy and as many waiting.
+            CHECK(sequence->decode_window >= 2 * sequence->coding_state_count);
+            CHECK(
+                std::cmp_equal(
+                    sequence->reconstruction_count,
+                    nyav2::reference_slot_count + sequence->decode_window
+                )
+            );
+            CHECK(sequence->reference_entry_count == sequence->reconstruction_count);
         }
     }
     // All intra needs no mini-GOP.
@@ -89,7 +100,7 @@ void pool_sizes_cover_the_structure() {
     config.hierarchical_levels = 5;
     auto const sequence = SequenceControl::create(config);
     CHECK(sequence.has_value());
-    CHECK(sequence->structure.levels() == 1);
+    CHECK(sequence->structure.levels == 1);
 }
 
 // Each wrong setting is reported as itself, with its own message.

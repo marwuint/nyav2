@@ -407,7 +407,7 @@ class SuperblockSearch {
         , tile_rect_(tile_of(sequence, sb_row, sb_col))
         , tile_(tile_mi_bounds(sequence, tile_rect_))
         , partition_picture_(partition_picture(sequence))
-        , root_(superblock_root(sequence, sb_row, sb_col))
+        , root_(superblock_root(sequence, picture.is_intra(), sb_row, sb_col))
         , planes_(plane_count(sequence.format))
         , full_search_(full_search_sampled(sequence.decisions, picture.display_order, sb_index_))
         , policy_(full_search_ ? full_policy : *sequence.policy) {
@@ -512,7 +512,7 @@ class SuperblockSearch {
     void load_entropy() {
         if (sb_col_ == tile_rect_.sb_col_begin) {
             if (sb_row_ == tile_rect_.sb_row_begin) {
-                init_default(running(), picture_.qindex, false);
+                running() = *coding_.initial_cdfs;
             } else {
                 running() = coding_.decisions.entropy[entropy_slot(sb_row_, true)];
             }
