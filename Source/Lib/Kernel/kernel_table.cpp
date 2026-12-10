@@ -61,6 +61,7 @@ constexpr KernelTable avx2_table = [] {
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;
     table.cdef_find_dir = avx2::cdef_find_dir;
     table.cdef_filter_block = avx2::cdef_filter_block;
+    table.deblock_edge = avx2::deblock_edge;
     table.convolve_nonsep = avx2::convolve_nonsep;
     table.convolve_nonsep_dual = avx2::convolve_nonsep_dual;
     table.pc_wiener_classify = avx2::pc_wiener_classify;

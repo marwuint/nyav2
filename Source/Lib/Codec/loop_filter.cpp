@@ -304,6 +304,7 @@ void save_gdf_rows(
     params.ss_x = subsampling_x(sequence.format);
     params.ss_y = subsampling_y(sequence.format);
     params.apply = df.apply;
+    params.kernels = deblock_kernels(*sequence.kernels);
     std::ranges::transform(df.delta_q, params.delta_q.begin(), [](int8_t delta) -> int {
         return delta;
     });

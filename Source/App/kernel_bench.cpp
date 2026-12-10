@@ -108,9 +108,12 @@ struct FilterData {
     // The sums of a 64x64 area of the temporal filter.
     std::vector<uint16_t> filter_count;
     std::vector<uint32_t> filter_total;
+    // A smooth plane for the deblocking edges, so that the filter choice reaches long filters.
+    std::vector<Sample> deblock;
 };
 
 constexpr int cdef_window_side = 64;
+constexpr int deblock_plane_side = 128;
 
 FilterData make_filter_data() {
     FilterData data;
@@ -137,6 +140,13 @@ FilterData make_filter_data() {
     std::ranges::generate(data.pc_classes, [&] {
         return static_cast<uint8_t>(rng() % 256);
     });
+    std::uniform_int_distribution<int> noise(-3, 3);
+    data.deblock.resize(size_t{deblock_plane_side} * deblock_plane_side);
+    for (size_t i = 0; i < data.deblock.size(); ++i) {
+        auto const x = static_cast<int>(i % deblock_plane_side);
+        auto const y = static_cast<int>(i / deblock_plane_side);
+        data.deblock[i] = static_cast<Sample>(300 + (2 * x) + y + noise(rng));
+    }
     return data;
 }
 
@@ -633,6 +643,45 @@ struct Bench {
                }));
     }
 
+    void deblocking(int64_t iterations) const {
+        // Edges of a smooth 10 bit plane at a mid quantizer, so the long filters run. The edges
+        // are filtered in place again and again; the plane stays smooth.
+        std::vector<Sample> plane_copy;
+        for (int const length : {8, 14}) {
+            for (auto const dir :
+                 {nyav2::EdgeDirection::Vertical, nyav2::EdgeDirection::Horizontal}) {
+                nyav2::DeblockEdgeParams const params{
+                    .filt_width_neg = length,
+                    .filt_width_pos = length,
+                    .q_thresh = 40,
+                    .side_thresh = 400,
+                    .depth = depth,
+                };
+                bool const vertical = dir == nyav2::EdgeDirection::Vertical;
+                plane_copy = data.filters.deblock;
+                auto* const plane = plane_copy.data();
+                report(
+                    std::format("deblock_edge_{}_len{}", vertical ? "v" : "h", length),
+                    measure(repeats, iterations, [&](int64_t i) {
+                        // An edge on the 8-sample grid with a margin of 16, a segment of four.
+                        ptrdiff_t const across = 16 + (8 * (i % 12));
+                        ptrdiff_t const along = 4 * ((i / 12) % 28);
+                        ptrdiff_t const at = vertical ? (along * deblock_plane_side) + across
+                                                      : (across * deblock_plane_side) + along;
+                        PlaneView const edge(
+                            plane + at,
+                            deblock_plane_side,
+                            vertical ? 1 : 4,
+                            vertical ? 4 : 1
+                        );
+                        kernels.deblock_edge(dir, edge, params);
+                        return static_cast<uint64_t>(plane[at]);
+                    })
+                );
+            }
+        }
+    }
+
     void filters(int64_t iterations) const {
         // Strengths and damping of a 10 bit picture at a mid quantizer.
         for (int const size : {8, 4}) {
@@ -687,6 +736,7 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     bench.others(base * scale / 4);
     bench.inter(base * scale / 16);
     bench.filters(base * scale / 4);
+    bench.deblocking(base * scale / 4);
     bench.restoration(base * scale / 16);
     bench.temporal_filter(base * scale / 8);
     for (int const side : {4, 8, 16, 32, 64}) {

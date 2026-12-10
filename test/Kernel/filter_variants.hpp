@@ -2,6 +2,7 @@
 
 #include "Common/sample.hpp"
 #include "Filter/cdef_block.hpp"
+#include "Filter/deblock_kernels.hpp"
 #include "Filter/restoration_kernels.hpp"
 #include "Filter/temporal_kernels.hpp"
 #include "Kernel/inter_variants.hpp"
@@ -693,6 +694,131 @@ inline void check_filter_finish(KernelTable const& table, std::mt19937& rng) {
                 }
             }
         }
+    }
+}
+
+// A bound drawn so that a filter's thresholds are off, tiny, small or anything.
+inline int deblock_threshold(std::mt19937& rng) {
+    switch (rng() % 4U) {
+    case 0:
+        return 0;
+    case 1:
+        return 1 + static_cast<int>(rng() % 16U);
+    case 2:
+        return 1 + static_cast<int>(rng() % 512U);
+    default:
+        return static_cast<int>(rng() % 65536U);
+    }
+}
+
+// The samples of a window across an edge: `before` of them, then `after`, `along` lines of them.
+// A line is a texture that makes the filter choice take every outcome: noise, a step at the
+// edge, a ramp, or no structure at all.
+inline int deblock_window_sample(
+    int kind,
+    int across,
+    int before,
+    int level,
+    int amplitude,
+    int max,
+    std::mt19937& rng
+) {
+    std::uniform_int_distribution<int> noise(-amplitude, amplitude);
+    int value = 0;
+    switch (kind) {
+    case 0:
+        return std::uniform_int_distribution<int>(0, max)(rng);
+    case 1:
+        value = level + noise(rng);
+        break;
+    case 2:
+        value = level + (across >= before ? amplitude * 4 : 0) + noise(rng);
+        break;
+    default:
+        value = level + ((across - before) * amplitude) + noise(rng) / 4;
+        break;
+    }
+    return std::clamp(value, 0, max);
+}
+
+inline void check_deblock_edge(KernelTable const& table, std::mt19937& rng) {
+    std::array<int, 9> reached{};
+    std::uniform_int_distribution<int> pad(0, 9);
+    constexpr std::array<int, 7> negative_lengths{0, 4, 6, 8, 10, 14, 18};
+    constexpr std::array<int, 5> positive_lengths{4, 8, 10, 14, 18};
+    for (EdgeDirection const dir : {EdgeDirection::Vertical, EdgeDirection::Horizontal}) {
+        bool const horizontal = dir == EdgeDirection::Horizontal;
+        for (int const negative : negative_lengths) {
+            for (int const positive : positive_lengths) {
+                for (BitDepth const depth : every_depth) {
+                    // The samples a side may read: four, or eight for a longer filter.
+                    int const before = negative > 8 ? 8 : 4;
+                    int const after = positive > 8 ? 8 : 4;
+                    int const width = horizontal ? 4 : before + after;
+                    int const height = horizontal ? before + after : 4;
+                    int const max = max_sample(depth);
+                    for (int round = 0; round < 48; ++round) {
+                        int const stride_pad = pad(rng);
+                        Guarded<Sample> const src(width, height, stride_pad, Flush::End, 0);
+                        int const kind = round % 4;
+                        int const level = static_cast<int>(rng() % static_cast<unsigned>(max + 1));
+                        int const amplitude = 1
+                                              << (rng() % static_cast<unsigned>(bit_count(depth)));
+                        for (int y = 0; y < height; ++y) {
+                            for (int x = 0; x < width; ++x) {
+                                src.at(x, y) = static_cast<Sample>(deblock_window_sample(
+                                    kind,
+                                    horizontal ? y : x,
+                                    before,
+                                    level,
+                                    amplitude,
+                                    max,
+                                    rng
+                                ));
+                            }
+                        }
+                        DeblockEdgeParams const params{
+                            .filt_width_neg = negative,
+                            .filt_width_pos = positive,
+                            .q_thresh = deblock_threshold(rng),
+                            .side_thresh = deblock_threshold(rng),
+                            .depth = depth,
+                            .is_lossless_neg = rng() % 8U == 0,
+                            .is_lossless_pos = rng() % 8U == 0,
+                        };
+                        // The segment of a window: its first sample past the edge.
+                        auto const segment = [&](Guarded<Sample> const& window) {
+                            PlaneView const view = window.view();
+                            return PlaneView{
+                                &window.at(horizontal ? 0 : before, horizontal ? before : 0),
+                                view.stride,
+                                horizontal ? 4 : 1,
+                                horizontal ? 1 : 4,
+                            };
+                        };
+                        Guarded<Sample> const want(width, height, stride_pad, Flush::End, 0);
+                        want.copy_from(src);
+                        reached[static_cast<size_t>(
+                            deblock_filter_choice(dir, segment(want), params)
+                        )]++;
+                        deblock_edge(dir, segment(want), params);
+                        for (Flush const flush : {Flush::End, Flush::Start}) {
+                            for (Sample const guard : guard_values<Sample>) {
+                                Guarded<Sample> const got(width, height, stride_pad, flush, guard);
+                                got.copy_from(src);
+                                table.deblock_edge(dir, segment(got), params);
+                                CHECK(got.same_samples(want));
+                                CHECK(got.intact());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Every filter choice a long filter reaches was exercised.
+    for (int const choice : {0, 1, 2, 3, 4, 6, 8}) {
+        CHECK(reached[static_cast<size_t>(choice)] > 0);
     }
 }
 

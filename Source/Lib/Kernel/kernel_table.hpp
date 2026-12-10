@@ -210,6 +210,11 @@ struct KernelTable {
     return {.find_dir = table.cdef_find_dir, .filter_block = table.cdef_filter_block};
 }
 
+// The deblocking kernel of `table`, for `DeblockFrameParams`.
+[[nodiscard]] inline DeblockKernels deblock_kernels(KernelTable const& table) {
+    return {.edge = table.deblock_edge};
+}
+
 // The restoration kernels of `table`, for `loop_restore_sb_rows`.
 [[nodiscard]] inline RestorationKernels restoration_kernels(KernelTable const& table) {
     return {

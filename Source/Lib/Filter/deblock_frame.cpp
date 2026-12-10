@@ -125,7 +125,8 @@ bool contains(std::span<uint16_t const> const starts, int const value) {
 }
 
 // Whether the filter choice, which reads Clip3( 3, 8, width + 1 ) samples on each side of the
-// edge (spec 7.17.7.2), stays inside the plane.
+// edge (spec 7.17.7.2), stays inside the plane. The edges are on the 4-sample grid inside the
+// plane, so there are four samples on each side, which the AVX2 kernel reads.
 [[maybe_unused]] bool reads_inside(
     PlaneView const& view,
     int const pass,
@@ -135,8 +136,8 @@ bool contains(std::span<uint16_t const> const starts, int const value) {
 ) {
     int const before = pass == 0 ? x_p : y_p;
     int const after = pass == 0 ? view.width - x_p : view.height - y_p;
-    return before >= std::clamp(edge.filt_width_neg / 2, 3, 8)
-           && after >= std::clamp(edge.filt_width_pos / 2, 3, 8);
+    return before >= std::clamp(edge.filt_width_neg / 2, 4, 8)
+           && after >= std::clamp(edge.filt_width_pos / 2, 4, 8);
 }
 
 // Spec 7.17.2 for one plane and direction.
@@ -288,7 +289,7 @@ class EdgeRules {
                     pass_ == 0 ? 1 : 4,
                     pass_ == 0 ? 4 : 1,
                 };
-                deblock_edge(dir, segment, d.edge);
+                params_.kernels.edge(dir, segment, d.edge);
             }
         }
     }

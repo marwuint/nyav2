@@ -331,7 +331,7 @@ constexpr std::array entries{
         "cdef_filter_block",
         nyav2::test::check_cdef_filter_block
     ),
-    entry<&KernelTable::deblock_edge>("deblock_edge"),
+    entry<&KernelTable::deblock_edge>("deblock_edge", nyav2::test::check_deblock_edge),
     entry<&KernelTable::convolve_nonsep>("convolve_nonsep", nyav2::test::check_convolve_nonsep),
     entry<&KernelTable::convolve_nonsep_dual>(
         "convolve_nonsep_dual",
