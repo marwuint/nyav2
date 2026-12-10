@@ -262,7 +262,11 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     };
     seq.cdf_averaging = config.cdf_averaging;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
-    seq.rate_control = {.mode = RateControlMode::Crf, .qp = config.qp};
+    seq.rate_control = {
+        .mode = RateControlMode::Crf,
+        .qp = config.qp,
+        .offsets = layer_offsets(seq.structure),
+    };
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
     int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));

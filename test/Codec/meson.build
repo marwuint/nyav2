@@ -10,6 +10,7 @@ module_tests = [
   'prediction_structure_test',
   'rdoq_oracle',
   'rdoq_test',
+  'rate_control_test',
   'rate_model_test',
   'reference_manager_test',
   'sequence_control_test',
