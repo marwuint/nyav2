@@ -613,8 +613,8 @@ void log_samples(
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
+    // Zero between searches (RdoqWorkspace); the positions written here are cleared below.
     std::span<uint8_t> const buffer = std::span{work.levels}.first(levels_extent(ctx));
-    std::ranges::fill(buffer, uint8_t{0});
     for (int c = 0; c < eob; ++c) {
         int const pos = scan[as_index(c)];
         buffer[padded(pos, ctx.bwl)] = coded_level(std::abs(levels[as_index(pos)]), pos, ctx);
@@ -662,6 +662,9 @@ void log_samples(
             sample.br_ctx = br_context(ctx, buffer, pos, sample.is_last);
         }
         sink.record(sample);
+    }
+    for (int c = 0; c < eob; ++c) {
+        buffer[padded(scan[as_index(c)], ctx.bwl)] = 0;
     }
 }
 
@@ -906,14 +909,24 @@ class Greedy {
         , zeros_(std::span{work.zero_view}.first(levels_extent(ctx_)))
         , hiding_(parity_hiding_on(block.syntax))
         , dc_only_(dc_only_allowed(block.syntax)) {
-        std::ranges::fill(levels_, uint8_t{0});
-        std::ranges::fill(zeros_, uint8_t{0});
         std::ranges::fill(out.qcoeff, 0);
+    }
+
+    Greedy(Greedy const&) = delete;
+    Greedy& operator=(Greedy const&) = delete;
+
+    // The levels buffer is zero between searches (RdoqWorkspace): every level this search
+    // wrote is at a scan index below its end.
+    ~Greedy() {
+        for (int c = 0; c < end_; ++c) {
+            levels_[padded(scan_[as_index(c)], ctx_.bwl)] = 0;
+        }
     }
 
     // Searches scan indices below `end`, then tunes the result; false when no path codes
     // anything.
     bool run(int const end) {
+        end_ = std::max(end_, end);
         guess_hidden(end);
         int const window_low =
             options_.search_positions > 0 ? std::max(0, end - options_.search_positions) : 0;
@@ -1186,6 +1199,7 @@ class Greedy {
     bool hiding_;
     bool dc_only_;
     bool hidden_guess_ = false;
+    int end_ = 0; // the end of the searched scan indices, for the destructor
     // The path: whether it exists, its cost, rate, escape predictor, end of block and the cost
     // of its DC choice.
     bool alive_ = false;
@@ -1265,10 +1279,18 @@ RdoqResult rdoq_quantize(
 ) {
     Facts const facts = compute_facts(block, false, work.step, work.scaled);
     int const end = search_end(block, facts, false);
-    Greedy search(block, facts, options, work, out);
-    bool const found = search.run(end);
-    RdoqResult const result =
-        pick_best(block, facts, work, out, {.states = {}, .rate = search.rate(), .found = found});
+    // The search clears its levels buffer when it ends, before the log reuses it.
+    RdoqResult const result = [&] {
+        Greedy search(block, facts, options, work, out);
+        bool const found = search.run(end);
+        return pick_best(
+            block,
+            facts,
+            work,
+            out,
+            {.states = {}, .rate = search.rate(), .found = found}
+        );
+    }();
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);
     }
@@ -1365,13 +1387,20 @@ class Trellis {
         , work_(work)
         , extent_(levels_extent(ctx_))
         , diagonals_(diagonals(ctx_))
-        , dc_only_(dc_only_allowed(block.syntax)) {
+        , dc_only_(dc_only_allowed(block.syntax)) {}
+
+    Trellis(Trellis const&) = delete;
+    Trellis& operator=(Trellis const&) = delete;
+
+    // The views are zero between searches (RdoqWorkspace): clear the bytes below `written_`,
+    // past which this search wrote only zeros (the copies of the diagonal above the first
+    // rebuilt one copy zeros). A block with few coded positions clears few.
+    ~Trellis() {
         for (auto& generation : work_.views) {
             for (auto& view : generation) {
-                std::fill_n(view.begin(), extent_, uint8_t{0});
+                std::fill_n(view.begin(), written_, uint8_t{0});
             }
         }
-        std::fill_n(work_.zero_view.begin(), extent_, uint8_t{0});
     }
 
     // Runs the search; returns the best end state, or -1 when no path codes anything.
@@ -1432,7 +1461,8 @@ class Trellis {
         if (candidate.cost < node.cost) {
             node = candidate;
             work_.trellis_level[as_index(c)][as_index(to)] = level;
-            work_.trellis_from[as_index(c)][as_index(to)] = static_cast<int16_t>(from);
+            work_.trellis_from[as_index(c)][as_index(to)] =
+                from < 0 ? RdoqWorkspace::path_start : static_cast<uint8_t>(from);
         }
     }
 
@@ -1568,10 +1598,12 @@ class Trellis {
             int k = start;
             for (; k < stop; ++k) {
                 int const pos = scan[as_index(k)];
-                target[padded(pos, ctx_.bwl)] =
+                size_t const i = padded(pos, ctx_.bwl);
+                target[i] =
                     coded_level(work_.trellis_level[as_index(k)][as_index(state)], pos, ctx_);
-                int const from = work_.trellis_from[as_index(k)][as_index(state)];
-                if (from < 0) {
+                written_ = std::max(written_, i + 1);
+                uint8_t const from = work_.trellis_from[as_index(k)][as_index(state)];
+                if (from == RdoqWorkspace::path_start) {
                     ++k;
                     break;
                 }
@@ -1599,6 +1631,7 @@ class Trellis {
     bool dc_only_;
     int generation_ = 0;
     int32_t best_rate_ = 0;
+    size_t written_ = 0; // bytes at the start of a view where a level may have been written
 };
 
 } // namespace
@@ -1622,14 +1655,15 @@ RdoqResult tcq_quantize(
         int state = best;
         for (int c = 0; c < end; ++c) {
             int32_t const level = work.trellis_level[as_index(c)][as_index(state)];
-            int const from = work.trellis_from[as_index(c)][as_index(state)];
+            uint8_t const from = work.trellis_from[as_index(c)][as_index(state)];
             bool const negative = block.coeff[as_index(scan[as_index(c)])] < 0;
             out.qcoeff[as_index(scan[as_index(c)])] = negative ? -level : level;
-            work.states[as_index(c)] = static_cast<uint8_t>(std::max(from, 0));
-            if (from < 0) {
+            if (from == RdoqWorkspace::path_start) {
+                work.states[as_index(c)] = 0;
                 eob = c + 1;
                 break;
             }
+            work.states[as_index(c)] = from;
             state = from;
         }
     }

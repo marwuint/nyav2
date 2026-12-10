@@ -224,11 +224,20 @@ struct RdoqWorkspace {
     // A levels buffer in the right padded layout of txb_context.hpp.
     using Levels = std::array<uint8_t, tx_pad_2d>;
 
+    // `trellis_from` of a path's last coefficient in scan order (its end of block).
+    static constexpr uint8_t path_start = 0xFF;
+
     // Per scan index and TCQ state: the level chosen into the state and the state it came
-    // from (-1: the path starts there, the end of block).
+    // from (`path_start`: the path starts there).
     std::array<std::array<int32_t, rdoq_tcq_states>, rdoq_max_coeffs> trellis_level;
-    std::array<std::array<int16_t, rdoq_tcq_states>, rdoq_max_coeffs> trellis_from;
-    // TCQ context views: two generations of one buffer per state, and one all-zero buffer.
+    std::array<std::array<uint8_t, rdoq_tcq_states>, rdoq_max_coeffs> trellis_from;
+    // The level buffers below are zero when no search runs. A workspace is value-initialized
+    // (`std::make_unique<RdoqWorkspace>()`), and a search clears the bytes it wrote before it
+    // returns, which costs what it wrote rather than a whole buffer per block. The other arrays
+    // carry nothing from one call to the next.
+    //
+    // TCQ context views: two generations of one buffer per state, and one all-zero buffer that
+    // nothing writes.
     std::array<std::array<Levels, rdoq_tcq_states>, 2> views;
     Levels zero_view;
     // The levels of the single path of `rdoq_quantize`, and a scratch buffer.

@@ -917,9 +917,18 @@ void check_exhaustive() {
 
 void check_determinism_and_allocation() {
     Rng rng(99); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-    auto clean = std::make_unique<RdoqWorkspace>();
+    // `dirty` serves every block in turn and starts with garbage in all but its level buffers,
+    // which are zero between calls (RdoqWorkspace); `clean` is new for each block. A search that
+    // leaves a level behind changes a later block's contexts in `dirty` only.
     auto dirty = std::make_unique<RdoqWorkspace>();
     std::ranges::fill(std::as_writable_bytes(std::span{dirty.get(), 1}), std::byte{0xA5});
+    for (auto& generation : dirty->views) {
+        for (auto& view : generation) {
+            view.fill(0);
+        }
+    }
+    dirty->zero_view.fill(0);
+    dirty->levels.fill(0);
     auto const options = option_sets();
     std::vector<Case> cases;
     for (int i = 0; i < 300; ++i) {
@@ -938,6 +947,7 @@ void check_determinism_and_allocation() {
         auto const n = static_cast<size_t>(k.count());
         RdoqBlock const block = k.block();
         for (RdoqOptions const& o : options) {
+            auto const clean = std::make_unique<RdoqWorkspace>();
             QuantOutput const a{
                 .qcoeff = std::span{q1}.first(n),
                 .dqcoeff = std::span{dq1}.first(n),
