@@ -192,8 +192,11 @@ void for_each_directional_case(int first_angle, int last_angle, std::mt19937& rn
                 if (!is_intra_block_size(w, h)) {
                     continue;
                 }
-                bool const sweep = (w == h && (w == 4 || w == 16)) || (w == 64 && h == 16)
-                                   || (w == 8 && h == 32) || (w == 32 && h == 4);
+                // The AVX-512 variants take 32 samples a step: zone 2 from 32 by 32, zones 1 and 3
+                // from 32 wide and 32 tall.
+                bool const sweep = (w == h && (w == 4 || w == 16 || w == 32 || w == 64))
+                                   || (w == 64 && h == 16) || (w == 8 && h == 32)
+                                   || (w == 32 && h == 4) || (w == 32 && h == 64);
                 int const count = sweep ? last_angle - first_angle + 1 : 10;
                 for (int i = 0; i < count; ++i) {
                     f(DirectionalCase{

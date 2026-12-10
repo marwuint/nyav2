@@ -365,9 +365,16 @@ struct Bench {
 
     void intra_wave(int size, int64_t iterations) const {
         PlaneView const dst(data.out.data(), plane_size, size, size);
+        // The codec's edges have the rest of their buffer before them; a masked load whose masked
+        // lanes lie in an unmapped page (an edge at the start of an allocation) takes a 300 cycle
+        // assist, so the edges here start inside the test data.
+        constexpr int edge_margin = 64;
         auto const edge_at = [&](std::vector<Sample> const& from, int offset_in, int lead) {
             return nyav2::ConstIntraEdge(
-                std::span<Sample const>(from.data() + offset_in, static_cast<size_t>(3 * size) + 8),
+                std::span<Sample const>(
+                    from.data() + edge_margin + offset_in,
+                    static_cast<size_t>(3 * size) + 8
+                ),
                 lead
             );
         };
@@ -1124,6 +1131,7 @@ Results run_cases(nyav2::CpuLevel level, Data& data, int repeats, int64_t scale)
     bench.intra_wave(8, base * scale / 4);
     bench.intra_wave(16, base * scale / 8);
     bench.intra_wave(32, base * scale / 32);
+    bench.intra_wave(64, base * scale / 128);
     bench.edge_filter(base * scale);
     bench.cfl_and_sums(8, base * scale / 4);
     bench.cfl_and_sums(16, base * scale / 8);
