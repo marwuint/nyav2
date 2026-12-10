@@ -3,6 +3,7 @@
 #include "Common/mv.hpp"
 #include "Common/picture.hpp"
 #include "Common/sample.hpp"
+#include "Common/zeroed_pages.hpp"
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
 #include "Globals/contracts.hpp"
@@ -309,13 +310,20 @@ class MotionPyramid {
 
   private:
     struct Level {
-        std::vector<Sample> samples;
+        // Untouched until the first `build`, so a pooled picture that is never analysed costs
+        // no memory.
+        ZeroedPages pages;
         int width = 0;
         int height = 0;
         int border = 0;
 
         [[nodiscard]] ptrdiff_t stride() const {
             return width + (2 * static_cast<ptrdiff_t>(border));
+        }
+
+        [[nodiscard]] Sample* samples() const {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the pages hold samples.
+            return reinterpret_cast<Sample*>(pages.data());
         }
     };
 

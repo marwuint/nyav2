@@ -4,4 +4,5 @@ nyav2_sources += files(
 )
 nyav2_sources += files(
   'picture.cpp',
+  'zeroed_pages.cpp',
 )

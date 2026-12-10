@@ -1223,6 +1223,11 @@ Mv get_mv_projection(Mv const mv, int const numerator, int const denominator) {
 
 MotionField make_motion_field(int const mi_rows, int const mi_cols) {
     MotionField field;
+    reset_motion_field(field, mi_rows, mi_cols);
+    return field;
+}
+
+void reset_motion_field(MotionField& field, int const mi_rows, int const mi_cols) {
     field.width8 = mi_cols >> 1;
     field.height8 = mi_rows >> 1;
     auto const size = static_cast<size_t>(field.width8) * static_cast<size_t>(field.height8);
@@ -1230,7 +1235,6 @@ MotionField make_motion_field(int const mi_rows, int const mi_cols) {
     for (auto& traj : field.traj) {
         traj.assign(size, TrajSample{});
     }
-    return field;
 }
 
 void clear_mv_banks(MvBanks& banks) {

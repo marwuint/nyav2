@@ -5,13 +5,13 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Common/zeroed_pages.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <memory>
 
 namespace nyav2 {
 
@@ -60,8 +60,8 @@ enum class PictureError : uint8_t {
 // Layout. Every plane starts a 64-byte aligned allocation. Its sample (0, 0) is 64-byte
 // aligned and its stride is a multiple of 32 samples, so every row of a view starts 64-byte
 // aligned. The border is reachable from a view's data pointer with negative offsets, down to
-// -(border) in x and -(border) in y of that plane (see `plane_border`). The whole allocation is
-// zeroed on creation.
+// -(border) in x and -(border) in y of that plane (see `plane_border`). The whole allocation
+// reads as zero on creation; it is `ZeroedPages`, so a picture nobody writes costs no memory.
 class Picture {
   public:
     // Fails with InvalidArgument for a size outside 1..65536, a border outside 0..512 or not
@@ -116,10 +116,6 @@ class Picture {
     [[nodiscard]] int plane_border_y(int index) const NY_PRE(index >= 0 && index < plane_count());
 
   private:
-    struct AlignedDeleter {
-        void operator()(Sample* data) const;
-    };
-
     struct PlaneLayout {
         ptrdiff_t origin_offset = 0; // Sample (0, 0), relative to the allocation start.
         ptrdiff_t stride = 0;
@@ -135,7 +131,7 @@ class Picture {
 
     [[nodiscard]] Sample* origin(int index) const;
 
-    std::unique_ptr<Sample, AlignedDeleter> data_;
+    ZeroedPages storage_;
     std::array<PlaneLayout, 3> planes_{};
     ChromaFormat format_ = ChromaFormat::Yuv420;
     int width_ = 0;
