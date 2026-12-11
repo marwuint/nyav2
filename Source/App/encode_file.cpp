@@ -517,6 +517,13 @@ constexpr std::array tool_options{
         .help = "compound weights other than the plain average (enable_cwp)",
     },
     ToolOption{
+        .name = "--local-warp",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.local_warp;
+        },
+        .help = "fit a local warp to neighbouring vectors",
+    },
+    ToolOption{
         .name = "--wedge",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.wedge;

@@ -213,7 +213,13 @@ constexpr int32_t refmvs_limit = 2047;
 }
 
 // The motion 7.22 saves for the 8x8 position at luma sample (`x`, `y`), which `block` covers.
-SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame, int const x, int const y) {
+SavedMv saved_mv(
+    MvRefGrid const& grid,
+    BlockModeInfo const& block,
+    FrameSetup const& frame,
+    int const x,
+    int const y
+) {
     std::array<int, 2> refs{no_ref_frame, no_ref_frame};
     std::array<Mv, 2> mvs{};
     std::array<bool, 2> allowed{true, true};
@@ -222,7 +228,9 @@ SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame, int const 
     }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
-        Mv const mv = block.mv[list];
+        Mv const mv = block.inter_mode == PredictionMode::WarpNewMv
+                          ? grid.unit(y / 4, x / 4).sub_mv[list]
+                          : block.mv[list];
         if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit
             && std::abs(mv.col) <= refmvs_limit) {
             refs[list] = ref;
@@ -290,7 +298,8 @@ void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedM
             NY_ASSERT(block != nullptr);
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
-                 + static_cast<size_t>(x8)] = saved_mv(*block, frame, x8 * 8, y8 * 8);
+                 + static_cast<size_t>(x8)] =
+                saved_mv(grid.mv_ref_grid(), *block, frame, x8 * 8, y8 * 8);
         }
     }
 }

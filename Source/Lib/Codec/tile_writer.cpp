@@ -370,7 +370,7 @@ class TileWriter {
                 BlockModeInfo const* const info =
                     picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
                 NY_ASSERT(info != nullptr);
-                return inter_neighbour(
+                auto neighbour = inter_neighbour(
                     {
                         static_cast<RefFrame>(info->ref_frame[0]),
                         static_cast<RefFrame>(info->ref_frame[1]),
@@ -381,6 +381,10 @@ class TileWriter {
                     info->wedge != no_wedge,
                     precision
                 );
+                if (info->inter_mode == PredictionMode::WarpNewMv) {
+                    neighbour.motion_mode = MotionMode::LocalWarp;
+                }
+                return neighbour;
             }
         );
     }

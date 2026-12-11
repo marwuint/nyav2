@@ -125,7 +125,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     // translational prediction from one reference or the average of two, with one
     // interpolation filter and one vector precision per frame, and the tools of the
     // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
-    // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, the implicit
+    // syntax: TIP, global motion, BRU, inter-intra, the implicit
     // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
     // differences, per-block precision and the bank of recent vectors.
     InterTools& inter = header.inter;
@@ -133,8 +133,9 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.num_ref_frames = reference_slot_count;
     inter.enabled_motion_modes = {
         .interintra = false,
-        .local_warp = false,
-        .delta_warp = false,
+        .local_warp = sequence.inter_tools.local_warp,
+        // Single-reference LOCALWARP is a WARP_NEWMV, gated by DELTAWARP.
+        .delta_warp = sequence.inter_tools.local_warp,
         .extend_warp = false,
     };
     inter.enable_six_param_warp_delta = false;
@@ -232,6 +233,7 @@ FrameHeader make_frame_header(
     inter.mv_precision = choice.mv_precision;
     inter.interpolation_filter = InterpolationFilter::EightTap;
     inter.motion_modes = header.inter.enabled_motion_modes;
+    inter.allow_warpmv_mode = inter.motion_modes.delta_warp;
     inter.reference_select = choice.reference_select;
     inter.skip_mode_present = choice.skip_mode_present;
     return frame;

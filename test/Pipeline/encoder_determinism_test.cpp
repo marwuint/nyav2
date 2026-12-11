@@ -284,6 +284,7 @@ EncoderConfig inter_tools() {
     EncoderConfig config = with_features(on, false);
     config.preset = 8;
     config.inter_tools.cwp = nyav2::ToolSwitch::On;
+    config.inter_tools.local_warp = nyav2::ToolSwitch::On;
     config.inter_tools.wedge = nyav2::ToolSwitch::On;
     return config;
 }

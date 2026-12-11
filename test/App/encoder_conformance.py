@@ -603,6 +603,7 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case((176, 144), 10, 145, [*middle, *wedge], frames=3, divided=True, smaller_than=first + 11),
         Case((202, 118), 8, QPS[0], [*ra, *wedge, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
              frames=9, pan=(12, 6)),
+        Case(size, 10, 145, [*ra, "--local-warp", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
     ]

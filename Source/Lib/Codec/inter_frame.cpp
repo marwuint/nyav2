@@ -55,7 +55,13 @@ InterFrame make_inter_frame(
     tools.skip_mode_present = params.skip_mode_present;
     tools.allow_warpmv_mode = params.allow_warpmv_mode;
     tools.enable_six_param_warp_delta = seq.enable_six_param_warp_delta;
-    tools.enabled_motion_modes = {};
+    tools.enabled_motion_modes = {
+        false,
+        params.motion_modes.interintra,
+        params.motion_modes.local_warp,
+        params.motion_modes.delta_warp,
+        params.motion_modes.extend_warp
+    };
     tools.opfl_refine = params.opfl_refine;
     tools.enable_refinemv = seq.enable_refinemv;
     tools.enable_cwp = seq.enable_cwp;

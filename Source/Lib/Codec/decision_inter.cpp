@@ -26,6 +26,7 @@ namespace {
 [[nodiscard]] bool has_drl(InterChoice const& choice) {
     switch (choice.mode) {
     case PredictionMode::NearMv:
+    case PredictionMode::WarpNewMv:
     case PredictionMode::NewMv:
     case PredictionMode::NearNearMv:
     case PredictionMode::NearNewMv:
@@ -46,6 +47,7 @@ namespace {
 // Whether list `list` of the mode reads a difference (get_mode gives NEWMV).
 [[nodiscard]] bool new_list(InterChoice const& choice, size_t const list) {
     switch (choice.mode) {
+    case PredictionMode::WarpNewMv:
     case PredictionMode::NewMv:
     case PredictionMode::NewNearMv:
         return list == 0;
@@ -159,6 +161,9 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
             inter_->banks
         ),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
+        .warp = inter_->tools.allow_warpmv_mode
+                    ? warp_context(target, inter_->prediction, motion_grid_)
+                    : WarpContext{},
     };
 }
 
@@ -179,6 +184,7 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
             inter_->banks
         ),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
+        .warp = {.found = {first.warp.found[0], second.warp.found[0]}},
         .list_counts = {first.stack.count, second.stack.count},
     };
     for (size_t i = 0; i < out.list_mvs[0].size(); ++i) {
@@ -227,7 +233,7 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
             NY_ASSERT(at != nullptr);
             [[assume(at != nullptr)]]; // for -Wnull-dereference when contracts are off
             size_t const cell = grid(row, col);
-            return inter_neighbour(
+            auto neighbour = inter_neighbour(
                 at->ref_frame,
                 at->is_inter,
                 context_.has(cell, CellFlag::SkipMode),
@@ -235,6 +241,10 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
                 context_.has(cell, CellFlag::MaskedCompound),
                 inter_->tools.frame_precision
             );
+            if (at->is_warp) {
+                neighbour.motion_mode = MotionMode::LocalWarp;
+            }
+            return neighbour;
         }
     );
 }
@@ -264,6 +274,9 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     MvPrecision const precision = inter_->tools.frame_precision;
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
+    mode.motion_mode = choice.motion;
+    mode.warp_sample_found = prediction.warp.found;
+    mode.warp_mv_count = prediction.warp.count;
     mode.precision = precision;
     bool const second_drl = has_second_drl(choice);
     if (second_drl) {
@@ -353,13 +366,14 @@ InterChoice SuperblockSearch::codable_vectors(
             return choice;
         }
         Mv const pred = stack.candidates[choice.drl[0]].mv[0];
-        if (choice.mode == PredictionMode::NewMv) {
+        if (choice.mode == PredictionMode::NewMv || choice.mode == PredictionMode::WarpNewMv) {
             std::optional<Mv> const mv = new_mv(choice.mv[0], pred);
             if (mv && *mv != mv_difference(pred, Mv{}, precision, false)) {
                 choice.mv[0] = *mv;
                 return choice;
             }
         }
+        choice.motion = MotionMode::Simple;
         choice.mode = PredictionMode::NearMv;
         choice.mv[0] = pred;
         return choice;
@@ -497,6 +511,22 @@ void SuperblockSearch::predict_inter_block(
             }
             Picture const& reference =
                 picture_.references[static_cast<uint8_t>(choice.refs[list])]->reconstruction();
+            if (choice.motion >= MotionMode::LocalWarp) {
+                InterPredView const
+                    view(buffers_.compound_prediction[list].data(), width, width, height);
+                predict_warp(
+                    reference.coded_plane(plane),
+                    choice.model,
+                    {.pred = view,
+                     .x = (block.mi_col >> sx) * 4,
+                     .y = (block.mi_row >> sy) * 4,
+                     .sub = {.x = sx, .y = sy}},
+                    dst,
+                    sequence_.bit_depth,
+                    warp_kernels(*sequence_.kernels)
+                );
+                continue;
+            }
             InterPosition const position = inter_position(
                 (block.mi_col >> sx) * 4,
                 (block.mi_row >> sy) * 4,
@@ -1334,6 +1364,7 @@ void SuperblockSearch::rank_inter_candidates(
     InterToolPlan const& plan
 ) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    bool const warp = inter_->tools.allow_warpmv_mode && warp_search_size(block.size);
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
     bool const wedges =
         plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
@@ -1346,7 +1377,7 @@ void SuperblockSearch::rank_inter_candidates(
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !weights && !wedges && !joint) {
+        && !weights && !wedges && !joint && !warp) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1356,8 +1387,11 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((weights || wedges) && !candidates.empty()) {
+    if ((weights || wedges || warp) && !candidates.empty()) {
         size_t const plain = candidates.size();
+        if (warp) {
+            add_warp_candidates(block);
+        }
         if (weights) {
             add_weighted_candidates(block, plan);
         }
@@ -1490,6 +1524,21 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(
     }
     ReferencePrediction prediction = choice_prediction(block, choice);
     choice = codable_choice(choice, prediction);
+    if (choice.motion == MotionMode::LocalWarp) {
+        auto const model = local_warp_candidate(
+            prediction_block(block, choice.refs, false),
+            inter_->prediction,
+            motion_grid_,
+            prediction.warp,
+            choice.mv[0]
+        );
+        if (model) {
+            choice.model = *model;
+        } else {
+            choice.motion = MotionMode::Simple;
+            choice.mode = PredictionMode::NewMv;
+        }
+    }
     return prediction;
 }
 
@@ -1520,6 +1569,8 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.is_inter = true;
         record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
         record.mv = leaf.inter.mv;
+        record.is_warp = leaf.inter.motion >= MotionMode::LocalWarp;
+        record.warp = leaf.inter.model;
         record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);
     }
     return record;

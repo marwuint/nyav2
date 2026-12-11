@@ -41,6 +41,7 @@ struct IntraToolSet {
 // every picture, whatever the picture features say.
 struct InterToolSet {
     bool cwp = false; // enable_cwp: compound weights other than the plain average
+    bool local_warp = false;
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
 
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;

@@ -24,4 +24,5 @@ module_tests = [
   'stream_headers_test',
   'temporal_filter_test',
   'tpl_test',
+  'warp_search_test',
 ]

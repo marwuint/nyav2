@@ -525,6 +525,33 @@ void a_divided_picture_takes_wedges() {
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
 }
 
+// A zoom of 1/32 per picture. Bilinear samples give the warp filter a
+// measurable advantage over translating the complete block.
+void zoom_uses_local_warp() {
+    EncoderConfig config = low_delay(256, 192);
+    config.inter_tools.local_warp = nyav2::ToolSwitch::On;
+    auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
+        int const u = x * (32 - frame);
+        int const v = y * (32 - frame);
+        auto const horizontal = [&](int row) {
+            return texture(plane, u / 32, row) * (32 - u % 32)
+                   + texture(plane, u / 32 + 1, row) * (u % 32);
+        };
+        return (horizontal(v / 32) * (32 - v % 32) + horizontal(v / 32 + 1) * (v % 32) + 512)
+               / 1024;
+    });
+    int warped = 0;
+    for (auto const& picture : pictures) {
+        for (auto const& block : picture.blocks) {
+            warped += block.inter_mode == PredictionMode::WarpNewMv ? 1 : 0;
+        }
+        for (auto const& sb : picture.superblocks) {
+            CHECK(within(sb.written.value, sb.committed.value, sb.committed.value, 10, 48));
+        }
+    }
+    CHECK(warped > 0);
+}
+
 // The rates of inter superblocks: what the search estimated, what the final pass committed and
 // what the tile writer wrote, as mode_decision_test checks them for intra pictures, on a
 // moving texture in random access. The estimate of an inter picture is allowed 14% where the
@@ -608,6 +635,7 @@ int main() {
     a_cross_fade_takes_both_references();
     an_uneven_cross_fade_takes_a_weight();
     a_divided_picture_takes_wedges();
+    zoom_uses_local_warp();
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

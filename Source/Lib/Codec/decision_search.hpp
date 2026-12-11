@@ -13,6 +13,7 @@
 #include "Codec/rate_model.hpp"
 #include "Codec/rd_cost.hpp"
 #include "Codec/rdoq.hpp"
+#include "Codec/warp_search.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
@@ -183,6 +184,8 @@ struct ModeDecisionScratch::Buffers {
         // COMPOUND_WEDGE), -1 for the average; and wedge_sign.
         int8_t wedge = -1;
         bool wedge_sign = false;
+        MotionMode motion = MotionMode::Simple;
+        WarpModel model{};
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -193,6 +196,7 @@ struct ModeDecisionScratch::Buffers {
     struct ReferencePrediction {
         MvStack stack;
         int new_mv_context = 0;
+        WarpContext warp{};
         std::array<std::array<Mv, max_ref_mv_stack_size>, 2> list_mvs{};
         std::array<int, 2> list_counts{};
     };
@@ -1666,6 +1670,7 @@ class SuperblockSearch {
     // of prediction cost), the candidates with the other compound weights, each with its
     // prediction cost. The two list predictions are the pair's: a weight costs one average
     // and one SATD.
+    void add_warp_candidates(PartitionBlock const& block);
     void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
 
     // Adds, for the compound candidates nearest the best (`candidates` in ascending order of

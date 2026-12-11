@@ -171,6 +171,7 @@ struct IntraToolConfig {
 // The inter tools of `InterToolSet`, each as the user sets it.
 struct InterToolConfig {
     ToolSwitch cwp = ToolSwitch::Preset;
+    ToolSwitch local_warp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
 };
 
