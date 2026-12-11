@@ -277,6 +277,10 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
     mode.motion_mode = choice.motion;
+    mode.use_bawp = choice.bawp != BawpChoice::Off;
+    mode.use_bawp_chroma = mode.use_bawp && planes_ > 1;
+    mode.explicit_bawp = choice.bawp == BawpChoice::Darker || choice.bawp == BawpChoice::Brighter;
+    mode.explicit_bawp_scale = choice.bawp == BawpChoice::Brighter ? 1 : 0;
     mode.warp_idx = choice.delta.index;
     if (choice.motion == MotionMode::DeltaWarp && choice.mode == PredictionMode::WarpNewMv) {
         mode.warp_delta = {.high_precision = true, .deltas = choice.delta.steps};
@@ -498,6 +502,7 @@ void SuperblockSearch::predict_inter_block(
     InterpFilter const filter =
         choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
     bool const compound = is_compound(choice);
+    int luma_alpha = 256;
     ConstMaskView mask;
     if (choice.wedge >= 0) {
         int const width = block_width(block.size);
@@ -559,6 +564,23 @@ void SuperblockSearch::predict_inter_block(
                     sequence_.bit_depth,
                     convolve_kernels(*sequence_.kernels, buffers_.inter.get())
                 );
+                if (choice.bawp != BawpChoice::Off) {
+                    auto const model = illumination_model(
+                        std::as_const(*picture_.reconstruction).coded_plane(plane),
+                        reference.coded_plane(plane),
+                        illumination_block(block, choice.mv[0], plane),
+                        {
+                            .choice = choice.bawp,
+                            .mode = choice.mode,
+                            .distance = std::abs(inter_->prediction.frame_distance[ref]),
+                            .luma_alpha = luma_alpha,
+                        }
+                    );
+                    if (plane == 0) {
+                        luma_alpha = model.alpha;
+                    }
+                    sequence_.kernels->apply_bawp(dst, model, sequence_.bit_depth);
+                }
             } else {
                 InterPredView const
                     view(buffers_.compound_prediction[list].data(), width, width, height);
@@ -1387,6 +1409,8 @@ void SuperblockSearch::rank_inter_candidates(
     InterToolPlan const& plan
 ) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    bool const bawp = inter_->tools.allow_bawp
+                      && std::min(block_width(block.size), block_height(block.size)) >= 8;
     bool const warp = inter_->tools.allow_warpmv_mode && warp_search_size(block.size);
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
     bool const wedges =
@@ -1400,7 +1424,7 @@ void SuperblockSearch::rank_inter_candidates(
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !weights && !wedges && !joint && !warp) {
+        && !weights && !wedges && !joint && !warp && !bawp) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1410,10 +1434,13 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((weights || wedges || warp) && !candidates.empty()) {
+    if ((weights || wedges || warp || bawp) && !candidates.empty()) {
         size_t const plain = candidates.size();
         if (warp) {
             add_warp_candidates(block);
+        }
+        if (bawp) {
+            add_bawp_candidates(block);
         }
         if (weights) {
             add_weighted_candidates(block, plan);
@@ -1547,6 +1574,9 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(
     }
     ReferencePrediction prediction = choice_prediction(block, choice);
     choice = codable_choice(choice, prediction);
+    if (choice.bawp != BawpChoice::Off && !can_weight(block, choice)) {
+        choice.bawp = BawpChoice::Off;
+    }
     if (choice.motion >= MotionMode::LocalWarp && !derive_warp(block, choice, prediction)) {
         choice.mode =
             choice.mode == PredictionMode::WarpMv ? PredictionMode::NearMv : PredictionMode::NewMv;

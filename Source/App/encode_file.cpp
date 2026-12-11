@@ -552,6 +552,13 @@ constexpr std::array tool_options{
         .help = "estimate reference rotation, zoom and affine motion",
     },
     ToolOption{
+        .name = "--bawp",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.bawp;
+        },
+        .help = "adapt block weights on pictures with brightness changes",
+    },
+    ToolOption{
         .name = "--wedge",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.wedge;

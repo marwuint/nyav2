@@ -176,6 +176,7 @@ class Case:
     # divided).
     divided: bool = False
     zoom: bool = False
+    brighten: bool = False
     # The case whose stream this one's must be smaller than.
     smaller_than: int | None = None
 
@@ -635,6 +636,9 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=5, clip=clip, origin=origin, zoom=True),
         Case(size, 10, 145, [*ra, "--global-motion", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case(size, 10, 125, [*ra, "--global-motion", "1"], frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ld, "--bawp", "1", "--scd", "0"], frames=5, clip=clip, origin=origin, brighten=True),
+        Case(size, 8, 125, [*ra, "--bawp", "1", "--scd", "0", "--sb-size", "64", "--tile-columns", "2"],
+             frames=5, clip=clip, origin=origin, brighten=True),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
     ]
@@ -848,6 +852,11 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = faded(cut_fmt, cut_frames, case.fade)
         label += f" faded by {','.join(map(str, case.fade))}"
+    if case.brighten:
+        samples = struct.unpack(f"<{len(cut_frames[0]) // 2}H", cut_frames[0])
+        cut_frames = [struct.pack(f"<{len(samples)}H", *(min(1023, s + i * 32) for s in samples))
+                      for i in range(case.frames)]
+        label += " with a brightness ramp"
     if case.zoom:
         cut_frames = zoomed(cut_fmt, cut_frames)
         label += " with a zoom"

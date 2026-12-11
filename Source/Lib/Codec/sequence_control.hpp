@@ -176,6 +176,7 @@ struct InterToolConfig {
     ToolSwitch warp_mv = ToolSwitch::Preset;
     ToolSwitch warp_extend = ToolSwitch::Preset;
     ToolSwitch global_motion = ToolSwitch::Preset;
+    ToolSwitch bawp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
 };
 

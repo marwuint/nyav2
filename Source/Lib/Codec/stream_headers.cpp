@@ -122,7 +122,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     };
     header.film_grain_params_present = false;
     // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
-    // translational prediction from one reference or the average of two, with one
+    // translational and warped prediction from one reference or compounds of two, with one
     // interpolation filter and one vector precision per frame, and the tools of the
     // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
     // syntax: TIP, BRU, inter-intra, the implicit
@@ -145,7 +145,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.tip = TipMode::Disabled;
     inter.enable_tip_hole_fill = false;
     inter.enable_tip_refinemv = false;
-    inter.enable_bawp = false;
+    inter.enable_bawp = sequence.inter_tools.bawp;
     inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
@@ -236,6 +236,7 @@ FrameHeader make_frame_header(
     inter.motion_modes = header.inter.enabled_motion_modes;
     inter.allow_warpmv_mode = inter.motion_modes.delta_warp;
     inter.global_motion = choice.global_motion;
+    inter.allow_bawp = choice.allow_bawp;
     inter.reference_select = choice.reference_select;
     inter.skip_mode_present = choice.skip_mode_present;
     return frame;

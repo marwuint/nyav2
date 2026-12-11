@@ -46,6 +46,7 @@ struct InterToolSet {
     bool warp_mv = false;
     bool warp_extend = false;
     bool global_motion = false;
+    bool bawp = false;
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
 
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;

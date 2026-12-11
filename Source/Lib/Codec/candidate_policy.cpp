@@ -994,6 +994,7 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
 InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     InterToolPlan plan;
     plan.exact_budget[static_cast<size_t>(InterTool::Warp)] = 2;
+    plan.exact_budget[static_cast<size_t>(InterTool::Bawp)] = 2;
     switch (speed.inter_joint_search) {
     case 0:
         break;

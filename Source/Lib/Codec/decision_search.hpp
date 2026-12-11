@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Codec/bawp_search.hpp"
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
@@ -187,6 +188,7 @@ struct ModeDecisionScratch::Buffers {
         MotionMode motion = MotionMode::Simple;
         WarpModel model{};
         WarpDelta delta{};
+        BawpChoice bawp = BawpChoice::Off;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -1687,6 +1689,9 @@ class SuperblockSearch {
         InterChoice& choice,
         ReferencePrediction const& prediction
     ) const;
+    [[nodiscard]] BawpBlock illumination_block(PartitionBlock const& block, Mv mv, int plane) const;
+    [[nodiscard]] bool can_weight(PartitionBlock const& block, InterChoice const& choice) const;
+    void add_bawp_candidates(PartitionBlock const& block);
     void add_warp_candidates(PartitionBlock const& block);
     void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
 

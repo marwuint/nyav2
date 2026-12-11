@@ -1,6 +1,7 @@
 module_tests = [
   'block_geometry_oracle',
   'block_geometry_test',
+  'bawp_search_test',
   'delta_q_test',
   'first_pass_test',
   'global_motion_test',
