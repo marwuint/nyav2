@@ -137,7 +137,6 @@ InterFrame make_inter_frame(
     } else {
         reset_motion_field(field, sequence.mi_rows, sequence.mi_cols);
     }
-    clear_mv_banks(out.banks);
     return out;
 }
 

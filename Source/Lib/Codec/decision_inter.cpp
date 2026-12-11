@@ -124,13 +124,8 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
         false
     );
     return {
-        .stack = find_mv_stack(
-            target,
-            inter_->prediction,
-            motion_grid_,
-            coding_.motion_field,
-            inter_->banks
-        ),
+        .stack =
+            find_mv_stack(target, inter_->prediction, motion_grid_, coding_.motion_field, banks_),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
     };
 }
@@ -144,13 +139,8 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
 ) const {
     MvPredBlock const target = prediction_block(block, refs, skip_mode);
     ReferencePrediction out{
-        .stack = find_mv_stack(
-            target,
-            inter_->prediction,
-            motion_grid_,
-            coding_.motion_field,
-            inter_->banks
-        ),
+        .stack =
+            find_mv_stack(target, inter_->prediction, motion_grid_, coding_.motion_field, banks_),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
         .list_counts = {first.stack.count, second.stack.count},
     };

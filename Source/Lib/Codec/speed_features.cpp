@@ -25,6 +25,7 @@ constexpr Ladder<uint16_t> superblock_size_ladder{   256, 256, 256, 256, 256, 12
 constexpr Ladder<uint8_t> ext_partitions_ladder{       1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> uneven_4way_ladder{          1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> chroma_from_luma_ladder{     1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> ref_mv_bank_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 
 constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> rect_partition_ladder{       4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   0,   0};
@@ -154,11 +155,15 @@ SequenceFeatures derive_sequence_features(Preset preset) {
         .uneven_4way_partitions = ext_partitions_ladder[p] != 0 && uneven_4way_ladder[p] != 0,
         // Chroma from luma and MHCCP, on together where they were measured to pay. IST pays at
         // every preset measured; MRLS at none.
-        .intra_tools = {
-            .cfl = chroma_from_luma_ladder[p] != 0,
-            .mhccp = chroma_from_luma_ladder[p] != 0,
-            .mrls = false,
-            .ist = true,
+        .intra_tools =
+            {
+                .cfl = chroma_from_luma_ladder[p] != 0,
+                .mhccp = chroma_from_luma_ladder[p] != 0,
+                .mrls = false,
+                .ist = true,
+            },
+        .derived_tools = {
+            .ref_mv_bank = ref_mv_bank_ladder[p] != 0,
         },
     };
 }

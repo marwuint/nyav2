@@ -37,6 +37,16 @@ struct IntraToolSet {
     friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
 };
 
+// The tools the sequence header turns on that need no search of their own: the decoder derives
+// what they add from what the stream already codes.
+struct DerivedToolSet {
+    // enable_refmvbank: the bank of the vectors of recently coded blocks, which the vector
+    // stacks read after the spatial and temporal candidates.
+    bool ref_mv_bank = false;
+
+    friend constexpr bool operator==(DerivedToolSet const&, DerivedToolSet const&) = default;
+};
+
 // Choices that hold for the whole sequence.
 struct SequenceFeatures {
     // Temporal layers of the prediction structure; the mini-GOP has 2^(levels-1) pictures.
@@ -50,6 +60,7 @@ struct SequenceFeatures {
     bool ext_partitions = false; // enable_ext_partitions: the 3-way and 4-way partitions
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
     IntraToolSet intra_tools{};
+    DerivedToolSet derived_tools{};
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the

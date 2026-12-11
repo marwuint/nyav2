@@ -144,10 +144,9 @@ class ReferenceEntry {
 // (Codec/inter_frame.hpp derives them from the headers).
 struct InterFrame {
     InterFrameTools tools;
+    // The projected motion field is the coding state's `motion_field`, and the banks of recent
+    // vectors are mode decision's (`DecisionContexts::banks`).
     MvPredFrame prediction;
-    // The reference MV banks (empty without enable_refmvbank). The projected motion field is
-    // the coding state's `motion_field`.
-    MvBanks banks;
     // SkipModeFrame (skip_mode_params, 5.18.8.2): the references of a skip mode block whose
     // neighbours name no pair.
     std::array<int, 2> skip_mode_frame{0, 0};
@@ -224,6 +223,10 @@ struct DecisionContexts {
     // Two entropy states per superblock row and tile column: the one the row's next
     // superblock searches with, and the one the next row starts from.
     std::vector<FrameContext> entropy;
+    // The banks of recent vectors per superblock row and tile column, as the decoder holds them
+    // after the row's last finished superblock (spec RefMvBank*). The first superblock of a row
+    // clears its row's, so nothing carries over from another picture.
+    std::vector<MvBanks> banks;
 };
 
 // The state of a picture while it is being coded (SVT-AV1's child PictureControlSet): block

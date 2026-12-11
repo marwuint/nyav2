@@ -252,9 +252,24 @@ struct ModeDecisionScratch::Buffers {
         // In inter pictures, where the rectangle's motion units and records start.
         size_t units = 0;
         size_t motion = 0;
+        // Whether the checkpoint holds the banks of recent vectors (`StateStack::banks`): a
+        // checkpoint of every plane, in a picture that uses them. A block changes the banks
+        // once, when it is finished, so a checkpoint of some planes never sees them change.
+        bool banks = false;
         int planes_begin = 0;
         int planes_end = 0;
         BlockRect rect;
+    };
+
+    // The banks of recent vectors as a checkpoint keeps them: the vector banks and the hit
+    // counters. The warp banks stay empty, because the encoder codes no warp.
+    struct SavedBanks {
+        decltype(MvBanks::ref_mv) ref_mv;
+        decltype(MvBanks::ref_mv_size) ref_mv_size;
+        decltype(MvBanks::ref_mv_start) ref_mv_start;
+        int ref_mv_hits = 0;
+        int ref_mv_remain_hits = 0;
+        int ref_mv_unit_hits = 0;
     };
 
     // Saved reconstruction areas with the block context of the time, last in first out.
@@ -264,6 +279,7 @@ struct ModeDecisionScratch::Buffers {
         std::vector<std::byte> context;
         std::vector<MvRefUnit> units;
         std::vector<SavedMotion> motion;
+        std::vector<SavedBanks> banks;
 
         void clear() {
             checkpoints.clear();
@@ -271,6 +287,7 @@ struct ModeDecisionScratch::Buffers {
             context.clear();
             units.clear();
             motion.clear();
+            banks.clear();
         }
     };
 
@@ -353,6 +370,7 @@ struct ModeDecisionScratch::Buffers {
             stack->context.reserve(64 * sizeof(BlockContext));
             stack->units.reserve(size_t{16} * decision::max_sb_mi * decision::max_sb_mi);
             stack->motion.reserve(4096);
+            stack->banks.reserve(256);
         }
         nodes.reserve(4096);
         for (std::vector<Sample>& plane : inter_prediction) {
@@ -1534,6 +1552,11 @@ class SuperblockSearch {
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
     MvRefGrid motion_grid_;
+    // The banks of recent vectors the vector stacks read: with enable_refmvbank (`bank_on_`)
+    // the superblock row's, which follow the decode order as the reconstruction does (the
+    // checkpoints carry them); else banks nothing writes.
+    MvBanks& banks_;
+    bool bank_on_ = false;
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;

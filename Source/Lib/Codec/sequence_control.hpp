@@ -168,6 +168,11 @@ struct IntraToolConfig {
     ToolSwitch ist = ToolSwitch::Preset;
 };
 
+// The tools of `DerivedToolSet`, each as the user sets it.
+struct DerivedToolConfig {
+    ToolSwitch ref_mv_bank = ToolSwitch::Preset;
+};
+
 class TemporalPrefilter;
 
 // The tools that look at source pictures ahead of coding, and how their results are coded.
@@ -240,6 +245,7 @@ struct EncoderConfig {
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
     IntraToolConfig intra_tools{};
+    DerivedToolConfig derived_tools{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -344,6 +350,8 @@ class SequenceControl {
     bool uneven_4way_partitions = false;
     // The intra tools the sequence header turns on.
     IntraToolSet intra_tools{};
+    // The tools it turns on that the decoder derives.
+    DerivedToolSet derived_tools{};
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.

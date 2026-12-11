@@ -126,8 +126,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     // interpolation filter and one vector precision per frame; every tool it does not search
     // is off, so no block codes its syntax: TIP, global motion, BRU, the warp and inter-intra
     // motion modes, masked compounds and their implicit masks, compound weights, optical flow,
-    // vector refinement, the adaptive and sign-derived differences, per-block precision and
-    // the bank of recent vectors.
+    // vector refinement, the adaptive and sign-derived differences and per-block precision.
+    // The bank of recent vectors has no syntax: the vector stacks read it.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -139,7 +139,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     };
     inter.enable_six_param_warp_delta = false;
     inter.enable_masked_compound = false;
-    inter.enable_refmvbank = false;
+    inter.enable_refmvbank = sequence.derived_tools.ref_mv_bank;
     inter.tip = TipMode::Disabled;
     inter.enable_tip_hole_fill = false;
     inter.enable_tip_refinemv = false;

@@ -53,6 +53,9 @@ and with one, a cap on the constant quantizer, and a constant bitrate in low del
 buffer. Each must change the stream the constant quantizer gives. Forced key pictures stand in
 for scene cuts: inside a mini-GOP, two in a row, in an open GOP and in low delay.
 
+The tools the decoder derives get cases last: the bank of recent vectors in random access and
+low delay, in tiles, at presets that read two entries of a vector stack and in the full search.
+
 All the other cases code every picture as a key frame (--keyint 1).
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
@@ -190,6 +193,7 @@ def cases() -> list[Case]:
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    matrix += derived_tool_cases(len(matrix))
     return matrix
 
 
@@ -413,6 +417,39 @@ def rate_cases(first: int) -> list[Case]:
         Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),
         Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
         Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
+    ]
+
+
+STREET = "old_town_cross_1080p50-48f-10b.y4m"
+
+
+def derived_tool_cases(first: int) -> list[Case]:
+    """The tools the decoder derives, each forced on; `first` is the index of the first. The
+    street cut codes compounds, skip mode and cached decisions next to other neighbours than the
+    search saw; each tool must change its stream."""
+    ra = ["--pred-structure", "ra"]
+    ld = ["--pred-structure", "ld"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+    street = [*ra, "--hierarchical-levels", "3", "--preset", "8", "--sb-size", "64"]
+    street_off = first
+    bank = ["--ref-mv-bank", "1"]
+    return [
+        Case((384, 256), 10, 145, [*street, "--ref-mv-bank", "0"], frames=9, clip=STREET, origin=(1280, 824)),
+        # The bank of recent vectors. It follows the decode order: across the superblocks of a
+        # row, from the row above at each superblock, and empty again at each row of each tile.
+        # Preset 8 reads two entries of a stack and the full policy every one.
+        Case((384, 256), 10, 145, [*street, *bank], frames=9, clip=STREET, origin=(1280, 824),
+             differs_from=street_off),
+        Case((384, 256), 10, 145, [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *bank], frames=7,
+             clip=STREET, origin=(1280, 824)),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--preset", "6", "--sb-size", "64", *bank],
+             frames=9, pan=(12, 6)),
+        Case(small, 8, FILTER_QP, [*ld, "--hierarchical-levels", "2", *tiles, "--refs", "1", *bank], frames=7,
+             pan=(-10, 14)),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128", *bank],
+             frames=13, pan=(4, 2)),
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL, *bank], frames=2, pan=(2, 2)),
     ]
 
 
