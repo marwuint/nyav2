@@ -19,14 +19,14 @@ WarpDelta gradient_warp_delta(ConstPlaneView src, ConstPlaneView prediction, War
         auto const mid = prediction.row(y);
         auto const bottom = prediction.row(y + 1);
         auto const samples = src.row(y);
-        double const dy = y - src.height / 2 + 1;
+        double const dy = y - (src.height / 2.0) + 1;
         for (int x = 1; x < src.width - 1; x += step) {
             auto const i = static_cast<size_t>(x);
-            double const gx = (top[i + 1] - top[i - 1]) + 2 * (mid[i + 1] - mid[i - 1])
+            double const gx = (top[i + 1] - top[i - 1]) + (2 * (mid[i + 1] - mid[i - 1]))
                               + (bottom[i + 1] - bottom[i - 1]);
-            double const gy = (bottom[i - 1] - top[i - 1]) + 2 * (bottom[i] - top[i])
+            double const gy = (bottom[i - 1] - top[i - 1]) + (2 * (bottom[i] - top[i]))
                               + (bottom[i + 1] - top[i + 1]);
-            double const dx = x - src.width / 2 + 1;
+            double const dx = x - (src.width / 2.0) + 1;
             std::array<double, 4> d{gx * dx, gx * dy, gy * dx, gy * dy};
             if (n == 2) {
                 d[0] += d[3];
@@ -104,7 +104,7 @@ std::optional<WarpModel> extended_model(
     }
     auto const* n = grid.block_at(row, col);
     RefFrame const ref = target.ref_frame[0];
-    if (!n || !std::ranges::contains(n->ref_frame, ref)) {
+    if ((n == nullptr) || !std::ranges::contains(n->ref_frame, ref)) {
         return std::nullopt;
     }
     WarpModel base;
@@ -124,7 +124,7 @@ std::optional<WarpModel> extended_model(
     return extend_warp_model(
         base,
         dr == -1 && dc >= 0,
-        {target.mi_row, target.mi_col, target.size},
+        {.mi_row = target.mi_row, .mi_col = target.mi_col, .size = target.size},
         mv
     );
 }

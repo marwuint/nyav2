@@ -12,8 +12,8 @@ void fit_neighbours() {
         .mi_row = 4,
         .mi_col = 4,
         .size = BlockSize::Block16x16,
-        .ref_frame = {inter_ref(0), RefFrame::None},
-        .tile = {0, 16, 0, 16}
+        .ref_frame = {RefFrame{0}, RefFrame::None},
+        .tile = {.row_start = 0, .row_end = 16, .col_start = 0, .col_end = 16},
     };
     auto const context = [&] {
         return warp_context(target, frame, grid.mv_ref_grid());
@@ -27,27 +27,39 @@ void fit_neighbours() {
         .is_inter = true,
         .is_warp = true,
         .ref_frame = target.ref_frame,
-        .mv = {Mv{0, -4}, Mv{}}
+        .mv = {Mv{.row = 0, .col = -4}, Mv{}},
     };
     grid.record_motion(n);
     n.mi_row = 0;
     n.mi_col = 4;
-    n.mv[0] = {-4, 0};
+    n.mv[0] = {.row = -4, .col = 0};
     grid.record_motion(n);
     auto const ctx = context();
     CHECK(ctx.found[0]);
     CHECK(ctx.count == 4);
-    CHECK(ctx.row_offset == 3 && ctx.col_offset == -1);
-    auto const model = local_warp_candidate(target, frame, grid.mv_ref_grid(), ctx, {});
-    CHECK(model.has_value());
-    CHECK(model->params[2] > warpedmodel_one);
-    CHECK(model->params[5] > warpedmodel_one);
-    CHECK(*model == set_warp_translation(*model, {4, 4, target.size}, {}));
+    CHECK(ctx.row_offset == 3);
+    CHECK(ctx.col_offset == -1);
+    auto const model =
+        checked_value(local_warp_candidate(target, frame, grid.mv_ref_grid(), ctx, {}));
+    CHECK(model.params[2] > warpedmodel_one);
+    CHECK(model.params[5] > warpedmodel_one);
+    CHECK(
+        model == set_warp_translation(model, {.mi_row = 4, .mi_col = 4, .size = target.size}, {})
+    );
     CHECK(!local_warp_candidate(target, frame, grid.mv_ref_grid(), {}, {}));
-    auto const extended = extended_model(target, frame, grid.mv_ref_grid(), ctx, {}, {0, 8});
-    CHECK(extended.has_value());
-    CHECK(*extended == extend_warp_model(n.warp, false, {4, 4, target.size}, {0, 8}));
-    CHECK(!extended_model(target, frame, grid.mv_ref_grid(), {}, {}, {0, 8}));
+    auto const extended = checked_value(
+        extended_model(target, frame, grid.mv_ref_grid(), ctx, {}, {.row = 0, .col = 8})
+    );
+    CHECK(
+        extended
+        == extend_warp_model(
+            n.warp,
+            false,
+            {.mi_row = 4, .mi_col = 4, .size = target.size},
+            {.row = 0, .col = 8}
+        )
+    );
+    CHECK(!extended_model(target, frame, grid.mv_ref_grid(), {}, {}, {.row = 0, .col = 8}));
 }
 
 // A horizontal ramp with a known change of slope along each axis.
@@ -57,14 +69,15 @@ void gradient_solve() {
     std::array<Sample, 256> src{};
     for (int y = 0; y < 16; ++y) {
         for (int x = 0; x < 16; ++x) {
-            auto const i = static_cast<size_t>(16 * y + x);
-            pred[i] = static_cast<Sample>(32 + 64 * x);
-            src[i] = static_cast<Sample>(pred[i] + 2 * (x - 7) - (y - 7));
+            auto const i = area(16, y) + static_cast<size_t>(x);
+            pred[i] = static_cast<Sample>(32 + (64 * x));
+            src[i] = static_cast<Sample>(pred[i] + (2 * (x - 7)) - (y - 7));
         }
     }
     auto const delta = gradient_warp_delta({src.data(), 16, 16, 16}, {pred.data(), 16, 16, 16}, {});
-    CHECK(delta.steps[0] == 2 && delta.steps[1] == -1);
-    WarpBlock const block{0, 0, BlockSize::Block16x16};
+    CHECK(delta.steps[0] == 2);
+    CHECK(delta.steps[1] == -1);
+    WarpBlock const block{.mi_row = 0, .mi_col = 0, .size = BlockSize::Block16x16};
     auto const model = delta_warp_model(block, {}, {}, delta);
     CHECK(model.params[2] == warpedmodel_one + 2048);
     CHECK(model.params[4] == 1024);
@@ -74,8 +87,8 @@ void gradient_solve() {
     CHECK(affine.params[5] == warpedmodel_one + 4096);
     MvPredBlock const target{
         .size = block.size,
-        .ref_frame = {inter_ref(0), RefFrame::None},
-        .tile = {0, 8, 0, 8}
+        .ref_frame = {RefFrame{0}, RefFrame::None},
+        .tile = {.row_start = 0, .row_end = 8, .col_start = 0, .col_end = 8},
     };
     CHECK(warp_predictor_mv(model, target, {.mi_rows = 8, .mi_cols = 8}) == Mv{});
 }
@@ -86,7 +99,7 @@ void subblock_centres() {
         .size = BlockSize::Block16x16,
         .is_inter = true,
         .is_warp = true,
-        .warp = rot_zoom_model(0, 0, warpedmodel_one + 2048, 0)
+        .warp = rot_zoom_model(0, 0, warpedmodel_one + 2048, 0),
     };
     grid.record_motion(n);
     for (int row = 0; row < 4; ++row) {

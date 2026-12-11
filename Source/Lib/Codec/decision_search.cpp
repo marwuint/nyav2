@@ -550,16 +550,18 @@ void SuperblockSearch::push_state(
         used += run.size();
     });
     stack.context.resize_down(checkpoint.context + used);
-    if (warp_banks_) {
+    if (warp_banks_ != nullptr) {
         auto const& b = *warp_banks_;
-        stack.warp_banks.push_back({b.warp, b.warp_size, b.warp_start, b.warp_hits});
+        stack.warp_banks.push_back(
+            {.models = b.warp, .size = b.warp_size, .start = b.warp_start, .hits = b.warp_hits}
+        );
     }
     stack.checkpoints.push_back(checkpoint);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
-    if (warp_banks_) {
+    if (warp_banks_ != nullptr) {
         auto const& b = stack.warp_banks.back();
         warp_banks_->warp = b.models;
         warp_banks_->warp_size = b.size;
@@ -604,7 +606,7 @@ void SuperblockSearch::pop_state(StateStack& stack) {
     stack.context.resize_down(checkpoint.context);
     stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
-    if (warp_banks_) {
+    if (warp_banks_ != nullptr) {
         stack.warp_banks.pop_back();
     }
     stack.checkpoints.pop_back();
@@ -884,7 +886,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
     if (inter_ != nullptr) {
         auto const motion = motion_record(block, leaf);
         coding_.mode_info.record_motion(motion);
-        if (warp_banks_ && motion.is_warp) {
+        if ((warp_banks_ != nullptr) && motion.is_warp) {
             update_warp_param_bank(*warp_banks_, motion.ref_frame, {motion.warp, {}}, false);
         }
     }

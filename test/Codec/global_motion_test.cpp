@@ -14,12 +14,13 @@ void fit_with_outliers(GlobalMotionType type) {
     bool const affine = type == GlobalMotionType::Affine;
     for (size_t i = 0; i < matches.size(); ++i) {
         double const x = static_cast<double>(i % 8) * 32;
-        double const y = static_cast<double>(i / 8) * 32;
+        size_t const row = i / 8;
+        double const y = static_cast<double>(row) * 32;
         matches[i] = {
-            x,
-            y,
-            1.25 + (x + 2 * y) / 64,
-            -2.5 + ((affine ? 1 : -2) * x + (affine ? -2 : 1) * y) / 64
+            .x = x,
+            .y = y,
+            .dx = 1.25 + ((x + (2 * y)) / 64),
+            .dy = -2.5 + ((((affine ? 1 : -2) * x) + ((affine ? -2 : 1) * y)) / 64),
         };
         if (i % 5 == 1) {
             matches[i].dx = -32;
@@ -33,7 +34,9 @@ void fit_with_outliers(GlobalMotionType type) {
     CHECK(model.params[3] == 2048);
     CHECK(model.params[4] == (affine ? 1024 : -2048));
     CHECK(model.params[5] == gm_params_one + (affine ? -2048 : 1024));
-    CHECK(global_motion_bits(model) > 18);
+    // Recentered symbols 20, 39, 32, 64 use 7, 9, 9, 11 bits.
+    // AFFINE adds symbols 32 and 63, both with nine bits.
+    CHECK(global_motion_bits(model) == (affine ? 56 : 38));
     CHECK(global_motion_bits({}) == 1);
     CHECK(global_motion_bits({.type = GlobalMotionType::RotZoom}) == 18);
     CHECK(global_motion_bits({.type = GlobalMotionType::Affine}) == 26);
@@ -47,7 +50,7 @@ void save_global_motion() {
     block.is_inter = true;
     block.inter_mode = PredictionMode::GlobalMv;
     block.ref_frame = {0, no_ref_frame};
-    block.mv[0] = {2, 2};
+    block.mv[0] = {.row = 2, .col = 2};
     FrameSetup frame;
     auto& model = frame.inter.global_motion.emplace().models[0];
     model.type = GlobalMotionType::RotZoom;
@@ -66,22 +69,22 @@ void save_global_motion() {
 void image_fit() {
     constexpr int width = 192;
     constexpr int height = 128;
-    std::array<Sample, width * height> src{};
-    std::array<Sample, width * height> ref{};
+    std::array<Sample, area(width, height)> src{};
+    std::array<Sample, area(width, height)> ref{};
     uint32_t state = 17;
     for (auto& sample : ref) {
-        state = state * 1664525U + 1013904223U;
+        state = (state * 1664525U) + 1013904223U;
         sample = static_cast<Sample>(state >> 22U);
     }
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             int const u = x * 63;
             int const v = y * 63;
-            auto const i = static_cast<size_t>((v / 64) * width + u / 64);
-            int const a = ref[i] * (64 - u % 64) + ref[i + 1] * (u % 64);
-            int const b = ref[i + width] * (64 - u % 64) + ref[i + width + 1] * (u % 64);
-            src[static_cast<size_t>(y * width + x)] =
-                static_cast<Sample>((a * (64 - v % 64) + b * (v % 64) + 2048) / 4096);
+            auto const i = area(width, v / 64) + static_cast<size_t>(u / 64);
+            int const a = (ref[i] * (64 - (u % 64))) + (ref[i + 1] * (u % 64));
+            int const b = (ref[i + width] * (64 - (u % 64))) + (ref[i + width + 1] * (u % 64));
+            src[area(width, y) + static_cast<size_t>(x)] =
+                static_cast<Sample>(((a * (64 - (v % 64))) + (b * (v % 64)) + 2048) / 4096);
         }
     }
     ConstPlaneView const s(src.data(), width, width, height);

@@ -527,28 +527,33 @@ void a_divided_picture_takes_wedges() {
 
 // A zoom of 1/32 per picture. Bilinear samples give the warp filter a
 // measurable advantage over translating the complete block.
-void zoom_uses_local_warp() {
+void zoom_uses_warp(nyav2::InterToolConfig tools, PredictionMode expected) {
     EncoderConfig config = low_delay(256, 192);
-    config.inter_tools.local_warp = nyav2::ToolSwitch::On;
+    config.inter_tools = tools;
     auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
         int const u = x * (32 - frame);
         int const v = y * (32 - frame);
         auto const horizontal = [&](int row) {
-            return texture(plane, u / 32, row) * (32 - u % 32)
-                   + texture(plane, u / 32 + 1, row) * (u % 32);
+            return (texture(plane, u / 32, row) * (32 - (u % 32)))
+                   + (texture(plane, (u / 32) + 1, row) * (u % 32));
         };
-        return (horizontal(v / 32) * (32 - v % 32) + horizontal(v / 32 + 1) * (v % 32) + 512)
+        return ((horizontal(v / 32) * (32 - (v % 32))) + (horizontal((v / 32) + 1) * (v % 32))
+                + 512)
                / 1024;
     });
     int warped = 0;
     for (auto const& picture : pictures) {
         for (auto const& block : picture.blocks) {
-            warped += block.inter_mode == PredictionMode::WarpNewMv ? 1 : 0;
+            if (block.inter_mode == expected
+                && (expected != PredictionMode::GlobalMv || block.mv[0] != Mv{})) {
+                ++warped;
+            }
         }
         for (auto const& sb : picture.superblocks) {
             CHECK(within(sb.written.value, sb.committed.value, sb.committed.value, 10, 48));
         }
     }
+    std::println("zoom mode {} uses {} warped blocks", static_cast<int>(expected), warped);
     CHECK(warped > 0);
 }
 
@@ -635,7 +640,12 @@ int main() {
     a_cross_fade_takes_both_references();
     an_uneven_cross_fade_takes_a_weight();
     a_divided_picture_takes_wedges();
-    zoom_uses_local_warp();
+    constexpr auto on = nyav2::ToolSwitch::On;
+    zoom_uses_warp({.local_warp = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_delta = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_extend = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_mv = on}, PredictionMode::WarpMv);
+    zoom_uses_warp({.global_motion = on}, PredictionMode::GlobalMv);
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

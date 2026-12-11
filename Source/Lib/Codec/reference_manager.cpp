@@ -16,6 +16,7 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <optional>
 #include <utility>
 
 namespace nyav2 {
@@ -89,6 +90,7 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         // The header derives the TIP pair with it, so it is set before the header is made.
         .use_ref_frame_mvs =
             picture.features.inter_ref_frame_mvs != 0 && header_.inter.enable_ref_frame_mvs,
+        .global_motion = std::nullopt,
     };
     FrameHeader const header = make_frame_header(sequence_, header_, picture, LoopFilterParams{});
     if (header.inter) {

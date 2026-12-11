@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 namespace nyav2 {
 
@@ -62,8 +63,8 @@ std::optional<WarpModel> local_warp_candidate(
         return std::nullopt;
     }
     WarpSamples const samples = find_warp_samples(block, frame, grid, 0);
-    WarpBlock const target{block.mi_row, block.mi_col, block.size};
-    if (!samples.count || !local_warp_args_valid(samples.used(), target, mv)) {
+    WarpBlock const target{.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size};
+    if ((samples.count == 0) || !local_warp_args_valid(samples.used(), target, mv)) {
         return std::nullopt;
     }
     WarpModel const model = estimate_local_warp(samples.used(), target, mv);
@@ -77,14 +78,14 @@ std::optional<WarpModel> local_warp_candidate(
 Mv warp_sub_mv(WarpModel const& model, int x, int y) {
     auto const& p = model.params;
     auto const component = [&](int a, int b, int t) {
-        int64_t const v = int64_t{a} * (x + 4) + int64_t{b} * (y + 4) + t;
+        int64_t const v = (int64_t{a} * (x + 4)) + (int64_t{b} * (y + 4)) + t;
         return static_cast<int32_t>(
             std::clamp<int64_t>(round2_signed(v, warpedmodel_prec_bits - 3), mv_low + 1, mv_upp - 1)
         );
     };
     return {
         .row = component(p[4], p[5] - warpedmodel_one, p[1]),
-        .col = component(p[2] - warpedmodel_one, p[3], p[0])
+        .col = component(p[2] - warpedmodel_one, p[3], p[0]),
     };
 }
 
@@ -115,7 +116,7 @@ bool SuperblockSearch::derive_warp(
     ReferencePrediction const& prediction
 ) const {
     MvPredBlock const target = prediction_block(block, choice.refs, false);
-    WarpBlock const area{block.mi_row, block.mi_col, block.size};
+    WarpBlock const area{.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size};
     auto const& stack = prediction.stack;
     auto const& frame = inter_->prediction;
     if (choice.motion == MotionMode::LocalWarp) {
@@ -141,7 +142,7 @@ bool SuperblockSearch::derive_warp(
         }
         choice.model = *model;
     } else {
-        if (choice.delta.index >= stack.warp_count) {
+        if (std::cmp_greater_equal(choice.delta.index, stack.warp_count)) {
             return false;
         }
         auto const& base = stack.warp_params[choice.delta.index];
@@ -180,7 +181,8 @@ void SuperblockSearch::add_warp_candidates(PartitionBlock const& block) {
         };
         if (tools.warp_mv && !visited[seed.prediction]) {
             visited[seed.prediction] = true;
-            for (uint8_t index = 0; index < std::min(2, prediction.stack.warp_count); ++index) {
+            for (uint8_t index = 0; std::cmp_less(index, std::min(2, prediction.stack.warp_count));
+                 ++index) {
                 if (prediction.stack.warp_params[index] == default_warp_model) {
                     continue;
                 }
@@ -229,7 +231,7 @@ void SuperblockSearch::add_warp_candidates(PartitionBlock const& block) {
                 }
                 delta.choice.delta = next;
             }
-            if (best > seed.score + seed.score / 20) {
+            if (best > seed.score + (seed.score / 20)) {
                 break;
             }
         }

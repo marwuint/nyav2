@@ -139,7 +139,8 @@ MvPredBlock SuperblockSearch::prediction_block(
         .size = block.size,
         .ref_frame = {ref_frame(refs[0]), ref_frame(refs[1])},
         .skip_mode = skip_mode,
-        .derive_wrl = warp_banks_ && refs[1] == no_ref_frame && warp_search_size(block.size),
+        .derive_wrl =
+            (warp_banks_ != nullptr) && refs[1] == no_ref_frame && warp_search_size(block.size),
         .tile = mi_tile(tile_),
     };
 }
@@ -159,7 +160,7 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
             inter_->prediction,
             motion_grid_,
             coding_.motion_field,
-            warp_banks_ ? *warp_banks_ : inter_->banks
+            (warp_banks_ != nullptr) ? *warp_banks_ : inter_->banks
         ),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
         .warp = inter_->tools.allow_warpmv_mode
@@ -521,7 +522,7 @@ void SuperblockSearch::predict_inter_block(
             }
             Picture const& reference =
                 picture_.references[static_cast<uint8_t>(choice.refs[list])]->reconstruction();
-            auto const ref = static_cast<size_t>(choice.refs[list]);
+            auto const ref = static_cast<uint8_t>(choice.refs[list]);
             bool const global =
                 choice.mode == PredictionMode::GlobalMv && inter_->tools.global_motion[ref];
             if (global || choice.motion >= MotionMode::LocalWarp) {
@@ -530,10 +531,12 @@ void SuperblockSearch::predict_inter_block(
                 predict_warp(
                     reference.coded_plane(plane),
                     global ? inter_->prediction.gm_params[ref] : choice.model,
-                    {.pred = view,
-                     .x = (block.mi_col >> sx) * 4,
-                     .y = (block.mi_row >> sy) * 4,
-                     .sub = {.x = sx, .y = sy}},
+                    {
+                        .pred = view,
+                        .x = (block.mi_col >> sx) * 4,
+                        .y = (block.mi_row >> sy) * 4,
+                        .sub = {.x = sx, .y = sy},
+                    },
                     dst,
                     sequence_.bit_depth,
                     warp_kernels(*sequence_.kernels)
@@ -1079,8 +1082,8 @@ void SuperblockSearch::add_compound_candidates(
     };
     // The list cache is keyed by translational MV, so only use it for
     // GLOBAL_GLOBALMV when both models are identity.
-    if (!inter_->tools.global_motion[static_cast<size_t>(refs[0])]
-        && !inter_->tools.global_motion[static_cast<size_t>(refs[1])]) {
+    if (!inter_->tools.global_motion[static_cast<uint8_t>(refs[0])]
+        && !inter_->tools.global_motion[static_cast<uint8_t>(refs[1])]) {
         add(PredictionMode::GlobalGlobalMv, 0, 0, {});
     }
     for (int i = 0; i < first_drls; ++i) {

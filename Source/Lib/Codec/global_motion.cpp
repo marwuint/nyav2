@@ -27,9 +27,9 @@ struct Transform {
     double d = 0;
 
     [[nodiscard]] double residual(MotionMatch p) const {
-        double const x = tx + a * p.x + b * p.y - p.dx;
-        double const y = ty + c * p.x + d * p.y - p.dy;
-        return x * x + y * y;
+        double const x = tx + (a * p.x) + (b * p.y) - p.dx;
+        double const y = ty + (c * p.x) + (d * p.y) - p.dy;
+        return (x * x) + (y * y);
     }
 };
 
@@ -59,23 +59,23 @@ struct Fit {
         if (count < (affine ? 3 : 2)) {
             return std::nullopt;
         }
-        double const sxx = xx - x * x / count;
-        double const syy = yy - y * y / count;
-        double const sxy = xy - x * y / count;
-        double const sxu = xu - x * u / count;
-        double const syu = yu - y * u / count;
-        double const sxv = xv - x * v / count;
-        double const syv = yv - y * v / count;
+        double const sxx = xx - (x * x / count);
+        double const syy = yy - (y * y / count);
+        double const sxy = xy - (x * y / count);
+        double const sxu = xu - (x * u / count);
+        double const syu = yu - (y * u / count);
+        double const sxv = xv - (x * v / count);
+        double const syv = yv - (y * v / count);
         Transform t;
         if (affine) {
-            double const det = sxx * syy - sxy * sxy;
+            double const det = (sxx * syy) - (sxy * sxy);
             if (det < 1.0) {
                 return std::nullopt;
             }
-            t.a = (syy * sxu - sxy * syu) / det;
-            t.b = (sxx * syu - sxy * sxu) / det;
-            t.c = (syy * sxv - sxy * syv) / det;
-            t.d = (sxx * syv - sxy * sxv) / det;
+            t.a = ((syy * sxu) - (sxy * syu)) / det;
+            t.b = ((sxx * syu) - (sxy * sxu)) / det;
+            t.c = ((syy * sxv) - (sxy * syv)) / det;
+            t.d = ((sxx * syv) - (sxy * sxv)) / det;
         } else {
             if (sxx + syy < 1.0) {
                 return std::nullopt;
@@ -85,8 +85,8 @@ struct Fit {
             t.c = -t.b;
             t.d = t.a;
         }
-        t.tx = (u - t.a * x - t.b * y) / count;
-        t.ty = (v - t.c * x - t.d * y) / count;
+        t.tx = (u - (t.a * x) - (t.b * y)) / count;
+        t.ty = (v - (t.c * x) - (t.d * y)) / count;
         return t;
     }
 };
@@ -98,7 +98,8 @@ GlobalMotionModel quantize(Transform t, Fit const& fit, GlobalMotionType type) {
         return static_cast<int>(std::round(std::clamp(s * 1024, -511.0, 511.0))) * 64;
     };
     auto const shift = [&](double sum, int a, int b) {
-        double const value = (sum - (fit.x * a + fit.y * b) / warpedmodel_one) * 8 / fit.count;
+        double const value =
+            (sum - (((fit.x * a) + (fit.y * b)) / warpedmodel_one)) * 8 / fit.count;
         return static_cast<int>(std::round(std::clamp(value, -16383.0, 16383.0))) * 8192;
     };
     int const a = slope(t.a);
@@ -106,7 +107,7 @@ GlobalMotionModel quantize(Transform t, Fit const& fit, GlobalMotionType type) {
     int const c = slope(t.c);
     int const d = slope(t.d);
     WarpModel const model{
-        {shift(fit.u, a, b), shift(fit.v, c, d), a + warpedmodel_one, b, c, d + warpedmodel_one}
+        {shift(fit.u, a, b), shift(fit.v, c, d), a + warpedmodel_one, b, c, d + warpedmodel_one},
     };
     if (!setup_shear(model).valid || (a == 0 && b == 0 && c == 0 && d == 0)) {
         return {};
@@ -114,9 +115,9 @@ GlobalMotionModel quantize(Transform t, Fit const& fit, GlobalMotionType type) {
     return {.type = type, .params = model.params};
 }
 
-constexpr int columns = 12;
-constexpr int rows = 8;
-using Matches = std::inplace_vector<MotionMatch, columns * rows>;
+constexpr int match_columns = 12;
+constexpr int match_rows = 8;
+using Matches = std::inplace_vector<MotionMatch, size_t{match_columns} * match_rows>;
 
 // Pick a corner per cell using contrast along both axes and diagonals.
 int corner(ConstPlaneView src, int x, int y) {
@@ -146,7 +147,8 @@ std::optional<MotionMatch> match(ConstPlaneView src, ConstPlaneView ref, int x, 
         }
         return sum;
     };
-    int u = 0, v = 0;
+    int u = 0;
+    int v = 0;
     int best = sad(0, 0);
     auto const search = [&](int cx, int cy, int radius, int step) {
         for (int dy = cy - radius; dy <= cy + radius; dy += step) {
@@ -166,30 +168,31 @@ std::optional<MotionMatch> match(ConstPlaneView src, ConstPlaneView ref, int x, 
         if (neg < best || pos < best || neg + pos == 2 * best) {
             return 0.0;
         }
-        return 0.5 * (neg - pos) / (neg + pos - 2 * best);
+        return 0.5 * (neg - pos) / (neg + pos - (2 * best));
     };
     if (std::abs(u) > 24 || std::abs(v) > 24) {
         return std::nullopt;
     }
     return MotionMatch{
-        static_cast<double>(x),
-        static_cast<double>(y),
-        u + offset(sad(u - 1, v), sad(u + 1, v)),
-        v + offset(sad(u, v - 1), sad(u, v + 1))
+        .x = static_cast<double>(x),
+        .y = static_cast<double>(y),
+        .dx = u + offset(sad(u - 1, v), sad(u + 1, v)),
+        .dy = v + offset(sad(u, v - 1), sad(u, v + 1)),
     };
 }
 
 Matches find_matches(ConstPlaneView src, ConstPlaneView ref) {
     Matches out;
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < columns; ++c) {
+    for (int r = 0; r < match_rows; ++r) {
+        for (int c = 0; c < match_columns; ++c) {
             int best = 0;
-            int x = 0, y = 0;
-            for (int j = std::max(4, src.height * r / rows);
-                 j < std::min(src.height - 4, src.height * (r + 1) / rows);
+            int x = 0;
+            int y = 0;
+            for (int j = std::max(4, src.height * r / match_rows);
+                 j < std::min(src.height - 4, src.height * (r + 1) / match_rows);
                  j += 4) {
-                for (int i = std::max(4, src.width * c / columns);
-                     i < std::min(src.width - 4, src.width * (c + 1) / columns);
+                for (int i = std::max(4, src.width * c / match_columns);
+                     i < std::min(src.width - 4, src.width * (c + 1) / match_columns);
                      i += 4) {
                     int const score = corner(src, i, j);
                     if (score > best) {
@@ -218,9 +221,9 @@ int64_t error(ConstPlaneView src, ConstPlaneView ref, GlobalMotionModel const& m
         auto const row = src.row(y);
         for (int x = 2; x < src.width; x += 4) {
             auto const project = [&](int a, int b, int t, int limit) {
-                int64_t const position = int64_t{a} * x + int64_t{b} * y + t;
+                int64_t const position = (int64_t{a} * x) + (int64_t{b} * y) + t;
                 return static_cast<int>(
-                    std::clamp<int64_t>(round2(position, 12), 0, (limit - 1) * 16 - 1)
+                    std::clamp<int64_t>(round2(position, 12), 0, ((limit - 1) * 16) - 1)
                 );
             };
             int const u = project(p[2], p[3], p[0], ref.width);
@@ -228,13 +231,13 @@ int64_t error(ConstPlaneView src, ConstPlaneView ref, GlobalMotionModel const& m
             auto const horizontal = [&](int j) {
                 auto const samples = ref.row(j);
                 auto const i = static_cast<size_t>(u / 16);
-                return (16 - u % 16) * samples[i] + (u % 16) * samples[i + 1];
+                return ((16 - (u % 16)) * samples[i]) + ((u % 16) * samples[i + 1]);
             };
-            int const pred =
-                ((16 - v % 16) * horizontal(v / 16) + (v % 16) * horizontal(v / 16 + 1) + 128)
-                / 256;
+            int const pred = (((16 - (v % 16)) * horizontal(v / 16))
+                              + ((v % 16) * horizontal((v / 16) + 1)) + 128)
+                             / 256;
             int const diff = pred - row[static_cast<size_t>(x)];
-            total += diff * diff;
+            total += int64_t{diff} * diff;
         }
     }
     return total * 16;
@@ -253,7 +256,7 @@ GlobalMotionModel fit_global_motion(std::span<MotionMatch const> matches, Global
     for (int trial = 0; trial < 128; ++trial) {
         Fit subset;
         for (int i = 0; i < (affine ? 3 : 2); ++i) {
-            random = random * 1664525U + 1013904223U;
+            random = (random * 1664525U) + 1013904223U;
             subset.add(matches[(random >> 8U) % matches.size()]);
         }
         if (auto const model = subset.solve(affine)) {
@@ -295,13 +298,13 @@ int global_motion_bits(GlobalMotionModel const& model) {
     size_t const count = model.type == GlobalMotionType::RotZoom ? 4 : 6;
     for (size_t i = 0; i < count; ++i) {
         int const value = (model.params[i] - default_warp_params[i]) / (i < 2 ? 8192 : 64);
-        int const symbol = 2 * std::abs(value) - (value < 0 ? 1 : 0);
+        int const symbol = (2 * std::abs(value)) - (value < 0 ? 1 : 0);
         int const symbols = i < 2 ? 32767 : 1023;
         int start = 0;
         for (int j = 0;; ++j) {
             int const width = 3 + std::max(0, j - 1);
             int const range = static_cast<int>(1U << static_cast<unsigned>(width));
-            if (symbols <= start + 3 * range) {
+            if (symbols <= start + (3 * range)) {
                 int const remaining = symbols - start;
                 int const n = std::bit_width(static_cast<unsigned>(remaining - 1));
                 int const short_count =
@@ -339,13 +342,14 @@ GlobalMotionModel estimate_global_motion(
     };
     GlobalMotionModel best;
     RdCost const identity = cost(best, 0);
-    RdCost limit = identity - identity / 20;
+    RdCost limit = identity - (identity / 20);
     for (auto const type : {GlobalMotionType::RotZoom, GlobalMotionType::Affine}) {
         auto const model = fit_global_motion(matches, type);
         if (model.type == GlobalMotionType::Identity) {
             continue;
         }
-        RdCost const score = cost(model, global_motion_bits(model) + overhead);
+        // The frame overhead includes is_global for every eligible reference.
+        RdCost const score = cost(model, global_motion_bits(model) - 1 + overhead);
         if (score < limit) {
             best = model;
             limit = score;
@@ -357,16 +361,21 @@ GlobalMotionModel estimate_global_motion(
 void choose_global_motion(PictureControl& picture) {
     auto const& refs = picture.frame.derived;
     GlobalMotionParams params{.our_ref = static_cast<uint8_t>(refs.num_total_refs)};
-    // The first non-identity reference pays for our_ref, the use flag and
-    // is_global for every other reference. Later models pay the increment.
-    int overhead = std::bit_width(static_cast<unsigned>(refs.num_total_refs)) + refs.num_total_refs;
-    bool used = false;
+    // use_global_motion is present even with no models. The first model
+    // pays for our_ref and the is_global flags. Later models pay the increment.
+    int overhead = std::bit_width(static_cast<unsigned>(refs.num_total_refs));
+    std::inplace_vector<size_t, refs_per_frame> eligible;
     for (size_t i = 0; std::cmp_less(i, refs.num_total_refs); ++i) {
         int const hint = refs.order_hints[i];
         if (hint == restricted_order_hint
             || relative_dist(static_cast<int32_t>(picture.frame.order_hint), hint) == 0) {
             continue;
         }
+        eligible.push_back(i);
+        ++overhead;
+    }
+    bool used = false;
+    for (size_t const i : eligible) {
         params.models[i] = estimate_global_motion(
             picture.source.coded_plane(0),
             picture.references[i]->reconstruction().coded_plane(0),
