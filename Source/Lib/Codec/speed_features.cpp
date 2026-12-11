@@ -12,8 +12,6 @@ namespace {
 // The speed ladder: one line per feature, one column per preset. To tune a preset, edit its
 // column. To add a feature, add a line here, a field in the header, and the search code that
 // reads the field.
-//
-// The values are placeholders until milestone (d) measures them.
 template<typename T>
 using Ladder = std::array<T, max_preset + 1>;
 

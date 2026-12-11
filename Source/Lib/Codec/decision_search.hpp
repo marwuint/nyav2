@@ -45,8 +45,8 @@
 
 // The superblock search of mode decision, shared by its files: decision_search.cpp (setup, the
 // hand-over between superblocks, checkpoints, rates, syntax and coding a known block),
-// decision_partition.cpp, decision_luma.cpp, decision_chroma.cpp and decision_transform.cpp.
-// mode_decision.cpp holds the interface.
+// decision_partition.cpp, decision_luma.cpp, decision_chroma.cpp, decision_inter.cpp and
+// decision_transform.cpp. mode_decision.cpp holds the interface.
 //
 // How the search works.
 //

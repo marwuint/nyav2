@@ -15,18 +15,20 @@
 namespace nyav2 {
 
 // The sequence header of `sequence`: its size, format, bit depth and superblock size, one
-// layer, the in-loop filters of `sequence.filters`, and these tools off: semi-decoupled and
-// extended partitions, DIP, the intra edge filter, MRL, CfL, MHCCP, IBP, screen content tools,
-// forward skip coding, IDTX for intra, secondary and cross-chroma transforms, TCQ, parity
-// hiding and film grain. Inter frames name their references explicitly (explicit_ref_frame_map)
-// in 8 slots, and these inter tools are off: TIP (it needs motion between the references), global
-// motion (a motion model search), BRU (block-level reference updates), and frame size changes
-// with reference scaling (a resize decision). No frame is a bridge or RAS frame.
+// layer, the in-loop filters of `sequence.filters`, and the partitions and intra tools of
+// `sequence`. The intra edge filter and IBP are on. CfL, MHCCP, MRL and intra IST follow
+// `sequence.intra_tools`; TCQ or parity hiding follows `sequence.decisions.coefficient_tool`.
+// These stay off: semi-decoupled partitions, DIP, screen content tools, forward skip coding,
+// IDTX for intra, inter secondary transforms, cross-chroma transforms and film grain. Inter
+// frames name their references explicitly (explicit_ref_frame_map) in 8 slots, and these inter
+// tools are off: TIP (it needs motion between the references), global motion (a motion model
+// search), BRU (block-level reference updates), and frame size changes with reference scaling
+// (a resize decision). No frame is a bridge or RAS frame.
 [[nodiscard]] SequenceHeader make_sequence_header(SequenceControl const& sequence);
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
 // the in-loop filter parameters of `filters`: one tile per tile of `sequence`,
-// TX_MODE_LARGEST, and no segmentation, quantizer matrices or delta q.
+// TX_MODE_SELECT, and no segmentation, quantizer matrices or delta q.
 [[nodiscard]] FrameHeader make_key_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
