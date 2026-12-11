@@ -1103,11 +1103,31 @@ void check_known_rounding() {
                         o.dq.assign(static_cast<size_t>(k.count()), 7);
                         QuantOutput const out{.qcoeff = o.q, .dqcoeff = o.dq};
                         if (whole_block) {
-                            o.result = tcq_block_quantize(k.block(), *work, out, nullptr, known);
+                            o.result = tcq_block_quantize(
+                                k.block(),
+                                *work,
+                                out,
+                                nullptr,
+                                {.rounding = known}
+                            );
                         } else if (k.ctx.use_tcq) {
-                            o.result = tcq_quantize(k.block(), {}, *work, out, nullptr, known);
+                            o.result = tcq_quantize(
+                                k.block(),
+                                {},
+                                *work,
+                                out,
+                                nullptr,
+                                {.rounding = known}
+                            );
                         } else {
-                            o.result = rdoq_quantize(k.block(), {}, *work, out, nullptr, known);
+                            o.result = rdoq_quantize(
+                                k.block(),
+                                {},
+                                *work,
+                                out,
+                                nullptr,
+                                {.rounding = known}
+                            );
                         }
                         return o;
                     };

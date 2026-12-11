@@ -45,8 +45,8 @@
 
 // The superblock search of mode decision, shared by its files: decision_search.cpp (setup, the
 // hand-over between superblocks, checkpoints, rates, syntax and coding a known block),
-// decision_partition.cpp, decision_luma.cpp, decision_chroma.cpp and decision_transform.cpp.
-// mode_decision.cpp holds the interface.
+// decision_partition.cpp, decision_luma.cpp, decision_chroma.cpp, decision_inter.cpp and
+// decision_transform.cpp. mode_decision.cpp holds the interface.
 //
 // How the search works.
 //
@@ -257,19 +257,63 @@ struct ModeDecisionScratch::Buffers {
         BlockRect rect;
     };
 
+    // A last in, first out run of values that are written before they are read, so growing
+    // initializes nothing: a checkpoint copies its state straight in.
+    template<typename T>
+    class CopyStack {
+      public:
+        [[nodiscard]] size_t size() const {
+            return size_;
+        }
+
+        void reserve(size_t capacity) {
+            if (capacity > capacity_) {
+                // NOLINTNEXTLINE(modernize-avoid-c-arrays): an array of a size known at run time.
+                auto grown = std::make_unique_for_overwrite<T[]>(capacity);
+                std::copy_n(values_.get(), size_, grown.get());
+                values_ = std::move(grown);
+                capacity_ = capacity;
+            }
+        }
+
+        // `count` more values on top, for the caller to write.
+        [[nodiscard]] std::span<T> push(size_t count) {
+            if (size_ + count > capacity_) {
+                reserve(std::max(size_ + count, 2 * capacity_));
+            }
+            std::span<T> const out{values_.get() + size_, count};
+            size_ += count;
+            return out;
+        }
+
+        // The values from `begin` to the top.
+        [[nodiscard]] std::span<T const> from(size_t begin) const NY_PRE(begin <= size()) {
+            return {values_.get() + begin, size_ - begin};
+        }
+
+        void resize_down(size_t size) NY_PRE(size <= this->size()) {
+            size_ = size;
+        }
+
+      private:
+        std::unique_ptr<T[]> values_; // NOLINT(modernize-avoid-c-arrays)
+        size_t size_ = 0;
+        size_t capacity_ = 0;
+    };
+
     // Saved reconstruction areas with the block context of the time, last in first out.
     struct StateStack {
         std::vector<Checkpoint> checkpoints;
-        std::vector<Sample> samples;
-        std::vector<std::byte> context;
-        std::vector<MvRefUnit> units;
+        CopyStack<Sample> samples;
+        CopyStack<std::byte> context;
+        CopyStack<MvRefUnit> units;
         std::vector<SavedMotion> motion;
 
         void clear() {
             checkpoints.clear();
-            samples.clear();
-            context.clear();
-            units.clear();
+            samples.resize_down(0);
+            context.resize_down(0);
+            units.resize_down(0);
             motion.clear();
         }
     };
@@ -376,6 +420,8 @@ struct ModeDecisionScratch::Buffers {
     EstimatedRateModel estimated;
     ExactRateModel exact;
     RateMemo memo;
+    // The rates of motion vector differences, by difference and precision.
+    RateMemo mv_memo;
     SymbolCounter counter;
     // The entropy state the superblock's search reads.
     std::unique_ptr<FrameContext> frozen;
@@ -694,8 +740,14 @@ class SuperblockSearch {
     // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
     // as writable bytes, always in the same order: the partition and coefficient contexts over
     // its columns and rows (chroma rounded out to whole units) and its cells of the mode grids.
+    // The runs together are at most `sizeof(BlockContext)` bytes.
     template<typename Visit>
     void for_each_context_run(BlockRect const& rect, Visit const& visit);
+
+    // The rows of `rect` in `plane` that lie in the coded picture, as `visit(row)` sees them
+    // top to bottom in the reconstruction.
+    template<typename Visit>
+    void for_each_sample_row(BlockRect const& rect, int plane, Visit const& visit);
 
     void push_checkpoint(PartitionBlock const& block, int planes_begin, int planes_end);
 
@@ -703,12 +755,36 @@ class SuperblockSearch {
 
     void pop_checkpoint();
 
-    // Saves the current state as the best of a decision, replacing the one `saved` says the
-    // decision holds on top of the best stack.
-    void keep_best(bool& saved, PartitionBlock const& block, int planes_begin, int planes_end);
+    // Where the best state of a decision is: nowhere yet, in place (the pictures and the
+    // context hold it, nothing is copied), or copied to the top of the best stack. A state is
+    // copied only when another candidate is about to overwrite it, so a decision whose last
+    // candidate wins copies nothing.
+    struct BestState {
+        enum class Where : uint8_t {
+            None,
+            InPlace,
+            Copied,
+        };
+        Where where = Where::None;
+        // What `keep_best` named: the area and planes of the state.
+        PartitionBlock block{};
+        int planes_begin = 0;
+        int planes_end = 0;
+
+        [[nodiscard]] bool kept() const {
+            return where != Where::None;
+        }
+    };
+
+    // Makes the current state of `block` the best of a decision, in place of the one it held.
+    void keep_best(BestState& best, PartitionBlock const& block, int planes_begin, int planes_end);
+
+    // `restore_checkpoint` before another candidate of the decision is tried: copies the best
+    // state first when it is the one in place.
+    void restore_checkpoint(BestState& best);
 
     // Leaves the decision's best state in place and drops its copy.
-    void take_best();
+    void take_best(BestState& best) NY_PRE(best.kept());
 
     // The samples of `rect` in `plane` that lie in the coded picture.
     [[nodiscard]] PlaneRect plane_area(BlockRect const& rect, int plane) const;
@@ -874,17 +950,18 @@ class SuperblockSearch {
     ) const;
 
     // Quantizes `coeffs`, the residual transformed with `syntax.tx_type`, into `qcoeff` and
-    // `dqcoeff` (the decoder's values): plain rounding, or the trellis. `rounding` is the cost
-    // plain rounding returned for the same block, for a trellis that follows it: the trellis
-    // then returns only that cost and leaves the buffers unspecified when rounding is the
-    // cheapest (`RdoqChoice::Rounding`, rdoq.hpp).
+    // `dqcoeff` (the decoder's values): plain rounding, or the trellis. `known.rounding` is the
+    // cost plain rounding returned for the same block, for a trellis that follows it: the
+    // trellis then returns only that cost and leaves the buffers unspecified when rounding is
+    // the cheapest (`RdoqChoice::Rounding`, rdoq.hpp). `known.facts` says whether that rounding
+    // was the quantizer's last call (`RdoqFacts::InWorkspace`).
     RdoqResult quantize(
         TxBlockPlace const& place,
         std::span<Coeff const> coeffs,
         CoeffBlock const& syntax,
         CoeffRateContext const& rate_context,
         bool trellis,
-        std::optional<int64_t> rounding = std::nullopt
+        RdoqKnown const& known = {}
     );
 
     // What one quantization of a transform block costs.
@@ -989,6 +1066,39 @@ class SuperblockSearch {
     // pass its levels and type.
     void write_tx_block(TxBlockPlace const& place, TxOutcome const& best, uint8_t context);
 
+    // What `finish_tx_block` carries from one transform it tries to the next.
+    struct TxBlockSearch;
+    // A transform the first pass of `finish_tx_block` could code.
+    struct RoundedTx;
+
+    // What trying one transform found. It is returned in two registers.
+    struct TxTried {
+        RdCost cost = infeasible_cost;
+        int32_t eob = 0;
+        // False where there was nothing new to cost: the levels code nothing and the empty
+        // block was tried already (it costs the same whatever the transform), or the trellis
+        // run again kept the rounded levels.
+        bool costed = false;
+    };
+
+    // Quantizes `choice` for `tx` (with the trellis or by rounding; `again` is its entry of
+    // the first pass on the second), costs the levels and keeps them when cheapest. An
+    // infeasible cost when the syntax cannot carry them.
+    TxTried try_tx_levels(TxBlockSearch& tx, TxChoice choice, bool trellis, RoundedTx const* again);
+    // Offers the levels `candidate` costed to `tx`: they are the best when cheapest, and the
+    // first pass (`first`) lists them for the second.
+    TxTried offer_tx_levels(
+        TxBlockSearch& tx,
+        TxCandidate const& candidate,
+        TxChoice choice,
+        bool trellis,
+        bool first,
+        bool known
+    );
+    // The first pass over `choice`: rounding, or the one quantizer asked for. True to stop
+    // trying transforms.
+    bool first_tx_pass(TxBlockSearch& tx, TxChoice choice);
+
     // Transforms, quantizes and reconstructs the predicted transform block with each type of
     // `search.types` (luma) or DCT_DCT (chroma), keeps the cheapest, and writes its
     // reconstruction and context bytes. In a search each type is quantized by plain rounding;
@@ -1052,7 +1162,7 @@ class SuperblockSearch {
         LumaMode luma,
         Rate mode_rate,
         RdCost bound,
-        bool& saved
+        BestState& saved
     );
 
     // ---- Chroma.
@@ -1159,7 +1269,7 @@ class SuperblockSearch {
         BlockFeatures const& features,
         RdCost bound,
         LumaChoice& best,
-        bool& saved
+        BestState& saved
     );
 
     // The chroma from luma candidates the search codes.
@@ -1383,6 +1493,11 @@ class SuperblockSearch {
 
     // Refines a NEWMV vector for reference `ref` around predictor `pred` from `centres`:
     // full-sample pattern search, then sub-sample search to the frame's precision.
+    // The estimated rate of a codable vector difference. The frozen state costs a difference
+    // the same for the whole superblock, and the searches of its blocks ask for the same few
+    // again and again, so the rates are kept (`Buffers::mv_memo`).
+    [[nodiscard]] Rate mv_difference_estimate(Mv diff, MvPrecision precision);
+
     [[nodiscard]] Mv search_new_mv(
         PartitionBlock const& block,
         int ref,
@@ -1436,7 +1551,7 @@ class SuperblockSearch {
         RdCost bound,
         RdCost& best,
         LeafOutcome& out,
-        bool& saved
+        BestState& saved
     );
 
     // The inter choice of a cached decision derived again for the block's neighbours: a cached

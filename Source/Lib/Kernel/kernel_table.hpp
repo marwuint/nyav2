@@ -81,6 +81,14 @@ struct KernelTable {
         int cell_rows,
         std::span<uint32_t> sads
     );
+    // Cell SADs of several horizontally adjacent positions (Dsp/block_match.hpp).
+    void (*sad_grid_row)(
+        ConstPlaneView src,
+        ConstPlaneView ref,
+        int cell_rows,
+        int positions,
+        std::span<uint32_t> sads
+    );
 
     // Quant: the decoder's dequantizer, and the coefficients in fractions of their steps that
     // the trellis quantizers start from.

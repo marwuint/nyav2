@@ -40,6 +40,12 @@ at the first encode that exceeds `timeout` seconds; the missing points are named
 row's `missing` list and on standard error. Chains of one clip run side by side, so rows
 interleave and share one machine state. Rows of one batch share its id.
 
+`batch` returns after it prints `pid` and the log path. A shell that dies at ten minutes
+cannot poll with `sleep` and then `tail` (that shape is rejected). Wait with
+`timeout 590 tail --pid=PID -f /dev/null`, then read the log, and run the same `batch`
+again to resume. `run` without `--qps` measures 110, 145, 180 and 210; the speed and
+feature recipes pass `--qps 105 125 145 165`.
+
 `compare` prints one row per clip and one for all clips: the encode time and the cycles
 relative to the reference, and the BD-rate for each metric. It names and skips a clip with
 fewer than two points in either row, and warns when the rows came from different batches,

@@ -213,8 +213,9 @@ class ModeInfoGrid {
                + static_cast<size_t>(mi_col);
     }
 
-    [[nodiscard]] MvRefUnit& motion_unit(size_t cell) {
-        return motion_units_[cell];
+    // The units of `count` cells of one row, from `cell`.
+    [[nodiscard]] std::span<MvRefUnit> motion_units(size_t cell, size_t count) {
+        return std::span{motion_units_}.subspan(cell, count);
     }
 
     [[nodiscard]] MvRefBlock& motion_block(size_t cell) {
