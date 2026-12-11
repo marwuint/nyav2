@@ -34,6 +34,10 @@ using namespace nyav2;
 constexpr uint8_t vectors[] = {
 #embed "vectors/avm_models.svnt"
 };
+static_assert(
+    embedded_digest(vectors) == avm_model_vectors_digest,
+    "run tools/nn_export.py avm-models --write: the vectors and their digest differ"
+);
 
 std::optional<AvmModel> model_named(std::string_view name) {
     for (size_t i = 0; i < avm_model_count; ++i) {

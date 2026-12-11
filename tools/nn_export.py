@@ -989,7 +989,7 @@ def avm_model_list(avm_enc: pathlib.Path) -> list:
                 },
                 "weights": weights,
                 "round_512": False,
-                "largest": [LEARNED_ONE] * 32 + [20 * LEARNED_ONE, 18, 255, 44 * LEARNED_ONE, 10, 10],
+                "largest": [LEARNED_ONE] * 32 + [20 * LEARNED_ONE, 18, 255, 44 * LEARNED_ONE, 1, 1],
             }
         )
     return models
@@ -1026,6 +1026,36 @@ def synthetic_inputs(rng, model: dict, count: int) -> np.ndarray:
     return np.round(x).astype(np.int64)
 
 
+FNV64_OFFSET = 0xCBF29CE484222325
+FNV64_PRIME = 0x100000001B3
+
+
+def fnv1a64(data: bytes, digest: int) -> int:
+    for byte in data:
+        digest = ((digest ^ byte) * FNV64_PRIME) & 0xFFFFFFFFFFFFFFFF
+    return digest
+
+
+# Whoever embeds the models or their test vectors asserts these against the embedded bytes. A
+# compiler cache that does not follow #embed sees the header change, so it cannot hand back an
+# object with older bytes.
+DIGEST_HEADER = """#pragma once
+
+#include <cstdint>
+
+// Written by `tools/nn_export.py avm-models --write`: FNV-1a (`embedded_digest`,
+// Nn/avm_models.hpp) over the model files in the order of `AvmModel`, and over
+// test/Nn/vectors/avm_models.svnt.
+
+namespace nyav2 {{
+
+inline constexpr uint64_t avm_models_digest = 0x{models:016X};
+inline constexpr uint64_t avm_model_vectors_digest = 0x{vectors:016X};
+
+}} // namespace nyav2
+"""
+
+
 def command_avm_models(args) -> int:
     models = avm_model_list(pathlib.Path(args.avm_enc))
     recorded = {}
@@ -1038,6 +1068,7 @@ def command_avm_models(args) -> int:
     rng = np.random.default_rng(20261211)
     report = {}
     vector_records = []
+    digest = FNV64_OFFSET
     for index, model in enumerate(models):
         name, desc = model["name"], model["desc"]
         if name in recorded:
@@ -1075,6 +1106,7 @@ def command_avm_models(args) -> int:
         if args.write:
             (ROOT / f"Source/Lib/Nn/models/{name}.nynn").parent.mkdir(parents=True, exist_ok=True)
             (ROOT / f"Source/Lib/Nn/models/{name}.nynn").write_bytes(int_bytes)
+            digest = fnv1a64(int_bytes, digest)
             rows = held_out[:62]
             low = np.zeros((1, rows.shape[1]), dtype=np.int64)
             high = np.array(model["largest"], dtype=np.int64)[None, :]
@@ -1100,6 +1132,9 @@ def command_avm_models(args) -> int:
     if args.write:
         path = ROOT / "test/Nn/vectors/avm_models.svnt"
         write_tensor_file(path, "nn_export.py avm-models", vector_records)
+        (ROOT / "Source/Lib/Nn/models/avm_models_digest.hpp").write_text(
+            DIGEST_HEADER.format(models=digest, vectors=fnv1a64(path.read_bytes(), FNV64_OFFSET))
+        )
         print(f"wrote {len(models)} models to Source/Lib/Nn/models and {path.relative_to(ROOT)}")
     return 0
 

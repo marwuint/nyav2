@@ -124,10 +124,6 @@ struct LearnedContext {
     // Whether the left and above neighbours exist and are intra blocks.
     bool left_intra = true;
     bool above_intra = true;
-    // How the parent of the block above and of the block left was divided (PartitionType),
-    // -1 where there is none.
-    int above_partition = -1;
-    int left_partition = -1;
     // The cost of PARTITION_NONE for the block (`rd_cost`), -1 before the search has it.
     RdCost none_cost = -1;
 };
@@ -147,7 +143,9 @@ void intra_mode_mlp_features(
 //   34      qindex at 8 bits
 //   35      ln(1 + cost of PARTITION_NONE as avm-enc scales it), 16 fractional bits; 0 when
 //           unknown
-//   36, 37  above and left partition, plus 1; 0 when there is none
+//   36, 37  1 where the above and the left neighbour exist, else 0. avm-enc feeds the
+//           neighbour's partition plus 1, and every coded block of its recursive tree
+//           carries PARTITION_NONE
 inline constexpr size_t partition_mlp_inputs = 38;
 void partition_mlp_features(
     BlockFeatures const& block,
@@ -155,12 +153,12 @@ void partition_mlp_features(
     std::span<int32_t, partition_mlp_inputs> features
 ) NY_PRE(block.picture != nullptr && block.source[0].data != nullptr);
 
-// Inputs 35 to 37 again, from what the search has learned since: the rest of the inputs do
-// not change while a block's partitions are tried, so a model asked again after
-// PARTITION_NONE needs only this.
-inline constexpr size_t partition_mlp_context_first = 35;
-void partition_mlp_context(
-    LearnedContext const& context,
+// Input 35 again, once the search has the cost of PARTITION_NONE (`rd_cost`; -1 for
+// unknown): the other inputs do not change while a block's partitions are tried, so a model
+// asked after PARTITION_NONE needs only this.
+inline constexpr size_t partition_mlp_none_cost_input = 35;
+void partition_mlp_none_cost(
+    RdCost none_cost,
     BitDepth depth,
     std::span<int32_t, partition_mlp_inputs> features
 );

@@ -43,6 +43,10 @@ using namespace nyav2;
 constexpr uint8_t vectors[] = {
 #embed "vectors/avm_models.svnt"
 };
+static_assert(
+    embedded_digest(vectors) == avm_model_vectors_digest,
+    "run tools/nn_export.py avm-models --write: the vectors and their digest differ"
+);
 
 PictureTensors const* record_named(TensorFile const& file, std::string_view wanted) {
     for (PictureTensors const& record : file.records) {

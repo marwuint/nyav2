@@ -121,6 +121,19 @@ constexpr std::array<Entry, avm_model_count> entries{{
     },
 }};
 
+// The embedded bytes are the ones the exporter wrote.
+constexpr uint64_t models_digest = [] {
+    uint64_t digest = embedded_digest({});
+    for (Entry const& entry : entries) {
+        digest = embedded_digest(entry.bytes, digest);
+    }
+    return digest;
+}();
+static_assert(
+    models_digest == avm_models_digest,
+    "run tools/nn_export.py avm-models --write: the models and their digest differ"
+);
+
 } // namespace
 
 std::string_view avm_model_name(AvmModel model) {

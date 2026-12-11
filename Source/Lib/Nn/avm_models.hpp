@@ -8,6 +8,7 @@
 
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
+#include "Nn/models/avm_models_digest.hpp"
 #include "Nn/nn_model.hpp"
 
 #include <cstddef>
@@ -63,6 +64,19 @@ inline constexpr size_t avm_model_count = 20;
 
 [[nodiscard]] constexpr bool is_valid(AvmModel model) {
     return to_index(model) < avm_model_count;
+}
+
+// FNV-1a over `bytes`, continuing from `digest`. An object that embeds a file the exporter
+// writes asserts the file's digest (Nn/models/avm_models_digest.hpp): the header changes with
+// the file, which a compiler cache that does not follow #embed needs in order to miss.
+[[nodiscard]] constexpr uint64_t embedded_digest(
+    std::span<uint8_t const> bytes,
+    uint64_t digest = 0xCBF29CE484222325
+) {
+    for (uint8_t const byte : bytes) {
+        digest = (digest ^ byte) * 0x100000001B3;
+    }
+    return digest;
 }
 
 // The exporter's name of the model, and the name of its file under Nn/models.

@@ -272,14 +272,16 @@ void test_model_features() {
     CHECK(partition[32] == log1p_q16(100));
     CHECK(partition[33] == static_cast<int32_t>(to_index(BlockSize::Block32x16)));
     CHECK(partition[34] == 102);
-    CHECK(partition[35] == 0 && partition[36] == 0 && partition[37] == 0);
-    LearnedContext const context{.above_partition = 2, .left_partition = 0, .none_cost = 16000};
+    // The block has a left neighbour and none above.
+    CHECK(partition[35] == 0 && partition[36] == 0 && partition[37] == 1);
     std::array<int32_t, partition_mlp_inputs> after = partition;
-    partition_mlp_context(context, BitDepth::Ten, after);
-    CHECK(after[35] == log1p_q16(1000) && after[36] == 3 && after[37] == 1);
-    CHECK(std::ranges::equal(std::span(after).first(35), std::span(partition).first(35)));
+    partition_mlp_none_cost(16000, BitDepth::Ten, after);
+    CHECK(after[35] == log1p_q16(1000));
+    after[35] = partition[35];
+    CHECK(after == partition);
+    partition_mlp_none_cost(16000, BitDepth::Ten, after);
     std::array<int32_t, partition_mlp_inputs> whole{};
-    partition_mlp_features(block.features, context, whole);
+    partition_mlp_features(block.features, {.none_cost = 16000}, whole);
     CHECK(whole == after);
 }
 

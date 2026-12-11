@@ -1,20 +1,30 @@
-// nyav2-model-score: scores the embedded decision models (Nn/avm_models.hpp) against an
-// exhaustive search, before any of them is wired into a policy.
+// nyav2-model-score: scores the embedded decision models (Nn/avm_models.hpp) against the
+// search, before any of them is wired into a policy.
 //
 // It encodes like nyav2enc, with one thread and its own candidate policy: the `preset`
-// policy everywhere but in a few sampled superblocks of each picture, where the kinds named
-// by --exhaustive take the `full` policy's candidates. For every partition, luma mode and
+// policy everywhere but in the sampled superblocks of each picture, where the kinds named by
+// --exhaustive take the `full` policy's candidates. For every partition, luma mode and
 // transform type decision of a sampled superblock it keeps what a model would have seen (the
 // features of Codec/learned_features.hpp) and, once the decision log of the picture arrives,
-// counts for each pruning rule how often the rule would have kept the candidate the
-// exhaustive search chose, how many candidates it would have left, and what the cheapest
-// candidate it kept cost when it dropped the chosen one. The `preset` policy's own rules are
-// scored on the same decisions.
+// counts for each pruning rule how often the rule would have kept the candidate the search
+// chose, how many of the candidates the search tried it would have left, and what the
+// cheapest candidate it kept cost when it dropped the chosen one. The `preset` policy's own
+// candidate lists are scored on the same decisions.
 //
-// The costs of a miss are estimates: the search cuts a candidate once it costs more than the
-// best so far, so a kept candidate has a known cost only if it was tried before a better one.
-// Transform types and the partitions after PARTITION_NONE are tried in a hashed order, which
-// makes that a fair sample.
+// A kind has one of two baselines. Exhaustive: the search tried every candidate, so a rule is
+// measured against the best choice there is. Preset (--exhaustive without the kind): the
+// search is the preset's own, with its lists, stages and exits, so a rule is measured on what
+// the preset still tries and against what it chose; a model has to save work there to be
+// worth wiring. With --exhaustive none the encode is the preset's, bit for bit, and every
+// superblock can be sampled. Luma modes are scored against the exhaustive search only: the
+// log of a staged search does not say what another list would have taken to the last stage.
+//
+// The costs of a miss are estimates: the search cuts a partition or a luma mode once it costs
+// as much as the best so far and logs no cost for it. A miss is costed only when the cheapest
+// candidate the rule kept is certain (`tally`); the others are counted and left to the report
+// to scale. In an exhaustive superblock, transform types and the partitions after
+// PARTITION_NONE are tried in a hashed order, so which misses can be costed does not depend
+// on the candidates.
 //
 // Output: tab-separated rows, one per decision kind, class (key picture, intra or inter block
 // of an inter picture), size and rule; tools/model_score.py runs the clips and qps and prints
@@ -28,6 +38,7 @@
 #include "Codec/learned_models.hpp"
 #include "Codec/speed_features.hpp"
 #include "Nn/avm_models.hpp"
+#include "Kernel/kernel_table.hpp"
 #include "Nn/nn_kernels.hpp"
 #include "Nn/tensor_file.hpp"
 #include "encode_file.hpp"
@@ -61,11 +72,14 @@ using namespace nyav2;
 using Clock = std::chrono::steady_clock;
 
 constexpr int tx_levels = 4;
-constexpr int rect_levels = 5;
 // The presets whose luma mode lists are scored.
-constexpr std::array<int, 5> luma_presets{4, 6, 8, 10, 12};
+constexpr std::array<int, 5> presets{4, 6, 8, 10, 12};
 // One logit in the scale of `LearnedModels::run`.
 constexpr int64_t logit = int64_t{1} << learned_score_bits;
+
+// The refine margin of a sampled superblock's luma answer: only a mode whose plain-transform
+// cost is more than three and a half times the best one's is not searched.
+constexpr uint8_t plain_stage_margin = 254;
 
 constexpr uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ULL;
@@ -118,6 +132,8 @@ constexpr auto tx_rules = std::to_array<std::string_view>({
     "nn_top4",
     "nn_dct_top1",
     "nn_dct_top3",
+    "nn_dct_margin0",
+    "nn_dct_margin2",
     "nn_margin1",
     "nn_margin2",
     "nn_margin4",
@@ -147,11 +163,11 @@ constexpr auto luma_rules = std::to_array<std::string_view>({
 });
 
 constexpr auto partition_rules = std::to_array<std::string_view>({
-    "preset_rect0",
-    "preset_rect1",
-    "preset_rect2",
-    "preset_rect3",
-    "preset_rect4",
+    "preset4_list",
+    "preset6_list",
+    "preset8_list",
+    "preset10_list",
+    "preset12_list",
     "pre_avm_enc",
     "pre_none_only_2.5",
     "pre_none_only_5",
@@ -231,18 +247,20 @@ struct TxCapture {
 struct PresetLumaList {
     uint64_t joints = 0;
     uint8_t exact = all_candidates;
+    uint8_t refine = all_candidates;
+    uint8_t margin = no_margin;
 };
 
 struct LumaCapture {
     DecisionKey key{};
     std::array<int32_t, intra_mode_mlp_inputs> features{};
-    std::array<PresetLumaList, luma_presets.size()> preset{};
+    std::array<PresetLumaList, presets.size()> preset{};
 };
 
 struct PartitionCapture {
     DecisionKey key{};
     std::array<int32_t, partition_mlp_inputs> features{};
-    std::array<uint16_t, rect_levels> preset{};
+    std::array<uint16_t, presets.size()> preset{};
 };
 
 struct SuperblockCapture {
@@ -260,7 +278,8 @@ struct PictureCapture {
     int mi_cols = 0;
     int sb_mi = 0;
     int sb_cols = 0;
-    std::array<PictureFeatures, luma_presets.size()> luma_speed{};
+    // The speed features each of `presets` gives a picture of this kind.
+    std::array<PictureFeatures, presets.size()> speed{};
     std::vector<SuperblockCapture> superblocks{};
 };
 
@@ -322,6 +341,8 @@ struct Session {
     // picture: each has its own scratch, and `mutex` guards the queue between them.
     LearnedScratch scratch;
     LearnedScratch sink_scratch;
+    // The inference kernels of this machine's level, as the encoder would select them.
+    NnKernels kernels = nn_kernels(select_kernel_table());
     std::mutex mutex;
     FullPolicy full;
     PresetPolicy preset;
@@ -414,10 +435,9 @@ class ScoringPolicy final : public CandidatePolicy {
 
     [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override {
         Session& s = *s_;
-        if (s.sampled == nullptr || !s.options.full_partition) {
+        if (s.sampled == nullptr) {
             return s.preset.partitions(features);
         }
-        PartitionCandidates answer = s.full.partitions(features);
         BlockRect const rect = features.block.rect;
         PartitionCapture capture{
             .key = {
@@ -427,8 +447,28 @@ class ScoringPolicy final : public CandidatePolicy {
                 .mi_col = mi16(rect.mi_col),
             },
         };
+        PictureCapture const& picture = *s.current;
+        Clock::time_point const start = Clock::now();
+        partition_mlp_features(features.block, {.inter_picture = picture.inter}, capture.features);
+        s.timing[static_cast<size_t>(Kind::Partition)].feature_ns += ns_since(start);
+        for (size_t i = 0; i < presets.size(); ++i) {
+            DecisionPicture other = *features.block.picture;
+            other.speed = picture.speed[i];
+            PartitionFeatures asked = features;
+            asked.block.picture = &other;
+            for (PartitionType const p : s.preset.partitions(asked).items) {
+                if (features.legal.contains(p)) {
+                    capture.preset[i] |= static_cast<uint16_t>(1U << to_index(p));
+                }
+            }
+        }
+        s.sampled->partition.push_back(capture);
+        if (!s.options.full_partition) {
+            return s.preset.partitions(features);
+        }
         // PARTITION_NONE first, as a search that asks a model after it would try it; the rest
         // in a hashed order.
+        PartitionCandidates answer = s.full.partitions(features);
         auto const none = std::ranges::find(answer.items, PartitionType::None);
         size_t first = 0;
         if (none != answer.items.end()) {
@@ -436,24 +476,6 @@ class ScoringPolicy final : public CandidatePolicy {
             first = 1;
         }
         shuffle(answer.items, first, key_hash(capture.key, s.options.seed));
-
-        PictureCapture const& picture = *s.current;
-        Clock::time_point const start = Clock::now();
-        partition_mlp_features(features.block, {.inter_picture = picture.inter}, capture.features);
-        s.timing[static_cast<size_t>(Kind::Partition)].feature_ns += ns_since(start);
-        for (int level = 0; level < rect_levels; ++level) {
-            DecisionPicture other = *features.block.picture;
-            other.speed.rect_partition_level = static_cast<uint8_t>(level);
-            PartitionFeatures asked = features;
-            asked.block.picture = &other;
-            for (PartitionType const p : s.preset.partitions(asked).items) {
-                if (features.legal.contains(p)) {
-                    capture.preset[static_cast<size_t>(level)] |=
-                        static_cast<uint16_t>(1U << to_index(p));
-                }
-            }
-        }
-        s.sampled->partition.push_back(capture);
         return answer;
     }
 
@@ -475,9 +497,9 @@ class ScoringPolicy final : public CandidatePolicy {
         Clock::time_point const start = Clock::now();
         intra_mode_mlp_features(features.block, {.inter_picture = picture.inter}, capture.features);
         s.timing[static_cast<size_t>(Kind::Luma)].feature_ns += ns_since(start);
-        for (size_t i = 0; i < luma_presets.size(); ++i) {
+        for (size_t i = 0; i < presets.size(); ++i) {
             DecisionPicture other = *features.block.picture;
-            other.speed = picture.luma_speed[i];
+            other.speed = picture.speed[i];
             LumaModeFeatures asked = features;
             asked.block.picture = &other;
             LumaModeCandidates const answer = s.preset.luma_modes(asked);
@@ -485,14 +507,20 @@ class ScoringPolicy final : public CandidatePolicy {
                 capture.preset[i].joints |= uint64_t{1} << static_cast<unsigned>(joint_index(luma));
             }
             capture.preset[i].exact = answer.exact_count;
+            capture.preset[i].refine = answer.refine_count;
+            capture.preset[i].margin = answer.refine_margin;
         }
         s.sampled->luma.push_back(capture);
-        return s.full.luma_modes(features);
+        // A margin that prunes next to nothing makes the search run its plain-transform stage,
+        // whose costs the rules with a refine count need.
+        LumaModeCandidates answer = s.full.luma_modes(features);
+        answer.refine_margin = plain_stage_margin;
+        return answer;
     }
 
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override {
         Session& s = *s_;
-        if (s.sampled == nullptr || !s.options.full_tx) {
+        if (s.sampled == nullptr) {
             return s.preset.tx_types(features);
         }
         BlockRect const rect = features.block.rect;
@@ -519,7 +547,7 @@ class ScoringPolicy final : public CandidatePolicy {
             Clock::time_point const start = Clock::now();
             TxTypeNetInputs const inputs = tx_type_net_inputs(features.residual);
             Clock::time_point const middle = Clock::now();
-            tx_type_scores(s.models, nn_kernels_scalar, *nets, inputs, s.scratch, capture.scores);
+            tx_type_scores(s.models, s.kernels, *nets, inputs, s.scratch, capture.scores);
             timing.feature_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      middle - start
             ).count();
@@ -546,6 +574,9 @@ class ScoringPolicy final : public CandidatePolicy {
             }
         }
         s.sampled->tx.push_back(capture);
+        if (!s.options.full_tx) {
+            return s.preset.tx_types(features);
+        }
         TxTypeCandidates answer = s.full.tx_types(features);
         shuffle(
             answer.items,
@@ -622,9 +653,9 @@ class ScoringPolicy final : public CandidatePolicy {
             .mrls = decision.speed.intra_mrl_level != 0,
             .ist = decision.speed.intra_ist_level != 0,
         };
-        for (size_t i = 0; i < luma_presets.size(); ++i) {
-            picture.luma_speed[i] = derive_picture_features(
-                Preset{luma_presets[i]},
+        for (size_t i = 0; i < presets.size(); ++i) {
+            picture.speed[i] = derive_picture_features(
+                Preset{presets[i]},
                 {.is_intra = !picture.inter, .is_reference = true},
                 tools
             );
@@ -666,19 +697,47 @@ class ScoringPolicy final : public CandidatePolicy {
     return cost >= 0 && cost < infeasible_cost;
 }
 
+// The candidates the search took to its last stage. A rule is scored on these: what the
+// search's own exits and stages left out stays left out.
+[[nodiscard]] uint64_t searched(DecisionRecord const& record) {
+    uint64_t mask = 0;
+    for (size_t i = 0; i < record.candidates.size(); ++i) {
+        if (record.candidates[i].cost != not_evaluated) {
+            mask |= uint64_t{1} << i;
+        }
+    }
+    return mask;
+}
+
+// What a candidate the search tried without getting a cost says about that cost.
+enum class Uncosted : uint8_t {
+    // It cannot be coded: a transform type the syntax rejects for these levels.
+    Never,
+    // A partition, tried in the listed order and cut when it reached the best cost before it.
+    AboveBest,
+    // A luma mode, cut at the best cost before it or at a bound from the partition search:
+    // all that is known is that it costs no less than the choice.
+    AboveChoice,
+};
+
+// A miss has a known cost when the cheapest candidate the rule kept is known: one of them
+// has a cost and no kept candidate without a cost can be below it.
 void tally(
     Stat& stat,
     DecisionRecord const& record,
     uint64_t keep,
     bool applied,
     int listed,
-    double weight
+    double weight,
+    Uncosted uncosted
 ) {
     auto const chosen = static_cast<size_t>(record.chosen);
     RdCost const chosen_cost = record.candidates[chosen].cost;
+    uint64_t const base = searched(record);
+    keep &= base;
     ++stat.decisions;
     stat.applied += applied ? 1 : 0;
-    stat.candidates += std::ssize(record.candidates);
+    stat.candidates += std::popcount(base);
     stat.kept += std::popcount(keep);
     stat.listed += listed;
     stat.chosen_cost += static_cast<double>(chosen_cost);
@@ -688,13 +747,22 @@ void tally(
         return;
     }
     RdCost best = infeasible_cost;
+    RdCost floor = infeasible_cost;
+    RdCost before = infeasible_cost;
     for (size_t i = 0; i < record.candidates.size(); ++i) {
-        if (((keep >> i) & 1U) != 0 && known(record.candidates[i].cost)) {
-            best = std::min(best, record.candidates[i].cost);
+        RdCost const cost = record.candidates[i].cost;
+        bool const kept = ((keep >> i) & 1U) != 0;
+        if (known(cost)) {
+            best = kept ? std::min(best, cost) : best;
+            before = std::min(before, cost);
+        } else if (kept && uncosted == Uncosted::AboveBest) {
+            floor = std::min(floor, before);
+        } else if (kept && uncosted == Uncosted::AboveChoice) {
+            floor = std::min(floor, chosen_cost);
         }
     }
     stat.final_miss += weight;
-    if (best >= infeasible_cost) {
+    if (best >= infeasible_cost || floor < best) {
         ++stat.miss_unknown;
         return;
     }
@@ -706,8 +774,8 @@ void tally(
 }
 
 // The `count` positions of `eligible` with the highest scores; the lower position wins a tie.
-template<typename Scores>
-[[nodiscard]] uint64_t top_mask(Scores const& scores, size_t size, uint64_t eligible, size_t count) {
+[[nodiscard]] uint64_t top_mask(std::span<int64_t const> scores, uint64_t eligible, size_t count) {
+    size_t const size = scores.size();
     uint64_t out = 0;
     for (size_t taken = 0; taken < count; ++taken) {
         size_t best = size;
@@ -757,7 +825,7 @@ void score_tx(
     };
     auto const add = [&](size_t rule_index, uint64_t keep, bool applied) {
         keep = or_all(keep, count);
-        tally(stats[rule_index], record, keep, applied, std::popcount(keep), weight);
+        tally(stats[rule_index], record, keep, applied, std::popcount(keep), weight, Uncosted::Never);
     };
     for (size_t level = 0; level < tx_levels; ++level) {
         add(level, each([&](uint16_t v) { return ((capture.preset[level] >> v) & 1U) != 0; }), true);
@@ -776,11 +844,23 @@ void score_tx(
         highest = std::max(highest, scores[i]);
     }
     uint64_t const dct = each([](uint16_t v) { return v == to_index(TxType::DctDct); });
-    add(rule(tx_rules, "nn_top1"), top_mask(scores, count, everything, 1), true);
-    add(rule(tx_rules, "nn_top2"), top_mask(scores, count, everything, 2), true);
-    add(rule(tx_rules, "nn_top4"), top_mask(scores, count, everything, 4), true);
-    add(rule(tx_rules, "nn_dct_top1"), dct | top_mask(scores, count, everything & ~dct, 1), true);
-    add(rule(tx_rules, "nn_dct_top3"), dct | top_mask(scores, count, everything & ~dct, 3), true);
+    add(rule(tx_rules, "nn_top1"), top_mask(std::span{scores}.first(count), everything, 1), true);
+    add(rule(tx_rules, "nn_top2"), top_mask(std::span{scores}.first(count), everything, 2), true);
+    add(rule(tx_rules, "nn_top4"), top_mask(std::span{scores}.first(count), everything, 4), true);
+    add(rule(tx_rules, "nn_dct_top1"), dct | top_mask(std::span{scores}.first(count), everything & ~dct, 1), true);
+    add(rule(tx_rules, "nn_dct_top3"), dct | top_mask(std::span{scores}.first(count), everything & ~dct, 3), true);
+    // DCT_DCT and the types the network scores above it, or less than two logits under it.
+    constexpr std::array<int64_t, 2> dct_margins{0, 2};
+    for (size_t m = 0; m < dct_margins.size(); ++m) {
+        int64_t const least = capture.scores[to_index(TxType::DctDct)] - (dct_margins[m] * logit);
+        uint64_t keep = dct;
+        for (size_t i = 0; i < count; ++i) {
+            if (scores[i] >= least) {
+                keep |= uint64_t{1} << i;
+            }
+        }
+        add(rule(tx_rules, "nn_dct_margin0") + m, keep, true);
+    }
     constexpr std::array<int64_t, 3> margins{1, 2, 4};
     for (size_t m = 0; m < margins.size(); ++m) {
         uint64_t keep = 0;
@@ -811,7 +891,7 @@ void score_tx(
     for (size_t level = 0; level < tx_aggressiveness.size(); ++level) {
         float const threshold =
             table->values[static_cast<size_t>(tx_aggressiveness[level][column])];
-        uint64_t keep = top_mask(scores, count, everything, 1);
+        uint64_t keep = top_mask(std::span{scores}.first(count), everything, 1);
         for (size_t i = 0; i < count; ++i) {
             if (shares[record.candidates[i].value] / sum >= threshold) {
                 keep |= uint64_t{1} << i;
@@ -821,10 +901,16 @@ void score_tx(
     }
 }
 
+[[nodiscard]] uint64_t pack(DecisionKey const& key) {
+    return (uint64_t{key.mi_row} << 40U) | (uint64_t{key.mi_col} << 24U)
+           | (static_cast<uint64_t>(key.size) << 16U) | key.sub;
+}
+
 // The final blocks of a picture and what each position belongs to.
 struct FinalBlocks {
     std::span<BlockModeInfo const> blocks;
     std::vector<int32_t> grid;
+
     int mi_rows = 0;
     int mi_cols = 0;
 
@@ -898,7 +984,7 @@ void score_luma(
     std::array<int32_t, 13> scores{};
     Timing& timing = s.timing[static_cast<size_t>(Kind::Luma)];
     Clock::time_point const start = Clock::now();
-    s.models.run(AvmModel::IntraModeMlp, nn_kernels_scalar, features, s.sink_scratch, scores);
+    s.models.run(AvmModel::IntraModeMlp, s.kernels, features, s.sink_scratch, scores);
     timing.inference_ns += ns_since(start);
     ++timing.calls;
 
@@ -908,16 +994,51 @@ void score_luma(
     bool const applies = area > 32 && std::ranges::max(scores) >= 0;
     std::array<size_t, luma_joint_mode_count> mode_class{};
     std::array<int64_t, luma_joint_mode_count> by_prediction{};
+    std::array<int64_t, luma_joint_mode_count> by_plain{};
+    bool plain_known = true;
     for (size_t i = 0; i < count; ++i) {
         mode_class[i] = to_index(luma_mode_of_joint(record.candidates[i].value).mode);
         RdCost const cost = record.candidates[i].prediction_cost;
         by_prediction[i] = cost >= 0 ? -cost : INT64_MIN;
+        RdCost const plain = record.candidates[i].plain_cost;
+        by_plain[i] = -plain;
+        plain_known = plain_known && plain != not_evaluated;
     }
+    // The modes a staged search takes to the transform search (`Candidates`): the `exact` of
+    // `list` cheapest to predict, then the `refine` of those cheapest with the plain transform
+    // that are within `margin` of the cheapest. The best inter cost, which also competes in an
+    // inter picture, is not in the log.
+    auto const staged = [&](uint64_t list, PresetLumaList const& stages) {
+        size_t const exact = stages.exact == all_candidates ? count : std::max<size_t>(stages.exact, 1);
+        uint64_t const first = top_mask(std::span{by_prediction}.first(count), list, exact);
+        bool const prunes = stages.refine < std::popcount(first) || stages.margin != no_margin;
+        if (!plain_known || !prunes) {
+            return first;
+        }
+        size_t const refine = std::max<size_t>(stages.refine, 1);
+        RdCost best = infeasible_cost;
+        for (size_t i = 0; i < count; ++i) {
+            if (((first >> i) & 1U) != 0) {
+                best = std::min(best, record.candidates[i].plain_cost);
+            }
+        }
+        uint64_t const refined = top_mask(std::span{by_plain}.first(count), first, refine);
+        uint64_t keep = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (((refined >> i) & 1U) != 0
+                && within_margin(record.candidates[i].plain_cost, best, stages.margin)) {
+                keep |= uint64_t{1} << i;
+            }
+        }
+        return keep;
+    };
+    std::array<int64_t, 13> class_scores{};
+    std::ranges::copy(scores, class_scores.begin());
     auto const mlp = [&](size_t top) {
         if (!applies) {
             return everything;
         }
-        uint64_t const classes = top_mask(scores, scores.size(), all_of(scores.size()), top);
+        uint64_t const classes = top_mask(class_scores, all_of(class_scores.size()), top);
         uint64_t mask = 0;
         for (size_t i = 0; i < count; ++i) {
             mask |= ((classes >> mode_class[i]) & 1U) << i;
@@ -931,23 +1052,34 @@ void score_luma(
         }
         return or_all(mask, count);
     };
-    auto const add = [&](size_t rule_index, uint64_t list, size_t exact, bool applied) {
+    auto const add = [&](size_t rule_index, uint64_t list, PresetLumaList const& stages, bool applied) {
         list = or_all(list, count);
-        uint64_t const keep = top_mask(by_prediction, count, list, exact);
-        tally(stats[rule_index], record, keep, applied, std::popcount(list), weight);
+        tally(
+            stats[rule_index],
+            record,
+            staged(list, stages),
+            applied,
+            std::popcount(list),
+            weight,
+            Uncosted::AboveChoice
+        );
     };
-    for (size_t p = 0; p < luma_presets.size(); ++p) {
-        add(p, listed(p), std::max<size_t>(capture.preset[p].exact, 1), true);
+    auto const top = [](uint8_t exact) {
+        return PresetLumaList{.exact = exact};
+    };
+    for (size_t p = 0; p < presets.size(); ++p) {
+        add(p, listed(p), capture.preset[p], true);
     }
-    add(rule(luma_rules, "pred_top2"), everything, 2, true);
-    add(rule(luma_rules, "pred_top4"), everything, 4, true);
-    add(rule(luma_rules, "pred_top6"), everything, 6, true);
-    add(rule(luma_rules, "mlp3"), mlp(3), 64, applies);
-    add(rule(luma_rules, "mlp5"), mlp(5), 64, applies);
-    add(rule(luma_rules, "mlp7"), mlp(7), 64, applies);
-    add(rule(luma_rules, "mlp5_pred_top2"), mlp(5), 2, applies);
-    add(rule(luma_rules, "mlp5_pred_top4"), mlp(5), 4, applies);
-    add(rule(luma_rules, "mlp5_pred_top6"), mlp(5), 6, applies);
+    add(rule(luma_rules, "pred_top2"), everything, top(2), true);
+    add(rule(luma_rules, "pred_top4"), everything, top(4), true);
+    add(rule(luma_rules, "pred_top6"), everything, top(6), true);
+    add(rule(luma_rules, "mlp3"), mlp(3), top(all_candidates), applies);
+    add(rule(luma_rules, "mlp5"), mlp(5), top(all_candidates), applies);
+    add(rule(luma_rules, "mlp7"), mlp(7), top(all_candidates), applies);
+    add(rule(luma_rules, "mlp5_pred_top2"), mlp(5), top(2), applies);
+    add(rule(luma_rules, "mlp5_pred_top4"), mlp(5), top(4), applies);
+    add(rule(luma_rules, "mlp5_pred_top6"), mlp(5), top(6), applies);
+    // The preset's list cut to the model's five best classes, with the preset's stages.
     constexpr std::array<size_t, 3> combined{1, 2, 3};
     for (size_t i = 0; i < combined.size(); ++i) {
         size_t const p = combined[i];
@@ -955,7 +1087,7 @@ void score_luma(
         add(
             rule(luma_rules, "preset6_mlp5") + i,
             both == 0 ? listed(p) : both,
-            std::max<size_t>(capture.preset[p].exact, 1),
+            capture.preset[p],
             applies
         );
     }
@@ -964,7 +1096,6 @@ void score_luma(
 void score_partition(
     Session& s,
     PictureCapture const& picture,
-    FinalBlocks const& final_blocks,
     DecisionRecord const& record,
     PartitionCapture const& capture,
     double weight
@@ -985,14 +1116,15 @@ void score_partition(
     };
     auto const add = [&](size_t rule_index, uint64_t keep, bool applied) {
         keep = or_all(keep & everything, count);
-        tally(stats[rule_index], record, keep, applied, std::popcount(keep), weight);
+        tally(stats[rule_index], record, keep, applied, std::popcount(keep), weight, Uncosted::AboveBest);
     };
-    for (size_t level = 0; level < rect_levels; ++level) {
+    // Each preset's candidate list; the exits its search takes on top are not in a list.
+    for (size_t p = 0; p < presets.size(); ++p) {
         uint64_t keep = 0;
         for (size_t i = 0; i < count; ++i) {
-            keep |= ((uint64_t{capture.preset[level]} >> record.candidates[i].value) & 1U) << i;
+            keep |= ((uint64_t{capture.preset[p]} >> record.candidates[i].value) & 1U) << i;
         }
-        add(level, keep, true);
+        add(p, keep, true);
     }
     constexpr size_t first_model_rule = rule(partition_rules, "pre_avm_enc");
     // avm-enc asks its model for blocks at least 32 samples wide and high.
@@ -1014,13 +1146,7 @@ void score_partition(
             scored |= uint64_t{1} << place;
         }
     }
-    BlockModeInfo const* const above = final_blocks.covering(record.key.mi_row - 1, record.key.mi_col);
-    BlockModeInfo const* const left = final_blocks.covering(record.key.mi_row, record.key.mi_col - 1);
-    LearnedContext context{
-        .inter_picture = picture.inter,
-        .above_partition = above != nullptr ? static_cast<int>(to_index(above->partition)) : -1,
-        .left_partition = left != nullptr ? static_cast<int>(to_index(left->partition)) : -1,
-    };
+
     AvmModel const model = picture.inter ? AvmModel::PartitionMlpInter : AvmModel::PartitionMlpKey;
     Timing& timing = s.timing[static_cast<size_t>(Kind::Partition)];
     RdCost const none_cost = none < count ? record.candidates[none].cost : not_evaluated;
@@ -1033,13 +1159,12 @@ void score_partition(
             }
             break;
         }
-        context.none_cost = post ? none_cost : -1;
         std::array<int32_t, partition_mlp_inputs> features = capture.features;
-        partition_mlp_context(context, picture.depth, features);
+        partition_mlp_none_cost(post ? none_cost : -1, picture.depth, features);
         s.record_features(model, features);
         std::array<int32_t, 4> logits{};
         Clock::time_point const start = Clock::now();
-        s.models.run(model, nn_kernels_scalar, features, s.sink_scratch, logits);
+        s.models.run(model, s.kernels, features, s.sink_scratch, logits);
         timing.inference_ns += ns_since(start);
         ++timing.calls;
 
@@ -1088,12 +1213,12 @@ void score_partition(
             );
             add(
                 rule(partition_rules, "pre_top1"),
-                (everything & ~scored) | top_mask(scores, count, scored, 1),
+                (everything & ~scored) | top_mask(std::span{scores}.first(count), scored, 1),
                 true
             );
             add(
                 rule(partition_rules, "pre_top2"),
-                (everything & ~scored) | top_mask(scores, count, scored, 2),
+                (everything & ~scored) | top_mask(std::span{scores}.first(count), scored, 2),
                 true
             );
             add(rule(partition_rules, "pre_drop_weaker_rect"), everything & ~weaker, true);
@@ -1116,11 +1241,6 @@ void score_partition(
             add(rule(partition_rules, "post_drop_weaker_rect"), everything & ~weaker, true);
         }
     }
-}
-
-[[nodiscard]] uint64_t pack(DecisionKey const& key) {
-    return (uint64_t{key.mi_row} << 40U) | (uint64_t{key.mi_col} << 24U)
-           | (static_cast<uint64_t>(key.size) << 16U) | key.sub;
 }
 
 class ScoringSink final : public DecisionSink {
@@ -1165,6 +1285,9 @@ class ScoringSink final : public DecisionSink {
                 && kind != DecisionKind::TxType) {
                 continue;
             }
+            if (kind == DecisionKind::Partition) {
+                partition_records[pack(record.key)] = &record;
+            }
             int const index = ((record.key.mi_row / picture.sb_mi) * picture.sb_cols)
                               + (record.key.mi_col / picture.sb_mi);
             size_t which = 0;
@@ -1178,16 +1301,15 @@ class ScoringSink final : public DecisionSink {
             std::array<size_t, 3>& cursor = cursors[which];
             size_t found = 0;
             bool matched = false;
-            if (kind == DecisionKind::Partition && s.options.full_partition) {
+            if (kind == DecisionKind::Partition) {
                 matched = advance(sb.partition, cursor[0], Kind::Partition, found, [&](auto const& c) {
                     return c.key == record.key;
                 });
-                partition_records[pack(record.key)] = &record;
             } else if (kind == DecisionKind::LumaMode && s.options.full_luma) {
                 matched = advance(sb.luma, cursor[1], Kind::Luma, found, [&](auto const& c) {
                     return c.key == record.key;
                 });
-            } else if (kind == DecisionKind::TxType && s.options.full_tx) {
+            } else if (kind == DecisionKind::TxType) {
                 matched = advance(sb.tx, cursor[2], Kind::Tx, found, [&](auto const& c) {
                     return c.key == record.key && c.sse == record.features.residual_sse;
                 });
@@ -1216,9 +1338,7 @@ class ScoringSink final : public DecisionSink {
             s.sampled_cost += static_cast<double>(
                 decisions.superblocks[static_cast<size_t>(sb.index)].cost
             );
-            if (s.options.full_partition) {
-                walk(sb.rect, final_blocks, partition_records, final_nodes);
-            }
+            walk(sb.rect, final_blocks, partition_records, final_nodes);
         }
 
         for (Pair const& pair : pairs) {
@@ -1237,7 +1357,6 @@ class ScoringSink final : public DecisionSink {
                 score_partition(
                     s,
                     picture,
-                    final_blocks,
                     record,
                     pair.superblock->partition[pair.capture],
                     weight
@@ -1404,6 +1523,12 @@ class ScoringSink final : public DecisionSink {
     }
     constexpr std::array<std::string_view, 3> kinds{"partition", "luma", "tx"};
     constexpr std::array<std::string_view, 3> classes{"key", "intra", "inter"};
+    // What a rule's candidates are: the exhaustive search's, or the ones the preset searched.
+    std::array<std::string_view, 3> const baseline{
+        s.options.full_partition ? "exhaustive" : "preset",
+        "exhaustive",
+        s.options.full_tx ? "exhaustive" : "preset",
+    };
     std::string const prefix = std::format(
         "{}\t{}\t{}\t{}",
         s.options.label,
@@ -1413,7 +1538,7 @@ class ScoringSink final : public DecisionSink {
     );
     std::println(
         file.get(),
-        "label\tqp\tpreset\texhaustive\trow\tkind\tclass\tsize\trule\tdecisions\tapplied\t"
+        "label\tqp\tpreset\texhaustive\trow\tkind\tbaseline\tclass\tsize\trule\tdecisions\tapplied\t"
         "candidates\tlisted\tkept\thits\tmiss_known\tmiss_unknown\tdelta\tchosen_cost\t"
         "final_weight\tfinal_miss\tfinal_miss_known\tfinal_delta"
     );
@@ -1426,10 +1551,11 @@ class ScoringSink final : public DecisionSink {
             Stat const& stat = stats[r];
             std::println(
                 file.get(),
-                "{}\trule\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0f}\t{:.0f}\t{:.3f}\t"
+                "{}\trule\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0f}\t{:.0f}\t{:.3f}\t"
                 "{:.3f}\t{:.3f}\t{:.0f}",
                 prefix,
                 kinds[static_cast<size_t>(group.kind)],
+                baseline[static_cast<size_t>(group.kind)],
                 classes[static_cast<size_t>(group.cls)],
                 size_label(group),
                 names[r],
@@ -1454,7 +1580,7 @@ class ScoringSink final : public DecisionSink {
     auto const total = [&](std::string_view row, std::string_view kind, int64_t count, double sum) {
         std::println(
             file.get(),
-            "{}\t{}\t{}\t\t\t\t{}\t0\t0\t0\t0\t0\t0\t0\t{:.0f}\t0\t0\t0\t0\t0",
+            "{}\t{}\t{}\t\t\t\t\t{}\t0\t0\t0\t0\t0\t0\t0\t{:.0f}\t0\t0\t0\t0\t0",
             prefix,
             row,
             kind,
@@ -1507,7 +1633,9 @@ constexpr std::string_view tool_usage =
     "  --report <path>              the scores, tab-separated\n"
     "  --label <text>               first column of every row (the clip)\n"
     "  --exhaustive <kinds>         what a sampled superblock searches in full: all (default),\n"
-    "                               or a list of partition, luma, tx (the rest as the preset)\n"
+    "                               none, or a list of partition, luma, tx. A kind left out is\n"
+    "                               searched as the preset does, and its rules are scored on\n"
+    "                               what the preset searched (luma modes: exhaustive only)\n"
     "  --intra-superblocks <n>      superblocks sampled in an intra picture (default 2)\n"
     "  --inter-superblocks <n>      superblocks sampled in an inter picture (default 1)\n"
     "  --pictures-per-mille <n>     inter pictures sampled, per thousand (default 1000)\n"
@@ -1554,7 +1682,8 @@ int main(int argc, char** argv) {
                 options.full_luma = value.contains("luma");
                 options.full_tx = value.contains("tx");
                 options.full_others = false;
-                ok = options.full_partition || options.full_luma || options.full_tx;
+                ok = value == "none" || options.full_partition || options.full_luma
+                     || options.full_tx;
             }
         } else {
             rest.push_back(arguments[i]);

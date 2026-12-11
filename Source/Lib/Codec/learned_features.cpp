@@ -242,19 +242,15 @@ void intra_mode_mlp_features(
     orientation_histogram(luma, features.subspan<intra_mode_mlp_inputs - orientation_bins>());
 }
 
-void partition_mlp_context(
-    LearnedContext const& context,
+void partition_mlp_none_cost(
+    RdCost none_cost,
     BitDepth depth,
     std::span<int32_t, partition_mlp_inputs> features
 ) {
     // Twice the bits above 8: what a squared error loses on its way to 8-bit units.
     unsigned const to_8_bits = 2 * static_cast<unsigned>(bit_count(depth) - 8);
-    size_t at = partition_mlp_context_first;
-    features[at++] = context.none_cost > 0
-                         ? log1p_q16(static_cast<uint64_t>(context.none_cost) >> to_8_bits)
-                         : 0;
-    features[at++] = context.above_partition + 1;
-    features[at++] = context.left_partition + 1;
+    features[partition_mlp_none_cost_input] =
+        none_cost > 0 ? log1p_q16(static_cast<uint64_t>(none_cost) >> to_8_bits) : 0;
 }
 
 void partition_mlp_features(
@@ -269,7 +265,9 @@ void partition_mlp_features(
     features[at++] = log1p_q16(block.luma.variance >> to_8_bits);
     features[at++] = static_cast<int32_t>(to_index(block.rect.size));
     features[at++] = qindex_at_8_bits(block.picture->qindex, depth);
-    partition_mlp_context(context, depth, features);
+    partition_mlp_none_cost(context.none_cost, depth, features);
+    features[36] = block.above_size != BlockSize::Invalid ? 1 : 0;
+    features[37] = block.left_size != BlockSize::Invalid ? 1 : 0;
 }
 
 } // namespace nyav2

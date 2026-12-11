@@ -12,6 +12,9 @@
 // "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT" for the checksums: a
 // variant that computes something else than the scalar kernel says so.
 
+#include "Codec/candidate_policy.hpp"
+#include "Codec/learned_features.hpp"
+#include "Codec/learned_models.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
@@ -1236,6 +1239,101 @@ struct Bench {
         );
     }
 
+    // The decision models whole (Codec/learned_models.hpp), as a policy would call them per
+    // block: the integer features of a block, and the inference on them with this table's
+    // kernels. The transform type rows cover both of a size's networks and the 16 products.
+    void learned_tx(nyav2::LearnedModels const& models, nyav2::TxSize size, int64_t iterations) const {
+        int const width = nyav2::tx_width(size);
+        int const height = nyav2::tx_height(size);
+        auto const view = [&](int64_t i) {
+            return ConstResidualView(
+                data.residual.data() + offset(position(i)),
+                plane_size,
+                width,
+                height
+            );
+        };
+        report(
+            std::format("learned_tx_inputs_{}x{}", width, height),
+            measure(repeats, iterations, [&](int64_t i) {
+                nyav2::TxTypeNetInputs const inputs = nyav2::tx_type_net_inputs(view(i));
+                return static_cast<uint64_t>(static_cast<uint32_t>(inputs.horizontal[0]))
+                       + static_cast<uint32_t>(inputs.vertical[1]);
+            })
+        );
+        nyav2::LearnedScratch scratch(models.scratch_size());
+        nyav2::TxTypeNets const nets = *nyav2::avm_tx_type_nets(size);
+        std::array<nyav2::TxTypeNetInputs, 8> inputs{};
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            inputs[i] = nyav2::tx_type_net_inputs(view(static_cast<int64_t>(i * 9)));
+        }
+        nyav2::NnKernels const nn = nyav2::nn_kernels(kernels);
+        report(
+            std::format("learned_tx_scores_{}x{}", width, height),
+            measure(repeats, iterations, [&](int64_t i) {
+                std::array<int32_t, nyav2::tx_type_count> scores{};
+                nyav2::tx_type_scores(
+                    models,
+                    nn,
+                    nets,
+                    inputs[static_cast<size_t>(i % 8)],
+                    scratch,
+                    scores
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(scores[0] ^ scores[15]));
+            })
+        );
+    }
+
+    void learned_block(nyav2::LearnedModels const& models, int side, int64_t iterations) const {
+        nyav2::DecisionPicture picture;
+        picture.qindex = 150;
+        picture.bit_depth = depth;
+        nyav2::BlockFeatures block;
+        block.picture = &picture;
+        block.luma.variance = 1600;
+        block.rect.size = side == 64   ? nyav2::BlockSize::Block64x64
+                          : side == 32 ? nyav2::BlockSize::Block32x32
+                          : side == 16 ? nyav2::BlockSize::Block16x16
+                                       : nyav2::BlockSize::Block8x8;
+        nyav2::LearnedScratch scratch(models.scratch_size());
+        nyav2::NnKernels const nn = nyav2::nn_kernels(kernels);
+        std::array<int32_t, nyav2::partition_mlp_inputs> partition{};
+        std::array<int32_t, nyav2::intra_mode_mlp_inputs> intra{};
+        report(
+            std::format("learned_partition_features_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                block.source[0] = block_a(i, side);
+                nyav2::partition_mlp_features(block, {}, partition);
+                return static_cast<uint64_t>(static_cast<uint32_t>(partition[3] + partition[32]));
+            })
+        );
+        report(
+            std::format("learned_intra_features_{0}x{0}", side),
+            measure(repeats, iterations, [&](int64_t i) {
+                block.source[0] = block_a(i, side);
+                nyav2::intra_mode_mlp_features(block, {}, intra);
+                return static_cast<uint64_t>(static_cast<uint32_t>(intra[3] + intra[40]));
+            })
+        );
+        if (side != 32) {
+            return;
+        }
+        // The inferences do not depend on the block size: once.
+        report("learned_partition_mlp", measure(repeats, iterations, [&](int64_t i) {
+                   partition[nyav2::partition_mlp_none_cost_input] = static_cast<int32_t>(i & 0xFFFF);
+                   std::array<int32_t, 4> scores{};
+                   models.run(nyav2::AvmModel::PartitionMlpKey, nn, partition, scratch, scores);
+                   return static_cast<uint64_t>(static_cast<uint32_t>(scores[0] ^ scores[3]));
+               }));
+        report("learned_intra_mode_mlp", measure(repeats, iterations, [&](int64_t i) {
+                   intra[0] = static_cast<int32_t>(i & 0xFFF);
+                   std::array<int32_t, 13> scores{};
+                   models.run(nyav2::AvmModel::IntraModeMlp, nn, intra, scratch, scores);
+                   return static_cast<uint64_t>(static_cast<uint32_t>(scores[0] ^ scores[12]));
+               }));
+    }
+
     // The TCQ search over the first `count` scan positions of a 32x32 luma transform, on
     // synthetic coefficients: levels that fall off along the scan, both quantizers' points
     // around each and zero, and a start (a last coefficient) at every non-zero position.
@@ -1799,11 +1897,20 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
     }
     bench.block_match(base * scale / 64);
     quant_cases(bench, base * scale);
-    for (int const length : {8, 16, 38, 64, 104, 128}) {
+    for (int const length : {4, 8, 16, 38, 64, 104, 128}) {
         bench.nn(length, base * scale * 4);
     }
     for (int const stride : {1, 2}) {
         bench.nn_conv_row(stride, base * scale * 4);
+    }
+    if (auto const models = nyav2::LearnedModels::load()) {
+        using enum nyav2::TxSize;
+        for (nyav2::TxSize const size : {Tx4x4, Tx8x8, Tx16x8, Tx16x16}) {
+            bench.learned_tx(*models, size, base * scale / 2);
+        }
+        for (int const side : {8, 16, 32, 64}) {
+            bench.learned_block(*models, side, std::max<int64_t>(base * scale * 4 / side, 500));
+        }
     }
     return results;
 }

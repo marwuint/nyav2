@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""Offline scoring of the embedded decision models against an exhaustive search.
+"""Offline scoring of the embedded decision models against the search.
 
-    tools/model_score.py run OUT_DIR [--exhaustive all] [--qps 105,125,145,165] [--frames 17] ...
-    tools/model_score.py report OUT_DIR [OUT_DIR ...] [--markdown FILE]
+    tools/model_score.py run OUT_DIR [--exhaustive none] [--qps 105,125,145,165] [--frames 5] ...
+    tools/model_score.py report OUT_DIR [OUT_DIR ...] [--baseline preset] [--markdown FILE]
 
-`run` encodes every clip at every qp with `nyav2-model-score` (tools/decision_model_score.cpp):
-the `preset` policy, and in a few sampled superblocks of each picture the exhaustive candidates
-of the kinds named by --exhaustive. Each job holds one physical core (tools/cores.py), or with
---background runs at a low priority beside whatever holds the cores, and writes
+`run` encodes every clip at every qp with `nyav2-model-score` (tools/decision_model_score.cpp).
+With --exhaustive none the encode is the preset's own and every superblock is scored: a rule is
+measured on what the preset still searches. With a list of kinds (partition, luma, tx) or all,
+a few sampled superblocks of each picture search those kinds exhaustively, and a rule is
+measured against the best choice there is. Each job holds one physical core (tools/cores.py),
+or with --background runs at a low priority beside whatever holds the cores, and writes
 OUT_DIR/<clip>-qp<qp>.tsv, and with --features the model inputs it recorded as
 OUT_DIR/<clip>-qp<qp>.svnt for `tools/nn_export.py avm-models --recorded`.
 
-`report` sums the rows of one or more runs and prints, per decision kind and rule: how often the
-rule kept the candidate the exhaustive search chose (`kept choice`), the share of the candidates
-it left to search (`searched`), and the cost of its misses as a share of the cost of the sampled
-superblocks (`cost`), which is an estimate of the rate-distortion loss of wiring the rule in.
-The cost counts only the decisions the coded tree took, since a miss elsewhere changes nothing
-that is coded. The search cuts a candidate that costs more than the best so far, so only some
-misses have a known cost (`misses costed`): where at least half do, they are scaled up to all the
-misses, and otherwise the known part is printed as a lower bound (`>`).
+`report` sums the rows of one or more runs of one preset and prints, per decision kind,
+baseline and rule: how often the rule kept the candidate the search chose (`kept choice`), the
+share of the candidates the search tried that it leaves (`searched`), and the cost of its
+misses as a share of the cost of the sampled superblocks (`cost`), which is an estimate of the
+rate-distortion loss of wiring the rule in. The cost counts only the decisions the coded tree
+took, since a miss elsewhere changes nothing that is coded. The search cuts a candidate that
+costs as much as the best so far and logs no cost for it, so a miss has a known cost only
+when the cheapest candidate the rule kept is certain (`misses costed`): where at least half
+do, they are scaled up to all the misses, and otherwise the known part is printed as a lower
+bound (`>`).
 """
 
 from __future__ import annotations
@@ -189,6 +193,7 @@ def cells(entry, superblock_cost: float) -> list[str]:
 
 
 HEAD = ["kept choice", "searched", "cost", "acts on", "misses costed"]
+KINDS = ("tx", "luma", "partition")
 
 
 def markdown(title: str, head: list[str], rows: list[list[str]]) -> str:
@@ -207,6 +212,7 @@ def rule_order(scores: Scores, kind: str) -> list[str]:
 
 def command_report(arguments) -> int:
     scores = Scores(arguments.out)
+    all_rows = scores.rows
     qps = sorted(scores.superblocks, key=int)
     everything = scores.cost(qps)
     parts = [
@@ -214,23 +220,33 @@ def command_report(arguments) -> int:
         + ", ".join(f"{scores.superblocks[qp]} at qp {qp}" for qp in qps)
         + ".\n"
     ]
-    for kind in ("tx", "luma", "partition"):
+    kinds = sorted(
+        {
+            (row["kind"], row["baseline"])
+            for row in scores.rows
+            if arguments.baseline in ("all", row["baseline"])
+        },
+        key=lambda k: KINDS.index(k[0]),
+    )
+    for kind, baseline in kinds:
+        scores.rows = [row for row in all_rows if row["baseline"] == baseline]
         rules = rule_order(scores, kind)
         classes = sorted({row["class"] for row in scores.rows if row["kind"] == kind})
-        if not rules:
-            continue
         decisions = scores.table(kind, ("class",), lambda row, first=rules[0]: row["rule"] == first)
+        name = f"{kind} against the {baseline} search"
         for cls in classes:
             count = int(decisions[(cls,)]["decisions"])
             mean = decisions[(cls,)]["candidates"] / max(count, 1)
             by_rule = scores.table(kind, ("rule",), lambda row, c=cls: row["class"] == c)
             parts.append(
                 markdown(
-                    f"{kind}, {cls}: {count} decisions, {mean:.1f} candidates each",
+                    f"{name}, {cls}: {count} decisions, {mean:.1f} candidates searched each",
                     ["rule", *HEAD],
                     [[rule, *cells(by_rule[(rule,)], everything)] for rule in rules],
                 )
             )
+        if arguments.summary:
+            continue
         picked = [rule for rule in arguments.rules.split(",") if rule in rules]
         for cls in classes:
             by_size = scores.table(kind, ("size", "rule"), lambda row, c=cls: row["class"] == c)
@@ -240,16 +256,16 @@ def command_report(arguments) -> int:
                 for rule in picked:
                     entry = by_size[(size, rule)]
                     rows.append([size, rule, str(int(entry["decisions"])), *cells(entry, everything)])
-            parts.append(markdown(f"{kind}, {cls}, by size", ["size", "rule", "decisions", *HEAD], rows))
+            parts.append(markdown(f"{name}, {cls}, by size", ["size", "rule", "decisions", *HEAD], rows))
             by_qp = scores.table(kind, ("qp", "rule"), lambda row, c=cls: row["class"] == c)
             rows = []
             for qp in qps:
                 for rule in picked:
                     entry = by_qp[(qp, rule)]
                     rows.append([qp, rule, str(int(entry["decisions"])), *cells(entry, scores.cost([qp]))])
-            parts.append(markdown(f"{kind}, {cls}, by qp", ["qp", "rule", "decisions", *HEAD], rows))
+            parts.append(markdown(f"{name}, {cls}, by qp", ["qp", "rule", "decisions", *HEAD], rows))
     lines = []
-    for kind in ("tx", "luma", "partition"):
+    for kind in KINDS:
         calls = scores.totals[("inference_ns", kind)]
         if calls:
             feature = scores.totals[("feature_ns_sum", kind)] / calls
@@ -281,10 +297,10 @@ def main() -> int:
     run.add_argument("--clips", default="", help="comma-separated parts of clip names; all by default")
     run.add_argument("--qps", default="105,125,145,165")
     run.add_argument("--preset", type=int, default=6)
-    run.add_argument("--frames", type=int, default=17)
-    run.add_argument("--exhaustive", default="all")
-    run.add_argument("--intra-superblocks", type=int, default=2)
-    run.add_argument("--inter-superblocks", type=int, default=1)
+    run.add_argument("--frames", type=int, default=5)
+    run.add_argument("--exhaustive", default="none")
+    run.add_argument("--intra-superblocks", type=int, default=100000)
+    run.add_argument("--inter-superblocks", type=int, default=100000)
     run.add_argument("--pictures-per-mille", type=int, default=1000)
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--features", action="store_true")
@@ -297,11 +313,14 @@ def main() -> int:
     report = commands.add_parser("report")
     report.add_argument("out", nargs="+")
     report.add_argument("--markdown", default="")
+    report.add_argument("--summary", action="store_true", help="the tables by rule only")
+    report.add_argument("--baseline", default="all", choices=("all", "exhaustive", "preset"))
     report.add_argument(
         "--rules",
-        default="preset_tx1,preset_tx2,nn_dct_top1,nn_dct_top3,nn_margin2,avm_prune2,"
+        default="preset_tx0,preset_tx1,preset_tx2,nn_dct_top1,nn_dct_top3,nn_dct_margin2,nn_margin2,"
+        "avm_prune2,"
         "preset8,pred_top4,mlp5,mlp5_pred_top4,preset8_mlp5,"
-        "preset_rect2,post_avm_enc,post_none_only_2.5,pre_drop_weaker_rect,pre_top2",
+        "preset8_list,post_avm_enc,post_none_only_2.5,pre_drop_weaker_rect,pre_top2",
     )
     arguments = parser.parse_args()
     return command_run(arguments) if arguments.command == "run" else command_report(arguments)

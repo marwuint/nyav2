@@ -7,9 +7,8 @@
 // The AVX-512 variants of `nn_dot` and `nn_conv_row` (nn_kernels.cpp, their specification). The
 // loader proves that no partial sum of a layer leaves int32 (Nn/nn_model.hpp), so the pairwise
 // sums of `_mm512_madd_epi16` and any order of the lanes give the scalar result. A masked-off
-// lane of a load faults nothing, so no step reads outside the spans and no length has a path
-// of its own, except that up to 16 values of `nn_dot` stay in 256-bit registers, the length of
-// most dense layers' inputs, to spare the 512-bit reduction.
+// lane of a load faults nothing, so no step reads outside the spans. Fewer than 32 values of
+// `nn_dot` take whole loads in narrower registers instead (`dot_short`).
 //
 // How `nn_conv_row` pairs taps is described in nn_kernels_avx2.cpp: the even and odd outputs
 // of stride 1 are summed apart (32 outputs a step) and interleaved at the end; stride 2 takes
@@ -33,16 +32,43 @@ namespace nyav2::avx512 {
 
 namespace {
 
+// Four values in the low half of a register.
+[[nodiscard]] __m128i load_four(int16_t const* a) {
+    return _mm_loadl_epi64(reinterpret_cast<__m128i const*>(a));
+}
+
+// Fewer than 32 values, the length of most dense layers' inputs: whole loads of 16, 8 and 4
+// values and the last three by themselves, as the AVX2 variant ends. A masked load cannot
+// take the values the layer before has just stored one by one out of the store buffer, and a
+// transform type network of four inputs then ran at half the scalar speed.
+[[nodiscard]] int32_t dot_short(int16_t const* a, int16_t const* b, size_t n) {
+    size_t i = 0;
+    __m128i sum = _mm_setzero_si128();
+    if (n >= 16) {
+        __m256i const product = _mm256_madd_epi16(yy_loadu_256(a), yy_loadu_256(b));
+        sum = _mm_add_epi32(_mm256_castsi256_si128(product), _mm256_extracti128_si256(product, 1));
+        i = 16;
+    }
+    if (i + 8 <= n) {
+        sum = _mm_add_epi32(sum, _mm_madd_epi16(xx_loadu_128(a + i), xx_loadu_128(b + i)));
+        i += 8;
+    }
+    if (i + 4 <= n) {
+        sum = _mm_add_epi32(sum, _mm_madd_epi16(load_four(a + i), load_four(b + i)));
+        i += 4;
+    }
+    sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, _MM_SHUFFLE(1, 0, 3, 2)));
+    sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, _MM_SHUFFLE(2, 3, 0, 1)));
+    int32_t total = _mm_cvtsi128_si32(sum);
+    for (; i < n; ++i) {
+        total += int32_t{a[i]} * int32_t{b[i]};
+    }
+    return total;
+}
+
 [[nodiscard]] int32_t dot(int16_t const* a, int16_t const* b, size_t n) {
-    if (n <= 16) {
-        auto const mask = static_cast<__mmask16>(lanes_mask_16(n));
-        __m256i const product =
-            _mm256_madd_epi16(_mm256_maskz_loadu_epi16(mask, a), _mm256_maskz_loadu_epi16(mask, b));
-        __m128i v =
-            _mm_add_epi32(_mm256_castsi256_si128(product), _mm256_extracti128_si256(product, 1));
-        v = _mm_add_epi32(v, _mm_shuffle_epi32(v, _MM_SHUFFLE(1, 0, 3, 2)));
-        v = _mm_add_epi32(v, _mm_shuffle_epi32(v, _MM_SHUFFLE(2, 3, 0, 1)));
-        return _mm_cvtsi128_si32(v);
+    if (n < 32) {
+        return dot_short(a, b, n);
     }
     size_t i = 0;
     __m512i acc0 = _mm512_setzero_si512();
