@@ -149,9 +149,33 @@ struct AreaSquare {
     return sad * sad * 2048 * 16 <= area * area * rdmult * flat_sixteenths;
 }
 
+// Whether `square` and each of its quadrants are flat (`flat_square`): an average over the
+// square alone hides a small part that moves differently or appears.
+[[nodiscard]] bool flat_throughout(
+    std::span<SquareMotion const> squares,
+    AreaSquare const& square,
+    int64_t flat_sixteenths,
+    int64_t rdmult
+) {
+    auto const flat = [&](int side, int x, int y) {
+        uint32_t const sad = squares[motion_square_slot(side, x, y)].sad;
+        return sad != no_motion_sad && flat_square(sad, side, flat_sixteenths, rdmult);
+    };
+    if (!flat(square.side, square.x, square.y)) {
+        return false;
+    }
+    int const half = square.side / 2;
+    for (int q = 0; q < 4; ++q) {
+        if (!flat(half, square.x + ((q % 2) * half), square.y + ((q / 2) * half))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // The sides predicted over `block`'s part of its 64x64 area: from the area down, a square is
-// predicted whole where it is flat (`flat_square`) or 8x8, and splits into its quadrants
-// otherwise; a square without a match leaves every side from 8 to its own possible.
+// predicted whole where it is flat throughout (`flat_throughout`) or 8x8, and splits into its
+// quadrants otherwise; a square without a match leaves every side from 8 to its own possible.
 [[nodiscard]] PredictedSides predicted_sides(
     std::span<SquareMotion const> squares,
     int64_t flat_sixteenths,
@@ -182,7 +206,7 @@ struct AreaSquare {
             settle(square.side);
             continue;
         }
-        if (flat_square(sad, square.side, flat_sixteenths, rdmult)) {
+        if (flat_throughout(squares, square, flat_sixteenths, rdmult)) {
             settle(square.side);
             continue;
         }

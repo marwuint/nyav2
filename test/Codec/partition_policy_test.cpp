@@ -204,6 +204,36 @@ void a_flat_square_is_predicted_whole() {
     CHECK(!has(answer(speed, quadrant, faint), PartitionType::Horz));
 }
 
+// A flat area with one 16x16 square that moves differently: the area's mean SAD looks flat,
+// but its quadrant holding that square is not, so the window still reaches 16x16 there.
+void a_small_hot_spot_keeps_the_small_blocks() {
+    PictureFeatures speed = quadtree();
+    speed.partition_depth_prediction = 3;
+    speed.partition_depth_window = 4;
+    Area spot = uniform_area();
+    // 16x16 at (48, 48): its SAD, and every square holding it, grow by 200 per sample of it.
+    constexpr uint32_t extra = 200 * 16 * 16;
+    spot[motion_square_slot(16, 48, 48)].sad += extra;
+    spot[motion_square_slot(32, 32, 32)].sad += extra;
+    spot[motion_square_slot(64, 0, 0)].sad += extra;
+    for (int y = 48; y < 64; y += 8) {
+        for (int x = 48; x < 64; x += 8) {
+            spot[motion_square_slot(8, x, y)].sad += extra / 4;
+        }
+    }
+    // Flat on average over the area, but not predicted whole.
+    CHECK(!has(answer(speed, whole, spot), PartitionType::None));
+    CHECK(has(answer(speed, whole, uniform_area()), PartitionType::None));
+    PartitionCandidates const corner =
+        answer(speed, {.mi_row = 24, .mi_col = 40, .size = BlockSize::Block32x32}, spot);
+    CHECK(has(corner, PartitionType::Horz));
+    // Without the spot the whole area is one block: no split of the 32x32 quadrant.
+    CHECK(!has(
+        answer(speed, {.mi_row = 24, .mi_col = 40, .size = BlockSize::Block32x32}, uniform_area()),
+        PartitionType::Horz
+    ));
+}
+
 // Rectangles where the halves of the area move apart; a square always keeps a way down.
 void rectangles_follow_the_motion() {
     PictureFeatures speed;
@@ -301,6 +331,7 @@ int main() {
     the_new_rules_at_level_0_change_nothing();
     the_depth_window_follows_the_motion();
     a_flat_square_is_predicted_whole();
+    a_small_hot_spot_keeps_the_small_blocks();
     rectangles_follow_the_motion();
     none_is_skipped_next_to_small_neighbours();
     the_exits_tighten_with_the_level();

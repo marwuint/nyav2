@@ -28,7 +28,7 @@ constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   
 constexpr Ladder<uint8_t> rect_partition_ladder{       4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> partition_exit_ladder{       0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> exit_cost_ladder{            0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   3,   3,   3,   3};
-constexpr Ladder<uint8_t> child_exit_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   3,   3};
+constexpr Ladder<uint8_t> child_exit_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> depth_prediction_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   4,   4};
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
