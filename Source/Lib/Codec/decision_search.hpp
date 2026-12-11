@@ -953,14 +953,16 @@ class SuperblockSearch {
     // `dqcoeff` (the decoder's values): plain rounding, or the trellis. `rounding` is the cost
     // plain rounding returned for the same block, for a trellis that follows it: the trellis
     // then returns only that cost and leaves the buffers unspecified when rounding is the
-    // cheapest (`RdoqChoice::Rounding`, rdoq.hpp).
+    // cheapest (`RdoqChoice::Rounding`, rdoq.hpp). `facts` says whether that rounding was the
+    // quantizer's last call (`RdoqFacts::InWorkspace`).
     RdoqResult quantize(
         TxBlockPlace const& place,
         std::span<Coeff const> coeffs,
         CoeffBlock const& syntax,
         CoeffRateContext const& rate_context,
         bool trellis,
-        std::optional<int64_t> rounding = std::nullopt
+        std::optional<int64_t> rounding = std::nullopt,
+        RdoqFacts facts = RdoqFacts::Compute
     );
 
     // What one quantization of a transform block costs.

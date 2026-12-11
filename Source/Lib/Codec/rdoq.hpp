@@ -256,6 +256,23 @@ RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) NY_PRE(
     rdoq_block_valid(block)
 ) NY_PRE(out.qcoeff.size() == block.coeff.size()) NY_PRE(out.dqcoeff.size() == block.coeff.size());
 
+// The same, and the step and scaled value of every coefficient are left in `work` for a search
+// of the block that follows (`RdoqFacts::InWorkspace`).
+RdoqResult
+round_levels(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out) NY_PRE(
+    rdoq_block_valid(block)
+) NY_PRE(out.qcoeff.size() == block.coeff.size()) NY_PRE(out.dqcoeff.size() == block.coeff.size());
+
+// Where a search finds the step and scaled value of every coefficient of its block.
+enum class RdoqFacts : uint8_t {
+    // It computes them.
+    Compute,
+    // They are in the workspace: the call before on it was `round_levels` with the workspace
+    // for this block (the same coefficients, quantizer and rate context). A checked build
+    // computes them again and compares.
+    InWorkspace,
+};
+
 // The search without TCQ (`!block.rate->use_tcq`).
 //
 // In reverse scan order each coefficient chooses among the rounded level (nearest), the level
@@ -277,7 +294,8 @@ RdoqResult rdoq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* sink = nullptr,
-    std::optional<int64_t> rounding = std::nullopt
+    std::optional<int64_t> rounding = std::nullopt,
+    RdoqFacts facts = RdoqFacts::Compute
 ) NY_PRE(rdoq_block_valid(block) && !block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
     NY_PRE(sink == nullptr || !rounding);
@@ -310,7 +328,8 @@ RdoqResult tcq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* sink = nullptr,
-    std::optional<int64_t> rounding = std::nullopt
+    std::optional<int64_t> rounding = std::nullopt,
+    RdoqFacts facts = RdoqFacts::Compute
 ) NY_PRE(rdoq_block_valid(block) && block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
     NY_PRE(sink == nullptr || !rounding);
@@ -326,7 +345,7 @@ RdoqResult tcq_quantize(
 // all-zero block at their exact cost, and the replay checks the states it visits. Its scratch
 // is `RdoqWorkspace::tcq_block`, `alt_level` and `states`; it allocates nothing.
 RdoqResult
-tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, std::optional<int64_t> rounding = std::nullopt) NY_PRE(
+tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, std::optional<int64_t> rounding = std::nullopt, RdoqFacts facts = RdoqFacts::Compute) NY_PRE(
     rdoq_block_valid(block) && block.rate->use_tcq
 ) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size()) NY_PRE(sink == nullptr || !rounding);
 

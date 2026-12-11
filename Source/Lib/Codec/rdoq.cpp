@@ -110,9 +110,14 @@ Facts compute_facts(
     int const dq_shift = block.quant.log_scale + static_cast<int>(tcq);
     std::array<int32_t, 2> const& dequant = block.quant.quantizer.dequant;
     std::span<QmVal const> const inverse = block.quant.matrices.inverse;
-    for (size_t pos = 0; pos < n; ++pos) {
-        steps[pos] = inverse.empty() ? dequant[pos == 0 ? 0 : 1]
-                                     : dequant_step(dequant, static_cast<int>(pos), inverse);
+    if (inverse.empty()) {
+        // One step for the first coefficient and one for the others.
+        std::ranges::fill(steps.first(n), dequant[1]);
+        steps[0] = dequant[0];
+    } else {
+        for (size_t pos = 0; pos < n; ++pos) {
+            steps[pos] = dequant_step(dequant, static_cast<int>(pos), inverse);
+        }
     }
     // `scaled_value` of every coefficient.
     block.kernels->scale_coefficients(
@@ -122,6 +127,37 @@ Facts compute_facts(
         scaled.first(n)
     );
     return {.step = steps.first(n), .scaled = scaled.first(n)};
+}
+
+// Whether `work` holds the facts of `block`: read by the contract check alone.
+[[maybe_unused]] bool holds_facts(
+    RdoqBlock const& block,
+    bool const tcq,
+    RdoqWorkspace const& work
+) {
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> steps;
+    [[gnu::uninitialized]] std::array<int64_t, rdoq_max_coeffs> scaled;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+    Facts const facts = compute_facts(block, tcq, steps, scaled);
+    auto const n = block.coeff.size();
+    return std::ranges::equal(facts.step, std::span{work.step}.first(n))
+           && std::ranges::equal(facts.scaled, std::span{work.scaled}.first(n));
+}
+
+// The facts of `block` in `work`: computed there, or what the call before left (`known`).
+Facts workspace_facts(
+    RdoqBlock const& block,
+    bool const tcq,
+    RdoqWorkspace& work,
+    RdoqFacts const known
+) {
+    if (known == RdoqFacts::Compute) {
+        return compute_facts(block, tcq, work.step, work.scaled);
+    }
+    NY_ASSERT(holds_facts(block, tcq, work));
+    auto const n = block.coeff.size();
+    return {.step = std::span{work.step}.first(n), .scaled = std::span{work.scaled}.first(n)};
 }
 
 // What one coefficient position needs: its value, its step and the distortion of each
@@ -1396,14 +1432,17 @@ class Greedy {
 
 } // namespace
 
-RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
-    // Filled by `compute_facts` for the block's coefficients, and left out of the hardened
-    // build's zeroing of locals.
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
-    [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> steps;
-    [[gnu::uninitialized]] std::array<int64_t, rdoq_max_coeffs> scaled;
+namespace {
+
+// `round_levels` with the buffers `compute_facts` fills.
+RdoqResult round_levels_with(
+    RdoqBlock const& block,
+    QuantOutput const& out,
+    std::span<int32_t> const steps,
+    std::span<int64_t> const scaled
+) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<uint8_t, rdoq_max_coeffs> states;
-    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     bool const tcq = block.rate->use_tcq;
     int const eob =
         plain_rounding(block, compute_facts(block, tcq, steps, scaled), out.qcoeff, states);
@@ -1420,6 +1459,22 @@ RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
             coeff_rate(*block.rate, with_levels(block, out.qcoeff), {.first = 0, .end = e.eob});
     }
     return to_result(e, RdoqChoice::Rounding);
+}
+
+} // namespace
+
+RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
+    // Filled by `compute_facts` for the block's coefficients, and left out of the hardened
+    // build's zeroing of locals.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> steps;
+    [[gnu::uninitialized]] std::array<int64_t, rdoq_max_coeffs> scaled;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+    return round_levels_with(block, out, steps, scaled);
+}
+
+RdoqResult round_levels(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out) {
+    return round_levels_with(block, out, work.step, work.scaled);
 }
 
 int rdoq_dequantize(
@@ -1448,9 +1503,10 @@ RdoqResult rdoq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    std::optional<int64_t> const rounding
+    std::optional<int64_t> const rounding,
+    RdoqFacts const known
 ) {
-    Facts const facts = compute_facts(block, false, work.step, work.scaled);
+    Facts const facts = workspace_facts(block, false, work, known);
     int const end = search_end(block, facts, false);
     // The search clears its levels buffer when it ends, before the log reuses it.
     RdoqResult const result = [&] {
@@ -1567,12 +1623,13 @@ RdoqResult tcq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    std::optional<int64_t> const rounding
+    std::optional<int64_t> const rounding,
+    RdoqFacts const known
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::ranges::fill(out.qcoeff, 0);
-    Facts const facts = compute_facts(block, true, work.step, work.scaled);
+    Facts const facts = workspace_facts(block, true, work, known);
     int const end = search_end(block, facts, true);
     std::span<TcqCoefficient> const coeffs = std::span{work.tcq_coeffs}.first(as_index(end));
     fill_tcq_coefficients(
@@ -1629,11 +1686,12 @@ RdoqResult tcq_block_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    std::optional<int64_t> const rounding
+    std::optional<int64_t> const rounding,
+    RdoqFacts const known
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
-    Facts const facts = compute_facts(block, true, work.step, work.scaled);
+    Facts const facts = workspace_facts(block, true, work, known);
     int const end = search_end(block, facts, true);
     TcqBlockArgs const args{
         .rate = &ctx,
