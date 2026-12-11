@@ -1065,6 +1065,39 @@ class SuperblockSearch {
     // pass its levels and type.
     void write_tx_block(TxBlockPlace const& place, TxOutcome const& best, uint8_t context);
 
+    // What `finish_tx_block` carries from one transform it tries to the next.
+    struct TxBlockSearch;
+    // A transform the first pass of `finish_tx_block` could code.
+    struct RoundedTx;
+
+    // What trying one transform found. It is returned in two registers.
+    struct TxTried {
+        RdCost cost = infeasible_cost;
+        int32_t eob = 0;
+        // False where there was nothing new to cost: the levels code nothing and the empty
+        // block was tried already (it costs the same whatever the transform), or the trellis
+        // run again kept the rounded levels.
+        bool costed = false;
+    };
+
+    // Quantizes `choice` for `tx` (with the trellis or by rounding; `again` is its entry of
+    // the first pass on the second), costs the levels and keeps them when cheapest. An
+    // infeasible cost when the syntax cannot carry them.
+    TxTried try_tx_levels(TxBlockSearch& tx, TxChoice choice, bool trellis, RoundedTx const* again);
+    // Offers the levels `candidate` costed to `tx`: they are the best when cheapest, and the
+    // first pass (`first`) lists them for the second.
+    TxTried offer_tx_levels(
+        TxBlockSearch& tx,
+        TxCandidate const& candidate,
+        TxChoice choice,
+        bool trellis,
+        bool first,
+        bool known
+    );
+    // The first pass over `choice`: rounding, or the one quantizer asked for. True to stop
+    // trying transforms.
+    bool first_tx_pass(TxBlockSearch& tx, TxChoice choice);
+
     // Transforms, quantizes and reconstructs the predicted transform block with each type of
     // `search.types` (luma) or DCT_DCT (chroma), keeps the cheapest, and writes its
     // reconstruction and context bytes. In a search each type is quantized by plain rounding;
