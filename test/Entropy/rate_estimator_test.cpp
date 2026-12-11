@@ -590,8 +590,10 @@ CoeffCase random_coeff_case(Rng& rng, std::optional<TxSize> const size = std::nu
 }
 
 void write_coeffs(auto& enc, FrameContext& fc, CoeffBlock const& block) {
-    if (nyav2::write_all_zero_and_eob(enc, fc, block) > 0) {
-        static_cast<void>(nyav2::write_coeff_levels(enc, fc, block));
+    int const eob = nyav2::coded_eob(block);
+    nyav2::write_all_zero_and_eob(enc, fc, block, eob);
+    if (eob > 0) {
+        static_cast<void>(nyav2::write_coeff_levels(enc, fc, block, eob));
     }
 }
 

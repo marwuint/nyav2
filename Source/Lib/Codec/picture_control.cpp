@@ -83,12 +83,16 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     auto const units = static_cast<size_t>(sequence.superblock_size_mi)
                        * static_cast<size_t>(sequence.superblock_size_mi);
     size_t samples = units * 16;
+    // A transform block is 4x4 samples of its plane or more.
+    size_t tx_blocks = units;
     if (sequence.format != ChromaFormat::Yuv400) {
         int const shift = subsampling_x(sequence.format) + subsampling_y(sequence.format);
         samples += 2 * ((units * 16) >> static_cast<unsigned>(shift));
+        tx_blocks += 2 * (units >> static_cast<unsigned>(shift));
     }
     for (SuperblockState& superblock : superblocks) {
         superblock.partitions.reserve(2 * units);
+        superblock.eobs.reserve(tx_blocks);
         superblock.coefficients.reserve(samples);
         superblock.tx_types.reserve(units);
         superblock.inter_modes.reserve(units / 4);
@@ -99,6 +103,7 @@ void CodingState::recycle() {
     mode_info.reset();
     for (SuperblockState& superblock : superblocks) {
         superblock.partitions.clear();
+        superblock.eobs.clear();
         superblock.coefficients.clear();
         superblock.tx_types.clear();
         superblock.inter_modes.clear();

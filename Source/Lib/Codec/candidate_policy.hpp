@@ -16,6 +16,7 @@
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/tx_writer.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/motion_search.hpp"
 #include "Intra/sample_sums.hpp"
 #include "Nn/nn_kernels.hpp"
 
@@ -477,6 +478,16 @@ struct MotionFeatures {
     // empty where it did not search the reference.
     std::inplace_vector<Mv, 4> area;
 };
+
+// How NEWMV refines the whole-sample vector of its search (`subpel_search_level`).
+struct SubpelRefinement {
+    SubpelShape shape = SubpelShape::Pattern;
+    int max_moves = 2;
+
+    friend constexpr bool operator==(SubpelRefinement const&, SubpelRefinement const&) = default;
+};
+
+[[nodiscard]] SubpelRefinement subpel_refinement(PictureFeatures const& speed);
 
 class CandidatePolicy {
   public:

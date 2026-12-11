@@ -508,13 +508,13 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
         luma_out = {.cost = cost(rate, 0) + luma.cost, .has_coefficients = luma.has_coefficients};
         first_coded = luma.tx.first_coded;
     } else {
-        bool saved = false;
+        BestState saved;
         LumaChoice const luma =
             search_luma_mode(block, features, LumaMode{}, mode_rate, bound, saved);
         if (luma.cost >= infeasible_cost) {
             return {};
         }
-        take_best();
+        take_best(saved);
         leaf.tx_partition = luma.partition;
         leaf.luma_tx = luma.tx;
         luma_out = {.cost = luma.cost, .has_coefficients = luma.has_coefficients};
@@ -615,6 +615,21 @@ void SuperblockSearch::estimate_motion() {
     );
 }
 
+Rate SuperblockSearch::mv_difference_estimate(Mv const diff, MvPrecision const precision) {
+    // The magnitudes are coded apart from the signs (`write_mv_magnitudes`), so the four
+    // differences of the same magnitudes share a rate. A component is far inside 28 bits
+    // (MV_LOW to MV_UPP).
+    uint64_t const key = (static_cast<uint64_t>(std::to_underlying(precision)) << 56U)
+                         | (static_cast<uint64_t>(std::abs(diff.row)) << 28U)
+                         | static_cast<uint64_t>(std::abs(diff.col));
+    if (Rate const* const known = buffers_.mv_memo.find(key)) {
+        return *known;
+    }
+    Rate const rate = mv_difference_rate(buffers_.frozen->nmvc, diff, precision);
+    buffers_.mv_memo.insert(key, rate);
+    return rate;
+}
+
 Mv SuperblockSearch::search_new_mv(
     PartitionBlock const& block,
     int ref,
@@ -632,13 +647,12 @@ Mv SuperblockSearch::search_new_mv(
     SearchPlane const plane =
         search_plane(picture_.references[static_cast<size_t>(ref)]->reconstruction(), 0);
     MvPrecision const precision = inter_->tools.frame_precision;
-    NmvContext& nmvc = buffers_.frozen->nmvc;
     int64_t const multiplier = satd_multiplier_;
     // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD.
     auto const mv_cost = [&](Mv const mv) -> MotionCost {
         Mv const diff = mv_difference(mv, pred, precision, false);
         Rate const rate = mv_difference_codable(diff, precision, false)
-                              ? mv_difference_rate(nmvc, diff, precision)
+                              ? mv_difference_estimate(diff, precision)
                               : Rate::bits(64);
         return static_cast<MotionCost>(((int64_t{rate.value} * multiplier) >> rate_shift) >> 8);
     };
@@ -674,6 +688,7 @@ Mv SuperblockSearch::search_new_mv(
     if (pred != to_mv(coarse.mv)) {
         subpel_starts.push_back(pred);
     }
+    SubpelRefinement const refinement = subpel_refinement(picture_.features);
     SubpelMatch const fine = subpel_search(
         target,
         plane,
@@ -681,11 +696,12 @@ Mv SuperblockSearch::search_new_mv(
             .starts = subpel_starts,
             .pattern = square_pattern,
             .precision = precision,
-            .max_moves = 2,
+            .max_moves = refinement.max_moves,
             .filter = block_filter(false),
+            .shape = refinement.shape,
         },
         sequence_.bit_depth,
-        mv_cost,
+        each_mv_cost(mv_cost),
         kernels
     );
     return fine.mv;
@@ -915,10 +931,10 @@ void SuperblockSearch::search_inter(
     RdCost bound,
     RdCost& best,
     LeafOutcome& out,
-    bool& saved
+    BestState& saved
 ) {
     // The block's own area as the decoder sees it before the block.
-    restore_checkpoint();
+    restore_checkpoint(saved);
     InterFeatures const inter_features = reference_features(block, features);
     DecisionKey const reference_key = key(DecisionKind::InterReference, block);
     InterReferenceCandidates const answer = policy_.inter_references(inter_features);
@@ -994,7 +1010,7 @@ void SuperblockSearch::search_inter(
             if (!skip && candidate.choice.skip_mode) {
                 break;
             }
-            restore_checkpoint();
+            restore_checkpoint(saved);
             LeafDecision leaf{.is_inter = true, .skip = skip, .inter = candidate.choice};
             RdCost const limit = std::min(bound, best);
             InterOutcome const coded = code_inter(block, features, prediction, leaf, limit, false);

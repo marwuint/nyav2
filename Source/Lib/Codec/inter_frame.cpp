@@ -215,8 +215,8 @@ InterpFilter choose_interpolation_filter(
     MotionEstimationPlan const plan =
         motion_estimation_plan(features, picture.source_pyramid.levels());
     MotionSearchKernels const kernels = motion_kernels(*sequence.kernels);
-    auto const no_cost = [](Mv) -> MotionCost {
-        return 0;
+    auto const no_cost = [](std::span<Mv const>, std::span<MotionCost> const costs) {
+        std::ranges::fill(costs, MotionCost{0});
     };
 
     constexpr std::array filters{

@@ -523,7 +523,15 @@ namespace {
 // The prediction is made and compared in tiles of at most this side, so the buffers stay small.
 // Kernels are chosen from the whole block's size, so tiling does not change the prediction.
 constexpr int motion_tile_side = 64;
-constexpr int motion_tile_rows = motion_tile_side + inter_extra_rows;
+// The candidates of a refinement step that lie in one column are predicted from one horizontal
+// pass. Their first rows are at most this many rows apart, or they take a pass of their own.
+constexpr int shared_pass_rows = 1;
+constexpr int motion_tile_rows = motion_tile_side + inter_extra_rows + shared_pass_rows;
+// The candidates scored together: a pattern's vectors around one centre.
+constexpr size_t subpel_batch = 16;
+// The vectors a search remembers it scored at a step. One it forgets is scored again, which
+// costs time and changes nothing.
+constexpr size_t subpel_memory = 32;
 
 // The tile buffers of one search. Each tile's convolutions write the part of both buffers
 // that is then read, so neither is zeroed: 17 KB of stores per search would flush the L1 cache.
@@ -536,8 +544,25 @@ struct SubpelScratch {
 
 // NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
-// Distortion of the prediction of `block` from `ref` at `mv` (7.13.3.18 with the single
-// rounding), in `metric`.
+// Where the prediction of a vector reads: the sample its first tap pair straddles and the
+// filter phases.
+struct SubpelPosition {
+    int x0 = 0;
+    int y0 = 0;
+    int phase_x = 0;
+    int phase_y = 0;
+
+    [[nodiscard]] bool same_column(SubpelPosition const& other) const {
+        return x0 == other.x0 && phase_x == other.phase_x;
+    }
+
+    [[nodiscard]] bool full_sample() const {
+        return phase_x == 0 && phase_y == 0;
+    }
+};
+
+// Distortions of the predictions of `block` from `ref` (7.13.3.18 with the single rounding),
+// in `metric`.
 struct SubpelEvaluator {
     SubpelScratch& scratch;
     SearchBlock block;
@@ -547,44 +572,259 @@ struct SubpelEvaluator {
     BitDepth depth = BitDepth::Ten;
     MotionSearchKernels const& kernels;
 
-    [[nodiscard]] MotionCost distortion(Mv const mv) const {
+    [[nodiscard]] SubpelPosition position(Mv const mv) const {
         constexpr int phase_shift = scale_subpel_bits - subpel_bits;
+        InterPosition const at =
+            inter_position(block.x, block.y, mv, MvUnit::EighthLuma, PlaneSubsampling{});
+        return {
+            .x0 = at.x >> scale_subpel_bits,
+            .y0 = at.y >> scale_subpel_bits,
+            .phase_x = (at.x >> phase_shift) & (subpel_phases - 1),
+            .phase_y = (at.y >> phase_shift) & (subpel_phases - 1),
+        };
+    }
+
+    [[nodiscard]] MotionCost compare(
+        ConstPlaneView const original,
+        ConstPlaneView const pred
+    ) const {
+        return metric == SubpelMetric::Sad ? MotionCost{kernels.sad(original, pred)}
+                                           : static_cast<MotionCost>(kernels.sse(original, pred));
+    }
+
+    // A vector of whole samples predicts the reference's own samples: both passes filter with
+    // the one tap of 128, which the two roundings undo.
+    [[nodiscard]] MotionCost full_sample(SubpelPosition const at) const {
+        int const width = block.source.width;
+        int const height = block.source.height;
+        return compare(block.source, padded_region(ref, at.x0, at.y0, width, height));
+    }
+
+    // Adds to `totals[m]` the distortion at `positions[m]` for each `m` of `members`. They lie in
+    // one column and start at most `shared_pass_rows` rows below `top`: each tile is filtered
+    // across once, and down once per member.
+    void column(
+        std::span<SubpelPosition const> const positions,
+        std::span<uint8_t const> const members,
+        int const top,
+        int const spread,
+        std::span<MotionCost> const totals
+    ) const {
         constexpr int lead = (subpel_taps / 2) - 1;
         int const width = block.source.width;
         int const height = block.source.height;
-        InterPosition const position =
-            inter_position(block.x, block.y, mv, MvUnit::EighthLuma, PlaneSubsampling{});
-        int const x0 = position.x >> scale_subpel_bits;
-        int const y0 = position.y >> scale_subpel_bits;
-        SubpelKernel const kernel_x =
-            subpel_kernel(filter, width, (position.x >> phase_shift) & (subpel_phases - 1));
-        SubpelKernel const kernel_y =
-            subpel_kernel(filter, height, (position.y >> phase_shift) & (subpel_phases - 1));
-
-        MotionCost total = 0;
+        SubpelPosition const& first = positions[members.front()];
+        SubpelKernel const kernel_x = subpel_kernel(filter, width, first.phase_x);
         for (int ty = 0; ty < height; ty += motion_tile_side) {
             int const th = std::min(motion_tile_side, height - ty);
             for (int tx = 0; tx < width; tx += motion_tile_side) {
                 int const tw = std::min(motion_tile_side, width - tx);
+                int const rows = th + inter_extra_rows + spread;
                 ConstPlaneView const src = padded_region(
                     ref,
-                    x0 + tx - lead,
-                    y0 + ty - lead,
+                    first.x0 + tx - lead,
+                    top + ty - lead,
                     tw + subpel_taps - 1,
-                    th + inter_extra_rows
+                    rows
                 );
-                InterIntermediateView const
-                    im(scratch.intermediate.data(), tw, tw, th + inter_extra_rows);
-                PlaneView const pred(scratch.prediction.data(), tw, tw, th);
+                InterIntermediateView const im(scratch.intermediate.data(), tw, tw, rows);
                 kernels.convolve_horizontal(src, kernel_x, im, depth);
-                kernels.convolve_vertical(ConstInterIntermediateView(im), kernel_y, pred, depth);
+                PlaneView const pred(scratch.prediction.data(), tw, tw, th);
                 ConstPlaneView const original = block.source.subview(tx, ty, tw, th);
-                total += metric == SubpelMetric::Sad
-                             ? MotionCost{kernels.sad(original, pred)}
-                             : static_cast<MotionCost>(kernels.sse(original, pred));
+                for (uint8_t const member : members) {
+                    SubpelPosition const& at = positions[member];
+                    kernels.convolve_vertical(
+                        ConstInterIntermediateView(im)
+                            .subview(0, at.y0 - top, tw, th + inter_extra_rows),
+                        subpel_kernel(filter, height, at.phase_y),
+                        pred,
+                        depth
+                    );
+                    totals[member] += compare(original, pred);
+                }
             }
         }
-        return total;
+    }
+
+    // The distortion at each of `mvs`, at most `subpel_batch` of them.
+    void distortions(std::span<Mv const> const mvs, std::span<MotionCost> const out) const {
+        std::array<SubpelPosition, subpel_batch> positions{};
+        std::array<bool, subpel_batch> done{};
+        for (size_t i = 0; i < mvs.size(); ++i) {
+            positions[i] = position(mvs[i]);
+            out[i] = 0;
+        }
+        for (size_t i = 0; i < mvs.size(); ++i) {
+            if (done[i]) {
+                continue;
+            }
+            if (positions[i].full_sample()) {
+                out[i] = full_sample(positions[i]);
+                continue;
+            }
+            // The vectors after this one in its column that one pass reaches. `i` is the
+            // first of them left, so no other starts above `top` by more than the spread.
+            int top = positions[i].y0;
+            for (size_t j = i + 1; j < mvs.size(); ++j) {
+                if (!done[j] && !positions[j].full_sample()
+                    && positions[j].same_column(positions[i])) {
+                    top = std::min(top, positions[j].y0);
+                }
+            }
+            top = std::max(top, positions[i].y0 - shared_pass_rows);
+            std::inplace_vector<uint8_t, subpel_batch> members;
+            int spread = 0;
+            for (size_t j = i; j < mvs.size(); ++j) {
+                SubpelPosition const& at = positions[j];
+                if (!done[j] && !at.full_sample() && at.same_column(positions[i]) && at.y0 >= top
+                    && at.y0 - top <= shared_pass_rows) {
+                    members.push_back(static_cast<uint8_t>(j));
+                    spread = std::max(spread, at.y0 - top);
+                    done[j] = true;
+                }
+            }
+            column(std::span{positions}.first(mvs.size()), members, top, spread, out);
+        }
+    }
+};
+
+// The candidates of a search, scored a batch at a time and offered in the order named.
+struct SubpelSearch {
+    SubpelEvaluator const& evaluator;
+    MvCostsFn mv_costs;
+    FullpelBounds bounds;
+    Best<SubpelMatch> best{};
+    std::inplace_vector<Mv, subpel_batch> batch;
+    std::inplace_vector<Mv, subpel_memory> scored;
+    bool moved = false;
+
+    // A step starts from its centre. The vectors of the steps before lie on a coarser grid
+    // around it, so none of them comes up again.
+    void start_step() {
+        scored.clear();
+        scored.push_back(best.match.mv);
+    }
+
+    // A vector scored before cannot win now: the best costs no more than it, and ties go to
+    // the first.
+    void add(Mv const mv) {
+        if (std::ranges::contains(scored, mv)) {
+            return;
+        }
+        batch.push_back(mv);
+        if (batch.size() == subpel_batch) {
+            score();
+        }
+    }
+
+    void score() {
+        std::array<MotionCost, subpel_batch> costs{};
+        offer(batch, costs);
+        for (Mv const mv : batch) {
+            if (scored.size() < subpel_memory) {
+                scored.push_back(mv);
+            }
+        }
+        batch.clear();
+    }
+
+    // Offers `mvs` in order; `costs[i]` is the cost of `mvs[i]`.
+    void offer(std::span<Mv const> const mvs, std::span<MotionCost> const costs) {
+        if (mvs.empty()) {
+            return;
+        }
+        std::array<MotionCost, subpel_batch> distortion{};
+        evaluator.distortions(mvs, std::span{distortion}.first(mvs.size()));
+        mv_costs(mvs, costs.first(mvs.size()));
+        for (size_t i = 0; i < mvs.size(); ++i) {
+            costs[i] += distortion[i];
+            bool const better =
+                best.offer({.mv = mvs[i], .cost = costs[i], .distortion = distortion[i]});
+            moved = moved || better;
+        }
+    }
+
+    // Offers the vectors of `mvs` inside the bounds, in order. A vector outside costs the
+    // most, as svt_check_better has it.
+    template<size_t N>
+    std::array<MotionCost, N> offer_inside(std::array<Mv, N> const& mvs) {
+        std::array<MotionCost, N> costs{};
+        costs.fill(std::numeric_limits<MotionCost>::max());
+        std::inplace_vector<Mv, N> inside;
+        std::inplace_vector<uint8_t, N> index;
+        for (size_t i = 0; i < N; ++i) {
+            if (bounds.contains(mvs[i])) {
+                inside.push_back(mvs[i]);
+                index.push_back(static_cast<uint8_t>(i));
+            }
+        }
+        std::array<MotionCost, N> scored_costs{};
+        offer(inside, scored_costs);
+        for (size_t i = 0; i < inside.size(); ++i) {
+            costs[index[i]] = scored_costs[i];
+        }
+        return costs;
+    }
+
+    // `SubpelShape::Pattern` around the best.
+    void pattern_step(std::span<FullpelMv const> const pattern, int const step, int const moves) {
+        start_step();
+        for (int move = 0; move < moves; ++move) {
+            Mv const centre = best.match.mv;
+            moved = false;
+            for (FullpelMv const offset : pattern) {
+                Mv const mv{
+                    .row = centre.row + (step * offset.row),
+                    .col = centre.col + (step * offset.col),
+                };
+                if (bounds.contains(mv)) {
+                    add(mv);
+                }
+            }
+            score();
+            if (!moved) {
+                break;
+            }
+        }
+    }
+
+    // `SubpelShape::Tree` around the best: svt_first_level_check, then
+    // svt_second_level_check_v2 where `second` asks for it.
+    void tree_step(int const step, bool const second) {
+        Mv const centre = best.match.mv;
+        std::array<MotionCost, 4> const side = offer_inside(
+            std::array{
+                Mv{.row = centre.row, .col = centre.col - step},
+                Mv{.row = centre.row, .col = centre.col + step},
+                Mv{.row = centre.row - step, .col = centre.col},
+                Mv{.row = centre.row + step, .col = centre.col},
+            }
+        );
+        Mv diagonal{
+            .row = side[2] <= side[3] ? -step : step,
+            .col = side[0] <= side[1] ? -step : step,
+        };
+        offer_inside<1>({{{.row = centre.row + diagonal.row, .col = centre.col + diagonal.col}}});
+        Mv const first = best.match.mv;
+        if (!second || first == centre) {
+            return;
+        }
+        // The corner did not win: search away from it.
+        if (first.row == centre.row) {
+            diagonal.row = -diagonal.row;
+        } else if (first.col == centre.col) {
+            diagonal.col = -diagonal.col;
+        }
+        MotionCost const before = best.match.cost;
+        offer_inside(
+            std::array{
+                Mv{.row = first.row + diagonal.row, .col = first.col},
+                Mv{.row = first.row, .col = first.col + diagonal.col},
+            }
+        );
+        if (best.match.cost < before) {
+            offer_inside<1>({{{.row = first.row + diagonal.row, .col = first.col + diagonal.col}}});
+        }
     }
 };
 
@@ -595,7 +835,7 @@ SubpelMatch subpel_search(
     SearchPlane const ref,
     SubpelPlan const& plan,
     BitDepth const depth,
-    MvCostFn const mv_cost,
+    MvCostsFn const mv_costs,
     MotionSearchKernels const& kernels
 ) {
     FullpelBounds const bounds =
@@ -610,41 +850,36 @@ SubpelMatch subpel_search(
         .depth = depth,
         .kernels = kernels,
     };
-    auto const evaluate = [&](Mv const mv) {
-        MotionCost const distortion = evaluator.distortion(mv);
-        return SubpelMatch{.mv = mv, .cost = distortion + mv_cost(mv), .distortion = distortion};
+    SubpelSearch search{
+        .evaluator = evaluator,
+        .mv_costs = mv_costs,
+        .bounds = bounds,
+        .batch = {},
+        .scored = {},
     };
 
     // Starts are clamped to the whole-sample bounds, which are multiples of every step down to
     // one sample, so lowering keeps them inside.
-    Best<SubpelMatch> best;
     for (Mv const start : plan.starts) {
         Mv const clamped{
             .row = std::clamp(start.row, bounds.min_row * 8, bounds.max_row * 8),
             .col = std::clamp(start.col, bounds.min_col * 8, bounds.max_col * 8),
         };
-        best.offer(evaluate(lower_mv_precision(clamped, plan.precision)));
+        search.add(lower_mv_precision(clamped, plan.precision));
+    }
+    search.score();
+    if (plan.max_moves == 0) {
+        return search.best.match;
     }
     int const finest = 1 << precision_shift(plan.precision);
     for (int step = 4; step >= finest; step /= 2) {
-        for (int move = 0; move < plan.max_moves; ++move) {
-            Mv const centre = best.match.mv;
-            bool moved = false;
-            for (FullpelMv const offset : plan.pattern) {
-                Mv const mv{
-                    .row = centre.row + (step * offset.row),
-                    .col = centre.col + (step * offset.col),
-                };
-                if (bounds.contains(mv)) {
-                    moved = best.offer(evaluate(mv)) || moved;
-                }
-            }
-            if (!moved) {
-                break;
-            }
+        if (plan.shape == SubpelShape::Tree) {
+            search.tree_step(step, plan.max_moves > 1);
+        } else {
+            search.pattern_step(plan.pattern, step, plan.max_moves);
         }
     }
-    return best.match;
+    return search.best.match;
 }
 
 // --- Default candidate policy --------------------------------------------------------------

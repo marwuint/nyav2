@@ -204,7 +204,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
     LumaMode luma,
     Rate mode_rate,
     RdCost bound,
-    bool& saved
+    BestState& saved
 ) {
     uint16_t const legal = legal_tx_partitions(block.size);
     TxPartitionCandidates answer;
@@ -244,7 +244,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
     bool first = true;
     for (TxPartition const partition : partitions) {
         if (!first) {
-            restore_checkpoint();
+            restore_checkpoint(saved);
         }
         first = false;
         Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, partition));
@@ -402,10 +402,10 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     }
     LumaChoice best;
     bool first = true;
-    bool saved = false;
+    BestState saved;
     for (size_t const i : list.order) {
         if (!first) {
-            restore_checkpoint();
+            restore_checkpoint(saved);
         }
         first = false;
         LumaChoice const choice = search_luma_mode(
@@ -432,7 +432,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     if (tools_.enable_mrls && is_directional_mode(best.luma.mode)) {
         search_mrl(block, features, bound, best, saved);
     }
-    take_best();
+    take_best(saved);
     pop_checkpoint();
     return best;
 }
@@ -442,7 +442,7 @@ void SuperblockSearch::search_mrl(
     BlockFeatures const& features,
     RdCost bound,
     LumaChoice& best,
-    bool& saved
+    BestState& saved
 ) {
     DecisionKey const mrl_key = key(DecisionKind::Mrl, block);
     MrlCandidates const answer = policy_.mrl_lines({.block = features, .luma = best.luma});
@@ -465,7 +465,7 @@ void SuperblockSearch::search_mrl(
     LumaMode const base = best.luma;
     for (uint8_t const line : std::span(lines).subspan(1)) {
         LumaMode const luma{.mode = base.mode, .angle_delta = base.angle_delta, .mrl_index = line};
-        restore_checkpoint();
+        restore_checkpoint(saved);
         Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
         LumaChoice const choice =
             search_luma_mode(block, features, luma, rate, std::min(bound, best.cost), saved);

@@ -473,11 +473,11 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     push_checkpoint(block, 1, planes_);
     ChromaChoice best;
     bool first = true;
-    bool saved = false;
+    BestState saved;
     // Codes one candidate from the checkpoint. Returns its cost.
     auto const attempt = [&](UvPredictionMode uv, Rate rate, CflChoice cfl) {
         if (!first) {
-            restore_checkpoint();
+            restore_checkpoint(saved);
         }
         first = false;
         RdCost const header = cost(rate, 0);
@@ -522,7 +522,7 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
         pop_checkpoint();
         return best;
     }
-    take_best();
+    take_best(saved);
     pop_checkpoint();
     chroma_note.chosen(static_cast<uint8_t>(best.uv));
     if (best.uv == UvPredictionMode::Cfl) {

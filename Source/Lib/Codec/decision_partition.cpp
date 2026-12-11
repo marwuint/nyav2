@@ -77,13 +77,13 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
         return search_intra(block, features, infeasible_cost, bound, out);
     }
     push_checkpoint(block, 0, planes_);
-    bool saved = false;
+    BestState saved;
     RdCost best = infeasible_cost;
     if (picture_.features.intra_after_inter != 0) {
         // Inter first: the intra search is bounded by the best inter cost, which also competes
         // with the luma modes in its plain-transform stage.
         search_inter(block, features, bound, best, out, saved);
-        restore_checkpoint();
+        restore_checkpoint(saved);
         LeafOutcome intra;
         RdCost const limit = std::min(bound, best);
         RdCost const cost = search_intra(block, features, best, limit, intra);
@@ -99,13 +99,14 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
         }
         search_inter(block, features, bound, best, out, saved);
     }
-    if (saved) {
-        take_best();
+    bool const kept = saved.kept();
+    if (kept) {
+        take_best(saved);
     } else {
         restore_checkpoint();
     }
     pop_checkpoint();
-    return saved ? best : infeasible_cost;
+    return kept ? best : infeasible_cost;
 }
 
 RdCost SuperblockSearch::search_intra(
@@ -385,14 +386,14 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     CacheNode best;
     RdCost best_cost = infeasible_cost;
     bool first = true;
-    bool saved = false;
+    BestState saved;
     // The policy ended the search after PARTITION_NONE (`stop_after_none`).
     bool stopped = false;
     RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
     // Returns whether the search of the block ends here.
     auto const evaluate = [&](PartitionType partition) {
         if (!first) {
-            restore_checkpoint();
+            restore_checkpoint(saved);
         }
         first = false;
         LeafOutcome leaf;
@@ -444,8 +445,8 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     if (logging && best_cost < infeasible_cost) {
         partition_note.chosen(static_cast<uint8_t>(best.partition));
     }
-    if (saved) {
-        take_best();
+    if (saved.kept()) {
+        take_best(saved);
     } else {
         restore_checkpoint();
     }
