@@ -18,6 +18,7 @@ std::string_view stage_name(StageId stage) {
         "encode-decode",
         "deblock",
         "cdef",
+        "ccso search",
         "ccso",
         "loop restoration",
         "gdf",

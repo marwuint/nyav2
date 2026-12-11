@@ -19,6 +19,16 @@
 
 namespace nyav2 {
 
+FilterLevels filter_levels(PictureFeatures const& features, bool reference) {
+    // At the fastest search level the top layer spends no bits on filters.
+    auto const level = [reference](uint8_t value) -> uint8_t {
+        return !reference && value == 1 ? 0 : std::min<uint8_t>(value, 3);
+    };
+    FilterLevels levels;
+    levels.ccso = level(features.ccso_level);
+    return levels;
+}
+
 namespace {
 
 constexpr std::array non_directional{

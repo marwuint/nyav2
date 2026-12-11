@@ -717,6 +717,11 @@ int main() {
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
     the_decision_models_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);
+    identical_for_every_thread_count(
+        "ccso search",
+        with_features(std::array{"ccso_level=3"}, false),
+        9
+    );
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     identical_for_every_thread_count(
         "every in-loop filter inside tiles",

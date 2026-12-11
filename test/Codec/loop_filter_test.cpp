@@ -5,6 +5,7 @@
 #include "Runtime/object_pool.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <set>
@@ -78,6 +79,79 @@ void check_restoration_units(LrPlaneParams const& plane, bool switchable) {
     CHECK(filters.size() > 1);
 }
 
+// The same +3 correction applies to opposite halves of two pictures. Keep the
+// table from the first picture and signal fresh switches on the second.
+void ccso_switches_and_reuse() {
+    EncoderConfig config;
+    config.width = 512;
+    config.height = 64;
+    config.superblock_size = 64;
+    config.thread_count = 1;
+    config.filters.ccso_modes = {CcsoMode::Band, CcsoMode::Off, CcsoMode::Off};
+    auto const sequence = SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    auto make_picture = [&](int border) {
+        auto created = Picture::create(sequence->width, sequence->height, sequence->format, border);
+        CHECK(created.has_value());
+        return std::move(*created);
+    };
+    ObjectPool<CodingState> states(1, [&](size_t) {
+        return CodingState(*sequence, make_picture(0));
+    });
+    ObjectPool<Picture> buffers(1, [&](size_t) {
+        return make_picture(sequence->border);
+    });
+    ObjectPool<nyav2::ReferenceEntry> references(1, [&](size_t) {
+        return nyav2::ReferenceEntry(*sequence);
+    });
+    PictureControl picture(*sequence, make_picture(sequence->border), 0);
+    picture.coding = states.try_acquire();
+    picture.reconstruction = buffers.try_acquire();
+    picture.reference = references.try_acquire().share();
+    picture.features.ccso_level = 2;
+    picture.rdmult = 2048;
+    auto& state = picture.coding->filters;
+    auto const decide = [&](size_t active) {
+        nyav2::choose_loop_filters(*sequence, picture);
+        for (int y = 0; y < config.height; ++y) {
+            std::ranges::fill(picture.reconstruction->coded_plane(0).row(y), 80);
+            std::ranges::fill(state.cdef_frame.coded_plane(0).row(y), 80);
+            auto const src = picture.source.coded_plane(0).row(y);
+            std::ranges::fill(src, 80);
+            std::ranges::fill(src.subspan(active * 256, 256), 83);
+        }
+        state.ccso_search.measure(*sequence, picture, 0);
+        state.ccso_search.decide(*sequence, picture);
+        auto const& flags = state.params.ccso_blk[0];
+        CHECK(flags.size() == 2);
+        if (flags.size() == 2) {
+            CHECK(flags[active] == 1);
+            CHECK(flags[1 - active] == 0);
+        }
+    };
+    decide(0);
+    auto const& params = state.params.ccso;
+    CHECK(params.has_value());
+    if (params) {
+        CHECK(params->planes[0].has_value());
+        CHECK(!params->reuse[0].params);
+    }
+    picture.references.emplace_back(picture.reference);
+    picture.reference.reset();
+    picture.type = nyav2::FrameType::Inter;
+    picture.frame.derived.num_total_refs = 1;
+    picture.frame.context.slots[0].emplace();
+    decide(1);
+    CHECK(params.has_value());
+    if (params) {
+        CHECK(params->reuse[0].params);
+        CHECK(params->reuse[0].ref == 0);
+    }
+}
+
 void neighbouring_units_differ() {
     auto const sequence = SequenceControl::create(every_filter());
     CHECK(sequence.has_value());
@@ -117,6 +191,7 @@ void neighbouring_units_differ() {
 } // namespace
 
 int main() {
+    ccso_switches_and_reuse();
     neighbouring_units_differ();
     return check_result();
 }

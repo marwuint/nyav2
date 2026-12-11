@@ -3,6 +3,7 @@
 #include "Bitstream/frame_header.hpp"
 #include "Codec/block_geometry.hpp"
 #include "Codec/block_walk.hpp"
+#include "Codec/ccso_search.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -105,6 +106,7 @@ struct LoopFilterState {
     LoopFilterTiles tiles;
     LoopFilterFacts facts;
     LoopFilterParams params;
+    CcsoSearch ccso_search;
     // CdefFrame, a picture of the sequence's size.
     Picture cdef_frame;
     // The deblocked rows beside each stripe, for loop restoration and for GDF (luma only, two
@@ -120,7 +122,7 @@ struct LoopFilterState {
 [[nodiscard]] int deblocking_par_bits(LoopFilterConfig const& config);
 
 // Sets `picture.coding->filters.params` from the sequence's `LoopFilterConfig` and
-// `picture.qindex`. A fixed rule, no search: see the definition for the per-unit choices.
+// `picture.qindex`. Searches replace the fixed choices before the respective filter runs.
 void choose_loop_filters(SequenceControl const& sequence, PictureControl& picture);
 
 // Mode decision's record of a coded block of the shared tree, which carries its own chroma

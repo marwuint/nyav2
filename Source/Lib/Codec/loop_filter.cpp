@@ -1,5 +1,6 @@
 #include "Codec/loop_filter.hpp"
 
+#include "Codec/candidate_policy.hpp"
 #include "Codec/picture_control.hpp"
 #include "Common/bit_math.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -477,6 +478,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     LoopFilterState& state = picture.coding->filters;
     LoopFilterParams& params = state.params;
     LoopFilterConfig const& config = sequence.filters;
+    FilterLevels const levels = filter_levels(picture.features, picture.plan.is_reference);
     params.reset();
     int const planes = plane_count(sequence.format);
     int const width = coded_width(sequence);
@@ -556,7 +558,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     }
 
     // ccso_params (5.18.7.12).
-    if (config.ccso) {
+    if (config.ccso || levels.ccso != 0) {
         int const sb_log2 = std::countr_zero(static_cast<unsigned>(superblock_samples(sequence)));
         params.ccso_unit_log2 =
             ccso_luma_size_log2(sb_log2, false, state.tiles.mi_col_edges, state.tiles.mi_row_edges);
@@ -580,6 +582,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
         }
         params.ccso = ccso;
     }
+    prepare_ccso_search(sequence, picture, levels.ccso);
 }
 
 void record_filter_block(

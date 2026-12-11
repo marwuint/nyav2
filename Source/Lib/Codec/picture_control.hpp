@@ -127,6 +127,10 @@ class ReferenceEntry {
         display_order = -1;
     }
 
+    // The owner sets these before publishing its reconstruction. The frame setup
+    // created in decode order cannot yet know the results of the filter searches.
+    std::array<std::optional<CcsoPlaneParams>, 3> saved_ccso;
+
     int64_t display_order = -1;
 
   private:

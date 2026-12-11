@@ -26,6 +26,7 @@ enum class StageId : uint8_t {
     EncDec,
     Deblock,
     Cdef,
+    CcsoSearch,
     Ccso,
     LoopRestoration,
     Gdf,
@@ -33,7 +34,7 @@ enum class StageId : uint8_t {
     Packetization,
 };
 
-inline constexpr size_t stage_count = 17;
+inline constexpr size_t stage_count = 18;
 
 [[nodiscard]] std::string_view stage_name(StageId stage);
 

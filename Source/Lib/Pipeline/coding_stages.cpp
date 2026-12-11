@@ -217,6 +217,34 @@ class Deblock final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
+// Statistics are private to each unit of the pooled coding state. Only the last worker
+// decides the frame parameters, before any row of the next stage can read them.
+template<auto Member>
+class ParameterSearch final : public ParallelStage {
+  public:
+    explicit ParameterSearch(SequenceControl const& sequence)
+        : sequence_(sequence) {}
+
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        auto const& search = picture.coding->filters.*Member;
+        return {.rows = search.level == 0 ? 1 : sequence_.sb_rows};
+    }
+
+    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        auto& search = picture.coding->filters.*Member;
+        if (search.level != 0) {
+            search.measure(sequence_, picture, row);
+        }
+    }
+
+    void finish(PictureControl& picture) const override {
+        (picture.coding->filters.*Member).decide(sequence_, picture);
+    }
+
+  private:
+    SequenceControl const& sequence_;
+};
+
 // A filter whose superblock rows are independent of each other once the previous filter has
 // finished the picture (see `Codec/loop_filter.hpp`).
 class RowFilter : public ParallelStage {
@@ -409,6 +437,10 @@ void install_coding_stages(StageContext const& context) {
     pipeline.set_stage(StageId::EncDec, std::make_unique<EncDec>(sequence));
     pipeline.set_stage(StageId::Deblock, std::make_unique<Deblock>(sequence));
     pipeline.set_stage(StageId::Cdef, std::make_unique<RowFilter>(sequence, cdef_superblock_row));
+    pipeline.set_stage(
+        StageId::CcsoSearch,
+        std::make_unique<ParameterSearch<&LoopFilterState::ccso_search>>(sequence)
+    );
     pipeline.set_stage(StageId::Ccso, std::make_unique<RowFilter>(sequence, ccso_superblock_row));
     pipeline.set_stage(
         StageId::LoopRestoration,

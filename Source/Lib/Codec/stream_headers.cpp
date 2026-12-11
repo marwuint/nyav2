@@ -1,6 +1,7 @@
 #include "Codec/stream_headers.hpp"
 
 #include "Bitstream/obu.hpp"
+#include "Codec/candidate_policy.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -108,13 +109,15 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_parity_hiding = coefficient_tool == CoefficientTool::ParityHiding;
     tools.cdf_averaging = sequence.cdf_averaging;
     LoopFilterConfig const& filters = sequence.filters;
+    auto const intra_filters = filter_levels(sequence.picture_features({}), true);
+    auto const inter_filters = filter_levels(sequence.picture_features({.is_intra = false}), true);
     header.filter = {
         .disable_loopfilters_across_tiles = filters.independent_tiles,
         .enable_cdef = filters.cdef,
         .enable_gdf = filters.gdf,
         .gdf_unit_matches_sb_size = false,
         .restoration = filters.restoration ? std::optional(LoopRestorationTools{}) : std::nullopt,
-        .enable_ccso = filters.ccso,
+        .enable_ccso = filters.ccso || intra_filters.ccso != 0 || inter_filters.ccso != 0,
         .ccso_unit_matches_sb_size = false,
         // So cdef_on_skip_txfm_frame_enable is 1 (`choose_loop_filters`).
         .cdef_on_skip_txfm = CdefOnSkipTxfm::AlwaysOn,

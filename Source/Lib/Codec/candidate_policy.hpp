@@ -64,6 +64,12 @@
 
 namespace nyav2 {
 
+struct FilterLevels {
+    uint8_t ccso = 0;
+};
+
+[[nodiscard]] FilterLevels filter_levels(PictureFeatures const& features, bool reference);
+
 struct DecisionMap;
 class LearnedModels;
 struct LearnedScratch;

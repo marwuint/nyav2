@@ -208,7 +208,8 @@ struct PictureFeatures {
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
     uint8_t cdef_level = 1;
-    uint8_t ccso_level = 1;
+    // CCSO search. 1 uses axial edges on references, 2 adds diagonals, 3 all supports.
+    uint8_t ccso_level = 0;
     uint8_t restoration_level = 1;
     uint8_t gdf_level = 1;
 
