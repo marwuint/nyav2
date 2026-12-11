@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitstream/sequence_header.hpp"
+#include "Codec/intra_edges.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/scene_detection.hpp"
@@ -244,6 +245,8 @@ struct EncoderConfig {
     IntraToolConfig intra_tools{};
     // Empty selects cfl_ds_filter_index on the first input picture.
     std::optional<CflFilter> cfl_filter = CflFilter::Default;
+    // Empty selects edge filtering and IBP together on the first input picture.
+    std::optional<IntraEdges> intra_edges = IntraEdges{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -349,6 +352,8 @@ class SequenceControl {
     // The intra tools the sequence header turns on.
     IntraToolSet intra_tools{};
     std::optional<CflFilter> cfl_filter = CflFilter::Default;
+    // Empty selects edge filtering and IBP together on the first input picture.
+    std::optional<IntraEdges> intra_edges = IntraEdges{};
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.

@@ -317,6 +317,11 @@ def intra_tool_cases(first: int) -> list[Case]:
     ]
     matrix.append(Case((202, 118), 10, QPS[0], ["--cfl-filter", "auto", "--cfl", "1",
                        "--mhccp", "1", "--lr", "1", "--keyint", "2"], clip=clip, origin=origin))
+    matrix += [
+        Case((176, 144), depth, QPS[0], ["--intra-edges", setting, "--preset", "8",
+             "--mrls", "1", "--dip", "1", "--keyint", "2"], clip=clip, origin=origin)
+        for setting, depth in (("filter", 8), ("ibp", 10), ("none", 10), ("auto", 8))
+    ]
     return matrix
 
 

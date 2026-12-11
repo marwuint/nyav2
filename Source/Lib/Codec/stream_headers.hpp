@@ -16,17 +16,18 @@ namespace nyav2 {
 
 // The sequence header of `sequence`: its size, format, bit depth and superblock size, one
 // layer, the in-loop filters of `sequence.filters`, and the partitions and intra tools of
-// `sequence`. The intra edge filter and IBP are on. CfL, MHCCP, DIP, MRL and intra IST follow
-// `sequence.intra_tools`; TCQ or parity hiding follows `sequence.decisions.coefficient_tool`.
-// These stay off: semi-decoupled partitions, screen content tools, forward skip coding,
-// IDTX for intra, inter secondary transforms, cross-chroma transforms and film grain. Inter
-// frames name their references explicitly (explicit_ref_frame_map) in 8 slots, and these inter
-// tools are off: TIP (it needs motion between the references), global motion (a motion model
-// search), BRU (block-level reference updates), and frame size changes with reference scaling
-// (a resize decision). No frame is a bridge or RAS frame.
+// `sequence`. IBP and edge filtering follow `intra_edges`. CfL, MHCCP, DIP, MRL and intra IST
+// follow `sequence.intra_tools`; TCQ or parity hiding follows
+// `sequence.decisions.coefficient_tool`. These stay off: semi-decoupled partitions, screen content
+// tools, forward skip coding, IDTX for intra, inter secondary transforms, cross-chroma transforms
+// and film grain. Inter frames name their references explicitly (explicit_ref_frame_map) in 8
+// slots, and these inter tools are off: TIP (it needs motion between the references), global motion
+// (a motion model search), BRU (block-level reference updates), and frame size changes with
+// reference scaling (a resize decision). No frame is a bridge or RAS frame.
 [[nodiscard]] SequenceHeader make_sequence_header(
     SequenceControl const& sequence,
-    CflFilter selected = CflFilter::Default
+    CflFilter selected = CflFilter::Default,
+    IntraEdges selected_edges = {}
 );
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with

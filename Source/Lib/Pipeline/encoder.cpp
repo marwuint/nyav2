@@ -77,6 +77,16 @@ void Encoder::submit(PicturePtr picture) {
         }
         picture->cfl_filter = cfl_filter_;
     }
+    if (!sequence_.intra_edges) {
+        if (submitted_ == 0) {
+            intra_edges_ = choose_intra_edges(
+                picture->source.plane(0),
+                sequence_.bit_depth,
+                *sequence_.kernels
+            );
+        }
+        picture->intra_edges = intra_edges_;
+    }
     picture->display_order = submitted_++;
     pipeline_.push(std::move(picture));
 }

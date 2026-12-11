@@ -118,6 +118,7 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     : slot(slot_in)
     , source(std::move(source_in))
     , cfl_filter(sequence.cfl_filter.value_or(CflFilter::Default))
+    , intra_edges(sequence.intra_edges.value_or(IntraEdges{}))
     , sb_activity(static_cast<size_t>(sequence.superblock_count()))
     , source_pyramid(luma_pyramid(sequence))
     , tpl(tpl_layout(sequence))

@@ -712,6 +712,7 @@ int main() {
     intra.intra_tools.dip = nyav2::ToolSwitch::On;
     intra.intra_tools.mrls = nyav2::ToolSwitch::On;
     intra.cfl_filter.reset();
+    intra.intra_edges.reset();
     intra.intra_tools.cfl = nyav2::ToolSwitch::On;
     identical_for_every_thread_count("DIP, multiple reference lines and CfL", intra, 2);
     identical_for_every_cpu_level("DIP and multiple reference lines", intra, 2);

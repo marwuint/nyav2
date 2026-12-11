@@ -63,7 +63,12 @@ namespace {
 
 } // namespace
 
-SequenceHeader make_sequence_header(SequenceControl const& sequence, CflFilter selected) {
+SequenceHeader make_sequence_header(
+    SequenceControl const& sequence,
+    CflFilter selected,
+    IntraEdges selected_edges
+) {
+    IntraEdges const edges = sequence.intra_edges.value_or(selected_edges);
     SequenceHeader header;
     header.profile = profile_of(sequence.format);
     header.chroma_format = sequence.format;
@@ -82,12 +87,12 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, CflFilter s
     };
     header.intra = {
         .enable_dip = sequence.intra_tools.dip,
-        .enable_intra_edge_filter = true,
+        .enable_intra_edge_filter = edges.filter,
         .enable_mrls = sequence.intra_tools.mrls,
         .enable_cfl_intra = sequence.intra_tools.cfl,
         .cfl_ds_filter_index = std::to_underlying(sequence.cfl_filter.value_or(selected)),
         .enable_mhccp = sequence.intra_tools.mhccp,
-        .enable_ibp = true,
+        .enable_ibp = edges.ibp,
     };
     header.screen_content = {
         .screen_content_tools = SeqForce::Off,
@@ -267,7 +272,8 @@ void write_frame_temporal_unit(
 }
 
 void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture) {
-    SequenceHeader const header = make_sequence_header(sequence, picture.cfl_filter);
+    SequenceHeader const header =
+        make_sequence_header(sequence, picture.cfl_filter, picture.intra_edges);
     write_frame_temporal_unit(
         picture.temporal_unit,
         header,

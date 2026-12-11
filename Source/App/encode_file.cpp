@@ -398,6 +398,24 @@ struct StructureOption {
 
 constexpr std::array structure_options{
     StructureOption{
+        .name = "--intra-edges",
+        .value = "<both|ibp|filter|none|auto>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names =
+                    std::to_array<std::pair<std::string_view, std::optional<IntraEdges>>>({
+                        {"both", IntraEdges{}},
+                        {"ibp", IntraEdges{.filter = false}},
+                        {"filter", IntraEdges{.ibp = false}},
+                        {"none", IntraEdges{.ibp = false, .filter = false}},
+                        {"auto", std::nullopt},
+                    });
+                return parse_name(text, names, config.intra_edges);
+            },
+        .help = "intra bi-prediction and edge filtering, both on by default, auto from the first "
+                "input picture",
+    },
+    StructureOption{
         .name = "--cfl-filter",
         .value = "<0|1|2|auto>",
         .parse =
