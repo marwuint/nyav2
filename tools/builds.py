@@ -129,8 +129,21 @@ def configure(args: argparse.Namespace, directory: Path, pgo: str) -> None:
     subprocess.run(["ninja", "-C", str(directory), APP], check=True, env=environment)
 
 
+def timing_benchmark_note(kind: str, hardening: bool | None) -> str | None:
+    """Said when a timing build keeps the default, which is hardening on.
+
+    Benchmark recipes pass ``--no-hardening``. Saying so here catches a setup that
+    would otherwise time a hardened binary.
+    """
+    if kind == "timing" and hardening is None:
+        return "note: timing keeps hardening on; a benchmark row passes --no-hardening"
+    return None
+
+
 def setup(args: argparse.Namespace) -> int:
     directory = ROOT / (args.directory or KINDS[args.kind].directory)
+    if note := timing_benchmark_note(args.kind, args.hardening):
+        print(note, file=sys.stderr)
     if args.kind != "release-pgo":
         configure(args, directory, "off")
     else:
@@ -258,6 +271,9 @@ def selftest() -> int:
     assert any(entry.eight_bit for entry in TRAINING) and any(not e.eight_bit for e in TRAINING)
     assert any(entry.threads > 1 for entry in TRAINING)
     assert any(entry.level == "avx2" for entry in TRAINING)
+    assert timing_benchmark_note("timing", None)
+    assert timing_benchmark_note("timing", False) is None
+    assert timing_benchmark_note("release", None) is None
     assert not {"old_town_cross", "crowd_run"} & {name.split("_1080p")[0] for name in TRAINING_CLIPS}
     command = training_command(TRAINING[0], Path("in.y4m"), Path("out.ivf"))
     assert command[:4] == ["-i", "in.y4m", "-o", "out.ivf"] and "--preset" in command

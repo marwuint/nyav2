@@ -8,10 +8,11 @@
 #include <cstdint>
 #include <memory>
 
-// Mode decision of an intra picture: a recursive partition search over the blocks the syntax
-// allows, a staged luma mode search with transform partitions and types, and a chroma mode
-// search, all costed as D + lambda * R (Codec/rd_cost.hpp, Codec/rate_model.hpp). Every list of
-// candidates comes from the sequence's `CandidatePolicy` (Codec/candidate_policy.hpp).
+// Mode decision of one picture: a recursive partition search over the blocks the syntax
+// allows, a staged luma mode search with transform partitions and types, a chroma mode
+// search and, in an inter picture, an inter mode search, all costed as D + lambda * R
+// (Codec/rd_cost.hpp, Codec/rate_model.hpp). Every list of candidates comes from the
+// sequence's `CandidatePolicy` (Codec/candidate_policy.hpp).
 //
 // One superblock is one unit of work. The search reads only what the superblocks to the left,
 // above and above right have finished (reconstruction, mode info, the partition and

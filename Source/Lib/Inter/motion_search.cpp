@@ -72,9 +72,16 @@ struct Best {
     }
 };
 
-// Evaluates `visit(mv)` for every vector of `window` inside `bounds`, in scan order.
-template<typename Visit>
-void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit visit) {
+// The vectors of `window` that lie inside `bounds`, as the inclusive rectangle `scan_window`
+// walks. Empty when `top > bottom` or `left > right`.
+struct ClippedWindow {
+    int32_t top = 0;
+    int32_t bottom = -1;
+    int32_t left = 0;
+    int32_t right = -1;
+};
+
+ClippedWindow clip_window(SearchWindow const& window, FullpelBounds const& bounds) {
     // In 64 bits: a centre from outside may lie anywhere in 32 bits.
     auto const low = [](int32_t centre, int radius, int32_t bound) {
         return static_cast<int32_t>(std::max<int64_t>(int64_t{centre} - radius, bound));
@@ -82,12 +89,20 @@ void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit 
     auto const high = [](int32_t centre, int radius, int32_t bound) {
         return static_cast<int32_t>(std::min<int64_t>(int64_t{centre} + radius, bound));
     };
-    int32_t const top = low(window.centre.row, window.radius.y, bounds.min_row);
-    int32_t const bottom = high(window.centre.row, window.radius.y, bounds.max_row);
-    int32_t const left = low(window.centre.col, window.radius.x, bounds.min_col);
-    int32_t const right = high(window.centre.col, window.radius.x, bounds.max_col);
-    for (int32_t row = top; row <= bottom; ++row) {
-        for (int32_t col = left; col <= right; ++col) {
+    return {
+        .top = low(window.centre.row, window.radius.y, bounds.min_row),
+        .bottom = high(window.centre.row, window.radius.y, bounds.max_row),
+        .left = low(window.centre.col, window.radius.x, bounds.min_col),
+        .right = high(window.centre.col, window.radius.x, bounds.max_col),
+    };
+}
+
+// Evaluates `visit(mv)` for every vector of `window` inside `bounds`, in scan order.
+template<typename Visit>
+void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit visit) {
+    ClippedWindow const clipped = clip_window(window, bounds);
+    for (int32_t row = clipped.top; row <= clipped.bottom; ++row) {
+        for (int32_t col = clipped.left; col <= clipped.right; ++col) {
             visit(FullpelMv{.row = row, .col = col});
         }
     }
@@ -251,25 +266,16 @@ GridMatches multi_size_search(
         fullpel_bounds(ref, area.x, area.y, area.source.width, area.source.height);
 
     GridMatches best(blocks.size(), FullpelMatch{.mv = {}, .cost = UINT64_MAX});
-    std::array<uint32_t, sad_grid_max_cells> cells{};
+    // One grid per horizontal position. Written by the kernel before it is read.
+    constexpr auto cell_slots =
+        static_cast<size_t>(sad_grid_row_max_positions) * static_cast<size_t>(sad_grid_max_cells);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<uint32_t, cell_slots> cells;
     GridSums sums;
     bool any = false;
-    auto const visit = [&](FullpelMv const mv) {
-        ConstPlaneView const candidate = padded_region(
-            ref,
-            area.x + mv.col,
-            area.y + mv.row,
-            area.source.width,
-            area.source.height
-        );
-        ConstPlaneView const strided(
-            candidate.data,
-            candidate.stride * row_step,
-            candidate.width,
-            candidate.height / row_step
-        );
-        kernels.sad_grid(source, strided, cell_rows, cells);
-        sums.build(cells, cols, rows);
+    int const cell_count = cols * rows;
+    auto const consider = [&](FullpelMv const mv, std::span<uint32_t const> grid) {
+        sums.build(grid, cols, rows);
         for (size_t i = 0; i < blocks.size(); ++i) {
             MotionCost const cost = MotionCost{sums.block(blocks[i])} * row_weight;
             if (cost < best[i].cost) {
@@ -278,11 +284,49 @@ GridMatches multi_size_search(
         }
         any = true;
     };
+    // `n` candidates starting at `col` are inside the clipped window, so the reference from the
+    // leftmost through the rightmost block's last sample stays inside the padded plane. The
+    // view is exactly that wide: the kernel must not read a sample past it.
+    auto const score_run = [&](int32_t row, int32_t col, int n) {
+        ConstPlaneView const candidate = padded_region(
+            ref,
+            area.x + col,
+            area.y + row,
+            area.source.width + n - 1,
+            area.source.height
+        );
+        ConstPlaneView const wide(
+            candidate.data,
+            candidate.stride * row_step,
+            candidate.width,
+            candidate.height / row_step
+        );
+        kernels.sad_grid_row(source, wide, cell_rows, n, cells);
+        for (int p = 0; p < n; ++p) {
+            consider(
+                {.row = row, .col = col + p},
+                std::span(
+                    cells.data() + (static_cast<size_t>(p) * static_cast<size_t>(cell_count)),
+                    static_cast<size_t>(cell_count)
+                )
+            );
+        }
+    };
     for (SearchWindow const& window : plan.windows) {
-        scan_window(window, bounds, visit);
+        ClippedWindow const clipped = clip_window(window, bounds);
+        for (int32_t row = clipped.top; row <= clipped.bottom; ++row) {
+            for (int32_t col = clipped.left; col <= clipped.right;) {
+                int const remain = static_cast<int>(clipped.right - col) + 1;
+                int const n =
+                    remain < sad_grid_row_max_positions ? remain : sad_grid_row_max_positions;
+                score_run(row, col, n);
+                col += n;
+            }
+        }
     }
     if (!any) {
-        visit(clamp_to(bounds, plan.windows.front().centre));
+        FullpelMv const centre = clamp_to(bounds, plan.windows.front().centre);
+        score_run(centre.row, centre.col, 1);
     }
     return best;
 }

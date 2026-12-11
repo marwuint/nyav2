@@ -38,6 +38,7 @@ namespace nyav2 {
         .sad = kernels.sad,
         .sse = kernels.sse,
         .sad_grid = kernels.sad_grid,
+        .sad_grid_row = kernels.sad_grid_row,
         .downsample_2x2 = kernels.downsample_2x2,
         .convolve_horizontal = kernels.convolve_horizontal,
         .convolve_vertical = kernels.convolve_vertical,

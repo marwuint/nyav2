@@ -67,6 +67,47 @@ void sad_grid(
     std::span<uint32_t> sads
 ) NY_PRE(sad_grid_args_valid(src, ref, cell_rows, sads));
 
+// How many horizontally adjacent positions `sad_grid_row` scores in one call. SVT-AV1's
+// hierarchical search scores eight (`svt_sad_loop_kernel`, `svt_ext_eight_sad_calculation`).
+inline constexpr int sad_grid_row_max_positions = 8;
+
+// `src` is the block. `ref` is the reference at the leftmost position and is `positions - 1`
+// samples wider than `src` (at least), so position `p` is `sad_grid` of `src` against the
+// `src`-sized view at column `p` of `ref`. `positions` is in [1, sad_grid_row_max_positions].
+// `sads` holds `positions` grids in `sad_grid` order, one after another:
+// sads[(p * cell_count) + (r * cols) + c]. The kernel reads every sample of `src` and columns
+// [0, src.width + positions - 1) of every row of `ref`, and writes nothing else.
+[[nodiscard]] constexpr bool sad_grid_row_args_valid(
+    ConstPlaneView src,
+    ConstPlaneView ref,
+    int cell_rows,
+    int positions,
+    std::span<uint32_t> sads
+) {
+    if (positions < 1 || positions > sad_grid_row_max_positions || ref.height != src.height) {
+        return false;
+    }
+    // The leftmost position is one `sad_grid`. Its check rejects a bad shape before the
+    // division below, and `src.width` is then small enough that the wider-reference sum fits.
+    ConstPlaneView const leftmost(ref.data, ref.stride, src.width, src.height);
+    if (!sad_grid_args_valid(src, leftmost, cell_rows, sads)) {
+        return false;
+    }
+    if (ref.width < src.width + positions - 1) {
+        return false;
+    }
+    int const cell_count = (src.width / sad_grid_cell_width) * (src.height / cell_rows);
+    return sads.size() >= static_cast<size_t>(positions) * static_cast<size_t>(cell_count);
+}
+
+void sad_grid_row(
+    ConstPlaneView src,
+    ConstPlaneView ref,
+    int cell_rows,
+    int positions,
+    std::span<uint32_t> sads
+) NY_PRE(sad_grid_row_args_valid(src, ref, cell_rows, positions, sads));
+
 // The AVX2 variants (block_match_avx2.cpp): the same contracts and results.
 namespace avx2 {
 
@@ -78,6 +119,14 @@ void sad_grid(
     int cell_rows,
     std::span<uint32_t> sads
 ) NY_PRE(sad_grid_args_valid(src, ref, cell_rows, sads));
+
+void sad_grid_row(
+    ConstPlaneView src,
+    ConstPlaneView ref,
+    int cell_rows,
+    int positions,
+    std::span<uint32_t> sads
+) NY_PRE(sad_grid_row_args_valid(src, ref, cell_rows, positions, sads));
 
 } // namespace avx2
 
@@ -92,6 +141,14 @@ void sad_grid(
     int cell_rows,
     std::span<uint32_t> sads
 ) NY_PRE(sad_grid_args_valid(src, ref, cell_rows, sads));
+
+void sad_grid_row(
+    ConstPlaneView src,
+    ConstPlaneView ref,
+    int cell_rows,
+    int positions,
+    std::span<uint32_t> sads
+) NY_PRE(sad_grid_row_args_valid(src, ref, cell_rows, positions, sads));
 
 } // namespace avx512
 
