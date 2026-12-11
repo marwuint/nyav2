@@ -198,6 +198,7 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
             MvRefBlock const* const at = motion_grid_.block_at(row, col);
             // Every position add_neighbor reads is decoded.
             NY_ASSERT(at != nullptr);
+            [[assume(at != nullptr)]]; // for -Wnull-dereference when contracts are off
             size_t const cell = grid(row, col);
             return inter_neighbour(
                 at->ref_frame,
