@@ -2,6 +2,7 @@
 
 #include "Codec/block_geometry.hpp"
 #include "Codec/mode_info.hpp"
+#include "Codec/rd_cost.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
@@ -21,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <inplace_vector>
+#include <span>
 
 // The candidate policy: what mode decision asks before it searches. See "Learned and external
 // decision priors" in Docs/architecture.md.
@@ -46,8 +48,13 @@
 //   chroma mode  each coded block, after its luma decision
 //   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
 //                chroma from luma predictions to rank and how many of them to code
-//   inter ref    each coded block of an inter picture, after its intra decision: the
-//                references to predict from and how many candidates the search evaluates
+//   inter ref    each coded block of an inter picture, before or after its intra decision
+//                (`intra_after_inter`): the references to predict from and how many
+//                candidates the search evaluates
+//
+// In an inter picture whose search tries the inter candidates first (`intra_after_inter`), the
+// best inter cost competes with the luma modes in the plain-transform stage (`refine_margin`):
+// the intra search may end there, since the block's inter candidates are legal.
 //
 // A policy is called from several superblocks at once, so its methods are `const` and keep no
 // state between calls.
@@ -58,6 +65,24 @@ struct DecisionMap;
 
 // The `exact_count` that lets every candidate reach the exact stage.
 inline constexpr uint8_t all_candidates = 255;
+
+// The `exact_margin` or `refine_margin` that prunes nothing.
+inline constexpr uint8_t no_margin = 255;
+
+// Whether a candidate of stage cost `cost` survives a stage whose best cost is `best`, under
+// `margin`: it may cost at most `margin` percent more than the best.
+[[nodiscard]] constexpr bool within_margin(RdCost cost, RdCost best, uint8_t margin) {
+    if (margin == no_margin) {
+        return true;
+    }
+    if (cost <= best) {
+        return true;
+    }
+    // cost <= best * (1 + margin / 100), without the product that overflows near
+    // `infeasible_cost`: floor(best * margin / 100) split at the hundreds.
+    int64_t const allowed = ((best / 100) * margin) + (((best % 100) * margin) / 100);
+    return cost - best <= allowed;
+}
 
 // What the search may skip once a candidate is known.
 enum class EarlyExit : uint8_t {
@@ -73,12 +98,22 @@ enum class EarlyExit : uint8_t {
 // partitions and types. Every transform type is quantized by plain rounding first; the best
 // `refine_count` of those are quantized again by the trellis when the search runs one. The other
 // kinds ignore `refine_count`. A count of 0 counts as 1.
+//
+// The margins prune by cost on top of the counts (SVT-AV1's mode decision candidate and class
+// thresholds): an inter candidate whose prediction cost exceeds the best's by more than
+// `exact_margin` percent does not reach the exact stage, and a luma mode whose plain-transform
+// cost exceeds the best of that stage by more than `refine_margin` percent is not refined. The
+// best inter candidate's exact cost counts as one of the plain-transform costs where the search
+// knows it (`intra_after_inter`), so every luma mode may drop out. The inter reference decision
+// reads `exact_margin`, the luma mode decision `refine_margin`.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;
     uint8_t exact_count = all_candidates;
     uint8_t refine_count = all_candidates;
     EarlyExit early_exit = EarlyExit::None;
+    uint8_t exact_margin = no_margin;
+    uint8_t refine_margin = no_margin;
 
     friend constexpr bool operator==(Candidates const&, Candidates const&) = default;
 };
@@ -157,6 +192,13 @@ inline constexpr size_t cfl_choice_count =
     };
 }
 
+// A partition answer has no prediction-cost stage, so its two counts carry the search's exits;
+// `all_candidates` keeps the plain search:
+//   exact_count   with `EarlyExit::OnZeroResidual`, the most a PARTITION_NONE without
+//                 coefficients may cost and still end the search, in 32nds of a bit per sample
+//                 at the search's lambda (`all_candidates`: any)
+//   refine_count  a partition of several blocks is abandoned once its blocks before the last
+//                 cost more per sample than `refine_count` / 128 of the best partition so far
 using PartitionCandidates = Candidates<PartitionType, partition_candidate_capacity>;
 using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
 using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
@@ -229,6 +271,37 @@ struct SuperblockFeatures {
     SourceStatistics luma;
 };
 
+// Motion estimation's result for the aligned squares of a 64x64 area: the area, then its four
+// 32x32, sixteen 16x16 and sixty-four 8x8 squares, each size in raster order.
+inline constexpr size_t motion_square_count = 85;
+// The SAD of a square motion estimation has no exact match for (one partly outside the
+// picture).
+inline constexpr uint32_t no_motion_sad = UINT32_MAX;
+
+// Motion estimation's best match for one aligned square over the references it searched.
+struct SquareMotion {
+    // SAD plus vector cost; `no_motion_sad` where there is no match.
+    uint32_t sad = no_motion_sad;
+    // The reference's position (LAST_FRAME 0) and the vector in full samples.
+    uint8_t ref = 0;
+    int16_t row = 0;
+    int16_t col = 0;
+};
+
+// The slot of the aligned square of `side` (8 to 64) at (x, y) samples from the area's top-left
+// corner.
+[[nodiscard]] constexpr size_t motion_square_slot(int side, int x, int y) NY_PRE(
+    side == 8 || side == 16 || side == 32 || side == 64
+) NY_PRE(x >= 0 && x < 64 && y >= 0 && y < 64) {
+    // The larger squares come first: one 64, four 32s, sixteen 16s.
+    size_t first = 0;
+    for (int larger = 64; larger > side; larger /= 2) {
+        first += static_cast<size_t>(64 / larger) * static_cast<size_t>(64 / larger);
+    }
+    int const per_row = 64 / side;
+    return first + static_cast<size_t>(((y / side) * per_row) + (x / side));
+}
+
 struct PartitionFeatures {
     BlockFeatures block;
     // The partitions the search can code here: allowed by the syntax, each leaf a block the
@@ -238,6 +311,13 @@ struct PartitionFeatures {
     int depth = 0;
     // HORZ or VERT levels since the nearest square block on the path from the root.
     int rect_depth = 0;
+    // The rate multiplier of the superblock's search (`rd_cost`): the cost of one bit, where a
+    // unit of squared error costs 2048.
+    int64_t rdmult = 0;
+    // In an inter picture, for a block of at most 64x64: motion estimation's best match for the
+    // 64x64 area holding the block and for each aligned square in it (`motion_square_slot`).
+    // Empty otherwise.
+    std::span<SquareMotion const> motion;
 };
 
 struct LumaModeFeatures {

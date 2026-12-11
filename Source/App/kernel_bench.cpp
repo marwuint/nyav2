@@ -19,11 +19,15 @@
 #include "Entropy/txb_context.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/level_contexts.hpp"
+#include "Quant/rounding.hpp"
+#include "Quant/tcq_block_search.hpp"
 #include "Quant/tcq_search.hpp"
 #include "Transform/secondary.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -1057,6 +1061,126 @@ struct Bench {
                }));
     }
 
+    // The plain rounding passes of the quantizers (Quant/rounding.hpp) for one transform of
+    // `count` coefficients: scaled values that lie where a moderate quantizer's do (most below
+    // one level, a few far above), a random scan and the uniform dead-zone offset.
+    void rounding(int count, int64_t iterations) const {
+        auto const n = static_cast<size_t>(count);
+        constexpr size_t total = size_t{8} * 1024;
+        std::mt19937 rng(23); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        std::vector<int64_t> scaled(total);
+        std::ranges::generate(scaled, [&] {
+            auto const v = static_cast<int64_t>(rng() % 100'000);
+            return (rng() % 4) == 0 ? v * 20 : v / 100;
+        });
+        std::vector<int16_t> iscan(total);
+        for (size_t i = 0; i < total; ++i) {
+            iscan[i] = static_cast<int16_t>(i % n);
+        }
+        std::vector<int32_t> level0(total);
+        std::vector<int32_t> level1(total);
+        std::vector<uint8_t> quantizer(total);
+        std::ranges::generate(quantizer, [&] {
+            return static_cast<uint8_t>(rng() % 2);
+        });
+        nyav2::RoundingOffsets const offsets{.per_position = {}, .uniform = 85};
+        auto const block = [n](int64_t i) {
+            return (static_cast<size_t>(i) % 8) * n;
+        };
+        report(
+            std::format("scan_end_scaled_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                return static_cast<uint64_t>(kernels.scan_end_scaled(
+                    std::span{scaled}.subspan(at, n),
+                    std::span{iscan}.subspan(at, n),
+                    256 - 85
+                ));
+            })
+        );
+        report(
+            std::format("round_plain_levels_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                std::span<int32_t> const out = std::span{level0}.subspan(at, n);
+                kernels.round_plain_levels(
+                    std::span{data.transformed}.subspan(at, n),
+                    std::span{scaled}.subspan(at, n),
+                    offsets,
+                    out
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(out[n / 2]));
+            })
+        );
+        report(
+            std::format("round_tcq_levels_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                kernels.round_tcq_levels(
+                    std::span{scaled}.subspan(at, n),
+                    offsets,
+                    std::span{level0}.subspan(at, n),
+                    std::span{level1}.subspan(at, n)
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(level1[at + (n / 2)]));
+            })
+        );
+        report(std::format("tcq_indices_{}", count), measure(repeats, iterations, [&](int64_t i) {
+                   size_t const at = block(i);
+                   std::span<int32_t> const out = std::span{level1}.subspan(at, n);
+                   kernels.tcq_indices(
+                       std::span{data.levels}.subspan(at, n),
+                       std::span{quantizer}.subspan(at, n),
+                       out
+                   );
+                   return static_cast<uint64_t>(static_cast<uint32_t>(out[n / 2]));
+               }));
+    }
+
+    // The contexts of a block's levels (Entropy/level_contexts.hpp) for a luma TCQ block of
+    // `width` x `width` (a power of two, 4 to 32) whose first `eob` scan positions hold the
+    // coefficients, as a moderate quantizer leaves them.
+    void contexts(int width, int eob, int64_t iterations) const {
+        int const bwl = std::countr_zero(static_cast<unsigned>(width));
+        nyav2::LevelContextBlock const block{
+            .bwl = bwl,
+            .height = width,
+            .plane = 0,
+            .tcq = true,
+            .rows = std::min(width, eob),
+            .cols = std::min(width, eob),
+        };
+        size_t const extent = nyav2::level_context_extent(block);
+        std::mt19937 rng(31); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        std::vector<int32_t> coeff(static_cast<size_t>(width * width));
+        // The coefficients near the top left corner, as the scan puts the first `eob`.
+        for (int row = 0; row < block.rows; ++row) {
+            for (int col = 0; col < block.cols; ++col) {
+                if (row + col < (eob / 2) + 2 && rng() % 3 != 0) {
+                    auto const level = static_cast<int32_t>(1 + (rng() % 4));
+                    coeff
+                        [(static_cast<size_t>(row) * static_cast<size_t>(width))
+                         + static_cast<size_t>(col)] = rng() % 2 != 0 ? -level : level;
+                }
+            }
+        }
+        // A position of the region outside the low-frequency one, where the contexts are set.
+        auto const probe = static_cast<size_t>(
+            nyav2::padded_idx(((block.rows - 1) * width) + block.cols - 1, bwl)
+        );
+        std::vector<uint8_t> levels(extent);
+        std::vector<uint8_t> base(extent);
+        std::vector<uint8_t> range(extent);
+        report(
+            std::format("level_contexts_{}x{}_eob{}", width, width, eob),
+            measure(repeats, iterations, [&](int64_t) {
+                std::ranges::fill(levels, uint8_t{0});
+                kernels.level_contexts(coeff, block, levels, base, range);
+                return static_cast<uint64_t>(base[probe]) + range[probe];
+            })
+        );
+    }
+
     // The TCQ search over the first `count` scan positions of a 32x32 luma transform, on
     // synthetic coefficients: levels that fall off along the scan, both quantizers' points
     // around each and zero, and a start (a last coefficient) at every non-zero position.
@@ -1132,6 +1256,83 @@ struct Bench {
         report(std::format("tcq_search_{}", count), measure(repeats, iterations, [&](int64_t) {
                    nyav2::TcqSearchResult const r = kernels.tcq_search(args, *trellis, *scratch);
                    return static_cast<uint64_t>(r.best_state) + static_cast<uint64_t>(r.rate);
+               }));
+    }
+
+    // The two kernels of the whole-block TCQ search (Quant/tcq_block_search.hpp) over the first
+    // `count` scan positions of a 32x32 luma transform, on levels that fall off along the
+    // scan as a moderate quantizer leaves them. `tcq_search_<count>` is the exact trellis on
+    // the same number of positions, without the pass that fills its coefficients.
+    void block_walk(int count, int64_t iterations) const {
+        auto const fc = std::make_unique<nyav2::FrameContext>();
+        nyav2::init_default(*fc, 120, false);
+        auto const tables = std::make_unique<nyav2::CoeffRateTables>();
+        static_cast<void>(tables->refresh(*fc));
+        auto const scratch = std::make_unique<nyav2::TcqBlockScratch>();
+        std::vector<nyav2::Coeff> const zeros(size_t{32} * 32);
+        std::array<uint8_t, 16> const neighbours{};
+        nyav2::CoeffBlock const syntax{
+            .coeffs = zeros,
+            .tx_size = nyav2::TxSize::Tx32x32,
+            .tx_type = nyav2::TxType::DctDct,
+            .plane = 0,
+            .plane_bsize = nyav2::BlockSize::Block64x64,
+            .neighbours =
+                {.above = std::span{neighbours}.first(8), .left = std::span{neighbours}.first(8)},
+            .flags = {.allow_tcq = true},
+        };
+        nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, syntax);
+        // A fixed seed: every build must time the same inputs.
+        std::mt19937 rng(37); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        constexpr std::array<int32_t, 2> dequant{160, 200};
+        constexpr int log_scale = 1; // `tx_scale` of a 32x32 transform
+        constexpr int64_t level_units = 16;
+        std::vector<nyav2::Coeff> coeff(size_t{32} * 32);
+        std::vector<int32_t> steps(size_t{32} * 32, dequant[1]);
+        steps[0] = dequant[0];
+        std::vector<int64_t> scaled(size_t{32} * 32);
+        for (int c = 0; c < count; ++c) {
+            // Up to six levels at the start of the scan, one at the end of the search: a
+            // level is 2^(3 + log_scale) coefficient units per step.
+            int64_t const top =
+                (dequant[1] * std::max<int64_t>(1, 6 - ((6 * c) / count))) / level_units;
+            coeff[static_cast<size_t>(ctx.scan.scan[static_cast<size_t>(c)])] =
+                static_cast<nyav2::Coeff>(std::uniform_int_distribution<int64_t>(-top, top)(rng));
+        }
+        nyav2::scale_coefficients(
+            coeff,
+            steps,
+            nyav2::quant_table_bits + log_scale + 1 + nyav2::rounding_bits,
+            scaled
+        );
+        nyav2::TcqBlockArgs const args{
+            .rate = &ctx,
+            .coeff = coeff,
+            .scaled = scaled,
+            .dequant = dequant,
+            .step = {},
+            .log_scale = log_scale,
+            .depth = nyav2::BitDepth::Ten,
+            .end = count,
+            .rdmult = 1'500'000,
+            .dc_only = true,
+        };
+        // A search first: each kernel is then timed alone on the scratch it left.
+        std::vector<int32_t> levels(size_t{32} * 32);
+        std::vector<uint8_t> states(size_t{32} * 32);
+        static_cast<void>(
+            nyav2::tcq_block_search(args, {}, *scratch, {.level = levels, .state = states})
+        );
+        report(
+            std::format("tcq_block_candidates_{}", count),
+            measure(repeats, iterations, [&](int64_t) {
+                kernels.tcq_block_candidates(args, *scratch);
+                return static_cast<uint64_t>(scratch->zero[0]) + scratch->fixed[0][2];
+            })
+        );
+        report(std::format("tcq_block_walk_{}", count), measure(repeats, iterations, [&](int64_t) {
+                   kernels.tcq_block_walk(args, *scratch);
+                   return static_cast<uint64_t>(scratch->cost[0]) + scratch->from[0][0];
                }));
     }
 
@@ -1414,6 +1615,30 @@ struct Bench {
     }
 };
 
+// The quantizer's cases (`scaled` is the default iteration count of a case, in the scale given).
+void quant_cases(Bench const& bench, int64_t const scaled) {
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.quant(count, std::max<int64_t>((scaled * 4) / count, 1000));
+    }
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.rounding(count, std::max<int64_t>((scaled * 4) / count, 1000));
+    }
+    constexpr std::array contexts_cases{
+        std::pair{4, 16},
+        std::pair{8, 20},
+        std::pair{8, 64},
+        std::pair{16, 60},
+        std::pair{32, 120},
+    };
+    for (auto const [width, eob] : contexts_cases) {
+        bench.contexts(width, eob, std::max<int64_t>(scaled / 16, 1000));
+    }
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.trellis(count, std::max<int64_t>((scaled / 32) / count, 100));
+        bench.block_walk(count, std::max<int64_t>((scaled / 32) / count, 100));
+    }
+}
+
 // Every case, on `kernels`.
 Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, int64_t scale) {
     Results results;
@@ -1518,12 +1743,7 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
         bench.subpel(side, iterations);
     }
     bench.block_match(base * scale / 64);
-    for (int const count : {16, 64, 256, 1024}) {
-        bench.quant(count, std::max<int64_t>((base * scale * 4) / count, 1000));
-    }
-    for (int const count : {16, 64, 256, 1024}) {
-        bench.trellis(count, std::max<int64_t>((base * scale / 32) / count, 100));
-    }
+    quant_cases(bench, base * scale);
     return results;
 }
 

@@ -27,18 +27,21 @@ void SuperblockSearch::prepare_cfl(PartitionBlock const& block, LumaMode luma) {
     cfl.mhccp_allowed = nyav2::mhccp_allowed(syntax);
     for (int plane = 1; plane < planes_; ++plane) {
         int count = 0;
+        // Not stored into `cfl.places` in the visitor: -Warray-bounds on the walk's luma branch.
+        TxBlockPlace chroma_place;
         for_each_plane_tx_block(
             partition_picture_,
             block,
             plane,
             TxPartition::None,
             [&](TxBlockPlace const& place) {
-                cfl.places[static_cast<size_t>(plane - 1)] = place;
+                chroma_place = place;
                 ++count;
             }
         );
         // cflAllowed holds for chroma blocks of at most 64x64, which are one transform block.
         NY_ASSERT(count == 1);
+        cfl.places[static_cast<size_t>(plane - 1)] = chroma_place;
     }
     TxBlockPlace const& u = cfl.places[0];
     IntraBlockContext const context = intra_context(block, u);

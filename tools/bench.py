@@ -18,6 +18,11 @@ choose among them. A template is a command line with the fields `{input}`, `{out
 and `{frames}`; the decoder template reads the bitstream as `{input}` and must write a Y4M file
 to `{output}`. The encoder command must itself ask for one thread.
 
+Which build to time: the checked `build` never (contracts and hardening are on); `build-timing`
+(`tools/builds.py setup timing`) for before/after rows inside the project; `build-release` or
+`build-release-pgo` for rows against another encoder, whose Release binaries have no hardening
+(see "Builds" in Docs/architecture.md).
+
 The core comes from `tools/cores.py`: `--cpu auto` (the default) claims a free physical core
 for the whole run, waiting while none is free, and `--cpu N` claims the core that holds CPU N.
 The claim is machine-wide, covers both SMT threads, and ends with the process.
