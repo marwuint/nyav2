@@ -79,6 +79,8 @@ constexpr KernelTable avx2_table = [] {
     table.pc_wiener_filter = avx2::pc_wiener_filter;
     table.filter_add = avx2::filter_add;
     table.filter_finish = avx2::filter_finish;
+    table.nn_dot = avx2::nn_dot;
+    table.nn_conv_row = avx2::nn_conv_row;
     return table;
 }();
 
@@ -127,6 +129,8 @@ constexpr KernelTable avx512_table = [] {
     table.inverse_transform_2d_add = avx512::inverse_transform_2d_add;
     table.forward_secondary_transform = avx512::forward_secondary_transform;
     table.inverse_secondary_transform = avx512::inverse_secondary_transform;
+    table.nn_dot = avx512::nn_dot;
+    table.nn_conv_row = avx512::nn_conv_row;
     return table;
 }();
 

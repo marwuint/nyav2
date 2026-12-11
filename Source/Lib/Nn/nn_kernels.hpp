@@ -45,8 +45,41 @@ void nn_conv_row(
     int stride
 ) NY_PRE(nn_conv_row_args_valid(acc.size(), input.size(), taps.size(), stride));
 
-// The inference kernels a runtime calls. `nn_kernels_scalar` is the specification; a SIMD level
-// will provide its own table with the same contracts.
+// The AVX2 and AVX-512 variants (nn_kernels_avx2.cpp, nn_kernels_avx512.cpp): the same
+// contracts and results, for every length.
+namespace avx2 {
+
+[[nodiscard]] int32_t nn_dot(std::span<int16_t const> a, std::span<int16_t const> b) NY_PRE(
+    nn_dot_args_valid(a.size(), b.size())
+);
+
+void nn_conv_row(
+    std::span<int32_t> acc,
+    std::span<int16_t const> input,
+    std::span<int16_t const> taps,
+    int stride
+) NY_PRE(nn_conv_row_args_valid(acc.size(), input.size(), taps.size(), stride));
+
+} // namespace avx2
+
+namespace avx512 {
+
+[[nodiscard]] int32_t nn_dot(std::span<int16_t const> a, std::span<int16_t const> b) NY_PRE(
+    nn_dot_args_valid(a.size(), b.size())
+);
+
+void nn_conv_row(
+    std::span<int32_t> acc,
+    std::span<int16_t const> input,
+    std::span<int16_t const> taps,
+    int stride
+) NY_PRE(nn_conv_row_args_valid(acc.size(), input.size(), taps.size(), stride));
+
+} // namespace avx512
+
+// The inference kernels a runtime calls. `nn_kernels_scalar` is the specification; a level's
+// kernels are the `nn_dot` and `nn_conv_row` entries of its `KernelTable` (`nn_kernels` in
+// Kernel/kernel_table.hpp).
 struct NnKernels {
     int32_t (*dot)(std::span<int16_t const> a, std::span<int16_t const> b);
     void (*conv_row)(

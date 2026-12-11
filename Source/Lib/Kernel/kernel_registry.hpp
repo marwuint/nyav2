@@ -69,6 +69,8 @@ inline constexpr KernelTable scalar_kernel_table{
     .opfl_gradients = opfl_gradients,
     .refinemv_sad = refinemv_sad,
     .apply_bawp = apply_bawp,
+    .nn_dot = nn_dot,
+    .nn_conv_row = nn_conv_row,
 };
 
 // One level's table as its architecture registers it.
