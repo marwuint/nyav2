@@ -449,7 +449,7 @@ void rejects_bad_rate_control_options() {
     }
     // The bitrate may come after the mode, or before it.
     CHECK(parse({"-i", "clip.y4m", "--tbr", "500", "--rc", "cbr"}).has_value());
-    // A target and a maximum belong to different modes, in either order.
+    // VBR takes a peak in either order.
     for (std::vector<char const*> const& arguments : {
              std::vector<char const*>{"--rc", "vbr", "--tbr", "500", "--mbr", "900"},
              std::vector<char const*>{"--mbr", "900", "--tbr", "500", "--rc", "vbr"},
@@ -457,11 +457,14 @@ void rejects_bad_rate_control_options() {
         std::vector<char const*> all{"-i", "clip.y4m"};
         all.insert(all.end(), arguments.begin(), arguments.end());
         auto const both = parse(all);
-        CHECK(!both.has_value());
-        if (!both) {
-            CHECK(both.error() == "--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+        CHECK(both.has_value());
+        if (both) {
+            CHECK(both->config.bitrate == 500'000);
+            CHECK(both->config.buffer.max_rate == 900'000);
         }
     }
+    CHECK(!parse({"-i", "clip.y4m", "--rc", "cbr", "--tbr", "500", "--mbr", "900"}));
+    CHECK(!parse({"-i", "clip.y4m", "--rc", "vbr", "--tbr", "500", "--mbr", "400"}));
     auto const stray_target = parse({"-i", "clip.y4m", "--tbr", "500"});
     CHECK(!stray_target.has_value());
     if (!stray_target) {

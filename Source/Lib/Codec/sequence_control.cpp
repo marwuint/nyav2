@@ -134,6 +134,9 @@ constexpr int picture_border = 288;
     bool const cbr = config.rate_control_mode == RateControlMode::Cbr;
     if ((!crf && (config.bitrate < min_bitrate || config.bitrate > max_bitrate))
         || (cbr && config.prediction_structure != StructureKind::LowDelay)
+        || (config.buffer.max_rate != 0
+            && (config.rate_control_mode != RateControlMode::Vbr
+                || config.buffer.max_rate < config.bitrate || config.buffer.max_rate > max_bitrate))
         || !is_valid(config.buffer) || config.picture_count < 0) {
         return std::unexpected(ConfigError::RateControl);
     }
@@ -218,7 +221,8 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::FirstPass:
         return "two-pass VBR needs valid statistics for each picture at this resolution and depth";
     case ConfigError::RateControl:
-        return "a bitrate mode needs a bitrate between 1 kbps and 4 Gbps, cbr needs the low "
+        return "bitrates must be between 1 kbps and 4 Gbps, a VBR maximum must be at least "
+               "the target, cbr needs the low "
                "delay structure, and the buffer levels must be between 20 ms and its size, "
                "which is at most 10000 ms";
     case ConfigError::ThreadCount:

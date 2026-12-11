@@ -536,6 +536,34 @@ void a_cap_only_coarsens() {
     }
 }
 
+// A peak is a decode-order limit. The first key must fit the initial level and
+// successive pictures must fit even when several share a quantizer decision.
+void vbv_limits_bursts() {
+    StructureConfig const structure{.levels = 4};
+    ModelStream const stream = model_stream(structure, 33, 300, 60);
+    for (RateControlMode const mode : {RateControlMode::CappedCrf, RateControlMode::Vbr}) {
+        RateControlConfig config = model_config(mode, structure, 3'000'000, 33);
+        if (mode == RateControlMode::Vbr) {
+            config.buffer.max_rate = 4'000'000;
+        }
+        Outcome const loose = code(config, stream, ModelCoder{});
+        config.buffer.size_ms = 200;
+        config.buffer.initial_ms = 80;
+        config.buffer.optimal_ms = 80;
+        Outcome const tight = code(config, stream, ModelCoder{});
+        CHECK(tight.bases.front() > loose.bases.front());
+        CHECK(tight.status.underflows == 0);
+        CHECK(tight.bases == code(config, stream, ModelCoder{}, true).bases);
+        int64_t const rate = mode == RateControlMode::Vbr ? config.buffer.max_rate : config.bitrate;
+        int64_t level = (rate * config.buffer.initial_ms) / 1000;
+        for (int64_t const size : tight.sizes) {
+            CHECK(size <= level);
+            level = std::min((rate * config.buffer.size_ms) / 1000, level - size + (rate / 50));
+        }
+        CHECK(level == tight.status.buffer_level);
+    }
+}
+
 // `Cbr` keeps the decoder's buffer from running empty: through the first key, a key in the
 // middle of the stream and a scene three times as costly, and it still spends the bitrate
 // within 10% once the stream is long.
@@ -603,6 +631,7 @@ int main() {
     two_pass_divides_by_complexity();
     decisions_do_not_depend_on_when_sizes_arrive();
     a_cap_only_coarsens();
+    vbv_limits_bursts();
     cbr_never_empties_the_buffer();
     cbr_fits_a_small_buffer();
     large_targets_do_not_overflow();

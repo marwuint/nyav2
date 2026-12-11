@@ -681,7 +681,7 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_kbps(text, options.max_bitrate);
             },
-        .help = "maximum bitrate of --rc crf: constant quality, coarser where it would exceed it",
+        .help = "maximum bitrate for capped CRF or VBR (at least --tbr)",
     },
     RateOption{
         .name = "--buf-sz",
@@ -690,13 +690,14 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_number(text, options.config.buffer.size_ms);
             },
-        .help = "decoder buffer of --rc cbr, 20 to 10000 ms of the bitrate (default 1000)",
+        .help = "decoder buffer for --mbr or CBR, 20 to 10000 ms of channel rate (default 1000)",
     },
     RateOption{
         .name = "--buf-initial-sz",
         .value = "<ms>",
         .parse =
             [](std::string_view text, EncodeOptions& options) {
+                options.initial_buffer_set = true;
                 return parse_number(text, options.config.buffer.initial_ms);
             },
         .help = "level of the buffer when decoding starts (default 600)",
@@ -934,8 +935,22 @@ void print_packet(Packet const& packet) {
     if (targets && options.target_bitrate == 0) {
         return std::unexpected("--rc vbr and --rc cbr need a target bitrate; give one with --tbr");
     }
-    if (targets && options.max_bitrate != 0) {
-        return std::unexpected("--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+    if (options.max_bitrate != 0) {
+        if (options.config.rate_control_mode == RateControlMode::Cbr) {
+            return std::unexpected("--rc cbr takes --tbr only");
+        }
+        if (options.max_bitrate < options.target_bitrate) {
+            return std::unexpected("--mbr must be at least --tbr");
+        }
+        BufferConfig& buffer = options.config.buffer;
+        if (!options.initial_buffer_set) {
+            buffer.initial_ms = std::min(buffer.initial_ms, buffer.size_ms);
+        }
+        // Only CBR steers to an optimal level.
+        buffer.optimal_ms = std::min(buffer.optimal_ms, buffer.size_ms);
+        if (targets) {
+            buffer.max_rate = options.max_bitrate;
+        }
     }
     if (!targets && options.target_bitrate != 0) {
         return std::unexpected("--tbr needs --rc vbr or --rc cbr");

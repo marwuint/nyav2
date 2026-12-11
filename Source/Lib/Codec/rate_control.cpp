@@ -332,10 +332,12 @@ RateController::RateController(RateControlConfig const& config, BitDepth depth)
         allocate_pass();
     }
     group_.reserve(size_t{1} << (max_hierarchical_levels - 1));
-    if (config_.mode == RateControlMode::Cbr) {
-        buffer_size_ = (config_.bitrate * config_.buffer.size_ms) / 1000;
-        buffer_optimal_ = (config_.bitrate * config_.buffer.optimal_ms) / 1000;
-        status_.buffer_level = (config_.bitrate * config_.buffer.initial_ms) / 1000;
+    channel_rate_ =
+        config_.mode == RateControlMode::Vbr ? config_.buffer.max_rate : config_.bitrate;
+    if (channel_rate_ > 0) {
+        buffer_size_ = (channel_rate_ * config_.buffer.size_ms) / 1000;
+        buffer_optimal_ = (channel_rate_ * config_.buffer.optimal_ms) / 1000;
+        status_.buffer_level = (channel_rate_ * config_.buffer.initial_ms) / 1000;
     }
 }
 
@@ -525,6 +527,43 @@ int RateController::planned_qp(
     return lowest_qp(std::max(capped ? config_.qp : 0, floor), max_base_qp, target, bits);
 }
 
+// Carry fractional bits across ticks, including at rates such as 30000/1001. The
+// difference of the cumulative floors is independent of when the packet was reported.
+int64_t RateController::refill(int64_t tick) const {
+    __int128_t const per_tick = __int128_t{channel_rate_} * config_.frame_rate_den;
+    __int128_t const before = per_tick * tick;
+    return static_cast<int64_t>(
+        ((before + per_tick) / config_.frame_rate_num) - (before / config_.frame_rate_num)
+    );
+}
+
+int RateController::vbv_qp(
+    std::span<RatePicture const> horizon,
+    std::optional<int> retained_q16
+) const {
+    // All the pictures that share this decision must fit before we can react. Reserve
+    // extra room for a class whose first size has yet to arrive.
+    auto const exceeds = [&](int base) {
+        int64_t level = status_.buffer_level;
+        for (RatePicture const& picture : horizon) {
+            bool const first = picture.decode_order == started_;
+            if (!first && rate_decision_at(config_, picture.temporal_layer)) {
+                break;
+            }
+            int const index =
+                first ? exact_qindex(base, picture, retained_q16) : planned_qindex(base, picture);
+            int64_t const bits = predicted_bits(picture, index);
+            int64_t const margin = classes_[class_of(picture)].observations > 0 ? 2 : 4;
+            if (bits > level / margin) {
+                return 1;
+            }
+            level = std::min(buffer_size_, level - bits + refill(picture.decode_order));
+        }
+        return 0;
+    };
+    return lowest_qp(base_qp_, max_base_qp, 0, exceeds);
+}
+
 int RateController::buffered_qp(RatePicture const& picture, std::optional<int> retained_q16) const {
     int64_t const share = budget(1);
     int64_t const level = std::max<int64_t>(status_.buffer_level, 0);
@@ -586,6 +625,9 @@ std::optional<int> RateController::start(
             base_qp_ = two_pass_qp(horizon, retained_q16);
         } else {
             base_qp_ = planned_qp(horizon, retained_q16);
+        }
+        if (channel_rate_ > 0 && config_.mode != RateControlMode::Cbr) {
+            base_qp_ = vbv_qp(horizon, retained_q16);
         }
         ++decisions_;
     }
@@ -696,13 +738,13 @@ void RateController::finish(int64_t bits) {
     if (done.has_tpl) {
         state.tpl_offset_q4 = ((3 * state.tpl_offset_q4) + (16 * done.tpl_offset)) / 4;
     }
-    if (config_.mode == RateControlMode::Cbr) {
+    if (channel_rate_ > 0) {
         // The decoder takes the picture out, then the channel delivers until the next one.
         status_.buffer_level -= bits;
         if (status_.buffer_level < 0) {
             ++status_.underflows;
         }
-        status_.buffer_level += budget(1);
+        status_.buffer_level += refill(status_.pictures - 1);
         if (status_.buffer_level > buffer_size_) {
             status_.buffer_level = buffer_size_;
             ++status_.overflows;

@@ -43,6 +43,7 @@ struct EncodeOptions {
     // order of the three on the command line; `encode_file` reads only `config`.
     int64_t target_bitrate = 0;
     int64_t max_bitrate = 0;
+    bool initial_buffer_set = false;
 };
 
 struct EncodeSummary {

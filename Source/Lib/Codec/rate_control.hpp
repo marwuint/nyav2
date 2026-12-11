@@ -31,13 +31,16 @@ enum class RateControlMode : uint8_t {
     Cbr,
 };
 
-// The decoder buffer of `Cbr`, in milliseconds of the target bitrate: its size, its level
+// The decoder buffer, in milliseconds of the channel bitrate: its size, its level
 // when decoding starts and the level the controller steers to (SVT-AV1's --buf-sz,
 // --buf-initial-sz and --buf-optimal-sz).
 struct BufferConfig {
     int size_ms = 1000;
     int initial_ms = 600;
     int optimal_ms = 600;
+    // VBR peak in bits per second. Zero disables VBV for VBR. Capped CRF and CBR use
+    // their configured bitrate as the channel rate.
+    int64_t max_rate = 0;
 };
 
 [[nodiscard]] constexpr bool is_valid(BufferConfig const& buffer) {
@@ -149,8 +152,8 @@ assign_qp(RateControlConfig const& config, RateControlInput const& input) NY_PRE
 struct RateStatus {
     int64_t pictures = 0;
     int64_t bits = 0;
-    // `Cbr`: the level of the decoder buffer in bits, and the pictures that found it short
-    // of their bits (an underflow: the decoder would have to wait) or left it full (an
+    // With a channel rate: the level of the decoder buffer in bits, and the pictures that found it
+    // short of their bits (an underflow: the decoder would have to wait) or left it full (an
     // overflow: the channel would have to idle or carry padding).
     int64_t buffer_level = 0;
     int64_t underflows = 0;
@@ -194,6 +197,15 @@ struct RateStatus {
 // by a bounded step, because the model is least reliable at quantizers finer than it has seen.
 // `CappedCrf` takes the coarser of that base and `--qp`, and banks nothing while it is under
 // the cap.
+//
+// VBV for VBR with a peak and for capped CRF. The channel delivers at most max_rate
+// (the cap for capped CRF) and idles at capacity. Starting at initial_ms, remove one
+// complete temporal unit at each decode tick, then refill for one frame period. Thus no
+// picture may cost more than the level before removal. Before each decision simulate the
+// mini-GOP with a margin for size error and raise its base until every removal fits. The
+// actual sizes update the level, including any debt. This is a fixed-cadence encoder
+// constraint, not AV2 Annex E signalling or level verification. A prediction error or
+// even the coarsest quantizer costing too much can still cause a reported underflow.
 //
 // `Cbr` decides at every picture, with the target size and the buffer of libaom's one-pass
 // CBR (av1_calc_pframe_target_size_one_pass_cbr, av1_calc_iframe_target_size_one_pass_cbr,
@@ -294,6 +306,11 @@ class RateController {
         std::span<RatePicture const> horizon,
         std::optional<int> retained_q16
     ) const;
+    [[nodiscard]] int64_t refill(int64_t tick) const;
+    [[nodiscard]] int vbv_qp(
+        std::span<RatePicture const> horizon,
+        std::optional<int> retained_q16
+    ) const;
     [[nodiscard]] int buffered_qp(
         RatePicture const& picture,
         std::optional<int> retained_q16
@@ -310,7 +327,8 @@ class RateController {
     int64_t since_key_ = 0;
     // The pictures started of the current mini-GOP of inter pictures, from its head.
     std::vector<RatePicture> group_;
-    // The buffer of `Cbr`, in bits.
+    // Channel rate in bits per second, buffer in bits.
+    int64_t channel_rate_ = 0;
     int64_t buffer_size_ = 0;
     int64_t buffer_optimal_ = 0;
     RateStatus status_;

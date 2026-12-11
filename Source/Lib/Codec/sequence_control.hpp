@@ -216,7 +216,7 @@ struct EncoderConfig {
     SceneConfig scene{};
     int min_key_interval = 0;
     // Rate control (Codec/rate_control.hpp): the mode, the bitrate in bits per second that
-    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer of `Cbr`.
+    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer.
     RateControlMode rate_control_mode = RateControlMode::Crf;
     int64_t bitrate = 0;
     BufferConfig buffer{};
