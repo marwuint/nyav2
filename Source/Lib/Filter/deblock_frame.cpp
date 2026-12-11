@@ -161,7 +161,172 @@ class EdgeRules {
 
     // Edge deblocking filter process, spec 7.17.2, up to the filter choice.
     [[nodiscard]] DeblockEdgeDecision decide(int const row, int const col) const {
+        Layout const layout = decide_layout(row, col);
         DeblockEdgeDecision d;
+        d.outcome = layout.outcome;
+        d.tx_edge = layout.tx_edge;
+        d.sub_pu_edge = layout.sub_pu_edge;
+        d.block_edge = layout.block_edge;
+        if (layout.outcome != DeblockOutcome::Filtered) {
+            return d;
+        }
+        int const delta = df_delta_scale * params_.delta_q[static_cast<size_t>(delta_index())];
+        EdgeThresholds const thresholds = edge_thresholds(
+            deblock_thresholds(layout.record.level_curr + delta, params_.depth),
+            deblock_thresholds(layout.record.level_prev + delta, params_.depth),
+            layout.record.sub_pu_only
+        );
+        if (!thresholds.on) {
+            d.outcome = DeblockOutcome::ZeroStrength;
+            return d;
+        }
+        if (layout.skipped) {
+            d.outcome = DeblockOutcome::Skipped;
+            return d;
+        }
+        d.filter_size = layout.filter_size;
+        d.clipped = layout.clipped;
+        if (layout.record.lossless_neg && layout.record.lossless_pos) {
+            d.outcome = DeblockOutcome::Lossless;
+            return d;
+        }
+        d.edge = edge_params(layout.record, thresholds, params_.depth);
+        return d;
+    }
+
+    // Spec 7.17.1 for the luma 4x4 rows [row_begin, row_end).
+    void filter(PlaneView const& view, int const row_begin, int const row_end) const {
+        EdgeDirection const dir = pass_ == 0 ? EdgeDirection::Vertical : EdgeDirection::Horizontal;
+        DeblockLevelThresholds const table = deblock_level_thresholds(
+            params_.delta_q[static_cast<size_t>(delta_index())],
+            params_.depth
+        );
+        for_each_edge(row_begin, row_end, [&](DeblockEdgeRecord const& record) {
+            filter_record(record, {.view = view}, dir, table, params_.depth, params_.kernels);
+        });
+    }
+
+    // The segments of luma 4x4 rows [row_begin, row_end) whose filtering only the thresholds
+    // still decide, in the order `filter` takes them. Returns how many it wrote to `out`.
+    [[nodiscard]] size_t collect(
+        int const row_begin,
+        int const row_end,
+        std::span<DeblockEdgeRecord> const out
+    ) const {
+        size_t count = 0;
+        for_each_edge(row_begin, row_end, [&](DeblockEdgeRecord const& record) {
+            NY_ASSERT(count < out.size());
+            out[count++] = record;
+        });
+        return count;
+    }
+
+    // One segment: the kernel's input from the thresholds of the two sides (spec 7.17.2), or
+    // nothing when both sides have a zero threshold.
+    static void filter_record(
+        DeblockEdgeRecord const& record,
+        DeblockRows const& rows,
+        EdgeDirection const dir,
+        DeblockLevelThresholds const& table,
+        BitDepth const depth,
+        DeblockKernels const& kernels
+    ) {
+        EdgeThresholds const thresholds =
+            edge_thresholds(table[record.level_curr], table[record.level_prev], record.sub_pu_only);
+        if (!thresholds.on) {
+            return;
+        }
+        bool const vertical = dir == EdgeDirection::Vertical;
+        DeblockEdgeParams const edge = edge_params(record, thresholds, depth);
+        PlaneView const& view = rows.view;
+        int const y = record.y - rows.top;
+        NY_ASSERT(reads_inside(view, vertical ? 0 : 1, record.x, y, edge));
+        // Spec 7.17.7 on the four samples along the edge.
+        Sample* const first = view.data + (static_cast<ptrdiff_t>(y) * view.stride) + record.x;
+        PlaneView const segment{first, view.stride, vertical ? 1 : 4, vertical ? 4 : 1};
+        kernels.edge(dir, segment, edge);
+    }
+
+  private:
+    // What spec 7.17.2 decides for an edge before it reads the thresholds.
+    struct Layout {
+        // Filtered: the thresholds decide. Otherwise why the edge is left alone, except the
+        // two reasons the spec tests after the thresholds, which are `skipped` and the
+        // record's lossless flags.
+        DeblockOutcome outcome = DeblockOutcome::Filtered;
+        bool tx_edge = false;
+        bool sub_pu_edge = false;
+        bool block_edge = false;
+        bool skipped = false;
+        bool clipped = false;
+        int filter_size = 0;
+        DeblockEdgeRecord record;
+    };
+
+    // qThr and side of an edge, and whether either side filters.
+    struct EdgeThresholds {
+        int q = 0;
+        int side = 0;
+        bool on = false;
+    };
+
+    [[nodiscard]] static EdgeThresholds edge_thresholds(
+        DeblockThresholds const& curr,
+        DeblockThresholds const& prev,
+        bool const sub_pu_only
+    ) {
+        bool const curr_on = curr.q != 0 && curr.side != 0;
+        bool const prev_on = prev.q != 0 && prev.side != 0;
+        int q_thr = combined(curr.q, prev.q);
+        int side = combined(curr.side, prev.side);
+        if (sub_pu_only) {
+            q_thr /= sub_pu_threshold_divisor;
+            side /= sub_pu_threshold_divisor;
+        }
+        return {.q = q_thr, .side = side, .on = curr_on || prev_on};
+    }
+
+    [[nodiscard]] static DeblockEdgeParams edge_params(
+        DeblockEdgeRecord const& record,
+        EdgeThresholds const& thresholds,
+        BitDepth const depth
+    ) {
+        return {
+            .filt_width_neg = record.filt_width_neg,
+            .filt_width_pos = record.filt_width_pos,
+            .q_thresh = thresholds.q,
+            .side_thresh = thresholds.side,
+            .depth = depth,
+            .is_lossless_neg = record.lossless_neg,
+            .is_lossless_pos = record.lossless_pos,
+        };
+    }
+
+    // The index of the plane and direction in apply_deblocking_filter and DfDeltaQ.
+    [[nodiscard]] int delta_index() const {
+        return plane_ == 0 ? pass_ : plane_ + 1;
+    }
+
+    // Calls `visit` with the record of every edge of luma 4x4 rows [row_begin, row_end) that
+    // the thresholds may still filter, in the order of spec 7.17.1.
+    template<typename Visit>
+    void for_each_edge(int const row_begin, int const row_end, Visit const& visit) const {
+        int const row_step = deblock_upsampled(1, sub_y_);
+        int const col_step = deblock_upsampled(1, sub_x_);
+        for (int row = row_begin; row < row_end; row += row_step) {
+            for (int col = 0; col < params_.mi_cols; col += col_step) {
+                Layout const layout = decide_layout(row, col);
+                if (layout.outcome != DeblockOutcome::Filtered || layout.skipped
+                    || (layout.record.lossless_neg && layout.record.lossless_pos)) {
+                    continue;
+                }
+                visit(layout.record);
+            }
+        }
+    }
+
+    [[nodiscard]] Layout decide_layout(int const row, int const col) const {
+        Layout d;
         if (!superblock_active(row, col)) {
             d.outcome = DeblockOutcome::InactiveSuperblock;
             return d;
@@ -170,7 +335,6 @@ class EdgeRules {
         int const dy = pass_ == 0 ? 0 : 1;
         int const x = col * mi_size;
         int const y = row * mi_size;
-
         bool const tile_vert_edge = pass_ == 0 && contains(params_.tile_col_starts, col);
         bool const tile_horz_edge = pass_ == 1 && contains(params_.tile_row_starts, row);
         bool const horz64_edge = pass_ == 1 && y % 64 == 0;
@@ -187,7 +351,6 @@ class EdgeRules {
         int const y_p = deblock_subsampled(y, sub_y_);
         int const prev_row = row - deblock_upsampled(dy, sub_y_);
         int const prev_col = col - deblock_upsampled(dx, sub_x_);
-
         auto const tree = static_cast<size_t>(tree_);
         DeblockBlock const& curr = unit(row, col).trees[tree];
         DeblockBlock const& prev = unit(prev_row, prev_col).trees[tree];
@@ -195,12 +358,10 @@ class EdgeRules {
         DeblockTx const& prev_tx = tx(prev_row, prev_col);
         TxSize tx_size = curr_tx.size;
         TxSize prev_tx_size = prev_tx.size;
-
         int const base_x = deblock_subsampled(curr.mi_col * mi_size, sub_x_);
         int const base_y = deblock_subsampled(curr.mi_row * mi_size, sub_y_);
         d.block_edge = pass_ == 0 ? x_p == base_x : y_p == base_y;
         d.tx_edge = curr_tx.mi_col != prev_tx.mi_col || curr_tx.mi_row != prev_tx.mi_row;
-
         bool sub_pu_edge =
             params_.sub_pu_edges
             && (curr.sub_pu_col != prev.sub_pu_col || curr.sub_pu_row != prev.sub_pu_row);
@@ -211,24 +372,11 @@ class EdgeRules {
             prev_tx_size = filt_max_size(pass_, d.tx_edge, prev_tx_size, prev.sub_pu_size).size;
         }
         d.sub_pu_edge = sub_pu_edge;
-
-        DeblockThresholds const curr_strength = strength(curr);
-        DeblockThresholds const prev_strength = strength(prev);
         if (!d.tx_edge && !sub_pu_edge) {
             d.outcome = DeblockOutcome::NotAnEdge;
             return d;
         }
-        bool const curr_on = curr_strength.q != 0 && curr_strength.side != 0;
-        bool const prev_on = prev_strength.q != 0 && prev_strength.side != 0;
-        if (!curr_on && !prev_on) {
-            d.outcome = DeblockOutcome::ZeroStrength;
-            return d;
-        }
-        if (!d.block_edge && skipped(row, col, curr) && !sub_pu_edge) {
-            d.outcome = DeblockOutcome::Skipped;
-            return d;
-        }
-
+        d.skipped = !d.block_edge && skipped(row, col, curr) && !sub_pu_edge;
         // Filter size process, spec 7.17.4, clipped at the edge of the picture.
         int filter_size = std::min(pass_dim(prev_tx_size, pass_), pass_dim(tx_size, pass_));
         int const clip = plane_ == 0 ? 16 : 8;
@@ -240,61 +388,22 @@ class EdgeRules {
             d.clipped = true;
         }
         d.filter_size = filter_size;
-
-        int q_thr = combined(curr_strength.q, prev_strength.q);
-        int side = combined(curr_strength.side, prev_strength.side);
-        if (sub_pu_edge && !d.tx_edge) {
-            q_thr /= sub_pu_threshold_divisor;
-            side /= sub_pu_threshold_divisor;
-        }
-        if (prev.lossless && curr.lossless) {
-            d.outcome = DeblockOutcome::Lossless;
-            return d;
-        }
-
         // The kernel takes AVM's filter lengths, 2 * (width + 1).
         MaxWidths const widths = max_widths(plane_, filter_size, sb_edge);
-        d.outcome = DeblockOutcome::Filtered;
-        d.edge = {
-            .filt_width_neg = 2 * (widths.neg + 1),
-            .filt_width_pos = 2 * (widths.pos + 1),
-            .q_thresh = q_thr,
-            .side_thresh = side,
-            .depth = params_.depth,
-            .is_lossless_neg = prev.lossless,
-            .is_lossless_pos = curr.lossless,
+        d.record = {
+            .x = static_cast<uint16_t>(x_p),
+            .y = static_cast<uint16_t>(y_p),
+            .level_curr = static_cast<uint16_t>(level(curr)),
+            .level_prev = static_cast<uint16_t>(level(prev)),
+            .filt_width_neg = static_cast<uint8_t>(2 * (widths.neg + 1)),
+            .filt_width_pos = static_cast<uint8_t>(2 * (widths.pos + 1)),
+            .sub_pu_only = sub_pu_edge && !d.tx_edge,
+            .lossless_neg = prev.lossless,
+            .lossless_pos = curr.lossless,
         };
         return d;
     }
 
-    // Spec 7.17.1 for the luma 4x4 rows [row_begin, row_end).
-    void filter(PlaneView const& view, int const row_begin, int const row_end) const {
-        EdgeDirection const dir = pass_ == 0 ? EdgeDirection::Vertical : EdgeDirection::Horizontal;
-        int const row_step = deblock_upsampled(1, sub_y_);
-        int const col_step = deblock_upsampled(1, sub_x_);
-        for (int row = row_begin; row < row_end; row += row_step) {
-            for (int col = 0; col < params_.mi_cols; col += col_step) {
-                DeblockEdgeDecision const d = decide(row, col);
-                if (d.outcome != DeblockOutcome::Filtered) {
-                    continue;
-                }
-                int const x_p = deblock_subsampled(col * mi_size, sub_x_);
-                int const y_p = deblock_subsampled(row * mi_size, sub_y_);
-                NY_ASSERT(reads_inside(view, pass_, x_p, y_p, d.edge));
-                // Spec 7.17.7 on the four samples along the edge.
-                Sample* const first = view.data + (static_cast<ptrdiff_t>(y_p) * view.stride) + x_p;
-                PlaneView const segment{
-                    first,
-                    view.stride,
-                    pass_ == 0 ? 1 : 4,
-                    pass_ == 0 ? 4 : 1,
-                };
-                params_.kernels.edge(dir, segment, d.edge);
-            }
-        }
-    }
-
-  private:
     [[nodiscard]] DeblockUnit const& unit(int const row, int const col) const {
         return layout_.units[index(row, params_.mi_cols, col)];
     }
@@ -318,14 +427,12 @@ class EdgeRules {
         return bottom_right.skip && !bottom_right.intra_region && !params_.intra_sdp;
     }
 
-    // Adaptive filter strength process, spec 7.17.5 and 7.17.6.
-    [[nodiscard]] DeblockThresholds strength(DeblockBlock const& block) const {
-        int const i = plane_ == 0 ? pass_ : plane_ + 1;
+    // qc of the adaptive filter strength selection process, spec 7.17.6: lvlSeg before
+    // DF_DELTA_SCALE * DfDeltaQ is added.
+    [[nodiscard]] int level(DeblockBlock const& block) const {
         int const delta =
             plane_ == 0 ? 0 : params_.chroma_ac_delta[static_cast<size_t>(plane_ - 1)];
-        int const lvl = q_clamped(block.qindex, delta, params_.depth)
-                        + (df_delta_scale * params_.delta_q[static_cast<size_t>(i)]);
-        return deblock_thresholds(lvl, params_.depth);
+        return q_clamped(block.qindex, delta, params_.depth);
     }
 
     [[nodiscard]] bool superblock_active(int const row, int const col) const {
@@ -362,6 +469,39 @@ DeblockThresholds deblock_thresholds(int const lvl, BitDepth const depth) {
     int const side = std::max(side_thresholds[static_cast<size_t>(index)] + pow2(12 - bits), 0)
                      / pow2(13 - bits);
     return {.q = q, .side = side};
+}
+
+DeblockLevelThresholds deblock_level_thresholds(int const delta_q, BitDepth const depth) {
+    DeblockLevelThresholds table{};
+    for (int level = 0; level <= max_qindex(depth); ++level) {
+        table[static_cast<size_t>(level)] =
+            deblock_thresholds(level + (df_delta_scale * delta_q), depth);
+    }
+    return table;
+}
+
+size_t deblock_collect_edges(
+    DeblockFrameParams const& params,
+    DeblockLayout const& layout,
+    DeblockEdgeRange const& range,
+    std::span<DeblockEdgeRecord> const out
+) {
+    int const pass = range.edges == EdgeDirection::Vertical ? 0 : 1;
+    return EdgeRules(params, layout, range.plane, pass)
+        .collect(range.mi_row_begin, range.mi_row_end, out);
+}
+
+void deblock_filter_edges(
+    std::span<DeblockEdgeRecord const> const records,
+    DeblockRows const& rows,
+    EdgeDirection const edges,
+    DeblockLevelThresholds const& thresholds,
+    BitDepth const depth,
+    DeblockKernels const& kernels
+) {
+    for (DeblockEdgeRecord const& record : records) {
+        EdgeRules::filter_record(record, rows, edges, thresholds, depth, kernels);
+    }
 }
 
 DeblockEdgeDecision deblock_edge_decision(

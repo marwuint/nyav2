@@ -51,12 +51,16 @@ class ReferenceEntry {
         return motion_field_;
     }
 
-    // Hands over the finished reconstruction. Called once per use, by the owning picture.
-    void publish_reconstruction(PoolPtr<Picture> reconstruction, uint64_t digest) NY_PRE(
-        !reconstruction_ready()
-    ) NY_PRE(static_cast<bool>(reconstruction)) {
+    // Hands over the finished reconstruction with what the owner's filter searches chose.
+    // Called once per use, by the owning picture.
+    void publish_reconstruction(
+        PoolPtr<Picture> reconstruction,
+        uint64_t digest,
+        FilterMemory const& filters
+    ) NY_PRE(!reconstruction_ready()) NY_PRE(static_cast<bool>(reconstruction)) {
         reconstruction_ = std::move(reconstruction);
         digest_ = digest;
+        filter_memory_ = filters;
         reconstruction_ready_.store(true, std::memory_order_release);
     }
 
@@ -66,6 +70,10 @@ class ReferenceEntry {
 
     [[nodiscard]] Picture const& reconstruction() const NY_PRE(reconstruction_ready()) {
         return *reconstruction_;
+    }
+
+    [[nodiscard]] FilterMemory const& filter_memory() const NY_PRE(reconstruction_ready()) {
+        return filter_memory_;
     }
 
     [[nodiscard]] SavedMotionField const& saved_motion_field() const NY_PRE(
@@ -136,6 +144,7 @@ class ReferenceEntry {
     uint64_t digest_ = 0;
     int64_t coded_bits_ = 0;
     SavedMotionField motion_field_;
+    FilterMemory filter_memory_;
     MotionPyramid pyramid_;
     std::unique_ptr<FrameContext> cdfs_;
 };

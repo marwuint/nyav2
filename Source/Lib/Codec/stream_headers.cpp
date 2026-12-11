@@ -116,9 +116,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .restoration = filters.restoration ? std::optional(LoopRestorationTools{}) : std::nullopt,
         .enable_ccso = filters.ccso,
         .ccso_unit_matches_sb_size = false,
-        // So cdef_on_skip_txfm_frame_enable is 1 (`choose_loop_filters`).
-        .cdef_on_skip_txfm = CdefOnSkipTxfm::AlwaysOn,
-        .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(filters)),
+        .cdef_on_skip_txfm = cdef_on_skip_mode(sequence),
+        .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(sequence)),
     };
     header.film_grain_params_present = false;
     // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes

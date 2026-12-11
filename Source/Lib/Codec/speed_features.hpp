@@ -202,7 +202,12 @@ struct PictureFeatures {
     uint8_t inter_ref_frame_mvs = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
-    uint8_t cdef_level = 1;
+    // The search of DfDeltaQ (`preset_deblock_plan` in Codec/filter_search.hpp): 0 the
+    // configured offsets, 1 to 4 a search on more pictures, rows and offsets.
+    uint8_t deblock_level = 0;
+    // The search of the CDEF strengths (`preset_cdef_plan`): 0 the configured strengths, 1 to 5
+    // a search over more strengths.
+    uint8_t cdef_level = 0;
     uint8_t ccso_level = 1;
     uint8_t restoration_level = 1;
     uint8_t gdf_level = 1;

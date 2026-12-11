@@ -22,3 +22,4 @@ nyav2_sources += files('decision_chroma.cpp', 'decision_inter.cpp', 'decision_lu
 nyav2_sources += files('delta_q.cpp', 'temporal_filter.cpp', 'tpl.cpp')
 nyav2_sources += files('learned_features.cpp', 'learned_models.cpp')
 nyav2_sources += files('first_pass.cpp', 'scene_detection.cpp')
+nyav2_sources += files('filter_search.cpp')

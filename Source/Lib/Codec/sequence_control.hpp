@@ -41,14 +41,21 @@ enum class CcsoMode : uint8_t {
     Band,
 };
 
-// The in-loop filters, each on or off, and the fixed parameters each one runs with. There is no
-// filter search yet: `Codec/loop_filter` derives every picture's parameters and per-unit
-// choices from these by a fixed rule. A filter that is off is off in the sequence header.
+// The in-loop filters, each on or off, and the fixed parameters each one runs with. Deblocking
+// and CDEF have a parameter search (`Codec/filter_search.hpp`), which the picture's feature
+// levels turn on; without it, and for the other filters, `Codec/loop_filter` derives every
+// picture's parameters and per-unit choices from these by a fixed rule. A filter that is off
+// is off in the sequence header.
 struct LoopFilterConfig {
     bool deblocking = true;
     // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.
     std::array<int, 4> deblocking_delta_q{};
+    // The feature level may search DfDeltaQ. Off: every picture has `deblocking_delta_q`.
+    bool deblocking_search = true;
     bool cdef = true;
+    // The feature level may search the CDEF parameters. Off: every picture has `cdef_damping`
+    // and `cdef_strengths`.
+    bool cdef_search = true;
     int cdef_damping = 3; // 3 to 6
     // The strengths cdef_idx chooses from, 1 to 8.
     std::inplace_vector<CdefStrengths, max_cdef_strengths> cdef_strengths{

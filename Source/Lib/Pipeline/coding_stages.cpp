@@ -217,6 +217,50 @@ class Deblock final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
+// The statistics pass in front of a filter whose parameters are searched (`FilterSearchPass`):
+// its units measure at the same time, and `finish`, which runs alone after the last of them,
+// decides the parameters. The filter's stage starts after that. A picture that does not search
+// passes through as one empty unit.
+class FilterSearch final : public ParallelStage {
+  public:
+    FilterSearch(SequenceControl const& sequence, FilterSearchPass const& pass)
+        : sequence_(sequence)
+        , pass_(pass)
+        // One per worker, and one for a caller that helps.
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
+            return FilterSearchScratch();
+        }) {}
+
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        return {
+            .rows = std::max(pass_.units(sequence_, picture), 1),
+            .cols = 1,
+            .dependency = UnitDependency::None,
+        };
+    }
+
+    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        if (pass_.units(sequence_, picture) == 0) {
+            return;
+        }
+        PoolPtr<FilterSearchScratch> scratch = scratch_.try_acquire();
+        NY_ASSERT(static_cast<bool>(scratch));
+        pass_.measure(sequence_, picture, *scratch, row);
+    }
+
+    void finish(PictureControl& picture) const override {
+        if (pass_.units(sequence_, picture) != 0) {
+            pass_.decide(sequence_, picture);
+        }
+    }
+
+  private:
+    SequenceControl const& sequence_;
+    FilterSearchPass const& pass_;
+    // Taking a scratch is the only thing a unit shares with the others.
+    mutable ObjectPool<FilterSearchScratch> scratch_;
+};
+
 // A filter whose superblock rows are independent of each other once the previous filter has
 // finished the picture (see `Codec/loop_filter.hpp`).
 class RowFilter : public ParallelStage {
@@ -293,7 +337,8 @@ class Gdf final : public RowFilter {
         save_motion_field(sequence(), picture);
         picture.reference->publish_reconstruction(
             std::move(picture.reconstruction),
-            picture.digest
+            picture.digest,
+            filter_memory(picture)
         );
         pipeline_.wake(StageId::PictureManager);
     }
@@ -407,7 +452,15 @@ void install_coding_stages(StageContext const& context) {
         std::make_unique<ModeDecisionConfiguration>(sequence)
     );
     pipeline.set_stage(StageId::EncDec, std::make_unique<EncDec>(sequence));
+    pipeline.set_stage(
+        StageId::DeblockSearch,
+        std::make_unique<FilterSearch>(sequence, deblock_search_pass)
+    );
     pipeline.set_stage(StageId::Deblock, std::make_unique<Deblock>(sequence));
+    pipeline.set_stage(
+        StageId::CdefSearch,
+        std::make_unique<FilterSearch>(sequence, cdef_search_pass)
+    );
     pipeline.set_stage(StageId::Cdef, std::make_unique<RowFilter>(sequence, cdef_superblock_row));
     pipeline.set_stage(StageId::Ccso, std::make_unique<RowFilter>(sequence, ccso_superblock_row));
     pipeline.set_stage(

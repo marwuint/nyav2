@@ -215,6 +215,7 @@ constexpr std::array filter_options{
         .value = "<a,b,c,d>",
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
+                config.deblocking_search = false;
                 return parse_array(
                     text,
                     config.deblocking_delta_q,
@@ -223,7 +224,8 @@ constexpr std::array filter_options{
                     }
                 );
             },
-        .help = "deblocking DfDeltaQ: luma vertical, luma horizontal, U, V; -16 to 15",
+        .help = "deblocking DfDeltaQ: luma vertical, luma horizontal, U, V; -16 to 15. "
+                "Turns the preset's search of them off",
     },
     FilterOption{
         .name = "--cdef",
@@ -239,9 +241,10 @@ constexpr std::array filter_options{
         .value = "<n>",
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
+                config.cdef_search = false;
                 return parse_number(text, config.cdef_damping);
             },
-        .help = "CDEF damping, 3 to 6",
+        .help = "CDEF damping, 3 to 6. Turns the preset's search of the CDEF parameters off",
     },
     FilterOption{
         .name = "--cdef-strengths",
@@ -249,6 +252,7 @@ constexpr std::array filter_options{
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
                 config.cdef_strengths.clear();
+                config.cdef_search = false;
                 return parse_list(text, ',', [&](std::string_view item) {
                     CdefStrengths strengths;
                     if (std::cmp_equal(config.cdef_strengths.size(), max_cdef_strengths)
@@ -260,7 +264,7 @@ constexpr std::array filter_options{
                 });
             },
         .help = "1 to 8 CDEF strengths, luma and chroma primary (0 to 15) and secondary (0, 1, "
-                "2, 4); the 64x64 units take them in turn",
+                "2, 4); the 64x64 units take them in turn. Turns the preset's search off",
     },
     FilterOption{
         .name = "--ccso",

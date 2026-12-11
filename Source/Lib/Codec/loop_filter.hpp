@@ -3,6 +3,7 @@
 #include "Bitstream/frame_header.hpp"
 #include "Codec/block_geometry.hpp"
 #include "Codec/block_walk.hpp"
+#include "Codec/filter_search.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -36,6 +37,14 @@
 // so the reconstruction holds the final picture when Gdf is done. A filter that is off copies
 // where the chain needs a copy: Cdef copies the reconstruction when CDEF is off, and
 // LoopRestoration copies cdef_frame back when restoration is off.
+//
+// Searches. A filter whose parameters are searched has a statistics pass in front of it
+// (`FilterSearchPass`): units measure in parallel what candidates would do to the picture as
+// the chain has it at that point, reading the reconstruction and the source and writing only
+// tables of `FilterSearchState`, and one decision sets the frame's parameters before the
+// filter's first row starts. The passes keep no copy of the picture: the deblocking trials
+// filter strips of a few superblock rows in a worker's scratch, and CDEF's are measured block
+// by block.
 
 namespace nyav2 {
 
@@ -96,6 +105,47 @@ struct LoopFilterParams {
     LrFrameParams restoration_units;
 };
 
+// What the searches of a picture keep between their units and their decision. The vectors grow
+// to what the sequence's pictures need and stay.
+struct FilterSearchState {
+    void reset();
+
+    DeblockSearchPlan deblock_plan;
+    // DfDeltaQ the search starts from, which the picture has without one.
+    std::array<int8_t, 4> deblock_start{};
+    DeblockCandidates deblock_candidates;
+    // The thresholds of each edge kind (luma vertical, luma horizontal, U, V) at each tried
+    // step from its start: entry kind * deblock_search_steps + step + deblock_search_radius.
+    std::vector<DeblockLevelThresholds> deblock_tables;
+    // `deblock_stats_size` sums for each superblock row.
+    std::vector<int64_t> deblock_stats;
+
+    CdefSearchPlan cdef_plan;
+    int cdef_damping = 3;
+    // `cdef_unit_stats_size` sums for each unit, and the direction search of each 8x8 block,
+    // which the filter reuses.
+    std::vector<uint64_t> cdef_stats;
+    std::vector<CdefBlockAnalysis> cdef_analysis;
+    std::vector<uint32_t> cdef_anchor;
+    std::vector<uint8_t> cdef_coded;
+    CdefDecisionScratch cdef_scratch;
+};
+
+// The most steps a deblocking search takes each way, and the offsets that makes per edge kind.
+inline constexpr int deblock_search_radius = 2;
+inline constexpr size_t deblock_search_steps = (2 * size_t{deblock_search_radius}) + 1;
+
+// What one worker needs to measure a unit of a search. It grows to the sequence's sizes at its
+// first use.
+struct FilterSearchScratch {
+    // Two strips of a plane at full width, a superblock row and the rows above it that its
+    // edges read.
+    std::vector<Sample> vertical;
+    std::vector<Sample> trial;
+    std::vector<DeblockEdgeRecord> vertical_edges;
+    std::vector<DeblockEdgeRecord> horizontal_edges;
+};
+
 // Everything a picture's filters need besides the reconstruction. Part of the coding state.
 struct LoopFilterState {
     LoopFilterState(SequenceControl const& sequence, Picture cdef_frame_in);
@@ -105,6 +155,7 @@ struct LoopFilterState {
     LoopFilterTiles tiles;
     LoopFilterFacts facts;
     LoopFilterParams params;
+    FilterSearchState search;
     // CdefFrame, a picture of the sequence's size.
     Picture cdef_frame;
     // The deblocked rows beside each stripe, for loop restoration and for GDF (luma only, two
@@ -115,13 +166,49 @@ struct LoopFilterState {
     int gdf_stripes = 0;
 };
 
-// df_par_bits of the sequence header: the fewest bits, 2 to 5, that hold every DfDeltaQ of
-// `config`.
-[[nodiscard]] int deblocking_par_bits(LoopFilterConfig const& config);
+// The sequence has pictures whose feature levels search DfDeltaQ, or the CDEF strengths. The
+// sequence header then leaves room for what a search may choose.
+[[nodiscard]] bool deblocking_search_possible(SequenceControl const& sequence);
+[[nodiscard]] bool cdef_search_possible(SequenceControl const& sequence);
+
+// df_par_bits of the sequence header: the fewest bits, 2 to 5, that hold every configured
+// DfDeltaQ, and all 5 when a search chooses the offsets.
+[[nodiscard]] int deblocking_par_bits(SequenceControl const& sequence);
+
+// CdefOnSkipTxfm of the sequence header: each frame chooses when the strengths are searched,
+// and CDEF filters skipped blocks in every frame otherwise.
+[[nodiscard]] CdefOnSkipTxfm cdef_on_skip_mode(SequenceControl const& sequence);
 
 // Sets `picture.coding->filters.params` from the sequence's `LoopFilterConfig` and
-// `picture.qindex`. A fixed rule, no search: see the definition for the per-unit choices.
+// `picture.qindex`, by a fixed rule (see the definition for the per-unit choices), and plans
+// the searches the picture's feature levels ask for: their passes then replace the fixed
+// deblocking offsets and CDEF parameters.
 void choose_loop_filters(SequenceControl const& sequence, PictureControl& picture);
+
+// What the picture's searches chose, for the pictures that refer to it.
+[[nodiscard]] FilterMemory filter_memory(PictureControl const& picture);
+
+// A statistics pass in front of a filter: `units` of work on a picture that may run at the same
+// time, each writing its own part of `FilterSearchState`, and the decision that reads what
+// they measured and sets the parameters of the filter that follows.
+struct FilterSearchPass {
+    // 0 when the picture does not search this filter.
+    int (*units)(SequenceControl const& sequence, PictureControl const& picture);
+    void (*measure)(
+        SequenceControl const& sequence,
+        PictureControl& picture,
+        FilterSearchScratch& scratch,
+        int unit
+    );
+    void (*decide)(SequenceControl const& sequence, PictureControl& picture);
+};
+
+// DfDeltaQ: a unit trial-filters one of the sampled superblock rows of the reconstruction
+// under each candidate. Runs after mode decision, before deblocking.
+extern FilterSearchPass const deblock_search_pass;
+// The CDEF strengths, cdef_idx and CDEF on skipped blocks: a unit measures the 64x64 units of
+// one superblock row of the deblocked reconstruction. Runs after deblocking, before CDEF.
+extern FilterSearchPass const cdef_search_pass;
 
 // Mode decision's record of a coded block of the shared tree, which carries its own chroma
 // (ChromaMiRow, ChromaMiCol and ChromaMiSize are the block's), at quantizer index `qindex`,

@@ -48,6 +48,10 @@ any offset, clipped at quantizer index 1 and at MaxQ; and with every in-loop fil
 deblocking reads each block's quantizer index. Such a map must change the stream, and with
 --delta-q 0 must not.
 
+The filter searches get cases: the search of the deblocking offsets and the search of the CDEF
+strengths, each alone and both at every level, in key frames and in inter frames, in tiles and
+with the other filters on. Each stream must differ from the one the configured parameters give.
+
 Rate control gets a case for each mode: a target bitrate in random access, without a lookahead
 and with one, a cap on the constant quantizer, and a constant bitrate in low delay with a small
 buffer. Each must change the stream the constant quantizer gives. Forced key pictures stand in
@@ -190,6 +194,7 @@ def cases() -> list[Case]:
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    matrix += filter_search_cases(len(matrix))
     return matrix
 
 
@@ -414,6 +419,43 @@ def rate_cases(first: int) -> list[Case]:
         Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
         Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
     ]
+
+
+def filter_search_cases(first: int) -> list[Case]:
+    """Streams whose deblocking offsets and CDEF parameters a search chooses; `first` is the
+    index of the first. Each stream must differ from the one the configured parameters give."""
+    ra3 = ["--pred-structure", "ra", "--hierarchical-levels", "3"]
+    ld2 = ["--pred-structure", "ld", "--hierarchical-levels", "2"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+
+    def levels(deblock: int, cdef: int) -> list[str]:
+        return ["--speed-feature", f"deblock_level={deblock}", "--speed-feature", f"cdef_level={cdef}"]
+
+    matrix: list[Case] = []
+
+    def group(size: tuple[int, int], depth: int, qp: int, options: list[str], searches: list[tuple[int, int]],
+              **more: object) -> None:
+        fixed = first + len(matrix)
+        matrix.append(Case(size, depth, qp, [*options, *levels(0, 0)], **more))
+        matrix.extend(Case(size, depth, qp, [*options, *levels(*search)], differs_from=fixed, **more)
+                      for search in searches)
+
+    # Key frames: each search alone at its widest, and every level of the two together.
+    group(odd, 10, FILTER_QP, ALL_INTRA, [(4, 0), (0, 5), (1, 1), (2, 2), (3, 3), (4, 4), (4, 5)])
+    group(small, 8, QPS[0], [*ALL_INTRA, *tiles], [(4, 5)])
+    # Inter frames, which start from their references' offsets and have skipped blocks: at a
+    # high qp whole 64x64 units are skipped and code no cdef_idx without CDEF on skipped blocks.
+    group(odd, 10, FILTER_QP, ra3, [(1, 1), (2, 2), (4, 5)], frames=9, pan=(6, 4))
+    group(small, 8, QPS[1], [*ld2, "--sb-size", "64"], [(1, 1), (3, 3)], frames=7, pan=(4, 2))
+    group(small, 10, 200, [*ra3, *tiles], [(2, 2), (3, 4)], frames=9)
+    # A window with sky, most of whose 64x64 units are skipped in the top layer: one picture
+    # turns CDEF on skipped blocks off and codes a cdef_idx for 5 of its 28 units only (seen in
+    # a trace of the decisions; nothing here asserts it).
+    group((416, 240), 10, FILTER_QP, ra3, [(2, 3)], frames=9)
+    # With the filters that come after CDEF, which read what the searched ones leave.
+    group(odd, 8, FILTER_QP, [*ra3, "--ccso", "1", "--gdf", "1", "--lr", "1"], [(3, 3)], frames=5, pan=(6, 2))
+    return matrix
 
 
 def qindex_map(target: Path, frames: int, size: tuple[int, int], spec: tuple[int, int, int], seed: int) -> None:

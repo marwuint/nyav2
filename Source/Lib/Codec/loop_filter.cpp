@@ -1,6 +1,7 @@
 #include "Codec/loop_filter.hpp"
 
 #include "Codec/picture_control.hpp"
+#include "Codec/rd_cost.hpp"
 #include "Common/bit_math.hpp"
 #include "Common/restoration_syntax.hpp"
 #include "Common/syntax_limits.hpp"
@@ -13,6 +14,7 @@
 #include <array>
 #include <bit>
 #include <inplace_vector>
+#include <numeric>
 #include <span>
 #include <utility>
 
@@ -392,7 +394,522 @@ void save_gdf_rows(
     );
 }
 
+[[nodiscard]] DeblockLayout deblock_layout(LoopFilterFacts const& facts) {
+    return {
+        .units = facts.deblock_units,
+        .tx = {facts.deblock_tx[0], facts.deblock_tx[1], facts.deblock_tx[2]},
+    };
+}
+
+// --- Searches ----------------------------------------------------------------------------------
+
+// The levels of the picture's searches: 0 where the filter is off or its parameters are
+// configured by hand.
+[[nodiscard]] FilterSearchFeatures search_features(
+    SequenceControl const& sequence,
+    PictureFeatures const& features,
+    PictureTraits traits
+) {
+    LoopFilterConfig const& config = sequence.filters;
+    return {
+        .deblock_level =
+            config.deblocking && config.deblocking_search ? features.deblock_level : uint8_t{0},
+        .cdef_level = config.cdef && config.cdef_search ? features.cdef_level : uint8_t{0},
+        .is_intra = traits.is_intra,
+        .temporal_layer = traits.temporal_layer,
+    };
+}
+
+// The levels of the two kinds of picture a sequence has. The ladders give every inter picture
+// of a preset the same level, and an override names intra or inter pictures.
+[[nodiscard]] std::array<FilterSearchFeatures, 2> sequence_search_features(
+    SequenceControl const& sequence
+) {
+    constexpr PictureTraits intra{.is_intra = true, .is_reference = true, .temporal_layer = 0};
+    constexpr PictureTraits inter{.is_intra = false, .is_reference = true, .temporal_layer = 0};
+    return {
+        search_features(sequence, sequence.picture_features(intra), intra),
+        search_features(sequence, sequence.picture_features(inter), inter),
+    };
+}
+
+// DfDeltaQ of a picture without a search of its own: the offsets of the reference of its own
+// temporal layer, or of the first reference, and the configured ones without either.
+[[nodiscard]] std::array<int8_t, 4> deblock_start(
+    SequenceControl const& sequence,
+    PictureControl const& picture,
+    DeblockSearchPlan const& plan
+) {
+    if (plan.from_reference && !picture.references.empty()) {
+        FilterMemory const* chosen = &picture.references.front()->filter_memory();
+        for (PoolRef<ReferenceEntry const> const& reference : picture.references) {
+            if (reference->filter_memory().temporal_layer == picture.temporal_layer) {
+                chosen = &reference->filter_memory();
+                break;
+            }
+        }
+        return chosen->deblocking_delta_q;
+    }
+    std::array<int8_t, 4> start{};
+    std::ranges::transform(sequence.filters.deblocking_delta_q, start.begin(), [](int delta) {
+        return static_cast<int8_t>(delta);
+    });
+    return start;
+}
+
+// The sampled superblock rows of a deblocking search: every `step`-th, from the middle of the
+// first group so that a short picture has one.
+[[nodiscard]] int deblock_sample_row(SequenceControl const& sequence, int step, int unit) {
+    return std::min(step / 2, sequence.sb_rows - 1) + (unit * step);
+}
+
+[[nodiscard]] int deblock_sample_count(SequenceControl const& sequence, int step) {
+    int const first = deblock_sample_row(sequence, step, 0);
+    return ((sequence.sb_rows - 1 - first) / step) + 1;
+}
+
+[[nodiscard]] size_t deblock_table_index(int kind, int step) {
+    return (static_cast<size_t>(kind) * deblock_search_steps)
+           + static_cast<size_t>(step + deblock_search_radius);
+}
+
+void plan_deblock_search(SequenceControl const& sequence, PictureControl& picture) {
+    LoopFilterState& state = picture.coding->filters;
+    FilterSearchState& search = state.search;
+    FilterSearchFeatures const features = search_features(
+        sequence,
+        picture.features,
+        {.is_intra = picture.is_intra(), .temporal_layer = picture.temporal_layer}
+    );
+    if (features.deblock_level == 0) {
+        return;
+    }
+    DeblockSearchPlan const plan = preset_deblock_plan(features);
+    int const par_bits = deblocking_par_bits(sequence);
+    int const planes = plane_count(sequence.format);
+    search.deblock_start = deblock_start(sequence, picture, plan);
+    DeblockingParams& params = state.params.deblocking;
+    params.apply = {true, true, planes > 1, planes > 1};
+    for (size_t i = 0; i < 4; ++i) {
+        params.delta_q[i] = params.apply[i] ? search.deblock_start[i] : int8_t{0};
+    }
+    if (!plan.search) {
+        return;
+    }
+    search.deblock_plan = plan;
+    search.deblock_candidates = deblock_candidates(plan, search.deblock_start, par_bits);
+    search.deblock_tables.resize(4 * deblock_search_steps);
+    int const radius = plan.radius;
+    for (int kind = 0; kind < (planes > 1 ? 4 : 2); ++kind) {
+        for (int step = -radius; step <= radius; ++step) {
+            int const offset = search.deblock_start[static_cast<size_t>(kind)] + step;
+            if (deblock_offset_codable(offset, par_bits)) {
+                search.deblock_tables[deblock_table_index(kind, step)] =
+                    deblock_level_thresholds(offset, sequence.bit_depth);
+            }
+        }
+    }
+    search.deblock_stats.assign(
+        static_cast<size_t>(sequence.sb_rows) * deblock_stats_size(search.deblock_candidates),
+        0
+    );
+}
+
+void plan_cdef_search(SequenceControl const& sequence, PictureControl& picture) {
+    LoopFilterState& state = picture.coding->filters;
+    FilterSearchState& search = state.search;
+    FilterSearchFeatures const features = search_features(
+        sequence,
+        picture.features,
+        {.is_intra = picture.is_intra(), .temporal_layer = picture.temporal_layer}
+    );
+    if (features.cdef_level == 0) {
+        return;
+    }
+    CdefSearchPlan plan = preset_cdef_plan(features);
+    if (!plan.search) {
+        return;
+    }
+    if (plane_count(sequence.format) == 1) {
+        plan.chroma.clear();
+    }
+    search.cdef_plan = plan;
+    search.cdef_damping = cdef_damping_of(picture.qindex, sequence.bit_depth);
+    // The search's decision makes the parameters.
+    state.params.cdef.reset();
+    size_t const units = area(cdef_unit_rows(sequence.mi_rows), cdef_unit_cols(sequence.mi_cols));
+    state.params.cdef_idx.assign(units, int8_t{-1});
+    search.cdef_stats.resize(units * cdef_unit_stats_size(plan.luma.size(), plan.chroma.size()));
+    search.cdef_analysis.resize(cdef_block_count(sequence.mi_rows, sequence.mi_cols));
+    search.cdef_anchor.resize(units);
+    search.cdef_coded.resize(units);
+}
+
+using SseKernel = int64_t (*)(ConstPlaneView, ConstPlaneView);
+
+// The sum of squared differences of two areas of any size.
+[[nodiscard]] int64_t area_sse(SseKernel sse, ConstPlaneView a, ConstPlaneView b) {
+    int64_t total = 0;
+    for (int y = 0; y < a.height; y += max_distortion_side) {
+        int const height = std::min(max_distortion_side, a.height - y);
+        for (int x = 0; x < a.width; x += max_distortion_side) {
+            int const width = std::min(max_distortion_side, a.width - x);
+            total += sse(a.subview(x, y, width, height), b.subview(x, y, width, height));
+        }
+    }
+    return total;
+}
+
+// Rows [top, bottom) of one plane held apart from the picture.
+struct Strip {
+    std::span<Sample> samples;
+    int top = 0;
+    int bottom = 0;
+    int width = 0;
+
+    [[nodiscard]] PlaneView view() const {
+        return {samples.data(), width, width, bottom - top};
+    }
+
+    void load(ConstPlaneView plane) const {
+        for (int y = top; y < bottom; ++y) {
+            std::ranges::copy(plane.row(y), view().row(y - top).begin());
+        }
+    }
+
+    void load(Strip const& other) const {
+        std::ranges::copy(other.samples.first(area(width, bottom - top)), samples.begin());
+    }
+
+    // The squared error of rows [from, to) against the same rows of `plane`.
+    [[nodiscard]] int64_t error(SseKernel sse, ConstPlaneView plane, int from, int to) const {
+        return area_sse(
+            sse,
+            ConstPlaneView(view()).subview(0, from - top, width, to - from),
+            plane.subview(0, from, width, to - from)
+        );
+    }
+};
+
+int deblock_search_units(SequenceControl const& sequence, PictureControl const& picture) {
+    DeblockSearchPlan const& plan = picture.coding->filters.search.deblock_plan;
+    return plan.search ? deblock_sample_count(sequence, plan.row_step) : 0;
+}
+
+// Trial-filters one sampled superblock row under every candidate and sums the squared error
+// each leaves. The horizontal edges of a row change the last rows of the row above (6 of luma,
+// 2 of chroma), and those of the row below change the last rows of this one, so what a row
+// answers for is its own rows moved up by that many: with every row sampled the sums add up
+// to the error of the deblocked picture. The trial reads the reconstruction and writes the
+// worker's strips only.
+void deblock_search_row(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    FilterSearchScratch& scratch,
+    int unit
+) {
+    LoopFilterState& state = picture.coding->filters;
+    FilterSearchState& search = state.search;
+    DeblockSearchPlan const& plan = search.deblock_plan;
+    DeblockCandidates const& candidates = search.deblock_candidates;
+    int const sb_row = deblock_sample_row(sequence, plan.row_step, unit);
+    DeblockFrameParams const params = deblock_params(sequence, state);
+    DeblockLayout const layout = deblock_layout(state.facts);
+    SseKernel const sse = sequence.kernels->sse;
+    Picture const& reconstruction = *picture.reconstruction;
+    int const sb_mi = sequence.superblock_size_mi;
+    int const mi_begin = sb_row * sb_mi;
+    int const mi_end = std::min(mi_begin + sb_mi, sequence.mi_rows);
+    bool const last = sb_row + 1 == sequence.sb_rows;
+    // The vertical edges of every row the horizontal edges read, eight above their first.
+    int const vertical_begin = std::max(0, mi_begin - 4);
+    scratch.vertical.resize(area(coded_width(sequence), (mi_end - vertical_begin) * mi_size));
+    scratch.trial.resize(scratch.vertical.size());
+    size_t const max_edges = deblock_max_edges(params, 0, vertical_begin, mi_end);
+    scratch.vertical_edges.resize(max_edges);
+    scratch.horizontal_edges.resize(max_edges);
+
+    size_t const stats_size = deblock_stats_size(candidates);
+    std::span<int64_t> const stats =
+        std::span(search.deblock_stats)
+            .subspan(static_cast<size_t>(sb_row) * stats_size, stats_size);
+    size_t next = 3;
+    for (int plane = 0; plane < reconstruction.plane_count(); ++plane) {
+        int const ss_y = plane_ss_y(sequence.format, plane);
+        ConstPlaneView const decoded = reconstruction.coded_plane(plane);
+        ConstPlaneView const source = std::as_const(picture.source).coded_plane(plane);
+        // Luma's horizontal edges two 4x4 rows above the row still change rows it answers for.
+        int const horizontal_begin = plane == 0 ? std::max(0, mi_begin - 2) : mi_begin;
+        int const reach = plane == 0 ? 6 : 2;
+        int const from = sb_row == 0 ? 0 : asr(mi_begin * mi_size, ss_y) - reach;
+        int const to = last ? decoded.height : asr(mi_end * mi_size, ss_y) - reach;
+        Strip const vertical{
+            .samples = scratch.vertical,
+            .top = asr(vertical_begin * mi_size, ss_y),
+            .bottom = asr(mi_end * mi_size, ss_y),
+            .width = decoded.width,
+        };
+        Strip trial = vertical;
+        trial.samples = scratch.trial;
+        auto const collect = [&](EdgeDirection edges, int row_begin, auto& records) {
+            DeblockEdgeRange const range{
+                .plane = plane,
+                .edges = edges,
+                .mi_row_begin = row_begin,
+                .mi_row_end = mi_end,
+            };
+            size_t const count = deblock_collect_edges(params, layout, range, records);
+            return std::span<DeblockEdgeRecord const>(records).first(count);
+        };
+        std::span<DeblockEdgeRecord const> const vertical_edges =
+            collect(EdgeDirection::Vertical, vertical_begin, scratch.vertical_edges);
+        std::span<DeblockEdgeRecord const> const horizontal_edges =
+            collect(EdgeDirection::Horizontal, horizontal_begin, scratch.horizontal_edges);
+        auto const filter = [&](Strip const& strip, EdgeDirection edges, int kind, int offset) {
+            int const step = offset - search.deblock_start[static_cast<size_t>(kind)];
+            deblock_filter_edges(
+                edges == EdgeDirection::Vertical ? vertical_edges : horizontal_edges,
+                {.view = strip.view(), .top = strip.top},
+                edges,
+                search.deblock_tables[deblock_table_index(kind, step)],
+                sequence.bit_depth,
+                params.kernels
+            );
+        };
+        stats[static_cast<size_t>(plane)] = area_sse(
+            sse,
+            decoded.subview(0, from, decoded.width, to - from),
+            source.subview(0, from, decoded.width, to - from)
+        );
+        if (plane == 0) {
+            // The candidates are sorted by the vertical offset: one vertical pass serves all
+            // that share it.
+            std::optional<int8_t> filtered;
+            for (std::array<int8_t, 2> const& pair : candidates.luma) {
+                if (filtered != pair[0]) {
+                    vertical.load(decoded);
+                    filter(vertical, EdgeDirection::Vertical, 0, pair[0]);
+                    filtered = pair[0];
+                }
+                trial.load(vertical);
+                filter(trial, EdgeDirection::Horizontal, 1, pair[1]);
+                stats[next++] = trial.error(sse, source, from, to);
+            }
+            continue;
+        }
+        for (int8_t const offset : candidates.chroma[static_cast<size_t>(plane - 1)]) {
+            trial.load(decoded);
+            filter(trial, EdgeDirection::Vertical, 1 + plane, offset);
+            filter(trial, EdgeDirection::Horizontal, 1 + plane, offset);
+            stats[next++] = trial.error(sse, source, from, to);
+        }
+    }
+}
+
+void decide_deblocking(SequenceControl const& sequence, PictureControl& picture) {
+    LoopFilterState& state = picture.coding->filters;
+    FilterSearchState const& search = state.search;
+    DeblockSearchPlan const& plan = search.deblock_plan;
+    size_t const stats_size = deblock_stats_size(search.deblock_candidates);
+    std::array<int64_t, 3 + max_deblock_luma_candidates + (2 * max_deblock_chroma_candidates)>
+        totals{};
+    int const samples = deblock_sample_count(sequence, plan.row_step);
+    for (int unit = 0; unit < samples; ++unit) {
+        auto const row = static_cast<size_t>(deblock_sample_row(sequence, plan.row_step, unit));
+        for (size_t i = 0; i < stats_size; ++i) {
+            totals[i] += pixel_distortion(search.deblock_stats[(row * stats_size) + i]);
+        }
+    }
+    // The errors are of the sampled rows only, so the bits weigh that much less.
+    int64_t const rdmult = std::max<int64_t>(picture.rdmult * samples / sequence.sb_rows, 1);
+    state.params.deblocking = choose_deblocking(
+        search.deblock_candidates,
+        std::span(totals).first(stats_size),
+        search.deblock_start,
+        rdmult,
+        deblocking_par_bits(sequence),
+        plane_count(sequence.format)
+    );
+}
+
+[[nodiscard]] CdefSearchInput cdef_search_input(
+    SequenceControl const& sequence,
+    PictureControl const& picture
+) {
+    LoopFilterState const& state = picture.coding->filters;
+    FilterSearchState const& search = state.search;
+    CdefParams frame;
+    frame.damping = static_cast<uint8_t>(search.cdef_damping);
+    CdefSource deblocked{};
+    CdefSource source{};
+    for (int plane = 0; plane < picture.reconstruction->plane_count(); ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        deblocked[p] = std::as_const(*picture.reconstruction).coded_plane(plane);
+        source[p] = picture.source.coded_plane(plane);
+    }
+    return {
+        .params = cdef_params(sequence, state.tiles, frame),
+        .deblocked = deblocked,
+        .source = source,
+        .mi = state.facts.cdef_units,
+        .luma = search.cdef_plan.luma,
+        .chroma = search.cdef_plan.chroma,
+        .block_step = search.cdef_plan.block_step,
+    };
+}
+
+int cdef_search_units(SequenceControl const& sequence, PictureControl const& picture) {
+    return picture.coding->filters.search.cdef_plan.search ? sequence.sb_rows : 0;
+}
+
+// Measures the units of one superblock row: reads the deblocked reconstruction as the filter
+// does for those rows, and writes the units' sums and the direction search of their blocks.
+void cdef_search_row(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    FilterSearchScratch& /*scratch*/,
+    int sb_row
+) {
+    LoopFilterState& state = picture.coding->filters;
+    FilterSearchState& search = state.search;
+    CdefSearchInput const input = cdef_search_input(sequence, picture);
+    int const units_per_row = superblock_samples(sequence) / cdef_unit_luma_size;
+    int const unit_cols = cdef_unit_cols(sequence.mi_cols);
+    int const first = sb_row * units_per_row;
+    int const end = std::min(first + units_per_row, cdef_unit_rows(sequence.mi_rows));
+    size_t const stats_size = cdef_unit_stats_size(input.luma.size(), input.chroma.size());
+    CdefKernels const kernels = cdef_kernels(*sequence.kernels);
+    for (int row = first; row < end; ++row) {
+        for (int col = 0; col < unit_cols; ++col) {
+            size_t const unit = area(row, unit_cols) + static_cast<size_t>(col);
+            cdef_search_unit(
+                input,
+                row,
+                col,
+                search.cdef_analysis,
+                std::span(search.cdef_stats).subspan(unit * stats_size, stats_size),
+                kernels
+            );
+        }
+    }
+}
+
+// The units that share a cdef_idx and the units that code one without CDEF on skipped blocks
+// (read_cdef, 5.20.10.1): a block larger than a unit gives its index to every unit it covers,
+// and a skipped block codes none.
+void cdef_unit_layout(SequenceControl const& sequence, LoopFilterState& state) {
+    FilterSearchState& search = state.search;
+    int const unit_rows = cdef_unit_rows(sequence.mi_rows);
+    int const unit_cols = cdef_unit_cols(sequence.mi_cols);
+    for (int row = 0; row < unit_rows; ++row) {
+        for (int col = 0; col < unit_cols; ++col) {
+            size_t const unit = area(row, unit_cols) + static_cast<size_t>(col);
+            int const mi_row = row * cdef_unit_mi;
+            int const mi_col = col * cdef_unit_mi;
+            DeblockBlock const& block =
+                state.facts
+                    .deblock_units[area(mi_row, sequence.mi_cols) + static_cast<size_t>(mi_col)]
+                    .trees[0];
+            search.cdef_anchor[unit] = static_cast<uint32_t>(
+                area(block.mi_row / cdef_unit_mi, unit_cols)
+                + static_cast<size_t>(block.mi_col / cdef_unit_mi)
+            );
+            bool coded = false;
+            int const row_end = std::min(mi_row + cdef_unit_mi, sequence.mi_rows);
+            int const col_end = std::min(mi_col + cdef_unit_mi, sequence.mi_cols);
+            for (int r = mi_row; r < row_end && !coded; ++r) {
+                std::span<CdefMiFacts const> const facts =
+                    std::span(state.facts.cdef_units)
+                        .subspan(
+                            area(r, sequence.mi_cols) + static_cast<size_t>(mi_col),
+                            static_cast<size_t>(col_end - mi_col)
+                        );
+                coded = std::ranges::any_of(facts, [](CdefMiFacts const& mi) {
+                    return !mi.skip_txfm;
+                });
+            }
+            search.cdef_coded[unit] = coded ? 1 : 0;
+        }
+    }
+}
+
+void decide_cdef(SequenceControl const& sequence, PictureControl& picture) {
+    LoopFilterState& state = picture.coding->filters;
+    FilterSearchState& search = state.search;
+    CdefSearchPlan const& plan = search.cdef_plan;
+    cdef_unit_layout(sequence, state);
+    CdefDecisionInput const input{
+        .layout =
+            {
+                .unit_rows = cdef_unit_rows(sequence.mi_rows),
+                .unit_cols = cdef_unit_cols(sequence.mi_cols),
+                .anchor = search.cdef_anchor,
+                .has_coded_block = search.cdef_coded,
+            },
+        .luma = plan.luma,
+        .chroma = plan.chroma,
+        .stats = search.cdef_stats,
+        .max_strengths = plan.max_strengths,
+        .damping = search.cdef_damping,
+        .on_skip_adaptive = cdef_on_skip_mode(sequence) == CdefOnSkipTxfm::Adaptive,
+        // The errors are of the measured blocks only, so the bits weigh that much less.
+        .rdmult = std::max<int64_t>(picture.rdmult / plan.block_step, 1),
+        .kernels = cdef_search_kernels(*sequence.kernels),
+    };
+    state.params.cdef = choose_cdef(input, search.cdef_scratch, state.params.cdef_idx);
+}
+
 } // namespace
+
+FilterSearchPass const deblock_search_pass{
+    .units = deblock_search_units,
+    .measure = deblock_search_row,
+    .decide = decide_deblocking,
+};
+
+FilterSearchPass const cdef_search_pass{
+    .units = cdef_search_units,
+    .measure = cdef_search_row,
+    .decide = decide_cdef,
+};
+
+void FilterSearchState::reset() {
+    deblock_plan = {};
+    deblock_start = {};
+    deblock_candidates = {};
+    cdef_plan = {};
+}
+
+bool deblocking_search_possible(SequenceControl const& sequence) {
+    return std::ranges::any_of(sequence_search_features(sequence), [](auto const& features) {
+        return features.deblock_level != 0;
+    });
+}
+
+bool cdef_search_possible(SequenceControl const& sequence) {
+    return std::ranges::any_of(sequence_search_features(sequence), [](auto const& features) {
+        return features.cdef_level != 0;
+    });
+}
+
+CdefOnSkipTxfm cdef_on_skip_mode(SequenceControl const& sequence) {
+    return cdef_search_possible(sequence) ? CdefOnSkipTxfm::Adaptive : CdefOnSkipTxfm::AlwaysOn;
+}
+
+FilterMemory filter_memory(PictureControl const& picture) {
+    LoopFilterState const& state = picture.coding->filters;
+    FilterMemory memory{
+        .deblocking_delta_q = state.search.deblock_start,
+        .temporal_layer = picture.temporal_layer,
+    };
+    // An edge kind the picture does not filter keeps what it started from.
+    for (size_t i = 0; i < 4; ++i) {
+        if (state.params.deblocking.apply[i]) {
+            memory.deblocking_delta_q[i] = state.params.deblocking.delta_q[i];
+        }
+    }
+    return memory;
+}
 
 LoopFilterTiles::LoopFilterTiles(SequenceControl const& sequence)
     : mi_row_edges(mi_edges(sequence, true))
@@ -461,11 +978,15 @@ LoopFilterState::LoopFilterState(SequenceControl const& sequence, Picture cdef_f
 void LoopFilterState::recycle() {
     facts.reset();
     params.reset();
+    search.reset();
 }
 
-int deblocking_par_bits(LoopFilterConfig const& config) {
+int deblocking_par_bits(SequenceControl const& sequence) {
+    if (deblocking_search_possible(sequence)) {
+        return 5;
+    }
     int bits = 2;
-    for (int const delta : config.deblocking_delta_q) {
+    for (int const delta : sequence.filters.deblocking_delta_q) {
         while (delta < -pow2(bits - 1) || delta >= pow2(bits - 1)) {
             ++bits;
         }
@@ -478,6 +999,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     LoopFilterParams& params = state.params;
     LoopFilterConfig const& config = sequence.filters;
     params.reset();
+    state.search.reset();
     int const planes = plane_count(sequence.format);
     int const width = coded_width(sequence);
     int const height = coded_height(sequence);
@@ -489,6 +1011,8 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
             params.deblocking.delta_q[i] =
                 static_cast<int8_t>(params.deblocking.apply[i] ? config.deblocking_delta_q[i] : 0);
         }
+        state.search.deblock_start = params.deblocking.delta_q;
+        plan_deblock_search(sequence, picture);
     }
 
     // gdf_params (5.18.7.9). gdf_per_block is coded only when the frame holds more than one GDF
@@ -523,7 +1047,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
         CdefParams cdef;
         cdef.damping = static_cast<uint8_t>(config.cdef_damping);
         cdef.strength_count = static_cast<uint8_t>(config.cdef_strengths.size());
-        // The sequence header sets CdefOnSkipTxfm to always on.
+        // CDEF filters skipped blocks where no search chooses.
         cdef.on_skip_txfm = true;
         for (size_t i = 0; i < config.cdef_strengths.size(); ++i) {
             CdefStrengths const& s = config.cdef_strengths[i];
@@ -548,6 +1072,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
                     cdef_unit_index(row, col, cdef.strength_count);
             }
         }
+        plan_cdef_search(sequence, picture);
     }
 
     // lr_params (5.18.7.11).
@@ -671,19 +1196,14 @@ void deblock_superblock_row(
     if (std::ranges::none_of(df.apply, std::identity{})) {
         return;
     }
-    LoopFilterFacts const& facts = state.facts;
     std::array<PlaneView, 3> planes{};
     int const count = picture.reconstruction->plane_count();
     for (int plane = 0; plane < count; ++plane) {
         planes[static_cast<size_t>(plane)] = picture.reconstruction->coded_plane(plane);
     }
-    DeblockLayout const layout{
-        .units = facts.deblock_units,
-        .tx = {facts.deblock_tx[0], facts.deblock_tx[1], facts.deblock_tx[2]},
-    };
     deblock_superblock_rows(
         deblock_params(sequence, state),
-        layout,
+        deblock_layout(state.facts),
         std::span<PlaneView const>(planes).first(static_cast<size_t>(count)),
         edges,
         sb_row,
@@ -716,6 +1236,10 @@ void cdef_superblock_row(SequenceControl const& sequence, PictureControl& pictur
         .params = cdef_params(sequence, state.tiles, *params.cdef),
         .mi = state.facts.cdef_units,
         .unit_idx = params.cdef_idx,
+        // The search ran the direction search of every block.
+        .analysis = state.search.cdef_plan.search
+                        ? std::span<CdefBlockAnalysis const>(state.search.cdef_analysis)
+                        : std::span<CdefBlockAnalysis const>(),
     };
     CdefSource source{};
     CdefDestination destination{};

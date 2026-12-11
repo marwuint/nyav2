@@ -1,12 +1,15 @@
 #include "Codec/loop_filter.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
+#include "Codec/speed_features.hpp"
 #include "Common/picture.hpp"
 #include "Runtime/object_pool.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <random>
 #include <set>
 #include <utility>
 #include <vector>
@@ -15,6 +18,9 @@
 // choice follows from the unit's position, and must differ from unit to unit: otherwise the
 // stream would not exercise the per-unit syntax, its contexts and the filters' unit handling,
 // and the conformance test would pass without covering them.
+//
+// And the searches: what their statistics passes measure is what the filters then do to the
+// picture.
 
 namespace {
 
@@ -38,6 +44,8 @@ EncoderConfig every_filter() {
     config.thread_count = 1;
     nyav2::LoopFilterConfig& filters = config.filters;
     filters.deblocking_delta_q = {2, -3, 4, -1};
+    filters.deblocking_search = false;
+    filters.cdef_search = false;
     filters.cdef_strengths = {
         {.y_pri = 6, .y_sec = 2, .uv_pri = 3, .uv_sec = 1},
         {.y_pri = 0, .y_sec = 0, .uv_pri = 0, .uv_sec = 0},
@@ -114,9 +122,368 @@ void neighbouring_units_differ() {
     picture.coding.reset();
 }
 
+// --- The searches ------------------------------------------------------------------------------
+
+using nyav2::BlockSize;
+using nyav2::ConstPlaneView;
+using nyav2::DeblockingParams;
+using nyav2::EdgeDirection;
+using nyav2::FilterSearchScratch;
+using nyav2::FilterSearchState;
+using nyav2::LoopFilterState;
+using nyav2::PlaneView;
+using nyav2::Sample;
+using nyav2::TxSize;
+
+void fill(Picture& picture, std::mt19937& rng, int centre, int spread) {
+    for (int plane = 0; plane < picture.plane_count(); ++plane) {
+        PlaneView const view = picture.coded_plane(plane);
+        for (int y = 0; y < view.height; ++y) {
+            for (Sample& sample : view.row(y)) {
+                // Steps at the 16x16 block edges, so that deblocking has something to do.
+                int const block =
+                    (((y / 16) * 7) + ((static_cast<int>(&sample - view.row(y).data()) / 16) * 13))
+                    % 24;
+                sample = static_cast<Sample>(
+                    centre + block + static_cast<int>(rng() % static_cast<unsigned>(spread))
+                );
+            }
+        }
+    }
+}
+
+void copy(Picture const& from, Picture& to) {
+    for (int plane = 0; plane < from.plane_count(); ++plane) {
+        ConstPlaneView const src = from.coded_plane(plane);
+        PlaneView const dst = to.coded_plane(plane);
+        for (int y = 0; y < src.height; ++y) {
+            std::ranges::copy(src.row(y), dst.row(y).begin());
+        }
+    }
+}
+
+[[nodiscard]] int64_t plane_error(Picture const& a, Picture const& b, int plane) {
+    ConstPlaneView const x = a.coded_plane(plane);
+    ConstPlaneView const y = b.coded_plane(plane);
+    int64_t sum = 0;
+    for (int row = 0; row < x.height; ++row) {
+        for (int col = 0; col < x.width; ++col) {
+            int64_t const diff =
+                x.row(row)[static_cast<size_t>(col)] - y.row(row)[static_cast<size_t>(col)];
+            sum += diff * diff;
+        }
+    }
+    return sum;
+}
+
+// A picture of 16x16 blocks with random quantizers, skips and transform sizes, a noisy
+// reconstruction with steps at the block edges and a source near it.
+struct SearchedPicture {
+    SequenceControl const& sequence;
+    ObjectPool<CodingState> states;
+    ObjectPool<Picture> pictures;
+    PictureControl picture;
+    nyav2::PoolPtr<Picture> pristine;
+
+    [[nodiscard]] static Picture make(SequenceControl const& sequence, int border) {
+        auto created = Picture::create(sequence.width, sequence.height, sequence.format, border);
+        CHECK(created.has_value());
+        return std::move(*created);
+    }
+
+    SearchedPicture(SequenceControl const& sequence_in, std::mt19937& rng)
+        : sequence(sequence_in)
+        , states(
+              1,
+              [&](size_t) {
+                  return CodingState(sequence, make(sequence, 0));
+              }
+          )
+        , pictures(
+              2,
+              [&](size_t) {
+                  return make(sequence, sequence.border);
+              }
+          )
+        , picture(sequence, make(sequence, sequence.border), 0)
+        , pristine(pictures.try_acquire()) {
+        picture.coding = states.try_acquire();
+        picture.reconstruction = pictures.try_acquire();
+        picture.qindex = 150;
+        picture.rdmult = 0;
+        picture.features = sequence.picture_features({.is_intra = true});
+        fill(picture.source, rng, 400, 40);
+        fill(*picture.reconstruction, rng, 400, 40);
+        copy(*picture.reconstruction, *pristine);
+        nyav2::LoopFilterFacts& facts = picture.coding->filters.facts;
+        for (int mi_row = 0; mi_row < sequence.mi_rows; mi_row += 4) {
+            for (int mi_col = 0; mi_col < sequence.mi_cols; mi_col += 4) {
+                nyav2::record_filter_block(
+                    sequence,
+                    facts,
+                    {.mi_row = mi_row, .mi_col = mi_col, .size = BlockSize::Block16x16},
+                    120 + static_cast<int>(rng() % 60),
+                    rng() % 3 == 0
+                );
+                bool const split = rng() % 2 == 0;
+                for (int i = 0; i < (split ? 4 : 1); ++i) {
+                    nyav2::record_filter_tx(
+                        sequence,
+                        facts,
+                        {
+                            .plane = 0,
+                            .size = split ? TxSize::Tx8x8 : TxSize::Tx16x16,
+                            .x = (mi_col * 4) + ((i % 2) * 8),
+                            .y = (mi_row * 4) + ((i / 2) * 8),
+                        },
+                        1
+                    );
+                }
+                for (int plane = 1; plane < 3; ++plane) {
+                    nyav2::record_filter_tx(
+                        sequence,
+                        facts,
+                        {.plane = plane, .size = TxSize::Tx8x8, .x = mi_col * 2, .y = mi_row * 2},
+                        1
+                    );
+                }
+            }
+        }
+        nyav2::choose_loop_filters(sequence, picture);
+    }
+
+    void run(nyav2::FilterSearchPass const& pass) {
+        FilterSearchScratch scratch;
+        int const units = pass.units(sequence, picture);
+        CHECK(units > 0);
+        for (int unit = 0; unit < units; ++unit) {
+            pass.measure(sequence, picture, scratch, unit);
+        }
+        pass.decide(sequence, picture);
+    }
+
+    void deblock() {
+        for (EdgeDirection const edges : {EdgeDirection::Vertical, EdgeDirection::Horizontal}) {
+            for (int row = 0; row < sequence.sb_rows; ++row) {
+                nyav2::deblock_superblock_row(sequence, picture, edges, row);
+            }
+        }
+    }
+};
+
+[[nodiscard]] EncoderConfig searching(int deblock_level, int cdef_level) {
+    EncoderConfig config;
+    config.width = 328;
+    config.height = 216;
+    config.superblock_size = 64;
+    config.thread_count = 1;
+    config.decisions.feature_overrides.push_back({
+        .field = &nyav2::PictureFeatures::deblock_level,
+        .level = static_cast<uint8_t>(deblock_level),
+    });
+    config.decisions.feature_overrides.push_back({
+        .field = &nyav2::PictureFeatures::cdef_level,
+        .level = static_cast<uint8_t>(cdef_level),
+    });
+    return config;
+}
+
+// With every row sampled, the sums of the deblocking trials are the errors of the picture
+// deblocked with each candidate, and the decision takes the least.
+void deblocking_trials_measure_the_filter() {
+    auto const sequence = SequenceControl::create(searching(4, 0));
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    CHECK(nyav2::deblocking_search_possible(*sequence));
+    CHECK(nyav2::deblocking_par_bits(*sequence) == 5);
+    std::mt19937 rng(97); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    SearchedPicture searched(*sequence, rng);
+    PictureControl& picture = searched.picture;
+    LoopFilterState& state = picture.coding->filters;
+    searched.run(nyav2::deblock_search_pass);
+    DeblockingParams const chosen = state.params.deblocking;
+    FilterSearchState const& search = state.search;
+    nyav2::DeblockCandidates const& candidates = search.deblock_candidates;
+    size_t const size = nyav2::deblock_stats_size(candidates);
+    std::vector<int64_t> totals(size, 0);
+    for (size_t i = 0; i < search.deblock_stats.size(); ++i) {
+        totals[i % size] += search.deblock_stats[i];
+    }
+    for (int plane = 0; plane < 3; ++plane) {
+        CHECK(
+            totals[static_cast<size_t>(plane)]
+            == plane_error(*searched.pristine, picture.source, plane)
+        );
+    }
+    // Luma under each pair, with chroma on its first candidates.
+    std::array<int64_t, 3> least{INT64_MAX, INT64_MAX, INT64_MAX};
+    size_t const chroma_base = 3 + candidates.luma.size();
+    for (size_t i = 0; i < candidates.luma.size(); ++i) {
+        size_t const u = i % candidates.chroma[0].size();
+        size_t const v = i % candidates.chroma[1].size();
+        state.params.deblocking = {
+            .apply = {true, true, true, true},
+            .delta_q = {
+                candidates.luma[i][0],
+                candidates.luma[i][1],
+                candidates.chroma[0][u],
+                candidates.chroma[1][v],
+            },
+        };
+        copy(*searched.pristine, *picture.reconstruction);
+        searched.deblock();
+        std::array<int64_t, 3> const measured{
+            totals[3 + i],
+            totals[chroma_base + u],
+            totals[chroma_base + candidates.chroma[0].size() + v],
+        };
+        for (int plane = 0; plane < 3; ++plane) {
+            auto const p = static_cast<size_t>(plane);
+            CHECK(measured[p] == plane_error(*picture.reconstruction, picture.source, plane));
+            least[p] = std::min(least[p], measured[p]);
+        }
+    }
+    CHECK(candidates.luma.size() >= candidates.chroma[0].size());
+    // The trials change the picture, each differently.
+    CHECK(
+        std::set<int64_t>(totals.begin() + 3, totals.begin() + static_cast<ptrdiff_t>(chroma_base))
+            .size()
+        > 1
+    );
+    CHECK(least[0] < totals[0]);
+
+    // Lambda is 0 here: the decision is the least error of each plane.
+    state.params.deblocking = chosen;
+    copy(*searched.pristine, *picture.reconstruction);
+    searched.deblock();
+    for (int plane = 0; plane < 3; ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        CHECK(
+            plane_error(*picture.reconstruction, picture.source, plane)
+            == std::min(least[p], totals[p])
+        );
+    }
+    // The pictures that refer to this one start from what it chose.
+    nyav2::FilterMemory const memory = nyav2::filter_memory(picture);
+    for (size_t i = 0; i < 4; ++i) {
+        CHECK(
+            memory.deblocking_delta_q[i]
+            == (chosen.apply[i] ? chosen.delta_q[i] : search.deblock_start[i])
+        );
+    }
+    picture.reconstruction.reset();
+    picture.coding.reset();
+}
+
+// The error the CDEF statistics promise for the chosen strengths and indexes is the error the
+// filter leaves, with and without CDEF on skipped blocks.
+void cdef_statistics_measure_the_filter() {
+    bool left_skipped_alone = false;
+    bool filtered_skipped = false;
+    for (int const round : {0, 1, 2, 3}) {
+        // Levels that measure every block: the sums of a checkerboard promise less.
+        auto const sequence = SequenceControl::create(searching(0, 3 + (round % 2)));
+        CHECK(sequence.has_value());
+        if (!sequence) {
+            return;
+        }
+        CHECK(nyav2::cdef_search_possible(*sequence));
+        CHECK(nyav2::cdef_on_skip_mode(*sequence) == nyav2::CdefOnSkipTxfm::Adaptive);
+        std::mt19937 rng(static_cast<uint32_t>(98 + round));
+        SearchedPicture searched(*sequence, rng);
+        PictureControl& picture = searched.picture;
+        LoopFilterState& state = picture.coding->filters;
+        if (round >= 2) {
+            // A source that is the reconstruction where blocks are skipped: filtering them
+            // can only hurt.
+            for (int plane = 0; plane < 3; ++plane) {
+                ConstPlaneView const from =
+                    std::as_const(*picture.reconstruction).coded_plane(plane);
+                PlaneView const to = picture.source.coded_plane(plane);
+                int const scale = plane == 0 ? 1 : 2;
+                for (int y = 0; y < from.height; ++y) {
+                    for (int x = 0; x < from.width; ++x) {
+                        size_t const mi = (static_cast<size_t>((y * scale) / 4)
+                                           * static_cast<size_t>(sequence->mi_cols))
+                                          + static_cast<size_t>((x * scale) / 4);
+                        if (state.facts.cdef_units[mi].skip_txfm) {
+                            to.row(y)[static_cast<size_t>(x)] = from.row(y)[static_cast<size_t>(x)];
+                        }
+                    }
+                }
+            }
+        }
+        searched.run(nyav2::cdef_search_pass);
+        FilterSearchState const& search = state.search;
+        std::optional<nyav2::CdefParams> const chosen = state.params.cdef;
+        CHECK(chosen.has_value());
+        if (!chosen) {
+            continue;
+        }
+        nyav2::CdefParams const& cdef = *chosen;
+        (cdef.on_skip_txfm ? filtered_skipped : left_skipped_alone) = true;
+        size_t const luma_count = search.cdef_plan.luma.size();
+        size_t const class_size = luma_count + search.cdef_plan.chroma.size();
+        uint64_t promised = 0;
+        for (size_t unit = 0; unit < state.params.cdef_idx.size(); ++unit) {
+            int8_t const idx = state.params.cdef_idx[unit];
+            CHECK(idx < int{cdef.strength_count});
+            size_t luma = 0;
+            size_t chroma = 0;
+            if (idx >= 0) {
+                auto const at = static_cast<size_t>(static_cast<uint8_t>(idx));
+                luma = static_cast<size_t>(
+                    std::ranges::find(
+                        search.cdef_plan.luma,
+                        nyav2::CdefStrengthPair{
+                            .primary = cdef.luma[at].primary,
+                            .secondary = cdef.luma[at].secondary,
+                        }
+                    )
+                    - search.cdef_plan.luma.begin()
+                );
+                chroma = static_cast<size_t>(
+                    std::ranges::find(
+                        search.cdef_plan.chroma,
+                        nyav2::CdefStrengthPair{
+                            .primary = cdef.chroma[at].primary,
+                            .secondary = cdef.chroma[at].secondary,
+                        }
+                    )
+                    - search.cdef_plan.chroma.begin()
+                );
+            }
+            uint64_t const* const sums = search.cdef_stats.data() + (unit * 2 * class_size);
+            bool const on_skip = idx >= 0 && cdef.on_skip_txfm;
+            promised += sums[luma] + sums[luma_count + chroma];
+            promised += sums[class_size + (on_skip ? luma : 0)]
+                        + sums[class_size + luma_count + (on_skip ? chroma : 0)];
+        }
+        for (int row = 0; row < sequence->sb_rows; ++row) {
+            nyav2::cdef_superblock_row(*sequence, picture, row);
+        }
+        int64_t left = 0;
+        int64_t before = 0;
+        for (int plane = 0; plane < 3; ++plane) {
+            left += plane_error(state.cdef_frame, picture.source, plane);
+            before += plane_error(*picture.reconstruction, picture.source, plane);
+        }
+        CHECK(std::cmp_equal(promised, left));
+        CHECK(left < before);
+        picture.reconstruction.reset();
+        picture.coding.reset();
+    }
+    CHECK(left_skipped_alone);
+    CHECK(filtered_skipped);
+}
+
 } // namespace
 
 int main() {
     neighbouring_units_differ();
+    deblocking_trials_measure_the_filter();
+    cdef_statistics_measure_the_filter();
     return check_result();
 }

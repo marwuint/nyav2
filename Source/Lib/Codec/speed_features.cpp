@@ -75,7 +75,11 @@ constexpr Ladder<uint8_t> inter_compound_ladder{     10,  10,   8,   6,   4,   3
 constexpr Ladder<uint8_t> inter_skip_mode_ladder{      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
-constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
+// The filter searches, measured on four 1080p clips: deblocking level 4 costs 6% of preset 12's
+// instructions and pays from preset 11 down, where the encoder is three times slower. CDEF
+// levels past 2 gained nothing at presets 8 and 6.
+constexpr Ladder<uint8_t> deblock_ladder{              4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   2,   2};
+constexpr Ladder<uint8_t> cdef_ladder{                 2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1};
 constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> restoration_ladder{          3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> gdf_ladder{                  2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -89,8 +93,10 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 4> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 6> settable{
     {
+        {"cdef_level", &PictureFeatures::cdef_level},
+        {"deblock_level", &PictureFeatures::deblock_level},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"tx_type_level", &PictureFeatures::tx_type_level},
         {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
@@ -207,6 +213,7 @@ PictureFeatures derive_picture_features(
         .inter_skip_mode = inter_skip_mode_ladder[p],
         .inter_ref_frame_mvs = inter_ref_frame_mvs_ladder[p],
         .inter_mv_precision = inter_precision_ladder[p],
+        .deblock_level = deblock_ladder[p],
         .cdef_level = cdef_ladder[p],
         .ccso_level = ccso_ladder[p],
         .restoration_level = restoration_ladder[p],

@@ -105,8 +105,7 @@ class TileWriter {
         if (filters.cdef) {
             tools.cdef_frame_enable = true;
             tools.cdef_strengths = filters.cdef->strength_count;
-            // cdef_on_skip_txfm_frame_enable (stream_headers.cpp).
-            tools.cdef_on_skip = true;
+            tools.cdef_on_skip = filters.cdef->on_skip_txfm;
         }
         if (filters.ccso) {
             tools.enable_ccso = true;
@@ -183,9 +182,9 @@ class TileWriter {
         }
     }
 
-    // The filter syntax of a block (AV2 spec 5.20.10.1 to 5.20.10.3) from the picture's
-    // per-unit choices, updating the decoder state the contexts read.
-    [[nodiscard]] BlockFilterSyntax block_filters(PartitionBlock const& block) {
+    // The filter syntax of a block (AV2 spec 5.20.10.1 to 5.20.10.3) with skip_flag `skip` from
+    // the picture's per-unit choices, updating the decoder state the contexts read.
+    [[nodiscard]] BlockFilterSyntax block_filters(PartitionBlock const& block, bool skip) {
         BlockFilterSyntax syntax;
         int const r = block.mi_row;
         int const c = block.mi_col;
@@ -197,7 +196,8 @@ class TileWriter {
                                   + static_cast<size_t>(c / block_mi)]
                              != 0;
         }
-        if (filters_.cdef) {
+        // Without CDEF on skipped blocks a skipped block leaves the unit's index to a later one.
+        if (filters_.cdef && (filters_.cdef->on_skip_txfm || !skip)) {
             int const unit_row = r / cdef_unit_mi;
             int const unit_col = c / cdef_unit_mi;
             int8_t const chosen =
@@ -205,6 +205,7 @@ class TileWriter {
                     [(static_cast<size_t>(unit_row) * static_cast<size_t>(cdef_cols_))
                      + static_cast<size_t>(unit_col)];
             if (cdef_state(unit_row, unit_col) == -1) {
+                NY_ASSERT(chosen >= 0);
                 syntax.cdef_index = chosen;
                 if ((unit_col - 1) * cdef_unit_mi >= bounds_.col_begin) {
                     syntax.cdef_left = cdef_state(unit_row, unit_col - 1);
@@ -425,7 +426,7 @@ class TileWriter {
         syntax.mi_row = r;
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
-        syntax.filters = block_filters(block);
+        syntax.filters = block_filters(block, info->skip);
         syntax.skip = info->skip;
         write_delta_q(syntax);
         syntax.luma =
