@@ -269,7 +269,7 @@ std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const
     );
 }
 
-// The partition search recurses over the partition tree, at most six levels from a 128x128
+// The partition search recurses over the partition tree, from a 256x256
 // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
 // and best by hand.
 // NOLINTBEGIN(misc-no-recursion)

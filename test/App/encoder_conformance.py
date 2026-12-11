@@ -193,6 +193,9 @@ def cases() -> list[Case]:
     large = ["--sb-size", "128", "--speed-feature", "large_blocks=2"]
     for depth in (8, 10):
         matrix.append(Case((192, 192), depth, 125, [*large, *ALL_FILTERS], frames=5))
+    sb256 = ["--sb-size", "256", "--preset", "12"]
+    matrix.append(Case((384, 264), 10, 125, [*sb256, "--tile-columns", "2", "--tile-rows", "2", *ALL_FILTERS], frames=5))
+    matrix.append(Case((520, 272), 8, 165, [*sb256, "--speed-feature", "large_blocks=1"], frames=5))
     return matrix
 
 

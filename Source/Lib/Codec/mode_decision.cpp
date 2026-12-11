@@ -26,8 +26,13 @@ namespace {
 
 } // namespace
 
-ModeDecisionScratch::ModeDecisionScratch()
-    : buffers_(std::make_unique<Buffers>()) {}
+ModeDecisionScratch::ModeDecisionScratch(SequenceControl const& sequence)
+    : buffers_(
+          std::make_unique<Buffers>(
+              static_cast<size_t>(sequence.for_frame(false).superblock_size_mi),
+              sequence.format
+          )
+      ) {}
 
 ModeDecisionScratch::ModeDecisionScratch(ModeDecisionScratch&&) noexcept = default;
 ModeDecisionScratch& ModeDecisionScratch::operator=(ModeDecisionScratch&&) noexcept = default;
@@ -79,7 +84,9 @@ void keep_superblock_rates(SequenceControl const& sequence, PictureControl& pict
     if (sequence.decisions.sink == nullptr) {
         return;
     }
-    for (SuperblockState const& superblock : picture.coding->superblocks) {
+    for (SuperblockState const& superblock : std::span{picture.coding->superblocks}.first(
+             static_cast<size_t>(sequence.superblock_count())
+         )) {
         picture.superblock_rates.push_back({
             .cost = superblock.cost,
             .estimated = superblock.estimated_rate,

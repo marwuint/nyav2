@@ -58,8 +58,7 @@ void frames_each_tile_but_the_last_with_its_size() {
 
 // The header signals the configured superblock size; intra frames of a 256x256 sequence are
 // coded in 128x128 superblocks all the same (SbSize, AV2 spec 5.18.2). Inter frames would use
-// 256x256 ones, and the encoder codes every frame with one size, so only an all-intra stream
-// may ask for 256x256.
+// 256x256 ones.
 void signals_the_configured_superblock_size() {
     EncoderConfig config = two_tile_columns();
     config.superblock_size = 256;
@@ -76,10 +75,15 @@ void signals_the_configured_superblock_size() {
 
     config.intra_period = 0;
     auto const inter = SequenceControl::create(config);
-    CHECK(!inter.has_value());
-    if (!inter) {
-        CHECK(inter.error() == nyav2::ConfigError::SuperblockSize);
+    CHECK(inter.has_value());
+    if (inter) {
+        CHECK(inter->for_frame(true).superblock_size == nyav2::BlockSize::Block128x128);
+        CHECK(inter->for_frame(false).superblock_size == nyav2::BlockSize::Block256x256);
+        CHECK(inter->for_frame(true).sb_cols == 2);
+        CHECK(inter->for_frame(false).sb_cols == 1);
     }
+    config.tile_columns = 2;
+    CHECK(!SequenceControl::create(config).has_value());
 }
 
 } // namespace

@@ -52,10 +52,12 @@ ReferenceEntry::ReferenceEntry(SequenceControl const& sequence)
 
 DecisionContexts::DecisionContexts(SequenceControl const& sequence)
     : above_sizes(
-          static_cast<size_t>(sequence.sb_cols) * static_cast<size_t>(sequence.superblock_size_mi)
+          static_cast<size_t>(sequence.for_frame(false).sb_cols)
+          * static_cast<size_t>(sequence.for_frame(false).superblock_size_mi)
       )
     , left_sizes(
-          static_cast<size_t>(sequence.sb_rows) * static_cast<size_t>(sequence.superblock_size_mi)
+          static_cast<size_t>(sequence.for_frame(false).sb_rows)
+          * static_cast<size_t>(sequence.for_frame(false).superblock_size_mi)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
@@ -74,22 +76,27 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     , decisions(sequence) {
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
     // than twice its 4x4 units.
-    auto const units = static_cast<size_t>(sequence.superblock_size_mi)
-                       * static_cast<size_t>(sequence.superblock_size_mi);
-    size_t samples = units * 16;
-    // A transform block is 4x4 samples of its plane or more.
-    size_t tx_blocks = units;
-    if (sequence.format != ChromaFormat::Yuv400) {
-        int const shift = subsampling_x(sequence.format) + subsampling_y(sequence.format);
-        samples += 2 * ((units * 16) >> static_cast<unsigned>(shift));
-        tx_blocks += 2 * (units >> static_cast<unsigned>(shift));
-    }
-    for (SuperblockState& superblock : superblocks) {
+    auto const large_count = static_cast<size_t>(sequence.for_frame(false).superblock_count());
+    for (size_t i = 0; i < superblocks.size(); ++i) {
+        SuperblockState& superblock = superblocks[i];
+        auto const side =
+            static_cast<size_t>(sequence.for_frame(i >= large_count).superblock_size_mi);
+        auto const units = side * side;
+        size_t samples = units * 16;
+        // A transform block is 4x4 samples of its plane or more.
+        size_t tx_blocks = units;
+        if (sequence.format != ChromaFormat::Yuv400) {
+            int const shift = subsampling_x(sequence.format) + subsampling_y(sequence.format);
+            samples += 2 * ((units * 16) >> static_cast<unsigned>(shift));
+            tx_blocks += 2 * (units >> static_cast<unsigned>(shift));
+        }
         superblock.partitions.reserve(2 * units);
         superblock.eobs.reserve(tx_blocks);
         superblock.coefficients.reserve(samples);
         superblock.tx_types.reserve(units);
-        superblock.inter_modes.reserve(units / 4);
+        // Inter leaves cannot be 4x4. Own chroma also excludes 4x8
+        // and 8x4 in 4:2:0.
+        superblock.inter_modes.reserve(units / (sequence.format == ChromaFormat::Yuv420 ? 4 : 2));
     }
 }
 

@@ -57,6 +57,36 @@ constexpr int picture_border = 288;
     return tiles;
 }
 
+// Tile counts have passed the range checks on the intra grid. An
+// inter picture needs at least one 256x256 superblock per tile.
+[[nodiscard]] std::shared_ptr<SequenceControl const> inter_grid_256(
+    SequenceControl& seq,
+    EncoderConfig const& config
+) {
+    auto inter = std::make_shared<SequenceControl>(seq);
+    inter->superblock_size = BlockSize::Block256x256;
+    inter->superblock_size_mi = block_width_mi(inter->superblock_size);
+    inter->sb_rows = (seq.sb_rows + 1) / 2;
+    inter->sb_cols = (seq.sb_cols + 1) / 2;
+    if (config.tile_rows > inter->sb_rows || config.tile_columns > inter->sb_cols) {
+        return {};
+    }
+    inter->tiles =
+        uniform_tiles(inter->sb_rows, inter->sb_cols, config.tile_rows, config.tile_columns);
+    // Keep tile boundaries at the same sample on both grids. The filter
+    // geometry in the pooled coding state then serves either picture type.
+    for (size_t i = 0; i < seq.tiles.size(); ++i) {
+        TileRect const& tile = inter->tiles[i];
+        seq.tiles[i] = {
+            .sb_row_begin = tile.sb_row_begin * 2,
+            .sb_row_end = std::min(tile.sb_row_end * 2, seq.sb_rows),
+            .sb_col_begin = tile.sb_col_begin * 2,
+            .sb_col_end = std::min(tile.sb_col_end * 2, seq.sb_cols),
+        };
+    }
+    return inter;
+}
+
 [[nodiscard]] bool cdef_secondary_valid(int secondary) {
     return (secondary >= 0 && secondary <= 2) || secondary == 4;
 }
@@ -222,8 +252,7 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
     case ConfigError::SuperblockSize:
-        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice; 256 "
-               "needs an all-intra stream (keyint 1)";
+        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice";
     case ConfigError::TileCount:
         return "tile rows and columns must be at least 1 and at most the superblock count";
     case ConfigError::LoopFilter:
@@ -266,15 +295,13 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
     seq.decisions = config.decisions;
 
-    // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128
-    // ones; the encoder codes every frame of a stream with one size.
+    // Keep 256 opt-in for streams with inter pictures.
     bool const all_intra = config.intra_period == 1;
     int sb_samples = config.superblock_size;
     if (sb_samples == 0) {
         sb_samples = !all_intra && features.superblock_size == 256 ? 128 : features.superblock_size;
     }
-    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)
-        || (!all_intra && sb_samples == 256)) {
+    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)) {
         return std::unexpected(ConfigError::SuperblockSize);
     }
     seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
@@ -334,7 +361,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     // Every hardware thread, SMT siblings included. A second thread on each core shortened a
     // 1080p encode by 7% on 12 cores and by 21% on 3, for 1.5 times the CPU time: the
     // siblings run the same instructions at lower speed. Past 8 threads a thread adds only its
-    // own workspaces (about 5 MB), not a coding state.
+    // own workspaces, including a pooled mode-decision scratch.
     int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
     seq.thread_count = config.thread_count != 0 ? config.thread_count : hardware;
 
@@ -353,6 +380,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.decode_window = 2 * seq.coding_state_count;
     seq.reconstruction_count = static_cast<size_t>(reference_slot_count) + seq.decode_window;
     seq.reference_entry_count = seq.reconstruction_count;
+    if (!all_intra && sb_samples == 256) {
+        seq.inter_grid_ = inter_grid_256(seq, config);
+        if (!seq.inter_grid_) {
+            return std::unexpected(ConfigError::TileCount);
+        }
+    }
     return seq;
 }
 

@@ -113,6 +113,8 @@ struct LoopFilterState {
     std::vector<Sample> gdf_above;
     std::vector<Sample> gdf_below;
     int gdf_stripes = 0;
+    // Disjoint workspaces for the CCSO rows in flight, shared by both frame grids.
+    std::vector<Sample> ccso_scratch;
 };
 
 // df_par_bits of the sequence header: the fewest bits, 2 to 5, that hold every DfDeltaQ of

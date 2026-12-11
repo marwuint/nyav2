@@ -715,6 +715,9 @@ int main() {
     EncoderConfig blocks = with_features(large, false);
     blocks.superblock_size = 128;
     identical_for_every_thread_count("128-wide blocks", blocks, 9);
+    blocks.superblock_size = 256;
+    blocks.height = 264;
+    identical_for_every_thread_count("256-wide superblocks", blocks, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);

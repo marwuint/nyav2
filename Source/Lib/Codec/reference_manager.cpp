@@ -88,7 +88,12 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         .use_ref_frame_mvs =
             picture.features.inter_ref_frame_mvs != 0 && header_.inter.enable_ref_frame_mvs,
     };
-    FrameHeader const header = make_frame_header(sequence_, header_, picture, LoopFilterParams{});
+    FrameHeader const header = make_frame_header(
+        sequence_.for_frame(picture.is_intra()),
+        header_,
+        picture,
+        LoopFilterParams{}
+    );
     if (header.inter) {
         frame.derived = derive_references(header_, frame.context, header);
         DerivedReferences const& derived = frame.derived;
