@@ -607,12 +607,26 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
 
 LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) const {
     PictureFeatures const& speed = features.block.picture->speed;
+    LumaModeCandidates out;
+    out.exact_count = speed.intra_luma_exact_count;
+    out.refine_count = speed.intra_luma_refine_count;
+    out.refine_margin = speed.intra_refine_margin;
+    int const reduction = speed.intra_mode_reduction;
+    if (reduction >= 1) {
+        // SVT-AV1's intra levels 6 (DC, V, H and SMOOTH, no angle deltas) and 9 (DC only).
+        out.items.push_back({.mode = PredictionMode::Dc});
+        if (reduction == 1) {
+            out.items.push_back({.mode = PredictionMode::Smooth});
+            out.items.push_back({.mode = PredictionMode::V});
+            out.items.push_back({.mode = PredictionMode::H});
+        }
+        return out;
+    }
     SourceStatistics const& stats = features.block.luma;
     DirectionScores const scores = direction_scores(stats);
     // A directional mode is kept when its score reaches total / divisor.
     constexpr std::array<uint64_t, 4> divisors{0, 24, 12, 6};
     uint64_t const divisor = divisors[std::min<size_t>(speed.intra_gradient_pruning, 3)];
-    LumaModeCandidates out;
     for (PredictionMode const mode : non_directional) {
         out.items.push_back({.mode = mode, .angle_delta = 0});
     }
@@ -637,8 +651,6 @@ LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) co
             }
         }
     }
-    out.exact_count = speed.intra_luma_exact_count;
-    out.refine_count = speed.intra_luma_refine_count;
     return out;
 }
 
@@ -803,6 +815,7 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     }
     out.exact_count = speed.inter_exact_count;
     out.refine_count = speed.inter_predictor_count;
+    out.exact_margin = speed.inter_exact_margin;
     return out;
 }
 

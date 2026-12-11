@@ -10,15 +10,31 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
     NY_ASSERT(is_coded_block(partition_picture_, block));
     BlockFeatures const features = block_features(block);
     if (inter_ == nullptr) {
-        return search_intra(block, features, bound, out);
+        return search_intra(block, features, infeasible_cost, bound, out);
     }
     push_checkpoint(block, 0, planes_);
     bool saved = false;
-    RdCost best = search_intra(block, features, bound, out);
-    if (best < infeasible_cost) {
-        keep_best(saved, block, 0, planes_);
+    RdCost best = infeasible_cost;
+    if (picture_.features.intra_after_inter != 0) {
+        // Inter first: the intra search is bounded by the best inter cost, which also competes
+        // with the luma modes in its plain-transform stage.
+        search_inter(block, features, bound, best, out, saved);
+        restore_checkpoint();
+        LeafOutcome intra;
+        RdCost const limit = std::min(bound, best);
+        RdCost const cost = search_intra(block, features, best, limit, intra);
+        if (cost < limit) {
+            best = cost;
+            out = intra;
+            keep_best(saved, block, 0, planes_);
+        }
+    } else {
+        best = search_intra(block, features, infeasible_cost, bound, out);
+        if (best < infeasible_cost) {
+            keep_best(saved, block, 0, planes_);
+        }
+        search_inter(block, features, bound, best, out, saved);
     }
-    search_inter(block, features, bound, best, out, saved);
     if (saved) {
         take_best();
     } else {
@@ -31,10 +47,11 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
 RdCost SuperblockSearch::search_intra(
     PartitionBlock const& block,
     BlockFeatures const& features,
+    RdCost inter_cost,
     RdCost bound,
     LeafOutcome& out
 ) {
-    LumaChoice const luma = search_luma(block, features, bound);
+    LumaChoice const luma = search_luma(block, features, inter_cost, bound);
     if (luma.cost >= infeasible_cost) {
         return infeasible_cost;
     }

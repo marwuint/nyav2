@@ -44,6 +44,17 @@ constexpr Ladder<uint8_t> cfl_exact_ladder{          255, 255,   8,   6,   4,   
 constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
+// Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
+constexpr Ladder<uint8_t> inter_pic_angle_delta_ladder{   2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_luma_exact_ladder{  255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
+constexpr Ladder<uint8_t> inter_pic_luma_refine_ladder{ 255, 255,   6,   4,   3,   3,   2,   2,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_pic_chroma_level_ladder{  2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_chroma_exact_ladder{255, 255, 255,   6,   5,   4,   3,   3,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_pic_cfl_exact_ladder{   255, 255,   8,   6,   4,   4,   3,   3,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> intra_after_inter_ladder{       0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> intra_mode_reduction_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   2,   2};
+constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255, 255, 255, 255,  10,  10,  10,  10,   0,   0};
+constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
@@ -145,6 +156,18 @@ PictureFeatures derive_picture_features(
     features.intra_mhccp_level = tools.mhccp ? std::max<uint8_t>(features.intra_mhccp_level, 1) : 0;
     features.intra_mrl_level = tools.mrls ? std::max<uint8_t>(features.intra_mrl_level, 1) : 0;
     features.intra_ist_level = tools.ist ? std::max<uint8_t>(features.intra_ist_level, 1) : 0;
+    if (!traits.is_intra) {
+        features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
+        features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
+        features.intra_luma_refine_count = inter_pic_luma_refine_ladder[p];
+        features.intra_chroma_level = inter_pic_chroma_level_ladder[p];
+        features.intra_chroma_exact_count = inter_pic_chroma_exact_ladder[p];
+        features.intra_cfl_exact_count = inter_pic_cfl_exact_ladder[p];
+        features.intra_after_inter = intra_after_inter_ladder[p];
+        features.intra_mode_reduction = intra_mode_reduction_ladder[p];
+        features.intra_refine_margin = intra_refine_margin_ladder[p];
+        features.inter_exact_margin = inter_exact_margin_ladder[p];
+    }
     if (traits.is_intra) {
         features.motion_search_level = 0;
         features.inter_reference_count = 0;
@@ -162,6 +185,12 @@ PictureFeatures derive_picture_features(
         features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
         features.tx_type_level = lowered(features.tx_type_level, drop, 0);
         features.motion_search_level = lowered(features.motion_search_level, drop, 0);
+        // An intra picture keeps its modes (nothing else can code its blocks), and so does an
+        // inter picture whose preset does not reduce them.
+        if (!traits.is_intra && features.intra_mode_reduction != 0) {
+            features.intra_mode_reduction =
+                static_cast<uint8_t>(std::min(features.intra_mode_reduction + drop, 2));
+        }
     }
     return features;
 }
