@@ -195,6 +195,11 @@ def cases() -> list[Case]:
         matrix.append(Case((176, 144), depth, FILTER_QP, NO_FILTER, frames=5))
         matrix.append(Case((176, 144), depth, FILTER_QP, [*NO_FILTER, "--speed-feature", "ccso_level=3"],
                            frames=5, unfiltered=off))
+    for depth in (8, 10):
+        off = len(matrix)
+        matrix.append(Case((176, 144), depth, FILTER_QP, NO_FILTER, frames=5))
+        matrix.append(Case((176, 144), depth, FILTER_QP, [*NO_FILTER, "--speed-feature", "restoration_level=3"],
+                           frames=5, unfiltered=off))
     return matrix
 
 

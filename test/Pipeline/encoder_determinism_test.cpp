@@ -722,6 +722,11 @@ int main() {
         with_features(std::array{"ccso_level=3"}, false),
         9
     );
+    identical_for_every_thread_count(
+        "restoration search",
+        with_features(std::array{"restoration_level=3"}, false),
+        9
+    );
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     identical_for_every_thread_count(
         "every in-loop filter inside tiles",

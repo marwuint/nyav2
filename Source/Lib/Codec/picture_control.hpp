@@ -130,6 +130,7 @@ class ReferenceEntry {
     // The owner sets these before publishing its reconstruction. The frame setup
     // created in decode order cannot yet know the results of the filter searches.
     std::array<std::optional<CcsoPlaneParams>, 3> saved_ccso;
+    std::array<std::optional<WienerNsFrameFilters>, 3> saved_wiener;
 
     int64_t display_order = -1;
 

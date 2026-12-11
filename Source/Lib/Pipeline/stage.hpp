@@ -28,13 +28,14 @@ enum class StageId : uint8_t {
     Cdef,
     CcsoSearch,
     Ccso,
+    LoopRestorationSearch,
     LoopRestoration,
     Gdf,
     EntropyCoding,
     Packetization,
 };
 
-inline constexpr size_t stage_count = 18;
+inline constexpr size_t stage_count = 19;
 
 [[nodiscard]] std::string_view stage_name(StageId stage);
 

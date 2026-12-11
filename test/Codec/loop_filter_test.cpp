@@ -188,10 +188,75 @@ void neighbouring_units_differ() {
     picture.coding.reset();
 }
 
+// Three units that need a fitted correction, the fixed PC filter, and no
+// correction respectively. The second picture can copy the first one's fit.
+void restoration_switches_and_reuse() {
+    EncoderConfig config;
+    config.width = 192;
+    config.height = 64;
+    config.superblock_size = 64;
+    config.thread_count = 1;
+    auto const sequence = SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    auto make_picture = [&](int border) {
+        auto created = Picture::create(sequence->width, sequence->height, sequence->format, border);
+        CHECK(created.has_value());
+        return std::move(*created);
+    };
+    ObjectPool<CodingState> states(1, [&](size_t) {
+        return CodingState(*sequence, make_picture(0));
+    });
+    ObjectPool<nyav2::ReferenceEntry> references(1, [&](size_t) {
+        return nyav2::ReferenceEntry(*sequence);
+    });
+    PictureControl picture(*sequence, make_picture(sequence->border), 0);
+    picture.coding = states.try_acquire();
+    picture.reference = references.try_acquire().share();
+    picture.features.restoration_level = 2;
+    picture.qindex = 100;
+    picture.rdmult = 2048;
+    auto& state = picture.coding->filters;
+    auto const decide = [&] {
+        nyav2::choose_loop_filters(*sequence, picture);
+        auto& search = state.restoration_search;
+        auto& data = search.planes[0];
+        CHECK(data.switches.size() == 3);
+        // 4096 samples with feature 128 and target correction 4.
+        auto& stats = data.stats[0];
+        stats.samples = 4096;
+        stats.e[0] = stats.samples * 128 * 128;
+        stats.b[0] = stats.samples * 128 * 4;
+        data.pc_delta[1] = -10000;
+        search.decide(*sequence, picture);
+    };
+    decide();
+    auto const& header = state.params.restoration;
+    CHECK(header.types[0] == RestorationType::Switchable);
+    auto const& plane = state.params.restoration_units.planes[0];
+    CHECK(plane.frame_filters_on);
+    CHECK(plane.frame_filters[0][0] == 4);
+    CHECK(plane.unit(0, 0).type == RestorationType::WienerNonsep);
+    CHECK(plane.unit(0, 1).type == RestorationType::PcWiener);
+    CHECK(plane.unit(0, 2).type == RestorationType::None);
+    CHECK(!header.temporal_ref[0]);
+    picture.references.emplace_back(picture.reference);
+    picture.reference.reset();
+    picture.type = nyav2::FrameType::Inter;
+    picture.frame.derived.num_total_refs = 1;
+    picture.frame.context.slots[0].emplace();
+    decide();
+    CHECK(header.temporal_ref[0] == 0);
+    CHECK(plane.frame_filters[0][0] == 4);
+}
+
 } // namespace
 
 int main() {
     ccso_switches_and_reuse();
     neighbouring_units_differ();
+    restoration_switches_and_reuse();
     return check_result();
 }

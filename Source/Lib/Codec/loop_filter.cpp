@@ -553,7 +553,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     }
 
     // lr_params (5.18.7.11).
-    if (config.restoration) {
+    if (config.restoration || levels.restoration != 0) {
         choose_restoration(sequence, state, picture.qindex, params);
     }
 
@@ -582,6 +582,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
         }
         params.ccso = ccso;
     }
+    prepare_restoration_search(picture, levels.restoration);
     prepare_ccso_search(sequence, picture, levels.ccso);
 }
 

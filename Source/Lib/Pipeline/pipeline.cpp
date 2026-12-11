@@ -20,6 +20,7 @@ std::string_view stage_name(StageId stage) {
         "cdef",
         "ccso search",
         "ccso",
+        "loop restoration search",
         "loop restoration",
         "gdf",
         "entropy coding",

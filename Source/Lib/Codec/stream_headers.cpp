@@ -116,7 +116,10 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .enable_cdef = filters.cdef,
         .enable_gdf = filters.gdf,
         .gdf_unit_matches_sb_size = false,
-        .restoration = filters.restoration ? std::optional(LoopRestorationTools{}) : std::nullopt,
+        .restoration = (filters.restoration || intra_filters.restoration != 0
+                        || inter_filters.restoration != 0)
+                           ? std::optional(LoopRestorationTools{})
+                           : std::nullopt,
         .enable_ccso = filters.ccso || intra_filters.ccso != 0 || inter_filters.ccso != 0,
         .ccso_unit_matches_sb_size = false,
         // So cdef_on_skip_txfm_frame_enable is 1 (`choose_loop_filters`).

@@ -65,6 +65,7 @@
 namespace nyav2 {
 
 struct FilterLevels {
+    uint8_t restoration = 0;
     uint8_t ccso = 0;
 };
 

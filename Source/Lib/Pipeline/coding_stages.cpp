@@ -13,9 +13,11 @@
 #include "Runtime/object_pool.hpp"
 
 #include <algorithm>
+#include <concepts>
 #include <iterator>
 #include <span>
 #include <utility>
+#include <variant>
 
 // The stages that code a picture, from rate control to packetization: every block is coded as
 // an intra block, in key and inter frames alike, and filtered by the in-loop filters
@@ -219,11 +221,14 @@ class Deblock final : public ParallelStage {
 
 // Statistics are private to each unit of the pooled coding state. Only the last worker
 // decides the frame parameters, before any row of the next stage can read them.
-template<auto Member>
+template<auto Member, class Scratch = std::monostate>
 class ParameterSearch final : public ParallelStage {
   public:
     explicit ParameterSearch(SequenceControl const& sequence)
-        : sequence_(sequence) {}
+        : sequence_(sequence)
+        , scratch_(has_scratch ? static_cast<size_t>(sequence.thread_count) + 1 : 0, [](size_t) {
+            return Scratch{};
+        }) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
         auto const& search = picture.coding->filters.*Member;
@@ -232,7 +237,14 @@ class ParameterSearch final : public ParallelStage {
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
         auto& search = picture.coding->filters.*Member;
-        if (search.level != 0) {
+        if (search.level == 0) {
+            return;
+        }
+        if constexpr (has_scratch) {
+            auto scratch = scratch_.try_acquire();
+            NY_ASSERT(static_cast<bool>(scratch));
+            search.measure(sequence_, picture, row, *scratch);
+        } else {
             search.measure(sequence_, picture, row);
         }
     }
@@ -242,7 +254,9 @@ class ParameterSearch final : public ParallelStage {
     }
 
   private:
+    static constexpr bool has_scratch = !std::same_as<Scratch, std::monostate>;
     SequenceControl const& sequence_;
+    mutable ObjectPool<Scratch> scratch_;
 };
 
 // A filter whose superblock rows are independent of each other once the previous filter has
@@ -442,6 +456,12 @@ void install_coding_stages(StageContext const& context) {
         std::make_unique<ParameterSearch<&LoopFilterState::ccso_search>>(sequence)
     );
     pipeline.set_stage(StageId::Ccso, std::make_unique<RowFilter>(sequence, ccso_superblock_row));
+    pipeline.set_stage(
+        StageId::LoopRestorationSearch,
+        std::make_unique<ParameterSearch<&LoopFilterState::restoration_search, RestorationScratch>>(
+            sequence
+        )
+    );
     pipeline.set_stage(
         StageId::LoopRestoration,
         std::make_unique<RowFilter>(sequence, restore_superblock_row)
