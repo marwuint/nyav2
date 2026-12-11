@@ -1242,7 +1242,11 @@ struct Bench {
     // The decision models whole (Codec/learned_models.hpp), as a policy would call them per
     // block: the integer features of a block, and the inference on them with this table's
     // kernels. The transform type rows cover both of a size's networks and the 16 products.
-    void learned_tx(nyav2::LearnedModels const& models, nyav2::TxSize size, int64_t iterations) const {
+    void learned_tx(
+        nyav2::LearnedModels const& models,
+        nyav2::TxSize size,
+        int64_t iterations
+    ) const {
         int const width = nyav2::tx_width(size);
         int const height = nyav2::tx_height(size);
         auto const view = [&](int64_t i) {
@@ -1262,7 +1266,11 @@ struct Bench {
             })
         );
         nyav2::LearnedScratch scratch(models.scratch_size());
-        nyav2::TxTypeNets const nets = *nyav2::avm_tx_type_nets(size);
+        std::optional<nyav2::TxTypeNets> const covered = nyav2::avm_tx_type_nets(size);
+        if (!covered.has_value()) {
+            return;
+        }
+        nyav2::TxTypeNets const& nets = *covered;
         std::array<nyav2::TxTypeNetInputs, 8> inputs{};
         for (size_t i = 0; i < inputs.size(); ++i) {
             inputs[i] = nyav2::tx_type_net_inputs(view(static_cast<int64_t>(i * 9)));
@@ -1280,7 +1288,9 @@ struct Bench {
                     scratch,
                     scores
                 );
-                return static_cast<uint64_t>(static_cast<uint32_t>(scores[0] ^ scores[15]));
+                return static_cast<uint64_t>(
+                    static_cast<uint32_t>(scores[0]) ^ static_cast<uint32_t>(scores[15])
+                );
             })
         );
     }
@@ -1292,10 +1302,14 @@ struct Bench {
         nyav2::BlockFeatures block;
         block.picture = &picture;
         block.luma.variance = 1600;
-        block.rect.size = side == 64   ? nyav2::BlockSize::Block64x64
-                          : side == 32 ? nyav2::BlockSize::Block32x32
-                          : side == 16 ? nyav2::BlockSize::Block16x16
-                                       : nyav2::BlockSize::Block8x8;
+        block.rect.size = nyav2::BlockSize::Block8x8;
+        if (side == 64) {
+            block.rect.size = nyav2::BlockSize::Block64x64;
+        } else if (side == 32) {
+            block.rect.size = nyav2::BlockSize::Block32x32;
+        } else if (side == 16) {
+            block.rect.size = nyav2::BlockSize::Block16x16;
+        }
         nyav2::LearnedScratch scratch(models.scratch_size());
         nyav2::NnKernels const nn = nyav2::nn_kernels(kernels);
         std::array<int32_t, nyav2::partition_mlp_inputs> partition{};
@@ -1321,16 +1335,21 @@ struct Bench {
         }
         // The inferences do not depend on the block size: once.
         report("learned_partition_mlp", measure(repeats, iterations, [&](int64_t i) {
-                   partition[nyav2::partition_mlp_none_cost_input] = static_cast<int32_t>(i & 0xFFFF);
+                   partition[nyav2::partition_mlp_none_cost_input] =
+                       static_cast<int32_t>(static_cast<uint64_t>(i) & 0xFFFFU);
                    std::array<int32_t, 4> scores{};
                    models.run(nyav2::AvmModel::PartitionMlpKey, nn, partition, scratch, scores);
-                   return static_cast<uint64_t>(static_cast<uint32_t>(scores[0] ^ scores[3]));
+                   return static_cast<uint64_t>(
+                       static_cast<uint32_t>(scores[0]) ^ static_cast<uint32_t>(scores[3])
+                   );
                }));
         report("learned_intra_mode_mlp", measure(repeats, iterations, [&](int64_t i) {
-                   intra[0] = static_cast<int32_t>(i & 0xFFF);
+                   intra[0] = static_cast<int32_t>(static_cast<uint64_t>(i) & 0xFFFU);
                    std::array<int32_t, 13> scores{};
                    models.run(nyav2::AvmModel::IntraModeMlp, nn, intra, scratch, scores);
-                   return static_cast<uint64_t>(static_cast<uint32_t>(scores[0] ^ scores[12]));
+                   return static_cast<uint64_t>(
+                       static_cast<uint32_t>(scores[0]) ^ static_cast<uint32_t>(scores[12])
+                   );
                }));
     }
 

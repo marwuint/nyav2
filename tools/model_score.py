@@ -15,14 +15,18 @@ OUT_DIR/<clip>-qp<qp>.svnt for `tools/nn_export.py avm-models --recorded`.
 
 `report` sums the rows of one or more runs of one preset and prints, per decision kind,
 baseline and rule: how often the rule kept the candidate the search chose (`kept choice`), the
-share of the candidates the search tried that it leaves (`searched`), and the cost of its
-misses as a share of the cost of the sampled superblocks (`cost`), which is an estimate of the
-rate-distortion loss of wiring the rule in. The cost counts only the decisions the coded tree
-took, since a miss elsewhere changes nothing that is coded. The search cuts a candidate that
-costs as much as the best so far and logs no cost for it, so a miss has a known cost only
-when the cheapest candidate the rule kept is certain (`misses costed`): where at least half
-do, they are scaled up to all the misses, and otherwise the known part is printed as a lower
-bound (`>`).
+share of the candidates the search tried that it leaves (`searched`; for partitions also
+weighted by the block's samples, `samples searched`), and the cost of its misses as a share of
+the cost of the sampled superblocks (`cost`), which is an estimate of the rate-distortion loss
+of wiring the rule in. The cost counts only the decisions the coded tree took, since a miss
+elsewhere changes nothing that is coded. The search cuts a candidate that costs as much as the
+best so far and logs no cost for it, so a miss has a known cost only when the cheapest
+candidate the rule kept is certain (`misses costed`): where at least half do, they are scaled
+up to all the misses, and otherwise the known part is printed as a lower bound (`>`).
+`samples searched` counts a dropped partition once, not the search of the blocks under it. For
+the rules that stop after PARTITION_NONE, `search saved` is the share of all transform type
+candidates the search tried that lie in blocks it no longer reaches when the rule stops at its
+blocks.
 """
 
 from __future__ import annotations
@@ -140,12 +144,18 @@ class Scores:
         self.superblock_cost = collections.Counter()
         self.superblocks = collections.Counter()
         self.totals = collections.Counter()
+        self.nested = collections.Counter()
+        self.nested_all = collections.Counter()
         for directory in directories:
             for path in sorted(pathlib.Path(directory).glob("*.tsv")):
                 with open(path, encoding="utf-8", newline="") as f:
                     for row in csv.DictReader(f, delimiter="\t"):
                         if row["row"] == "rule":
                             self.rows.append(row)
+                        elif row["row"] == "nested":
+                            rule = (row["baseline"], row["class"], row["rule"])
+                            self.nested[rule] += int(row["decisions"])
+                            self.nested_all[rule] += int(row["applied"])
                         elif row["row"] == "superblocks":
                             self.superblock_cost[row["qp"]] += float(row["delta"])
                             self.superblocks[row["qp"]] += int(row["decisions"])
@@ -212,6 +222,10 @@ def rule_order(scores: Scores, kind: str) -> list[str]:
 
 def command_report(arguments) -> int:
     scores = Scores(arguments.out)
+    if arguments.max_side:
+        scores.rows = [
+            row for row in scores.rows if max(int(v) for v in row["size"].split("x")) <= arguments.max_side
+        ]
     all_rows = scores.rows
     qps = sorted(scores.superblocks, key=int)
     everything = scores.cost(qps)
@@ -238,12 +252,27 @@ def command_report(arguments) -> int:
             count = int(decisions[(cls,)]["decisions"])
             mean = decisions[(cls,)]["candidates"] / max(count, 1)
             by_rule = scores.table(kind, ("rule",), lambda row, c=cls: row["class"] == c)
+            head = ["rule", *HEAD]
+            rows = [[rule, *cells(by_rule[(rule,)], everything)] for rule in rules]
+            if kind == "partition":
+                # A partition of a large block is more work than one of a small block.
+                by_size = scores.table(kind, ("rule", "size"), lambda row, c=cls: row["class"] == c)
+                head.insert(3, "samples searched")
+                for row in rows:
+                    kept = sum(size_area(s)[0] * e["kept"] for (r, s), e in by_size.items() if r == row[0])
+                    tried = sum(
+                        size_area(s)[0] * e["candidates"] for (r, s), e in by_size.items() if r == row[0]
+                    )
+                    row.insert(3, f"{100.0 * kept / max(tried, 1.0):.1f}%")
+                    under = (baseline, cls, row[0])
+                    if under in scores.nested:
+                        share = scores.nested[under] / max(scores.nested_all[under], 1)
+                        row.append(f"{100.0 * share:.1f}%")
+                    else:
+                        row.append("")
+                head.append("search saved")
             parts.append(
-                markdown(
-                    f"{name}, {cls}: {count} decisions, {mean:.1f} candidates searched each",
-                    ["rule", *HEAD],
-                    [[rule, *cells(by_rule[(rule,)], everything)] for rule in rules],
-                )
+                markdown(f"{name}, {cls}: {count} decisions, {mean:.1f} candidates searched each", head, rows)
             )
         if arguments.summary:
             continue
@@ -316,11 +345,18 @@ def main() -> int:
     report.add_argument("--summary", action="store_true", help="the tables by rule only")
     report.add_argument("--baseline", default="all", choices=("all", "exhaustive", "preset"))
     report.add_argument(
+        "--max-side",
+        type=int,
+        default=0,
+        help="only blocks this wide and high at most: 16 leaves the transform sizes the networks cover",
+    )
+    report.add_argument(
         "--rules",
         default="preset_tx0,preset_tx1,preset_tx2,nn_dct_top1,nn_dct_top3,nn_dct_margin2,nn_margin2,"
         "avm_prune2,"
         "preset8,pred_top4,mlp5,mlp5_pred_top4,preset8_mlp5,"
-        "preset8_list,post_avm_enc,post_none_only_2.5,pre_drop_weaker_rect,pre_top2",
+        "preset8_list,preset10_list,post_none_only_0,post_none_only_1,post_none_only_2,"
+        "post_drop_weaker_rect",
     )
     arguments = parser.parse_args()
     return command_run(arguments) if arguments.command == "run" else command_report(arguments)

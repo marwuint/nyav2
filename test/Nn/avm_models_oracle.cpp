@@ -27,10 +27,9 @@
 #include <vector>
 
 extern "C" {
-#include "config/av2_rtcd.h"
-
 #include "av2/encoder/ml.h"
 #include "av2/encoder/tx_prune_model_weights.h"
+#include "config/av2_rtcd.h"
 }
 
 namespace {
@@ -43,10 +42,6 @@ using namespace nyav2;
 constexpr uint8_t vectors[] = {
 #embed "vectors/avm_models.svnt"
 };
-static_assert(
-    embedded_digest(vectors) == avm_model_vectors_digest,
-    "run tools/nn_export.py avm-models --write: the vectors and their digest differ"
-);
 
 PictureTensors const* record_named(TensorFile const& file, std::string_view wanted) {
     for (PictureTensors const& record : file.records) {
@@ -111,6 +106,9 @@ void check_network(TensorFile const& file, AvmModel which, NN_CONFIG const* conf
 }
 
 void test_networks() {
+    // Clang cannot evaluate the digest at compile time. A stale embedded file after a re-export
+    // fails here.
+    CHECK(embedded_digest(vectors) == avm_model_vectors_digest);
     std::expected<TensorFile, std::string> const file = parse_tensor_file(vectors);
     CHECK(file.has_value());
     if (!file) {
@@ -144,7 +142,8 @@ void test_correlation() {
         int const slope_y = static_cast<int>(rng() % 61) - 30;
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
-                int value = (slope_x * x) + (slope_y * y) + (static_cast<int>(rng() % 2001) - 1000) * noise / 400;
+                int value = (slope_x * x) + (slope_y * y)
+                            + (static_cast<int>(rng() % 2001) - 1000) * noise / 400;
                 if (trial % 6 == 5) {
                     value = slope_y * y;
                 }
@@ -154,13 +153,23 @@ void test_correlation() {
         }
         float horizontal = 0;
         float vertical = 0;
-        av2_get_horver_correlation_full_c(block.data(), width, width, height, &horizontal, &vertical);
+        av2_get_horver_correlation_full_c(
+            block.data(),
+            width,
+            width,
+            height,
+            &horizontal,
+            &vertical
+        );
         TxTypeNetInputs const inputs =
             tx_type_net_inputs(ConstResidualView(block.data(), width, width, height));
         double const ours_h =
             inputs.horizontal[static_cast<size_t>(inputs.horizontal_count) - 1] / 65536.0;
-        double const ours_v = inputs.vertical[static_cast<size_t>(inputs.vertical_count) - 1] / 65536.0;
-        largest = std::max({largest, std::abs(ours_h - double{horizontal}), std::abs(ours_v - double{vertical})});
+        double const ours_v =
+            inputs.vertical[static_cast<size_t>(inputs.vertical_count) - 1] / 65536.0;
+        largest = std::max(
+            {largest, std::abs(ours_h - double{horizontal}), std::abs(ours_v - double{vertical})}
+        );
     }
     if (largest >= 1e-3) {
         std::println(stderr, "largest correlation difference {:.6f}", largest);

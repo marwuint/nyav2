@@ -14,9 +14,9 @@ MLP (avm-enc/av2/encoder/intra_mode_mlp_weights.h), reports how often the two mo
 with AVM's float inference, and with --write updates the library's embedded model and the test
 vectors. `avm-models` ports the other AVM models the encoder can feed (the transform type
 networks and the partition MLPs, see Source/Lib/Nn/avm_models.hpp), calibrated on the inputs
-`nyav2-model-score --features-out` recorded from real encodes. `vectors` writes random models of every layer kind with inputs and the expected
-outputs of the integer and float references below; test/Nn/nn_runtime_test.cpp must match
-the integer outputs bit for bit.
+`nyav2-model-score --features-out` recorded from real encodes. `vectors` writes random models
+of every layer kind with inputs and the expected outputs of the integer and float references
+below; test/Nn/nn_runtime_test.cpp must match the integer outputs bit for bit.
 
 The byte layout is specified in Source/Lib/Nn/nn_model.hpp. `run_integer` here is the
 reference the C++ integer runtime matches exactly; keep the two in step.

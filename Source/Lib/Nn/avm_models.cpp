@@ -90,36 +90,106 @@ struct Entry {
 };
 
 // In the order of `AvmModel`. The intra mode MLP keeps its own file and accessor.
-constexpr std::array<Entry, avm_model_count> entries{{
-    {.name = "avm_intra_mode_mlp", .features = FeatureSet::IntraModeMlp, .bytes = {}},
-    {.name = "avm_tx_type_4x4_hor", .features = FeatureSet::TxType4, .bytes = tx_type_4x4_hor},
-    {.name = "avm_tx_type_4x4_ver", .features = FeatureSet::TxType4, .bytes = tx_type_4x4_ver},
-    {.name = "avm_tx_type_8x8_hor", .features = FeatureSet::TxType8, .bytes = tx_type_8x8_hor},
-    {.name = "avm_tx_type_8x8_ver", .features = FeatureSet::TxType8, .bytes = tx_type_8x8_ver},
-    {.name = "avm_tx_type_16x16", .features = FeatureSet::TxType8, .bytes = tx_type_16x16},
-    {.name = "avm_tx_type_4x8_hor", .features = FeatureSet::TxType4, .bytes = tx_type_4x8_hor},
-    {.name = "avm_tx_type_4x8_ver", .features = FeatureSet::TxType8, .bytes = tx_type_4x8_ver},
-    {.name = "avm_tx_type_8x4_hor", .features = FeatureSet::TxType8, .bytes = tx_type_8x4_hor},
-    {.name = "avm_tx_type_8x4_ver", .features = FeatureSet::TxType4, .bytes = tx_type_8x4_ver},
-    {.name = "avm_tx_type_8x16_hor", .features = FeatureSet::TxType8, .bytes = tx_type_8x16_hor},
-    {.name = "avm_tx_type_8x16_ver", .features = FeatureSet::TxType8, .bytes = tx_type_8x16_ver},
-    {.name = "avm_tx_type_16x8_hor", .features = FeatureSet::TxType8, .bytes = tx_type_16x8_hor},
-    {.name = "avm_tx_type_16x8_ver", .features = FeatureSet::TxType8, .bytes = tx_type_16x8_ver},
-    {.name = "avm_tx_type_4x16_hor", .features = FeatureSet::TxType4, .bytes = tx_type_4x16_hor},
-    {.name = "avm_tx_type_4x16_ver", .features = FeatureSet::TxType8, .bytes = tx_type_4x16_ver},
-    {.name = "avm_tx_type_16x4_hor", .features = FeatureSet::TxType8, .bytes = tx_type_16x4_hor},
-    {.name = "avm_tx_type_16x4_ver", .features = FeatureSet::TxType4, .bytes = tx_type_16x4_ver},
+constexpr std::array<Entry, avm_model_count> entries{
     {
-        .name = "avm_partition_mlp_key",
-        .features = FeatureSet::PartitionMlp,
-        .bytes = partition_mlp_key,
+        {.name = "avm_intra_mode_mlp", .features = FeatureSet::IntraModeMlp, .bytes = {}},
+        {
+            .name = "avm_tx_type_4x4_hor",
+            .features = FeatureSet::TxType4,
+            .bytes = tx_type_4x4_hor,
+        },
+        {
+            .name = "avm_tx_type_4x4_ver",
+            .features = FeatureSet::TxType4,
+            .bytes = tx_type_4x4_ver,
+        },
+        {
+            .name = "avm_tx_type_8x8_hor",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_8x8_hor,
+        },
+        {
+            .name = "avm_tx_type_8x8_ver",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_8x8_ver,
+        },
+        {
+            .name = "avm_tx_type_16x16",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_16x16,
+        },
+        {
+            .name = "avm_tx_type_4x8_hor",
+            .features = FeatureSet::TxType4,
+            .bytes = tx_type_4x8_hor,
+        },
+        {
+            .name = "avm_tx_type_4x8_ver",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_4x8_ver,
+        },
+        {
+            .name = "avm_tx_type_8x4_hor",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_8x4_hor,
+        },
+        {
+            .name = "avm_tx_type_8x4_ver",
+            .features = FeatureSet::TxType4,
+            .bytes = tx_type_8x4_ver,
+        },
+        {
+            .name = "avm_tx_type_8x16_hor",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_8x16_hor,
+        },
+        {
+            .name = "avm_tx_type_8x16_ver",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_8x16_ver,
+        },
+        {
+            .name = "avm_tx_type_16x8_hor",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_16x8_hor,
+        },
+        {
+            .name = "avm_tx_type_16x8_ver",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_16x8_ver,
+        },
+        {
+            .name = "avm_tx_type_4x16_hor",
+            .features = FeatureSet::TxType4,
+            .bytes = tx_type_4x16_hor,
+        },
+        {
+            .name = "avm_tx_type_4x16_ver",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_4x16_ver,
+        },
+        {
+            .name = "avm_tx_type_16x4_hor",
+            .features = FeatureSet::TxType8,
+            .bytes = tx_type_16x4_hor,
+        },
+        {
+            .name = "avm_tx_type_16x4_ver",
+            .features = FeatureSet::TxType4,
+            .bytes = tx_type_16x4_ver,
+        },
+        {
+            .name = "avm_partition_mlp_key",
+            .features = FeatureSet::PartitionMlp,
+            .bytes = partition_mlp_key,
+        },
+        {
+            .name = "avm_partition_mlp_inter",
+            .features = FeatureSet::PartitionMlp,
+            .bytes = partition_mlp_inter,
+        },
     },
-    {
-        .name = "avm_partition_mlp_inter",
-        .features = FeatureSet::PartitionMlp,
-        .bytes = partition_mlp_inter,
-    },
-}};
+};
 
 // The embedded bytes are the ones the exporter wrote.
 constexpr uint64_t models_digest = [] {

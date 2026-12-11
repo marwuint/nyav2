@@ -16,8 +16,21 @@ namespace {
 // tan(k * pi / 32) with 16 fractional bits for k = 1 to 15: the edges between the
 // orientation bins of the first quarter turn.
 constexpr std::array<int64_t, 15> bin_edge_tangent{
-    6455,  13036,  19880,  27146,  35030,  43790,  53784,  65536,
-    79856, 98082,  122609, 158218, 216043, 329472, 665398,
+    6455,
+    13036,
+    19880,
+    27146,
+    35030,
+    43790,
+    53784,
+    65536,
+    79856,
+    98082,
+    122609,
+    158218,
+    216043,
+    329472,
+    665398,
 };
 
 // The bin of a gradient with dx != 0: floor(atan2(dy, dx) * 32 / pi) with the angle folded
@@ -83,8 +96,8 @@ struct NeighbourSums {
             ++shift_y;
         }
     }
-    uint64_t const product = static_cast<uint64_t>(var_x >> shift_x)
-                             * static_cast<uint64_t>(var_y >> shift_y);
+    uint64_t const product =
+        static_cast<uint64_t>(var_x >> shift_x) * static_cast<uint64_t>(var_y >> shift_y);
     uint64_t const root = integer_sqrt(product) << static_cast<unsigned>((shift_x + shift_y) / 2);
     if (root == 0) {
         return learned_one;
@@ -127,7 +140,8 @@ void orientation_histogram(ConstPlaneView luma, std::span<int32_t, orientation_b
             int const dy = (below[x - 1] + (2 * below[x]) + below[x + 1])
                            - (above[x - 1] + (2 * above[x]) + above[x + 1]);
             // Twice the magnitude, so that the halves of a vertical gradient are whole.
-            auto const magnitude = static_cast<uint64_t>(std::abs(dx) + std::abs(dy));
+            auto const magnitude =
+                static_cast<uint64_t>(std::abs(dx)) + static_cast<uint64_t>(std::abs(dy));
             total += 2 * magnitude;
             if (dx == 0) {
                 sums.front() += magnitude;
@@ -187,19 +201,15 @@ TxTypeNetInputs tx_type_net_inputs(ConstResidualView residual) {
     for (uint64_t const column : columns) {
         total += column;
     }
-    auto const shares = [&](
-                            std::span<uint64_t const> sums,
-                            int count,
-                            std::span<int32_t> inputs,
-                            int32_t last
-                        ) {
-        auto const n = static_cast<size_t>(count);
-        for (size_t i = 0; i + 1 < n; ++i) {
-            // A block without energy spreads it evenly, as AVM's does.
-            inputs[i] = total == 0 ? learned_one / count : fraction(sums[i], total);
-        }
-        inputs[n - 1] = last;
-    };
+    auto const shares =
+        [&](std::span<uint64_t const> sums, int count, std::span<int32_t> inputs, int32_t last) {
+            auto const n = static_cast<size_t>(count);
+            for (size_t i = 0; i + 1 < n; ++i) {
+                // A block without energy spreads it evenly, as AVM's does.
+                inputs[i] = total == 0 ? learned_one / count : fraction(sums[i], total);
+            }
+            inputs[n - 1] = last;
+        };
     shares(columns, out.horizontal_count, out.horizontal, correlation(across));
     shares(rows, out.vertical_count, out.vertical, correlation(down));
     return out;

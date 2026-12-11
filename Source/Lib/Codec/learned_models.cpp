@@ -42,7 +42,7 @@ std::expected<LearnedModels, std::string> LearnedModels::load() {
             return std::unexpected(std::format("{}: {}", avm_model_name(which), model.error()));
         }
         if (model->numeric() != Numeric::Integer
-            || static_cast<size_t>(model->signature().output_count) > max_outputs) {
+            || std::cmp_greater(model->signature().output_count, max_outputs)) {
             return std::unexpected(
                 std::format("{}: not an integer model of at most 16 outputs", avm_model_name(which))
             );

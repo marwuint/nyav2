@@ -34,10 +34,6 @@ using namespace nyav2;
 constexpr uint8_t vectors[] = {
 #embed "vectors/avm_models.svnt"
 };
-static_assert(
-    embedded_digest(vectors) == avm_model_vectors_digest,
-    "run tools/nn_export.py avm-models --write: the vectors and their digest differ"
-);
 
 std::optional<AvmModel> model_named(std::string_view name) {
     for (size_t i = 0; i < avm_model_count; ++i) {
@@ -59,15 +55,14 @@ void test_registry() {
             std::println(stderr, "{}: {}", avm_model_name(which), model.error());
         }
         CHECK(model.has_value());
-        CHECK(model && model->numeric() == Numeric::Integer);
+        CHECK(model->numeric() == Numeric::Integer);
     }
     // A model does not load as another feature set.
-    CHECK(
-        !load_model(
-             avm_model_bytes(AvmModel::TxType8x8Hor),
-             avm_model_signature(AvmModel::PartitionMlpKey)
-        ).has_value()
-    );
+    CHECK(!load_model(
+               avm_model_bytes(AvmModel::TxType8x8Hor),
+               avm_model_signature(AvmModel::PartitionMlpKey)
+    )
+               .has_value());
 }
 
 void test_tx_type_nets() {
@@ -91,6 +86,9 @@ void test_tx_type_nets() {
 }
 
 void test_vectors() {
+    // Clang cannot evaluate the digest at compile time. A stale embedded file after a re-export
+    // fails here.
+    CHECK(embedded_digest(vectors) == avm_model_vectors_digest);
     std::expected<TensorFile, std::string> const file = parse_tensor_file(vectors);
     CHECK(file.has_value());
     if (!file) {
@@ -105,7 +103,10 @@ void test_vectors() {
         Tensor const* const want = record.find("int_scores");
         Tensor const* const avm = record.find("avm_scores");
         Tensor const* const realistic = record.find("realistic");
-        CHECK(name != nullptr && features != nullptr && want != nullptr && avm != nullptr);
+        CHECK(name != nullptr);
+        CHECK(features != nullptr);
+        CHECK(want != nullptr);
+        CHECK(avm != nullptr);
         CHECK(realistic != nullptr);
         if (name == nullptr || features == nullptr || want == nullptr || avm == nullptr
             || realistic == nullptr) {

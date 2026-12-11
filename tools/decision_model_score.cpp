@@ -26,6 +26,11 @@
 // PARTITION_NONE are tried in a hashed order, so which misses can be costed does not depend
 // on the candidates.
 //
+// A dropped partition counts as one candidate, whatever lies under it. For the rules that
+// stop the search of a block after PARTITION_NONE the tool also walks the log's partition
+// tree and counts the transform type candidates of the blocks the search would no longer
+// reach: the search those rules save.
+//
 // Output: tab-separated rows, one per decision kind, class (key picture, intra or inter block
 // of an inter picture), size and rule; tools/model_score.py runs the clips and qps and prints
 // the tables. --features-out writes the recorded model inputs as tensors, which
@@ -37,8 +42,8 @@
 #include "Codec/learned_features.hpp"
 #include "Codec/learned_models.hpp"
 #include "Codec/speed_features.hpp"
-#include "Nn/avm_models.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Nn/avm_models.hpp"
 #include "Nn/nn_kernels.hpp"
 #include "Nn/tensor_file.hpp"
 #include "encode_file.hpp"
@@ -169,18 +174,45 @@ constexpr auto partition_rules = std::to_array<std::string_view>({
     "preset10_list",
     "preset12_list",
     "pre_avm_enc",
-    "pre_none_only_2.5",
-    "pre_none_only_5",
     "pre_skip_none_2.5",
-    "pre_skip_none_5",
     "pre_top1",
-    "pre_top2",
     "pre_drop_weaker_rect",
     "post_avm_enc",
+    "post_none_only_0",
+    "post_none_only_1",
+    "post_none_only_2",
     "post_none_only_2.5",
-    "post_none_only_5",
     "post_drop_weaker_rect",
 });
+
+// Whether a picture's features are those of a reference picture. From preset 3 on a picture
+// nothing refers to is searched less, and each preset's lists have to be those of the picture
+// at hand. The encoder's preset is not known here: a picture is not a reference when its
+// features are those some preset gives such a picture and no preset gives a reference.
+[[nodiscard]] bool is_reference(
+    PictureFeatures const& speed,
+    bool is_intra,
+    IntraToolSet const& tools
+) {
+    bool unreferenced = false;
+    for (int p = min_preset; p <= max_preset; ++p) {
+        if (derive_picture_features(Preset{p}, {.is_intra = is_intra, .is_reference = true}, tools)
+            == speed) {
+            return true;
+        }
+        unreferenced = unreferenced
+                       || derive_picture_features(
+                              Preset{p},
+                              {.is_intra = is_intra, .is_reference = false},
+                              tools
+                          ) == speed;
+    }
+    return !unreferenced;
+}
+
+// The leads of PARTITION_NONE, in half logits, at which the `post_none_only` rules stop the
+// search of a block after it: 0, 1, 2 and 2.5 logits (avm-enc's threshold).
+constexpr std::array<int64_t, 4> none_stop_half_logits{0, 2, 4, 5};
 
 [[noreturn]] void unknown_rule() {
     std::abort();
@@ -207,24 +239,150 @@ struct TxThresholds {
 };
 
 constexpr auto tx_thresholds = std::to_array<TxThresholds>({
-    {4, 4, {.00549F, .01306F, .02039F, .02747F, .03406F, .04065F, .04724F, .05383F, .06067F,
-            .06799F, .07605F, .08533F, .09778F, .11780F}},
-    {8, 8, {.00037F, .00183F, .00525F, .01038F, .01697F, .02502F, .03381F, .04333F, .05286F,
-            .06287F, .07434F, .08850F, .10803F, .14124F}},
-    {16, 16, {.01404F, .02000F, .04211F, .05164F, .05798F, .06335F, .06897F, .07629F, .08875F,
-              .11169F, .11169F, .11169F, .11169F, .11169F}},
-    {4, 8, {.00183F, .00745F, .01428F, .02185F, .02966F, .03723F, .04456F, .05188F, .05920F,
-            .06702F, .07605F, .08704F, .10168F, .12585F}},
-    {8, 4, {.00085F, .00476F, .01135F, .01892F, .02698F, .03528F, .04358F, .05164F, .05994F,
-            .06848F, .07849F, .09021F, .10583F, .13123F}},
-    {8, 16, {.00037F, .00232F, .00671F, .01257F, .01965F, .02722F, .03552F, .04382F, .05237F,
-             .06189F, .07336F, .08728F, .10730F, .14221F}},
-    {16, 8, {.00061F, .00330F, .00818F, .01453F, .02185F, .02966F, .03772F, .04578F, .05383F,
-             .06262F, .07288F, .08582F, .10339F, .13464F}},
-    {4, 16, {.00232F, .00671F, .01257F, .01941F, .02673F, .03430F, .04211F, .04968F, .05750F,
-             .06580F, .07507F, .08655F, .10242F, .12878F}},
-    {16, 4, {.00110F, .00525F, .01208F, .01990F, .02795F, .03601F, .04358F, .05115F, .05896F,
-             .06702F, .07629F, .08752F, .10217F, .12610F}},
+    {4,
+     4,
+     {.00549F,
+      .01306F,
+      .02039F,
+      .02747F,
+      .03406F,
+      .04065F,
+      .04724F,
+      .05383F,
+      .06067F,
+      .06799F,
+      .07605F,
+      .08533F,
+      .09778F,
+      .11780F}},
+    {8,
+     8,
+     {.00037F,
+      .00183F,
+      .00525F,
+      .01038F,
+      .01697F,
+      .02502F,
+      .03381F,
+      .04333F,
+      .05286F,
+      .06287F,
+      .07434F,
+      .08850F,
+      .10803F,
+      .14124F}},
+    {16,
+     16,
+     {.01404F,
+      .02000F,
+      .04211F,
+      .05164F,
+      .05798F,
+      .06335F,
+      .06897F,
+      .07629F,
+      .08875F,
+      .11169F,
+      .11169F,
+      .11169F,
+      .11169F,
+      .11169F}},
+    {4,
+     8,
+     {.00183F,
+      .00745F,
+      .01428F,
+      .02185F,
+      .02966F,
+      .03723F,
+      .04456F,
+      .05188F,
+      .05920F,
+      .06702F,
+      .07605F,
+      .08704F,
+      .10168F,
+      .12585F}},
+    {8,
+     4,
+     {.00085F,
+      .00476F,
+      .01135F,
+      .01892F,
+      .02698F,
+      .03528F,
+      .04358F,
+      .05164F,
+      .05994F,
+      .06848F,
+      .07849F,
+      .09021F,
+      .10583F,
+      .13123F}},
+    {8,
+     16,
+     {.00037F,
+      .00232F,
+      .00671F,
+      .01257F,
+      .01965F,
+      .02722F,
+      .03552F,
+      .04382F,
+      .05237F,
+      .06189F,
+      .07336F,
+      .08728F,
+      .10730F,
+      .14221F}},
+    {16,
+     8,
+     {.00061F,
+      .00330F,
+      .00818F,
+      .01453F,
+      .02185F,
+      .02966F,
+      .03772F,
+      .04578F,
+      .05383F,
+      .06262F,
+      .07288F,
+      .08582F,
+      .10339F,
+      .13464F}},
+    {4,
+     16,
+     {.00232F,
+      .00671F,
+      .01257F,
+      .01941F,
+      .02673F,
+      .03430F,
+      .04211F,
+      .04968F,
+      .05750F,
+      .06580F,
+      .07507F,
+      .08655F,
+      .10242F,
+      .12878F}},
+    {16,
+     4,
+     {.00110F,
+      .00525F,
+      .01208F,
+      .01990F,
+      .02795F,
+      .03601F,
+      .04358F,
+      .05115F,
+      .05896F,
+      .06702F,
+      .07629F,
+      .08752F,
+      .10217F,
+      .12610F}},
 });
 
 // AVM prune_aggr_table: the threshold index of TX_TYPE_PRUNE_1 to 3, for the set of all 16
@@ -362,6 +520,19 @@ struct Session {
     std::array<int64_t, 3> unmatched_captures{};
     std::array<int64_t, 3> no_choice{};
     int64_t walk_failures = 0;
+
+    // Per picture class (key, inter): the transform type candidates the search tried, and
+    // those of them in blocks it no longer reaches when a `post_none_only` rule stops at its
+    // blocks (`ScoringSink::reach`): the search the rule saves.
+    struct NestedWork {
+        int64_t tried = 0;
+        // Those in blocks `reach` finds without a rule: all but the blocks under a chain of
+        // forced partitions at the picture's edge.
+        int64_t reached = 0;
+        std::array<int64_t, none_stop_half_logits.size()> saved{};
+    };
+
+    std::array<NestedWork, 2> nested{};
     std::atomic<bool> failed = false;
 
     Session(Options o, LearnedModels m)
@@ -525,18 +696,19 @@ class ScoringPolicy final : public CandidatePolicy {
         }
         BlockRect const rect = features.block.rect;
         TxCapture capture{
-            .key = {
-                .kind = DecisionKind::TxType,
-                .size = rect.size,
-                .mi_row = mi16(rect.mi_row),
-                .mi_col = mi16(rect.mi_col),
-                .sub = tx_type_sub(
-                    features.luma,
-                    features.partition,
-                    features.index,
-                    features.is_inter
-                ),
-            },
+            .key =
+                {
+                    .kind = DecisionKind::TxType,
+                    .size = rect.size,
+                    .mi_row = mi16(rect.mi_row),
+                    .mi_col = mi16(rect.mi_col),
+                    .sub = tx_type_sub(
+                        features.luma,
+                        features.partition,
+                        features.index,
+                        features.is_inter
+                    ),
+                },
             .sse = features.residual_sse,
             .legal = features.legal,
             .is_inter = features.is_inter,
@@ -548,9 +720,8 @@ class ScoringPolicy final : public CandidatePolicy {
             TxTypeNetInputs const inputs = tx_type_net_inputs(features.residual);
             Clock::time_point const middle = Clock::now();
             tx_type_scores(s.models, s.kernels, *nets, inputs, s.scratch, capture.scores);
-            timing.feature_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                     middle - start
-            ).count();
+            timing.feature_ns +=
+                std::chrono::duration_cast<std::chrono::nanoseconds>(middle - start).count();
             timing.inference_ns += ns_since(middle);
             ++timing.calls;
             capture.covered = true;
@@ -653,12 +824,12 @@ class ScoringPolicy final : public CandidatePolicy {
             .mrls = decision.speed.intra_mrl_level != 0,
             .ist = decision.speed.intra_ist_level != 0,
         };
+        PictureTraits const traits{
+            .is_intra = !picture.inter,
+            .is_reference = is_reference(decision.speed, !picture.inter, tools),
+        };
         for (size_t i = 0; i < presets.size(); ++i) {
-            picture.speed[i] = derive_picture_features(
-                Preset{presets[i]},
-                {.is_intra = !picture.inter, .is_reference = true},
-                tools
-            );
+            picture.speed[i] = derive_picture_features(Preset{presets[i]}, traits, tools);
         }
         uint64_t const hash = mix(s.options.seed ^ mix(static_cast<uint64_t>(s.picture_count)));
         ++s.picture_count;
@@ -825,10 +996,22 @@ void score_tx(
     };
     auto const add = [&](size_t rule_index, uint64_t keep, bool applied) {
         keep = or_all(keep, count);
-        tally(stats[rule_index], record, keep, applied, std::popcount(keep), weight, Uncosted::Never);
+        tally(
+            stats[rule_index],
+            record,
+            keep,
+            applied,
+            std::popcount(keep),
+            weight,
+            Uncosted::Never
+        );
     };
     for (size_t level = 0; level < tx_levels; ++level) {
-        add(level, each([&](uint16_t v) { return ((capture.preset[level] >> v) & 1U) != 0; }), true);
+        add(level,
+            each([&](uint16_t v) {
+                return ((capture.preset[level] >> v) & 1U) != 0;
+            }),
+            true);
     }
     constexpr size_t first_model_rule = rule(tx_rules, "nn_top1");
     if (!capture.covered) {
@@ -843,12 +1026,18 @@ void score_tx(
         scores[i] = capture.scores[record.candidates[i].value];
         highest = std::max(highest, scores[i]);
     }
-    uint64_t const dct = each([](uint16_t v) { return v == to_index(TxType::DctDct); });
+    uint64_t const dct = each([](uint16_t v) {
+        return v == to_index(TxType::DctDct);
+    });
     add(rule(tx_rules, "nn_top1"), top_mask(std::span{scores}.first(count), everything, 1), true);
     add(rule(tx_rules, "nn_top2"), top_mask(std::span{scores}.first(count), everything, 2), true);
     add(rule(tx_rules, "nn_top4"), top_mask(std::span{scores}.first(count), everything, 4), true);
-    add(rule(tx_rules, "nn_dct_top1"), dct | top_mask(std::span{scores}.first(count), everything & ~dct, 1), true);
-    add(rule(tx_rules, "nn_dct_top3"), dct | top_mask(std::span{scores}.first(count), everything & ~dct, 3), true);
+    add(rule(tx_rules, "nn_dct_top1"),
+        dct | top_mask(std::span{scores}.first(count), everything & ~dct, 1),
+        true);
+    add(rule(tx_rules, "nn_dct_top3"),
+        dct | top_mask(std::span{scores}.first(count), everything & ~dct, 3),
+        true);
     // DCT_DCT and the types the network scores above it, or less than two logits under it.
     constexpr std::array<int64_t, 2> dct_margins{0, 2};
     for (size_t m = 0; m < dct_margins.size(); ++m) {
@@ -899,6 +1088,12 @@ void score_tx(
         }
         add(rule(tx_rules, "avm_prune1") + level, keep, true);
     }
+}
+
+// A decision's block, whatever the kind of the decision and its place in the block.
+[[nodiscard]] uint64_t block_id(DecisionKey const& key) {
+    return (uint64_t{key.mi_row} << 40U) | (uint64_t{key.mi_col} << 24U)
+           | (static_cast<uint64_t>(key.size) << 16U);
 }
 
 [[nodiscard]] uint64_t pack(DecisionKey const& key) {
@@ -971,8 +1166,10 @@ void score_luma(
     // The neighbours AVM's model reads as "not an intra block": layout of
     // Nn/avm_intra_mode_mlp.hpp, above at 64 and 65, left at 66 and 67.
     std::array<int32_t, intra_mode_mlp_inputs> features = capture.features;
-    BlockModeInfo const* const above = final_blocks.covering(record.key.mi_row - 1, record.key.mi_col);
-    BlockModeInfo const* const left = final_blocks.covering(record.key.mi_row, record.key.mi_col - 1);
+    BlockModeInfo const* const above =
+        final_blocks.covering(record.key.mi_row - 1, record.key.mi_col);
+    BlockModeInfo const* const left =
+        final_blocks.covering(record.key.mi_row, record.key.mi_col - 1);
     if (above != nullptr && above->is_inter) {
         features[64] = 13;
         features[65] = 0;
@@ -1009,7 +1206,8 @@ void score_luma(
     // that are within `margin` of the cheapest. The best inter cost, which also competes in an
     // inter picture, is not in the log.
     auto const staged = [&](uint64_t list, PresetLumaList const& stages) {
-        size_t const exact = stages.exact == all_candidates ? count : std::max<size_t>(stages.exact, 1);
+        size_t const exact =
+            stages.exact == all_candidates ? count : std::max<size_t>(stages.exact, 1);
         uint64_t const first = top_mask(std::span{by_prediction}.first(count), list, exact);
         bool const prunes = stages.refine < std::popcount(first) || stages.margin != no_margin;
         if (!plain_known || !prunes) {
@@ -1052,18 +1250,19 @@ void score_luma(
         }
         return or_all(mask, count);
     };
-    auto const add = [&](size_t rule_index, uint64_t list, PresetLumaList const& stages, bool applied) {
-        list = or_all(list, count);
-        tally(
-            stats[rule_index],
-            record,
-            staged(list, stages),
-            applied,
-            std::popcount(list),
-            weight,
-            Uncosted::AboveChoice
-        );
-    };
+    auto const add =
+        [&](size_t rule_index, uint64_t list, PresetLumaList const& stages, bool applied) {
+            list = or_all(list, count);
+            tally(
+                stats[rule_index],
+                record,
+                staged(list, stages),
+                applied,
+                std::popcount(list),
+                weight,
+                Uncosted::AboveChoice
+            );
+        };
     auto const top = [](uint8_t exact) {
         return PresetLumaList{.exact = exact};
     };
@@ -1084,16 +1283,15 @@ void score_luma(
     for (size_t i = 0; i < combined.size(); ++i) {
         size_t const p = combined[i];
         uint64_t const both = listed(p) & mlp(5);
-        add(
-            rule(luma_rules, "preset6_mlp5") + i,
+        add(rule(luma_rules, "preset6_mlp5") + i,
             both == 0 ? listed(p) : both,
             capture.preset[p],
-            applies
-        );
+            applies);
     }
 }
 
-void score_partition(
+// Returns the `post_none_only` rules, one bit each, that dropped a partition the search tried.
+uint8_t score_partition(
     Session& s,
     PictureCapture const& picture,
     DecisionRecord const& record,
@@ -1116,7 +1314,15 @@ void score_partition(
     };
     auto const add = [&](size_t rule_index, uint64_t keep, bool applied) {
         keep = or_all(keep & everything, count);
-        tally(stats[rule_index], record, keep, applied, std::popcount(keep), weight, Uncosted::AboveBest);
+        tally(
+            stats[rule_index],
+            record,
+            keep,
+            applied,
+            std::popcount(keep),
+            weight,
+            Uncosted::AboveBest
+        );
     };
     // Each preset's candidate list; the exits its search takes on top are not in a list.
     for (size_t p = 0; p < presets.size(); ++p) {
@@ -1132,7 +1338,7 @@ void score_partition(
         for (size_t r = first_model_rule; r < partition_rules.size(); ++r) {
             add(r, everything, false);
         }
-        return;
+        return 0;
     }
     size_t const none = position(PartitionType::None);
     size_t const horz = position(PartitionType::Horz);
@@ -1150,11 +1356,13 @@ void score_partition(
     AvmModel const model = picture.inter ? AvmModel::PartitionMlpInter : AvmModel::PartitionMlpKey;
     Timing& timing = s.timing[static_cast<size_t>(Kind::Partition)];
     RdCost const none_cost = none < count ? record.candidates[none].cost : not_evaluated;
+    uint8_t stopped = 0;
     for (int pass = 0; pass < 2; ++pass) {
         bool const post = pass == 1;
         if (post && !known(none_cost)) {
             // No cost of PARTITION_NONE to ask the model with: the rules keep everything.
-            for (size_t r = rule(partition_rules, "post_avm_enc"); r < partition_rules.size(); ++r) {
+            for (size_t r = rule(partition_rules, "post_avm_enc"); r < partition_rules.size();
+                 ++r) {
                 add(r, everything, false);
             }
             break;
@@ -1186,61 +1394,33 @@ void score_partition(
         }
         uint64_t const only_none = none < count ? uint64_t{1} << none : everything;
         if (!post) {
-            add(
-                rule(partition_rules, "pre_avm_enc"),
+            add(rule(partition_rules, "pre_avm_enc"),
                 none_leads && lead * 2 > 5 * logit ? everything & ~weaker : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "pre_none_only_2.5"),
-                none_leads && lead * 2 > 5 * logit ? only_none : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "pre_none_only_5"),
-                none_leads && lead > 5 * logit ? only_none : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "pre_skip_none_2.5"),
+                true);
+            add(rule(partition_rules, "pre_skip_none_2.5"),
                 none < count && -lead * 2 > 5 * logit ? everything & ~only_none : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "pre_skip_none_5"),
-                none < count && -lead > 5 * logit ? everything & ~only_none : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "pre_top1"),
+                true);
+            add(rule(partition_rules, "pre_top1"),
                 (everything & ~scored) | top_mask(std::span{scores}.first(count), scored, 1),
-                true
-            );
-            add(
-                rule(partition_rules, "pre_top2"),
-                (everything & ~scored) | top_mask(std::span{scores}.first(count), scored, 2),
-                true
-            );
+                true);
             add(rule(partition_rules, "pre_drop_weaker_rect"), everything & ~weaker, true);
         } else {
-            add(
-                rule(partition_rules, "post_avm_enc"),
+            add(rule(partition_rules, "post_avm_enc"),
                 none_leads && lead * 2 > 5 * logit ? everything & ~weaker : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "post_none_only_2.5"),
-                none_leads && lead * 2 > 5 * logit ? only_none : everything,
-                true
-            );
-            add(
-                rule(partition_rules, "post_none_only_5"),
-                none_leads && lead > 5 * logit ? only_none : everything,
-                true
-            );
+                true);
+            for (size_t i = 0; i < none_stop_half_logits.size(); ++i) {
+                bool const stops = none_leads && lead * 2 > none_stop_half_logits[i] * logit;
+                add(rule(partition_rules, "post_none_only_0") + i,
+                    stops ? only_none : everything,
+                    true);
+                if (stops && (searched(record) & ~only_none) != 0) {
+                    stopped = static_cast<uint8_t>(stopped | (1U << i));
+                }
+            }
             add(rule(partition_rules, "post_drop_weaker_rect"), everything & ~weaker, true);
         }
     }
+    return stopped;
 }
 
 class ScoringSink final : public DecisionSink {
@@ -1275,6 +1455,7 @@ class ScoringSink final : public DecisionSink {
             size_t capture;
             SuperblockCapture const* superblock;
         };
+
         std::vector<Pair> pairs;
         std::unordered_map<uint64_t, DecisionRecord const*> partition_records;
         std::unordered_map<uint64_t, int> tx_count;
@@ -1291,7 +1472,8 @@ class ScoringSink final : public DecisionSink {
             int const index = ((record.key.mi_row / picture.sb_mi) * picture.sb_cols)
                               + (record.key.mi_col / picture.sb_mi);
             size_t which = 0;
-            while (which < picture.superblocks.size() && picture.superblocks[which].index != index) {
+            while (which < picture.superblocks.size()
+                   && picture.superblocks[which].index != index) {
                 ++which;
             }
             if (which == picture.superblocks.size()) {
@@ -1302,9 +1484,10 @@ class ScoringSink final : public DecisionSink {
             size_t found = 0;
             bool matched = false;
             if (kind == DecisionKind::Partition) {
-                matched = advance(sb.partition, cursor[0], Kind::Partition, found, [&](auto const& c) {
-                    return c.key == record.key;
-                });
+                matched =
+                    advance(sb.partition, cursor[0], Kind::Partition, found, [&](auto const& c) {
+                        return c.key == record.key;
+                    });
             } else if (kind == DecisionKind::LumaMode && s.options.full_luma) {
                 matched = advance(sb.luma, cursor[1], Kind::Luma, found, [&](auto const& c) {
                     return c.key == record.key;
@@ -1335,18 +1518,20 @@ class ScoringSink final : public DecisionSink {
         std::unordered_set<uint64_t> final_nodes;
         for (SuperblockCapture const& sb : picture.superblocks) {
             ++s.sampled_superblocks;
-            s.sampled_cost += static_cast<double>(
-                decisions.superblocks[static_cast<size_t>(sb.index)].cost
-            );
+            s.sampled_cost +=
+                static_cast<double>(decisions.superblocks[static_cast<size_t>(sb.index)].cost);
             walk(sb.rect, final_blocks, partition_records, final_nodes);
         }
 
+        // The blocks each `post_none_only` rule stops at.
+        std::array<std::unordered_set<uint64_t>, none_stop_half_logits.size()> stops;
         for (Pair const& pair : pairs) {
             DecisionRecord const& record = *pair.record;
             Kind const kind = record.key.kind == DecisionKind::Partition  ? Kind::Partition
                               : record.key.kind == DecisionKind::LumaMode ? Kind::Luma
                                                                           : Kind::Tx;
-            if (record.chosen < 0 || !known(record.candidates[static_cast<size_t>(record.chosen)].cost)) {
+            if (record.chosen < 0
+                || !known(record.candidates[static_cast<size_t>(record.chosen)].cost)) {
                 ++s.no_choice[static_cast<size_t>(kind)];
                 continue;
             }
@@ -1354,13 +1539,18 @@ class ScoringSink final : public DecisionSink {
             BlockModeInfo const* const leaf = final_blocks.leaf(record.key);
             if (kind == Kind::Partition) {
                 double const weight = final_nodes.contains(pack(record.key)) ? 1.0 : 0.0;
-                score_partition(
+                uint8_t const rules = score_partition(
                     s,
                     picture,
                     record,
                     pair.superblock->partition[pair.capture],
                     weight
                 );
+                for (size_t i = 0; i < stops.size(); ++i) {
+                    if (((rules >> i) & 1U) != 0) {
+                        stops[i].insert(pack(record.key));
+                    }
+                }
             } else if (kind == Kind::Luma) {
                 double const weight = leaf != nullptr && !leaf->is_inter ? 1.0 : 0.0;
                 score_luma(
@@ -1381,9 +1571,106 @@ class ScoringSink final : public DecisionSink {
                 );
             }
         }
+
+        // What each rule saves: the transform type candidates of the blocks the search
+        // reaches without the rule and not with it.
+        std::unordered_set<uint64_t> known;
+        for (Pair const& pair : pairs) {
+            known.insert(block_id(pair.record->key));
+        }
+        std::unordered_set<uint64_t> reached;
+        std::array<std::unordered_set<uint64_t>, none_stop_half_logits.size()> still_reached;
+        for (SuperblockCapture const& sb : picture.superblocks) {
+            reach(sb.rect, picture, partition_records, known, nullptr, reached);
+            for (size_t i = 0; i < stops.size(); ++i) {
+                reach(sb.rect, picture, partition_records, known, &stops[i], still_reached[i]);
+            }
+        }
+        Session::NestedWork& work = s.nested[picture.inter ? 1 : 0];
+        for (Pair const& pair : pairs) {
+            DecisionRecord const& record = *pair.record;
+            if (record.key.kind != DecisionKind::TxType) {
+                continue;
+            }
+            int64_t const tried = std::popcount(searched(record));
+            work.tried += tried;
+            if (!reached.contains(block_id(record.key))) {
+                continue;
+            }
+            work.reached += tried;
+            for (size_t i = 0; i < stops.size(); ++i) {
+                work.saved[i] += still_reached[i].contains(block_id(record.key)) ? 0 : tried;
+            }
+        }
     }
 
   private:
+    using Records = std::unordered_map<uint64_t, DecisionRecord const*>;
+
+    // Marks the blocks the search reaches from `rect` down: under a block with a partition
+    // record the parts of every partition it tried, and none where `stops` has the block (the
+    // search stops there after PARTITION_NONE). A block without a record has one legal
+    // partition: the one whose parts the log knows, or none when the block is a leaf.
+    // NOLINTNEXTLINE(misc-no-recursion)
+    void reach(
+        BlockRect const& rect,
+        PictureCapture const& picture,
+        Records const& records,
+        std::unordered_set<uint64_t> const& known,
+        std::unordered_set<uint64_t> const* stops,
+        std::unordered_set<uint64_t>& reached
+    ) {
+        if (rect.mi_row >= picture.mi_rows || rect.mi_col >= picture.mi_cols) {
+            return;
+        }
+        DecisionKey const key{
+            .kind = DecisionKind::Partition,
+            .size = rect.size,
+            .mi_row = mi16(rect.mi_row),
+            .mi_col = mi16(rect.mi_col),
+        };
+        if (!reached.insert(pack(key)).second || (stops != nullptr && stops->contains(pack(key)))) {
+            return;
+        }
+        auto const child_rect = [&](PartitionChild const& child) {
+            return BlockRect{
+                .mi_row = rect.mi_row + child.row_offset_mi,
+                .mi_col = rect.mi_col + child.col_offset_mi,
+                .size = child.size,
+            };
+        };
+        auto const descend = [&](PartitionType partition) {
+            for (PartitionChild const& child : partition_children(partition, rect.size)) {
+                reach(child_rect(child), picture, records, known, stops, reached);
+            }
+        };
+        if (auto const found = records.find(pack(key)); found != records.end()) {
+            for (auto const& candidate : found->second->candidates) {
+                if (candidate.cost != not_evaluated
+                    && candidate.value != to_index(PartitionType::None)) {
+                    descend(static_cast<PartitionType>(candidate.value));
+                }
+            }
+            return;
+        }
+        for (size_t p = 1; p < partition_type_count; ++p) {
+            auto const partition = static_cast<PartitionType>(p);
+            PartitionChildren const children = partition_children(partition, rect.size);
+            if (!children.empty() && std::ranges::all_of(children, [&](auto const& child) {
+                    BlockRect const part = child_rect(child);
+                    return part.mi_row >= picture.mi_rows || part.mi_col >= picture.mi_cols
+                           || known.contains(pack(
+                               {.kind = DecisionKind::Partition,
+                                .size = part.size,
+                                .mi_row = mi16(part.mi_row),
+                                .mi_col = mi16(part.mi_col)}
+                           ));
+                })) {
+                descend(partition);
+            }
+        }
+    }
+
     // Moves `cursor` to the next capture `matches` accepts.
     template<typename Captures, typename Matches>
     bool advance(
@@ -1477,7 +1764,8 @@ class ScoringSink final : public DecisionSink {
             return;
         } else {
             // A block with one legal partition has no record: the one whose parts exist.
-            for (size_t p = 1; p < partition_type_count && partition == PartitionType::Invalid; ++p) {
+            for (size_t p = 1; p < partition_type_count && partition == PartitionType::Invalid;
+                 ++p) {
                 auto const candidate = static_cast<PartitionType>(p);
                 PartitionChildren const children = partition_children(candidate, rect.size);
                 if (!children.empty() && std::ranges::all_of(children, [&](auto const& c) {
@@ -1538,20 +1826,22 @@ class ScoringSink final : public DecisionSink {
     );
     std::println(
         file.get(),
-        "label\tqp\tpreset\texhaustive\trow\tkind\tbaseline\tclass\tsize\trule\tdecisions\tapplied\t"
+        "label\tqp\tpreset\texhaustive\trow\tkind\tbaseline\tclass\tsize\trule\tdecisions\tapplied"
+        "\t"
         "candidates\tlisted\tkept\thits\tmiss_known\tmiss_unknown\tdelta\tchosen_cost\t"
         "final_weight\tfinal_miss\tfinal_miss_known\tfinal_delta"
     );
     for (auto const& [group, stats] : s.stats) {
         std::span<std::string_view const> const names =
-            group.kind == Kind::Tx ? std::span<std::string_view const>{tx_rules}
+            group.kind == Kind::Tx     ? std::span<std::string_view const>{tx_rules}
             : group.kind == Kind::Luma ? std::span<std::string_view const>{luma_rules}
                                        : std::span<std::string_view const>{partition_rules};
         for (size_t r = 0; r < stats.size(); ++r) {
             Stat const& stat = stats[r];
             std::println(
                 file.get(),
-                "{}\trule\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0f}\t{:.0f}\t{:.3f}\t"
+                "{}\trule\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0f}\t{:.0f}\t{:."
+                "3f}\t"
                 "{:.3f}\t{:.3f}\t{:.0f}",
                 prefix,
                 kinds[static_cast<size_t>(group.kind)],
@@ -1593,7 +1883,12 @@ class ScoringSink final : public DecisionSink {
         total("joined", kinds[k], s.joined[k], 0);
         total("unmatched_calls", kinds[k], s.unmatched_captures[k], 0);
         total("no_choice", kinds[k], s.no_choice[k], 0);
-        total("feature_ns", kinds[k], s.timing[k].calls, static_cast<double>(s.timing[k].feature_ns));
+        total(
+            "feature_ns",
+            kinds[k],
+            s.timing[k].calls,
+            static_cast<double>(s.timing[k].feature_ns)
+        );
         total(
             "inference_ns",
             kinds[k],
@@ -1602,6 +1897,23 @@ class ScoringSink final : public DecisionSink {
         );
     }
     total("walk_failures", "partition", s.walk_failures, 0);
+    // `decisions` holds the candidates the rule saves, `applied` all of them and `candidates`
+    // those in the blocks `reach` finds.
+    for (size_t c = 0; c < s.nested.size(); ++c) {
+        for (size_t i = 0; i < none_stop_half_logits.size(); ++i) {
+            std::println(
+                file.get(),
+                "{}\tnested\tpartition\t{}\t{}\t\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0",
+                prefix,
+                baseline[static_cast<size_t>(Kind::Partition)],
+                c == 0 ? "key" : "inter",
+                partition_rules[rule(partition_rules, "post_none_only_0") + i],
+                s.nested[c].saved[i],
+                s.nested[c].tried,
+                s.nested[c].reached
+            );
+        }
+    }
     return true;
 }
 

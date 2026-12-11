@@ -20,6 +20,7 @@
 #include <numbers>
 #include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -27,24 +28,36 @@ namespace {
 using namespace nyav2;
 
 void test_integer_math() {
-    for (uint64_t v : {uint64_t{0}, uint64_t{1}, uint64_t{2}, uint64_t{3}, uint64_t{4}, uint64_t{99},
-                       uint64_t{100}, uint64_t{1} << 40U, (uint64_t{1} << 62U) + 12345, UINT64_MAX}) {
+    for (uint64_t const v : {
+             uint64_t{0},
+             uint64_t{1},
+             uint64_t{2},
+             uint64_t{3},
+             uint64_t{4},
+             uint64_t{99},
+             uint64_t{100},
+             uint64_t{1} << 40U,
+             (uint64_t{1} << 62U) + 12345,
+             UINT64_MAX,
+         }) {
         uint64_t const root = integer_sqrt(v);
         CHECK(root * root <= v);
-        CHECK(root == UINT32_MAX || (root + 1) * (root + 1) > v);
+        bool const saturated = root == UINT32_MAX;
+        bool const above = (root + 1) * (root + 1) > v;
+        CHECK(saturated || above);
     }
-    std::mt19937_64 rng(1);
+    std::mt19937_64 rng(1); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (int trial = 0; trial < 2000; ++trial) {
         uint64_t const v = (rng() >> (rng() % 63)) | 1U;
         double const want = std::log2(static_cast<double>(v));
-        CHECK(std::abs((log2_q16(v) / 65536.0) - want) < 3.0 / 65536.0);
+        CHECK(std::abs((learned_log2(v) / 65536.0) - want) < 3.0 / 65536.0);
         if (v < UINT64_MAX) {
             double const want_ln = std::log1p(static_cast<double>(v));
             CHECK(std::abs((log1p_q16(v) / 65536.0) - want_ln) < 6.0 / 65536.0);
         }
     }
-    CHECK(log2_q16(1) == 0);
-    CHECK(log2_q16(1024) == 10 << 16);
+    CHECK(learned_log2(1) == 0);
+    CHECK(learned_log2(1024) == 10 * learned_one);
     CHECK(log1p_q16(0) == 0);
     CHECK(qindex_at_8_bits(150, BitDepth::Ten) == 102);
     CHECK(qindex_at_8_bits(20, BitDepth::Ten) == 0);
@@ -56,14 +69,16 @@ std::array<float, 32> avm_hog(std::span<Sample const> src, int stride, int width
     std::array<float, 32> hog{};
     float total = 0.1F;
     auto const at = [&](int row, int col) {
-        return static_cast<int>(src[static_cast<size_t>((row * stride) + col)]);
+        return static_cast<int>(
+            src[(static_cast<size_t>(row) * static_cast<size_t>(stride)) + static_cast<size_t>(col)]
+        );
     };
     for (int r = 1; r < height - 1; ++r) {
         for (int c = 1; c < width - 1; ++c) {
-            int const dx = at(r - 1, c + 1) + (2 * at(r, c + 1)) + at(r + 1, c + 1) - at(r - 1, c - 1)
-                           - (2 * at(r, c - 1)) - at(r + 1, c - 1);
-            int const dy = at(r + 1, c - 1) + (2 * at(r + 1, c)) + at(r + 1, c + 1) - at(r - 1, c - 1)
-                           - (2 * at(r - 1, c)) - at(r - 1, c + 1);
+            int const dx = at(r - 1, c + 1) + (2 * at(r, c + 1)) + at(r + 1, c + 1)
+                           - at(r - 1, c - 1) - (2 * at(r, c - 1)) - at(r + 1, c - 1);
+            int const dy = at(r + 1, c - 1) + (2 * at(r + 1, c)) + at(r + 1, c + 1)
+                           - at(r - 1, c - 1) - (2 * at(r - 1, c)) - at(r - 1, c + 1);
             if (dx == 0 && dy == 0) {
                 continue;
             }
@@ -78,7 +93,8 @@ std::array<float, 32> avm_hog(std::span<Sample const> src, int stride, int width
             if (angle < 0) {
                 angle += std::numbers::pi_v<float>;
             }
-            int const bin = std::clamp(static_cast<int>(angle * 32.0F / std::numbers::pi_v<float>), 0, 31);
+            int const bin =
+                std::clamp(static_cast<int>(angle * 32.0F / std::numbers::pi_v<float>), 0, 31);
             hog[static_cast<size_t>(bin)] += static_cast<float>(magnitude);
         }
     }
@@ -96,16 +112,20 @@ std::vector<Sample> random_block(std::mt19937& rng, int width, int height) {
     int const noise = static_cast<int>(rng() % 60);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
-            int const value = 512 + (slope_x * x) + (slope_y * y)
-                              + (noise == 0 ? 0 : static_cast<int>(rng() % static_cast<unsigned>(2 * noise)) - noise);
-            samples[static_cast<size_t>((y * width) + x)] = static_cast<Sample>(std::clamp(value, 0, 1023));
+            int const value =
+                512 + (slope_x * x) + (slope_y * y)
+                + (noise == 0 ? 0
+                              : static_cast<int>(rng() % static_cast<unsigned>(2 * noise)) - noise);
+            samples
+                [(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x)] =
+                    static_cast<Sample>(std::clamp(value, 0, 1023));
         }
     }
     return samples;
 }
 
 void test_orientation_histogram() {
-    std::mt19937 rng(2);
+    std::mt19937 rng(2); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     std::array<int32_t, orientation_bins> bins{};
     constexpr std::array<int, 5> sides{4, 8, 16, 32, 64};
     for (int trial = 0; trial < 300; ++trial) {
@@ -126,17 +146,25 @@ void test_orientation_histogram() {
         CHECK(moved < 0.02);
         int64_t total = 0;
         for (int32_t const bin : bins) {
-            CHECK(bin >= 0 && bin <= learned_one);
+            CHECK(bin >= 0);
+            CHECK(bin <= learned_one);
             total += bin;
         }
-        CHECK(total == 0 || std::abs(total - learned_one) <= static_cast<int64_t>(orientation_bins));
+        bool const empty = total == 0;
+        bool const near_one =
+            std::abs(total - learned_one) <= static_cast<int64_t>(orientation_bins);
+        CHECK(empty || near_one);
     }
     // A flat block and a block too small for a Sobel window have no orientation.
     std::vector<Sample> const flat(64, Sample{300});
     orientation_histogram(ConstPlaneView(flat.data(), 8, 8, 8), bins);
-    CHECK(std::ranges::all_of(bins, [](int32_t b) { return b == 0; }));
+    CHECK(std::ranges::all_of(bins, [](int32_t b) {
+        return b == 0;
+    }));
     orientation_histogram(ConstPlaneView(flat.data(), 2, 2, 8), bins);
-    CHECK(std::ranges::all_of(bins, [](int32_t b) { return b == 0; }));
+    CHECK(std::ranges::all_of(bins, [](int32_t b) {
+        return b == 0;
+    }));
     // Columns that brighten to the right: a horizontal gradient, the first bin. Rows that
     // brighten downwards: dx is 0, which AVM splits between the first and the last bin.
     std::vector<Sample> ramp(64);
@@ -149,42 +177,53 @@ void test_orientation_histogram() {
         ramp[i] = static_cast<Sample>(100 + (10 * (i / 8)));
     }
     orientation_histogram(ConstPlaneView(ramp.data(), 8, 8, 8), bins);
-    CHECK(bins[0] == learned_one / 2 && bins[31] == learned_one / 2);
+    CHECK(bins[0] == learned_one / 2);
+    CHECK(bins[31] == learned_one / 2);
 }
 
 // get_energy_distribution_finer of AVM's tx_search.c.
-void avm_energy(std::span<Residual const> diff, int width, int height, std::span<float> hor, std::span<float> ver) {
-    int const w_shift = width <= 8 ? 0 : 1;
-    int const h_shift = height <= 8 ? 0 : 1;
-    int const esq_w = width >> w_shift;
-    int const esq_h = height >> h_shift;
+void avm_energy(
+    std::span<Residual const> diff,
+    int width,
+    int height,
+    std::span<float> hor,
+    std::span<float> ver
+) {
+    int const w_div = width <= 8 ? 1 : 2;
+    int const h_div = height <= 8 ? 1 : 2;
+    int const esq_w = width / w_div;
+    int const esq_h = height / h_div;
     std::array<double, 64> esq{};
     double total = 0;
     for (int i = 0; i < height; ++i) {
         for (int j = 0; j < width; ++j) {
-            double const v = diff[static_cast<size_t>((i * width) + j)];
-            esq[static_cast<size_t>(((i >> h_shift) * esq_w) + (j >> w_shift))] += v * v;
+            double const v = diff
+                [(static_cast<size_t>(i) * static_cast<size_t>(width)) + static_cast<size_t>(j)];
+            esq[(static_cast<size_t>(i / h_div) * static_cast<size_t>(esq_w))
+                + static_cast<size_t>(j / w_div)] += v * v;
             total += v * v;
         }
     }
     for (int j = 0; j + 1 < esq_w; ++j) {
         double sum = 0;
         for (int i = 0; i < esq_h; ++i) {
-            sum += esq[static_cast<size_t>((i * esq_w) + j)];
+            sum +=
+                esq[(static_cast<size_t>(i) * static_cast<size_t>(esq_w)) + static_cast<size_t>(j)];
         }
         hor[static_cast<size_t>(j)] = static_cast<float>(total > 0 ? sum / total : 1.0 / esq_w);
     }
     for (int i = 0; i + 1 < esq_h; ++i) {
         double sum = 0;
         for (int j = 0; j < esq_w; ++j) {
-            sum += esq[static_cast<size_t>((i * esq_w) + j)];
+            sum +=
+                esq[(static_cast<size_t>(i) * static_cast<size_t>(esq_w)) + static_cast<size_t>(j)];
         }
         ver[static_cast<size_t>(i)] = static_cast<float>(total > 0 ? sum / total : 1.0 / esq_h);
     }
 }
 
 void test_tx_type_inputs() {
-    std::mt19937 rng(3);
+    std::mt19937 rng(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     constexpr std::array<int, 3> sides{4, 8, 16};
     std::array<Residual, 256> block{};
     for (int trial = 0; trial < 450; ++trial) {
@@ -193,7 +232,9 @@ void test_tx_type_inputs() {
         int const range = trial % 50 == 49 ? 0 : 1 + static_cast<int>(rng() % 1023);
         for (int i = 0; i < width * height; ++i) {
             block[static_cast<size_t>(i)] = static_cast<Residual>(
-                range == 0 ? 0 : static_cast<int>(rng() % static_cast<unsigned>((2 * range) + 1)) - range
+                range == 0
+                    ? 0
+                    : static_cast<int>(rng() % static_cast<unsigned>((2 * range) + 1)) - range
             );
         }
         ConstResidualView const view(block.data(), width, width, height);
@@ -203,7 +244,13 @@ void test_tx_type_inputs() {
         CHECK(inputs.vertical_count == (height == 4 ? 4 : 8));
         std::array<float, 8> hor{};
         std::array<float, 8> ver{};
-        avm_energy(std::span(block).first(static_cast<size_t>(width * height)), width, height, hor, ver);
+        avm_energy(
+            std::span(block).first(static_cast<size_t>(width) * static_cast<size_t>(height)),
+            width,
+            height,
+            hor,
+            ver
+        );
         for (int i = 0; i + 1 < inputs.horizontal_count; ++i) {
             auto const n = static_cast<size_t>(i);
             CHECK(std::abs((inputs.horizontal[n] / 65536.0) - double{hor[n]}) < 2.0 / 65536.0);
@@ -214,66 +261,94 @@ void test_tx_type_inputs() {
         }
         int32_t const h_corr = inputs.horizontal[static_cast<size_t>(inputs.horizontal_count) - 1];
         int32_t const v_corr = inputs.vertical[static_cast<size_t>(inputs.vertical_count) - 1];
-        CHECK(h_corr >= 0 && h_corr <= learned_one && v_corr >= 0 && v_corr <= learned_one);
+        CHECK(h_corr >= 0);
+        CHECK(h_corr <= learned_one);
+        CHECK(v_corr >= 0);
+        CHECK(v_corr <= learned_one);
         if (range == 0) {
             // No variance: AVM's correlation is 1.
-            CHECK(h_corr == learned_one && v_corr == learned_one);
+            CHECK(h_corr == learned_one);
+            CHECK(v_corr == learned_one);
         }
     }
-    CHECK(tx_type_net_covers(TxSize::Tx16x4) && !tx_type_net_covers(TxSize::Tx32x32));
+    CHECK(tx_type_net_covers(TxSize::Tx16x4));
+    CHECK(!tx_type_net_covers(TxSize::Tx32x32));
 }
 
+// A block's features over random samples. The members are set in their initializers: the
+// analyzer takes an assignment in the constructor of a const object for a write to it.
 struct Block {
-    DecisionPicture picture;
     std::vector<Sample> samples;
+    DecisionPicture picture;
     BlockFeatures features;
 
-    Block(std::mt19937& rng, BlockSize size) {
-        int const width = block_width(size);
-        int const height = block_height(size);
-        samples = random_block(rng, width, height);
+    Block(std::mt19937& rng, BlockSize size)
+        : samples(random_block(rng, block_width(size), block_height(size)))
+        , picture(test_picture())
+        , features(test_features(&picture, samples, size)) {}
+
+    [[nodiscard]] static DecisionPicture test_picture() {
+        DecisionPicture picture;
         picture.qindex = 150;
         picture.bit_depth = BitDepth::Ten;
-        features.picture = &picture;
+        return picture;
+    }
+
+    [[nodiscard]] static BlockFeatures test_features(
+        DecisionPicture const* picture,
+        std::span<Sample const> samples,
+        BlockSize size
+    ) {
+        int const width = block_width(size);
+        BlockFeatures features;
+        features.picture = picture;
         features.rect = {.mi_row = 0, .mi_col = 0, .size = size};
         features.luma.variance = 1600;
         features.left_joint_mode = joint_index({.mode = PredictionMode::V});
         features.above_joint_mode = joint_index({.mode = PredictionMode::D45, .angle_delta = -2});
         features.left_size = size;
         features.above_size = BlockSize::Invalid;
-        features.source[0] = ConstPlaneView(samples.data(), width, width, height);
+        features.source[0] = ConstPlaneView(samples.data(), width, width, block_height(size));
+        return features;
     }
 };
 
 void test_model_features() {
-    std::mt19937 rng(4);
+    std::mt19937 rng(4); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     Block const block(rng, BlockSize::Block32x16);
     std::array<int32_t, intra_mode_mlp_inputs> intra{};
     intra_mode_mlp_features(block.features, {.inter_picture = true}, intra);
     // The corners of the block at 8x8, then the neighbours, the size, the quantizer and the
     // picture type (Nn/avm_intra_mode_mlp.hpp).
-    CHECK(intra[0] == block.samples[0]);
-    CHECK(intra[63] == block.samples[(14 * 32) + 28]);
-    CHECK(intra[64] == 13 && intra[65] == 0);
-    CHECK(intra[66] == static_cast<int32_t>(to_index(PredictionMode::V)) && intra[67] == 0);
-    CHECK(intra[68] == 32 && intra[69] == 16);
-    CHECK(intra[70] == 102 && intra[71] == 1);
+    CHECK(std::cmp_equal(intra[0], block.samples[0]));
+    CHECK(std::cmp_equal(intra[63], block.samples[(14 * 32) + 28]));
+    CHECK(intra[64] == 13);
+    CHECK(intra[65] == 0);
+    CHECK(std::cmp_equal(intra[66], to_index(PredictionMode::V)));
+    CHECK(intra[67] == 0);
+    CHECK(intra[68] == 32);
+    CHECK(intra[69] == 16);
+    CHECK(intra[70] == 102);
+    CHECK(intra[71] == 1);
     std::array<int32_t, orientation_bins> bins{};
     orientation_histogram(block.features.source[0], bins);
     CHECK(std::ranges::equal(std::span(intra).subspan(72), bins));
     std::array<int32_t, intra_mode_mlp_inputs> other{};
     intra_mode_mlp_features(block.features, {.left_intra = false}, other);
-    CHECK(other[66] == 13 && other[71] == 0);
+    CHECK(other[66] == 13);
+    CHECK(other[71] == 0);
 
     std::array<int32_t, partition_mlp_inputs> partition{};
     partition_mlp_features(block.features, {}, partition);
     CHECK(std::ranges::equal(std::span(partition).first(orientation_bins), bins));
     // The variance and the cost of 10-bit video in the units of 8-bit video.
     CHECK(partition[32] == log1p_q16(100));
-    CHECK(partition[33] == static_cast<int32_t>(to_index(BlockSize::Block32x16)));
+    CHECK(std::cmp_equal(partition[33], to_index(BlockSize::Block32x16)));
     CHECK(partition[34] == 102);
     // The block has a left neighbour and none above.
-    CHECK(partition[35] == 0 && partition[36] == 0 && partition[37] == 1);
+    CHECK(partition[35] == 0);
+    CHECK(partition[36] == 0);
+    CHECK(partition[37] == 1);
     std::array<int32_t, partition_mlp_inputs> after = partition;
     partition_mlp_none_cost(16000, BitDepth::Ten, after);
     CHECK(after[35] == log1p_q16(1000));
@@ -292,7 +367,7 @@ void test_scores() {
         return;
     }
     LearnedScratch scratch(models->scratch_size());
-    std::mt19937 rng(5);
+    std::mt19937 rng(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     std::array<Residual, 64> residual{};
     for (Residual& r : residual) {
         r = static_cast<Residual>(static_cast<int>(rng() % 401) - 200);
@@ -309,9 +384,11 @@ void test_scores() {
     std::array<int32_t, 4> vertical{};
     models->run(AvmModel::TxType8x8Hor, nn_kernels_scalar, inputs.horizontal, scratch, horizontal);
     models->run(AvmModel::TxType8x8Ver, nn_kernels_scalar, inputs.vertical, scratch, vertical);
-    int64_t const dct = (int64_t{vertical[0]} * horizontal[0]) / (int64_t{1} << learned_score_bits);
+    constexpr auto score_one =
+        static_cast<int64_t>(uint64_t{1} << static_cast<unsigned>(learned_score_bits));
+    int64_t const dct = (int64_t{vertical[0]} * horizontal[0]) / score_one;
     CHECK(std::abs(scores[to_index(TxType::DctDct)] - dct) <= 1);
-    int64_t const idtx = (int64_t{vertical[3]} * horizontal[3]) / (int64_t{1} << learned_score_bits);
+    int64_t const idtx = (int64_t{vertical[3]} * horizontal[3]) / score_one;
     CHECK(std::abs(scores[to_index(TxType::Idtx)] - idtx) <= 1);
     again.fill(7);
     ConstResidualView const large(residual.data(), 8, 8, 8);

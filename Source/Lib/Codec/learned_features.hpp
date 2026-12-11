@@ -6,6 +6,7 @@
 #include "Common/tx_size.hpp"
 #include "Globals/contracts.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -27,7 +28,7 @@
 namespace nyav2 {
 
 // A fraction or a correlation of 1.
-inline constexpr int32_t learned_one = 1 << 16;
+inline constexpr int32_t learned_one = static_cast<int32_t>(1U << 16U);
 
 // floor(sqrt(v)).
 [[nodiscard]] constexpr uint64_t integer_sqrt(uint64_t v) {
@@ -49,7 +50,7 @@ inline constexpr int32_t learned_one = 1 << 16;
 }
 
 // log2(v) with 16 fractional bits, rounded down.
-[[nodiscard]] constexpr int32_t log2_q16(uint64_t v) NY_PRE(v > 0) {
+[[nodiscard]] constexpr int32_t learned_log2(uint64_t v) NY_PRE(v > 0) {
     int const whole = std::bit_width(v) - 1;
     // The mantissa in [1, 2) with 31 fractional bits; squaring it yields one result bit a turn.
     uint64_t mantissa = whole >= 31 ? v >> static_cast<unsigned>(whole - 31)
@@ -69,7 +70,7 @@ inline constexpr int32_t learned_one = 1 << 16;
 [[nodiscard]] constexpr int32_t log1p_q16(uint64_t v) NY_PRE(v < UINT64_MAX) {
     // ln 2 with 32 fractional bits.
     constexpr int64_t ln2 = 2977044472;
-    return static_cast<int32_t>((int64_t{log2_q16(v + 1)} * ln2) >> 32U);
+    return static_cast<int32_t>(static_cast<uint64_t>(int64_t{learned_log2(v + 1)} * ln2) >> 32U);
 }
 
 // AVM's histogram of gradient orientations (compute_hog of partition_mlp.c and
@@ -165,9 +166,13 @@ void partition_mlp_none_cost(
 
 // qindex as AVM's models take it: at the scale of 8-bit video, 0 to 255.
 [[nodiscard]] constexpr int qindex_at_8_bits(int qindex, BitDepth depth) {
-    int const offset = depth == BitDepth::Eight ? 0 : depth == BitDepth::Ten ? 48 : 96;
-    int const value = qindex - offset;
-    return value < 0 ? 0 : value > 255 ? 255 : value;
+    int offset = 96;
+    if (depth == BitDepth::Eight) {
+        offset = 0;
+    } else if (depth == BitDepth::Ten) {
+        offset = 48;
+    }
+    return std::clamp(qindex - offset, 0, 255);
 }
 
 } // namespace nyav2
