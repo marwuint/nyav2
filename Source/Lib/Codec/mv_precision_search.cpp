@@ -9,14 +9,14 @@ namespace nyav2::decision {
 
 std::optional<Mv> rounded_new_mv(Mv const mv, Mv const pred, MvPrecision const precision) {
     Mv const base = new_mv_predictor(pred, precision);
-    Mv diff{mv.row - base.row, mv.col - base.col};
+    Mv diff{.row = mv.row - base.row, .col = mv.col - base.col};
     if (!is_precision_compliant(diff, precision)) {
         if (std::abs(diff.row) >= mv_upp || std::abs(diff.col) >= mv_upp) {
             return std::nullopt;
         }
         diff = lower_mv_precision(diff, precision);
     }
-    Mv const rounded{base.row + diff.row, base.col + diff.col};
+    Mv const rounded{.row = base.row + diff.row, .col = base.col + diff.col};
     if (!mv_difference_codable(diff, precision, false) || std::abs(rounded.row) >= mv_upp
         || std::abs(rounded.col) >= mv_upp) {
         return std::nullopt;

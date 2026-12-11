@@ -10,8 +10,8 @@
 namespace nyav2::decision {
 
 JointProjection joint_projection(InterFrameTools const& tools, std::array<int8_t, 2> const refs) {
-    auto const first = tools.ref_order_hints[static_cast<size_t>(refs[0])];
-    auto const second = tools.ref_order_hints[static_cast<size_t>(refs[1])];
+    auto const first = tools.ref_order_hints[static_cast<uint8_t>(refs[0])];
+    auto const second = tools.ref_order_hints[static_cast<uint8_t>(refs[1])];
     int const d0 = std::abs(relative_dist(first, tools.order_hint));
     int const d1 = std::abs(relative_dist(second, tools.order_hint));
     bool const swap =
@@ -20,7 +20,7 @@ JointProjection joint_projection(InterFrameTools const& tools, std::array<int8_t
     return {
         .base = swap ? 1U : 0U,
         .numerator = sign * (swap ? d0 : d1),
-        .denominator = swap ? d1 : d0
+        .denominator = swap ? d1 : d0,
     };
 }
 
@@ -35,7 +35,8 @@ Mv projected_difference(
         return result;
     }
     if (adaptive) {
-        return scale == 1 ? Mv{result.row * 2, result.col * 2} : Mv{result.row / 2, result.col / 2};
+        return scale == 1 ? Mv{.row = result.row * 2, .col = result.col * 2}
+                          : Mv{.row = result.row / 2, .col = result.col / 2};
     }
     auto& component = scale % 2 == 1 ? result.row : result.col;
     component = scale <= 2 ? component * 2 : component / 2;
@@ -55,7 +56,7 @@ Mv adaptive_difference(Mv const diff) {
         }
         return v < 0 ? -prev : prev;
     };
-    return {nearest(diff.row), nearest(diff.col)};
+    return {.row = nearest(diff.row), .col = nearest(diff.col)};
 }
 
 void settle_sign(MvdSyntax& syntax) {
@@ -63,10 +64,15 @@ void settle_sign(MvdSyntax& syntax) {
     if (!sign) {
         return;
     }
-    Mv& diff = *syntax.diffs[static_cast<size_t>(sign->list)];
+    auto& component = syntax.diffs[static_cast<size_t>(sign->list)];
+    if (!component) {
+        return;
+    }
+    Mv& diff = *component;
     int& v = sign->component == 0 ? diff.row : diff.col;
     if ((v < 0) != sign->negative) {
-        int const step = 1 << precision_shift(syntax.precision);
+        int const step =
+            static_cast<int>(1U << static_cast<unsigned>(precision_shift(syntax.precision)));
         int const adjustment = std::abs(v) == step ? step : -step;
         v += v < 0 ? -adjustment : adjustment;
     }
@@ -104,7 +110,7 @@ void SuperblockSearch::settle_differences(
         .precision = choice.precision,
         .adaptive = choice.use_amvd,
         .sign_derivation_allowed = !joint && !choice.use_amvd,
-        .new_new = choice.mode == PredictionMode::NewNewMv
+        .new_new = choice.mode == PredictionMode::NewNewMv,
     };
     for (size_t list = 0; list < (compound ? 2U : 1U); ++list) {
         if (joint && list != projection.base) {
@@ -125,13 +131,13 @@ void SuperblockSearch::settle_differences(
                                 : new_mv_predictor(pred[list], choice.precision);
             Mv const diff = projected ? projected_difference(
                                             projection,
-                                            *syntax.diffs[projection.base],
+                                            syntax.diffs[projection.base].value_or(Mv{}),
                                             choice.jmvd_scale_mode,
                                             choice.use_amvd
                                         )
-                                      : *syntax.diffs[list];
-            Mv const mv{base.row + diff.row, base.col + diff.col};
-            result[list] = {mv_clamp_to_integer(mv.row), mv_clamp_to_integer(mv.col)};
+                                      : syntax.diffs[list].value_or(Mv{});
+            Mv const mv{.row = base.row + diff.row, .col = base.col + diff.col};
+            result[list] = {.row = mv_clamp_to_integer(mv.row), .col = mv_clamp_to_integer(mv.col)};
             valid = valid && (projected || result[list] == mv);
         }
         if (valid) {
