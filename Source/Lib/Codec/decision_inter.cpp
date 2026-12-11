@@ -515,13 +515,13 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
         );
         luma_out = {.cost = cost(rate, 0) + luma.cost, .has_coefficients = luma.has_coefficients};
     } else {
-        bool saved = false;
+        BestState saved;
         LumaChoice const luma =
             search_luma_mode(block, features, LumaMode{}, mode_rate, bound, saved);
         if (luma.cost >= infeasible_cost) {
             return {};
         }
-        take_best();
+        take_best(saved);
         leaf.tx_partition = luma.partition;
         leaf.luma_tx = luma.tx;
         luma_out = {.cost = luma.cost, .has_coefficients = luma.has_coefficients};
@@ -920,10 +920,10 @@ void SuperblockSearch::search_inter(
     RdCost bound,
     RdCost& best,
     LeafOutcome& out,
-    bool& saved
+    BestState& saved
 ) {
     // The block's own area as the decoder sees it before the block.
-    restore_checkpoint();
+    restore_checkpoint(saved);
     InterFeatures const inter_features = reference_features(block, features);
     DecisionKey const reference_key = key(DecisionKind::InterReference, block);
     InterReferenceCandidates const answer = policy_.inter_references(inter_features);
@@ -999,7 +999,7 @@ void SuperblockSearch::search_inter(
             if (!skip && candidate.choice.skip_mode) {
                 break;
             }
-            restore_checkpoint();
+            restore_checkpoint(saved);
             LeafDecision leaf{.is_inter = true, .skip = skip, .inter = candidate.choice};
             RdCost const limit = std::min(bound, best);
             InterOutcome const coded = code_inter(block, features, prediction, leaf, limit, false);

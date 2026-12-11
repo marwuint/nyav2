@@ -434,6 +434,55 @@ void SuperblockSearch::for_each_context_run(BlockRect const& rect, Visit const& 
     }
 }
 
+template<typename Visit>
+void SuperblockSearch::for_each_sample_row(BlockRect const& rect, int plane, Visit const& visit) {
+    PlaneRect const area = plane_area(rect, plane);
+    PlaneView const recon = picture_.reconstruction->coded_plane(plane);
+    for (int y = 0; y < area.height; ++y) {
+        visit(recon.row(area.y + y)
+                  .subspan(static_cast<size_t>(area.x), static_cast<size_t>(area.width)));
+    }
+}
+
+namespace {
+
+// Copies a run of the context: `from` and `to` are as long. A run is a few bytes (a block's
+// units along one side), so the copy is two moves that overlap, without a call.
+void copy_context_run(std::span<std::byte const> const from, std::span<std::byte> const to) {
+    size_t const n = from.size();
+    auto const ends = [&](size_t piece) {
+        std::copy_n(from.begin(), piece, to.begin());
+        std::copy_n(
+            from.end() - static_cast<ptrdiff_t>(piece),
+            piece,
+            to.end() - static_cast<ptrdiff_t>(piece)
+        );
+    };
+    if (n >= 16) {
+        size_t i = 0;
+        for (; i + 16 <= n; i += 16) {
+            std::copy_n(
+                from.begin() + static_cast<ptrdiff_t>(i),
+                16,
+                to.begin() + static_cast<ptrdiff_t>(i)
+            );
+        }
+        if (i < n) {
+            std::copy_n(from.end() - 16, 16, to.end() - 16);
+        }
+    } else if (n >= 8) {
+        ends(8);
+    } else if (n >= 4) {
+        ends(4);
+    } else if (n >= 2) {
+        ends(2);
+    } else if (n == 1) {
+        to[0] = from[0];
+    }
+}
+
+} // namespace
+
 void SuperblockSearch::push_state(
     StateStack& stack,
     PartitionBlock const& block,
@@ -455,68 +504,64 @@ void SuperblockSearch::push_state(
         ModeInfoGrid& grid = coding_.mode_info;
         int const row_end = std::min(block.mi_row + block_height_mi(block.size), sequence_.mi_rows);
         int const col_end = std::min(block.mi_col + block_width_mi(block.size), sequence_.mi_cols);
+        auto const cols = static_cast<size_t>(std::max(0, col_end - block.mi_col));
         for (int r = block.mi_row; r < row_end; ++r) {
-            for (int c = block.mi_col; c < col_end; ++c) {
-                size_t const cell = grid.cell(r, c);
-                MvRefUnit const& unit = grid.motion_unit(cell);
-                stack.units.push_back(unit);
-                if (std::cmp_equal(unit.block, cell)) {
-                    stack.motion.push_back({.cell = cell, .block = grid.motion_block(cell)});
+            size_t const first = grid.cell(r, block.mi_col);
+            std::span<MvRefUnit const> const row = grid.motion_units(first, cols);
+            std::ranges::copy(row, stack.units.push(cols).begin());
+            for (size_t c = 0; c < cols; ++c) {
+                if (std::cmp_equal(row[c].block, first + c)) {
+                    stack.motion.push_back(
+                        {.cell = first + c, .block = grid.motion_block(first + c)}
+                    );
                 }
             }
         }
     }
     for (int plane = planes_begin; plane < planes_end; ++plane) {
-        PlaneRect const area = plane_area(checkpoint.rect, plane);
-        ConstPlaneView const recon = std::as_const(*picture_.reconstruction).coded_plane(plane);
-        for (int y = 0; y < area.height; ++y) {
-            std::span<Sample const> const row =
-                recon.row(area.y + y)
-                    .subspan(static_cast<size_t>(area.x), static_cast<size_t>(area.width));
-            stack.samples.insert(stack.samples.end(), row.begin(), row.end());
-        }
+        for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
+            std::ranges::copy(row, stack.samples.push(row.size()).begin());
+        });
     }
+    // Every run is written at its place in the most a block's context takes; what is not
+    // used is given back.
+    std::span<std::byte> const saved = stack.context.push(sizeof(BlockContext));
+    size_t used = 0;
     for_each_context_run(checkpoint.rect, [&](std::span<std::byte const> run) {
-        stack.context.insert(stack.context.end(), run.begin(), run.end());
+        copy_context_run(run, saved.subspan(used, run.size()));
+        used += run.size();
     });
+    stack.context.resize_down(checkpoint.context + used);
     stack.checkpoints.push_back(checkpoint);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
-    size_t offset = checkpoint.samples;
+    std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
     for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
-        PlaneRect const area = plane_area(checkpoint.rect, plane);
-        PlaneView const recon = picture_.reconstruction->coded_plane(plane);
-        for (int y = 0; y < area.height; ++y) {
-            auto const width = static_cast<size_t>(area.width);
-            std::copy_n(
-                stack.samples.begin() + static_cast<ptrdiff_t>(offset),
-                width,
-                recon.row(area.y + y).begin() + area.x
-            );
-            offset += width;
-        }
+        for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
+            std::ranges::copy(samples.first(row.size()), row.begin());
+            samples = samples.subspan(row.size());
+        });
     }
-    size_t context = checkpoint.context;
+    std::span<std::byte const> context = stack.context.from(checkpoint.context);
     for_each_context_run(checkpoint.rect, [&](std::span<std::byte> run) {
-        std::copy_n(
-            stack.context.begin() + static_cast<ptrdiff_t>(context),
-            run.size(),
-            run.begin()
-        );
-        context += run.size();
+        copy_context_run(context.first(run.size()), run);
+        context = context.subspan(run.size());
     });
     if (inter_ != nullptr) {
         ModeInfoGrid& grid = coding_.mode_info;
         BlockRect const& rect = checkpoint.rect;
         int const row_end = std::min(rect.mi_row + block_height_mi(rect.size), sequence_.mi_rows);
         int const col_end = std::min(rect.mi_col + block_width_mi(rect.size), sequence_.mi_cols);
-        size_t unit = checkpoint.units;
+        auto const cols = static_cast<size_t>(std::max(0, col_end - rect.mi_col));
+        std::span<MvRefUnit const> units = stack.units.from(checkpoint.units);
         for (int r = rect.mi_row; r < row_end; ++r) {
-            for (int c = rect.mi_col; c < col_end; ++c) {
-                grid.motion_unit(grid.cell(r, c)) = stack.units[unit++];
-            }
+            std::ranges::copy(
+                units.first(cols),
+                grid.motion_units(grid.cell(r, rect.mi_col), cols).begin()
+            );
+            units = units.subspan(cols);
         }
         for (size_t i = checkpoint.motion; i < stack.motion.size(); ++i) {
             grid.motion_block(stack.motion[i].cell) = stack.motion[i].block;
@@ -526,9 +571,9 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
 
 void SuperblockSearch::pop_state(StateStack& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
-    stack.samples.resize(checkpoint.samples);
-    stack.context.resize(checkpoint.context);
-    stack.units.resize(checkpoint.units);
+    stack.samples.resize_down(checkpoint.samples);
+    stack.context.resize_down(checkpoint.context);
+    stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
     stack.checkpoints.pop_back();
 }
@@ -550,21 +595,36 @@ void SuperblockSearch::pop_checkpoint() {
 }
 
 void SuperblockSearch::keep_best(
-    bool& saved,
+    BestState& best,
     PartitionBlock const& block,
     int planes_begin,
     int planes_end
 ) {
-    if (saved) {
+    if (best.where == BestState::Where::Copied) {
         pop_state(buffers_.best);
     }
-    push_state(buffers_.best, block, planes_begin, planes_end);
-    saved = true;
+    best = {
+        .where = BestState::Where::InPlace,
+        .block = block,
+        .planes_begin = planes_begin,
+        .planes_end = planes_end,
+    };
 }
 
-void SuperblockSearch::take_best() {
-    restore_state(buffers_.best);
-    pop_state(buffers_.best);
+void SuperblockSearch::restore_checkpoint(BestState& best) {
+    if (best.where == BestState::Where::InPlace) {
+        push_state(buffers_.best, best.block, best.planes_begin, best.planes_end);
+        best.where = BestState::Where::Copied;
+    }
+    restore_checkpoint();
+}
+
+void SuperblockSearch::take_best(BestState& best) {
+    if (best.where == BestState::Where::Copied) {
+        restore_state(buffers_.best);
+        pop_state(buffers_.best);
+    }
+    best.where = BestState::Where::None;
 }
 
 PlaneRect SuperblockSearch::plane_area(BlockRect const& rect, int plane) const {

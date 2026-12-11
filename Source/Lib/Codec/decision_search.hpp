@@ -257,19 +257,63 @@ struct ModeDecisionScratch::Buffers {
         BlockRect rect;
     };
 
+    // A last in, first out run of values that are written before they are read, so growing
+    // initializes nothing: a checkpoint copies its state straight in.
+    template<typename T>
+    class CopyStack {
+      public:
+        [[nodiscard]] size_t size() const {
+            return size_;
+        }
+
+        void reserve(size_t capacity) {
+            if (capacity > capacity_) {
+                // NOLINTNEXTLINE(modernize-avoid-c-arrays): an array of a size known at run time.
+                auto grown = std::make_unique_for_overwrite<T[]>(capacity);
+                std::copy_n(values_.get(), size_, grown.get());
+                values_ = std::move(grown);
+                capacity_ = capacity;
+            }
+        }
+
+        // `count` more values on top, for the caller to write.
+        [[nodiscard]] std::span<T> push(size_t count) {
+            if (size_ + count > capacity_) {
+                reserve(std::max(size_ + count, 2 * capacity_));
+            }
+            std::span<T> const out{values_.get() + size_, count};
+            size_ += count;
+            return out;
+        }
+
+        // The values from `begin` to the top.
+        [[nodiscard]] std::span<T const> from(size_t begin) const NY_PRE(begin <= size()) {
+            return {values_.get() + begin, size_ - begin};
+        }
+
+        void resize_down(size_t size) NY_PRE(size <= this->size()) {
+            size_ = size;
+        }
+
+      private:
+        std::unique_ptr<T[]> values_; // NOLINT(modernize-avoid-c-arrays)
+        size_t size_ = 0;
+        size_t capacity_ = 0;
+    };
+
     // Saved reconstruction areas with the block context of the time, last in first out.
     struct StateStack {
         std::vector<Checkpoint> checkpoints;
-        std::vector<Sample> samples;
-        std::vector<std::byte> context;
-        std::vector<MvRefUnit> units;
+        CopyStack<Sample> samples;
+        CopyStack<std::byte> context;
+        CopyStack<MvRefUnit> units;
         std::vector<SavedMotion> motion;
 
         void clear() {
             checkpoints.clear();
-            samples.clear();
-            context.clear();
-            units.clear();
+            samples.resize_down(0);
+            context.resize_down(0);
+            units.resize_down(0);
             motion.clear();
         }
     };
@@ -694,8 +738,14 @@ class SuperblockSearch {
     // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
     // as writable bytes, always in the same order: the partition and coefficient contexts over
     // its columns and rows (chroma rounded out to whole units) and its cells of the mode grids.
+    // The runs together are at most `sizeof(BlockContext)` bytes.
     template<typename Visit>
     void for_each_context_run(BlockRect const& rect, Visit const& visit);
+
+    // The rows of `rect` in `plane` that lie in the coded picture, as `visit(row)` sees them
+    // top to bottom in the reconstruction.
+    template<typename Visit>
+    void for_each_sample_row(BlockRect const& rect, int plane, Visit const& visit);
 
     void push_checkpoint(PartitionBlock const& block, int planes_begin, int planes_end);
 
@@ -703,12 +753,36 @@ class SuperblockSearch {
 
     void pop_checkpoint();
 
-    // Saves the current state as the best of a decision, replacing the one `saved` says the
-    // decision holds on top of the best stack.
-    void keep_best(bool& saved, PartitionBlock const& block, int planes_begin, int planes_end);
+    // Where the best state of a decision is: nowhere yet, in place (the pictures and the
+    // context hold it, nothing is copied), or copied to the top of the best stack. A state is
+    // copied only when another candidate is about to overwrite it, so a decision whose last
+    // candidate wins copies nothing.
+    struct BestState {
+        enum class Where : uint8_t {
+            None,
+            InPlace,
+            Copied,
+        };
+        Where where = Where::None;
+        // What `keep_best` named: the area and planes of the state.
+        PartitionBlock block{};
+        int planes_begin = 0;
+        int planes_end = 0;
+
+        [[nodiscard]] bool kept() const {
+            return where != Where::None;
+        }
+    };
+
+    // Makes the current state of `block` the best of a decision, in place of the one it held.
+    void keep_best(BestState& best, PartitionBlock const& block, int planes_begin, int planes_end);
+
+    // `restore_checkpoint` before another candidate of the decision is tried: copies the best
+    // state first when it is the one in place.
+    void restore_checkpoint(BestState& best);
 
     // Leaves the decision's best state in place and drops its copy.
-    void take_best();
+    void take_best(BestState& best) NY_PRE(best.kept());
 
     // The samples of `rect` in `plane` that lie in the coded picture.
     [[nodiscard]] PlaneRect plane_area(BlockRect const& rect, int plane) const;
@@ -1052,7 +1126,7 @@ class SuperblockSearch {
         LumaMode luma,
         Rate mode_rate,
         RdCost bound,
-        bool& saved
+        BestState& saved
     );
 
     // ---- Chroma.
@@ -1159,7 +1233,7 @@ class SuperblockSearch {
         BlockFeatures const& features,
         RdCost bound,
         LumaChoice& best,
-        bool& saved
+        BestState& saved
     );
 
     // The chroma from luma candidates the search codes.
@@ -1436,7 +1510,7 @@ class SuperblockSearch {
         RdCost bound,
         RdCost& best,
         LeafOutcome& out,
-        bool& saved
+        BestState& saved
     );
 
     // The inter choice of a cached decision derived again for the block's neighbours: a cached
