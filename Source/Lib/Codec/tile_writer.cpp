@@ -4,6 +4,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
+#include "Codec/segmentation.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -432,7 +433,12 @@ class TileWriter {
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block);
         syntax.skip = info->skip;
-        write_delta_q(syntax);
+        InterSegmentSyntax segment;
+        if (picture_.segmentation) {
+            segment = segment_syntax(sequence_, picture_, bounds_, syntax);
+        } else {
+            write_delta_q(syntax);
+        }
         syntax.luma =
             {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
         syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
@@ -457,6 +463,10 @@ class TileWriter {
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
+            if (picture_.segmentation) {
+                inter.tools.segmentation_temporal_update = picture_.segmentation->temporal_update;
+                inter.segment = segment;
+            }
             auto const [npos, npos_buf] = inter_neighbours(block, inter.tools.frame_precision);
             inter.block = syntax;
             inter.npos = npos;

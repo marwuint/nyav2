@@ -170,6 +170,12 @@ struct IntraToolConfig {
 
 class TemporalPrefilter;
 
+enum class AqSegments : uint8_t {
+    Off,
+    Auto,
+    On,
+};
+
 // The tools that look at source pictures ahead of coding, and how their results are coded.
 struct LookaheadConfig {
     // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
@@ -177,6 +183,8 @@ struct LookaheadConfig {
     bool delta_q = true;
     // Spend more bits in smooth superblocks, at the same mean quantizer index.
     bool aq = false;
+    // Implies AQ. Auto compares the map rate against delta q, On forces the map.
+    AqSegments aq_segments = AqSegments::Off;
     // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead: it codes the
     // pictures later pictures depend on finer than the layer table does.
     bool tpl = true;

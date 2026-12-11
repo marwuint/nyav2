@@ -1,6 +1,7 @@
 #include "Codec/stream_headers.hpp"
 
 #include "Bitstream/obu.hpp"
+#include "Codec/segmentation.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -89,6 +90,9 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .enable_mhccp = sequence.intra_tools.mhccp,
         .enable_ibp = true,
     };
+    if (sequence.lookahead_tools.aq_segments != AqSegments::Off) {
+        header.segment.seg_info = aq_segment_table();
+    }
     header.screen_content = {
         .screen_content_tools = SeqForce::Off,
         .integer_mv = SeqForce::PerFrame,
@@ -205,6 +209,7 @@ FrameHeader make_frame_header(
         make_key_frame_header(sequence, header, picture.qindex, plan.display_order, filters);
     frame.order_hint = picture.frame.order_hint;
     frame.delta_q_res = picture.delta_q_res;
+    frame.segmentation = picture.segmentation;
     uint32_t const refresh =
         plan.refresh_slot >= 0 ? 1U << static_cast<unsigned>(plan.refresh_slot) : 0;
     switch (plan.kind) {

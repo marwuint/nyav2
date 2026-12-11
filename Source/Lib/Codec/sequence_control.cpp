@@ -313,6 +313,9 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.cdf_averaging = config.cdf_averaging;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
     seq.lookahead_tools = config.lookahead_tools;
+    if (seq.lookahead_tools.aq_segments != AqSegments::Off) {
+        seq.lookahead_tools.aq = true;
+    }
     bool const planned = config.rate_control_mode == RateControlMode::Vbr
                          || config.rate_control_mode == RateControlMode::CappedCrf;
     seq.rate_control = {

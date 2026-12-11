@@ -726,6 +726,8 @@ int main() {
     EncoderConfig aq = small();
     aq.lookahead_tools.aq = true;
     identical_for_every_thread_count("variance delta q", aq, 9);
+    aq.lookahead_tools.aq_segments = nyav2::AqSegments::On;
+    identical_for_every_thread_count("segment AQ", aq, 9);
     EncoderConfig bounded = lookahead_tools();
     bounded.lookahead_tools.tpl_superblocks = false;
     bounded.lookahead_tools.tpl_bounded = true;

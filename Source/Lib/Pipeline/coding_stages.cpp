@@ -5,6 +5,7 @@
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
 #include "Codec/reference_manager.hpp"
+#include "Codec/segmentation.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/temporal_filter.hpp"
 #include "Codec/tile_writer.hpp"
@@ -190,6 +191,7 @@ class EncDec final : public ParallelStage {
 
     // CurrentQIndex as the decoder derives it, which the deblocking filter reads.
     void finish(PictureControl& picture) const override {
+        choose_aq_segments(sequence_, picture);
         settle_delta_q(sequence_, picture);
     }
 

@@ -462,6 +462,21 @@ constexpr std::array structure_options{
         .help = "damp TPL superblock offsets and limit them by filter error (default 0)",
     },
     StructureOption{
+        .name = "--aq-segments",
+        .value = "<off|auto|on>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, AqSegments>>({
+                    {"off", AqSegments::Off},
+                    {"auto", AqSegments::Auto},
+                    {"on", AqSegments::On},
+                });
+                return parse_name(text, names, config.lookahead_tools.aq_segments);
+            },
+        .help = "variance AQ by segment, automatically when cheaper than delta q or forced "
+                "(default off)",
+    },
+    StructureOption{
         .name = "--tpl",
         .value = "<0|1>",
         .parse =
