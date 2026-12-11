@@ -307,6 +307,121 @@ inline void check_sad_grid(KernelTable const& table, std::mt19937& rng) {
     }
 }
 
+// Every position count, the widths that end inside an AVX2 pair or an AVX-512 register, and
+// maximum samples (an 8-row cell of 12-bit extremes is 32760 per lane, just inside int16).
+inline void check_sad_grid_row(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_int_distribution<int> fill_index(0, static_cast<int>(every_fill.size()) - 1);
+    auto const check = [&](int width,
+                           int height,
+                           int rows,
+                           int positions,
+                           BitDepth depth,
+                           Fill fill_a,
+                           Fill fill_b,
+                           int pad,
+                           Flush flush) {
+        BlockCase const c{
+            .width = width,
+            .height = height,
+            .depth = depth,
+            .fill = fill_a,
+            .pad = pad,
+        };
+        int const cells = (width / sad_grid_cell_width) * (height / rows);
+        int const ref_width = width + positions - 1;
+        int const out_count = positions * cells;
+        Guarded<Sample> const a(width, height, pad, flush, 0x5A5A);
+        Guarded<Sample> const b(ref_width, height, pad, flush, 0x5A5A);
+        fill(a, fill_a, 0, max_sample(depth), rng);
+        fill(b, fill_b, 0, max_sample(depth), rng);
+        Guarded<uint32_t> const want(out_count, 1, 0, flush, 0);
+        sad_grid_row(
+            a.cview(),
+            b.cview(),
+            rows,
+            positions,
+            std::span(want.view().data, static_cast<size_t>(out_count))
+        );
+        for (uint32_t const guard : guard_values<uint32_t>) {
+            Guarded<Sample> const x(width, height, pad, flush, static_cast<Sample>(guard));
+            Guarded<Sample> const y(ref_width, height, pad, flush, static_cast<Sample>(guard));
+            x.copy_from(a);
+            y.copy_from(b);
+            Guarded<uint32_t> const got(out_count, 1, 0, flush, guard);
+            table.sad_grid_row(
+                x.cview(),
+                y.cview(),
+                rows,
+                positions,
+                std::span(got.view().data, static_cast<size_t>(out_count))
+            );
+            bool const same = got.same_samples(want) && got.intact() && x.intact() && y.intact();
+            CHECK(same);
+            if (!same) {
+                std::println(
+                    stderr,
+                    "  sad_grid_row: {}x{} rows {} positions {} {} bits fill {} pad {}",
+                    width,
+                    height,
+                    rows,
+                    positions,
+                    bit_count(depth),
+                    static_cast<int>(fill_a),
+                    pad
+                );
+                report("sad_grid_row", c);
+            }
+        }
+    };
+    for (BitDepth const depth : sample_depths) {
+        for (int const rows : {4, 8}) {
+            int const max_height = sad_grid_max_side / (8 / rows);
+            for (int positions = 1; positions <= sad_grid_row_max_positions; ++positions) {
+                for (int width = sad_grid_cell_width; width <= sad_grid_max_side;
+                     width += sad_grid_cell_width) {
+                    // Every cell row on the narrow shapes; every fourth on the wide ones, which
+                    // is where a missed tail would already have shown at the short heights.
+                    int const step = width >= 64 ? rows * 4 : rows;
+                    for (int height = rows; height <= max_height; height += step) {
+                        Fill const fill = every_fill[static_cast<size_t>(fill_index(rng))];
+                        Flush const flush = (height / rows) % 2 == 0 ? Flush::End : Flush::Start;
+                        check(
+                            width,
+                            height,
+                            rows,
+                            positions,
+                            depth,
+                            fill,
+                            fill == Fill::Max ? Fill::Zero : fill,
+                            height % 3,
+                            flush
+                        );
+                    }
+                }
+            }
+            // Maximum samples, flush against both pages, including a one-cell and a tail width.
+            for (Flush const flush : {Flush::End, Flush::Start}) {
+                check(8, rows, rows, 8, depth, Fill::Max, Fill::Zero, 0, flush);
+                check(8, max_height, rows, 1, depth, Fill::Zero, Fill::Max, 0, flush);
+                check(24, rows, rows, 5, depth, Fill::Max, Fill::Zero, 0, flush);
+                check(40, rows, rows, 8, depth, Fill::Extremes, Fill::Extremes, 0, flush);
+                check(
+                    64,
+                    std::min(64, max_height),
+                    rows,
+                    8,
+                    depth,
+                    Fill::Max,
+                    Fill::Zero,
+                    0,
+                    flush
+                );
+                check(128, rows, rows, 8, depth, Fill::Zero, Fill::Max, 0, flush);
+            }
+        }
+    }
+}
+
 inline void check_downsample_2x2(KernelTable const& table, std::mt19937& rng) {
     for_each_block(128, rng, [&](BlockCase const& c) {
         for (Flush const flush : {Flush::End, Flush::Start}) {

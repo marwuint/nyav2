@@ -168,9 +168,75 @@ void predicates() {
     CHECK(!nyav2::sad_grid_args_valid(view(8, 8), view(8, 8), 2, sads));
     CHECK(!nyav2::sad_grid_args_valid(view(16, 8), view(16, 8), 8, std::span(sads).first(1)));
     CHECK(nyav2::sad_grid_args_valid(view(16, 8), view(16, 8), 8, std::span(sads).first(2)));
+    constexpr auto row_slots = static_cast<size_t>(nyav2::sad_grid_row_max_positions)
+                               * static_cast<size_t>(nyav2::sad_grid_max_cells);
+    std::array<uint32_t, row_slots> row{};
+    CHECK(nyav2::sad_grid_row_args_valid(view(64, 64), view(71, 64), 8, 8, row));
+    CHECK(nyav2::sad_grid_row_args_valid(view(8, 4), view(8, 4), 4, 1, row));
+    CHECK(!nyav2::sad_grid_row_args_valid(view(64, 64), view(70, 64), 8, 8, row));
+    CHECK(!nyav2::sad_grid_row_args_valid(view(64, 64), view(71, 64), 8, 0, row));
+    CHECK(!nyav2::sad_grid_row_args_valid(view(64, 64), view(71, 64), 8, 9, row));
+    CHECK(!nyav2::sad_grid_row_args_valid(view(64, 64), view(71, 32), 8, 8, row));
+    CHECK(!nyav2::sad_grid_row_args_valid(view(64, 64), view(71, 64), 2, 8, row));
     CHECK(nyav2::downsample_2x2_args_valid(view(4, 5), out(2, 2)));
     CHECK(!nyav2::downsample_2x2_args_valid(view(3, 4), out(2, 2)));
     CHECK(!nyav2::downsample_2x2_args_valid(view(4, 4), out(0, 2)));
+}
+
+// Each position of `sad_grid_row` is `sad_grid` at that column, including the 12-bit maximum
+// (8 rows * 4095 = 32760 in a 16-bit lane) and a reference that is only `positions - 1` wider.
+void sad_grid_row_matches_sad(std::mt19937& rng) {
+    for (BitDepth const depth : depths) {
+        for (int const positions : {1, 2, 5, 7, 8}) {
+            for (int const width : {8, 16, 24, 32, 40, 64, 128}) {
+                for (auto const [rows, height] :
+                     {std::pair{8, 8}, std::pair{8, 64}, std::pair{4, 4}}) {
+                    for (Fill const fill : {Fill::Random, Fill::Max}) {
+                        int const ref_width = width + positions - 1;
+                        TestPlane const src(width, height, depth, fill, rng);
+                        TestPlane const ref(
+                            ref_width,
+                            height,
+                            depth,
+                            fill == Fill::Max ? Fill::Zero : Fill::Random,
+                            rng
+                        );
+                        int const cols = width / 8;
+                        int const cell_rows = height / rows;
+                        int const cells = cols * cell_rows;
+                        std::vector<uint32_t> got(
+                            static_cast<size_t>(positions * cells),
+                            0xdeadbeefU
+                        );
+                        nyav2::sad_grid_row(
+                            src.const_view(),
+                            ref.const_view(),
+                            rows,
+                            positions,
+                            got
+                        );
+                        for (int p = 0; p < positions; ++p) {
+                            ConstPlaneView const
+                                shifted(ref.const_view().data + p, ref.stride, width, height);
+                            std::array<uint32_t, nyav2::sad_grid_max_cells> one{};
+                            nyav2::sad_grid(src.const_view(), shifted, rows, one);
+                            for (int i = 0; i < cells; ++i) {
+                                CHECK(
+                                    got[static_cast<size_t>((p * cells) + i)]
+                                    == one[static_cast<size_t>(i)]
+                                );
+                            }
+                        }
+                        if (fill == Fill::Max && width == 8 && height == 8 && rows == 8) {
+                            uint32_t const full =
+                                64U * static_cast<uint32_t>(nyav2::max_sample(depth));
+                            CHECK(got[0] == full);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 void table_matches_scalar(std::mt19937& rng) {
@@ -202,6 +268,7 @@ int main() {
     std::mt19937 rng(59); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     downsample_matches_formula(rng);
     sad_grid_matches_sad(rng);
+    sad_grid_row_matches_sad(rng);
     predicates();
     table_matches_scalar(rng);
     return check_result();
