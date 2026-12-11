@@ -481,6 +481,8 @@ struct Bench {
                 })
             );
         }
+        // BAWP reads its destination. Discard what the previous CPU level left there.
+        std::ranges::copy(data.a, data.out.begin());
         for (int const size : {8, 16, 32, 64}) {
             report(
                 std::format("apply_bawp_{0}x{0}", size),
