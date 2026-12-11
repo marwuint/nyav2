@@ -177,6 +177,7 @@ void SuperblockSearch::run() {
     pop_checkpoint();
     final_ = true;
     superblock_.partitions.clear();
+    superblock_.eobs.clear();
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
     superblock_.inter_modes.clear();

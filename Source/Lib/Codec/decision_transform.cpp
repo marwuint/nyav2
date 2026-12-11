@@ -557,10 +557,13 @@ void SuperblockSearch::write_tx_block(
     std::ranges::fill(neighbours.above, context);
     std::ranges::fill(neighbours.left, context);
     if (final_) {
-        size_t const coded = coded_coefficients(place.size);
-        std::span<Coeff const> const levels = std::span{buffers_.best_qcoeff}.first(coded);
-        superblock_.coefficients
-            .insert(superblock_.coefficients.end(), levels.begin(), levels.end());
+        superblock_.eobs.push_back(static_cast<uint16_t>(best.eob));
+        if (best.eob > 0) {
+            size_t const coded = coded_coefficients(place.size);
+            std::span<Coeff const> const levels = std::span{buffers_.best_qcoeff}.first(coded);
+            superblock_.coefficients
+                .insert(superblock_.coefficients.end(), levels.begin(), levels.end());
+        }
         if (place.plane == 0) {
             superblock_.tx_types.push_back(best.eob == 0 ? TxChoice{} : best.choice);
         }
@@ -586,7 +589,8 @@ void SuperblockSearch::commit_tx_rate(
     bool const known = sequence_.decisions.rate_model == RateModelKind::Estimated;
     NY_ASSERT(!known || best.rate.value == rates_.coefficients(syntax, type).rate.value);
     Rate const estimate = known ? best.rate : rates_.coefficients(syntax, type).rate;
-    account(estimate, buffers_.counter.coefficients(running(), syntax, type).rate, [&] {
+    Rate const committed = buffers_.counter.coefficients(running(), syntax, type, best.eob).rate;
+    account(estimate, committed, [&] {
         return buffers_.exact.coefficients(syntax, type).rate;
     });
 }

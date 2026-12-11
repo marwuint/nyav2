@@ -66,21 +66,22 @@ Rate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
 TxBlockRate SymbolCounter::coefficients(
     FrameContext& fc,
     CoeffBlock const& block,
-    std::optional<TxTypeSyntax> const& tx_type
+    std::optional<TxTypeSyntax> const& tx_type,
+    int const eob
 ) {
     if (!exact_) {
         CostCounter counter(Adaptation::Committed);
-        uint8_t const context = write_coefficients(counter, fc, block, [&](int eob) {
+        uint8_t const context = write_coefficients(counter, fc, block, eob, [&](int coded) {
             if (tx_type) {
-                write_transform_type(counter, fc, *tx_type, eob);
+                write_transform_type(counter, fc, *tx_type, coded);
             }
         });
         return {.rate = counter.rate(), .context = context};
     }
     reset();
-    uint8_t const context = write_coefficients(encoder_, fc, block, [&](int eob) {
+    uint8_t const context = write_coefficients(encoder_, fc, block, eob, [&](int coded) {
         if (tx_type) {
-            write_transform_type(encoder_, fc, *tx_type, eob);
+            write_transform_type(encoder_, fc, *tx_type, coded);
         }
     });
     return {.rate = since_reset(), .context = context};
@@ -202,7 +203,7 @@ TxBlockRate ExactRateModel::coefficients(
     std::optional<TxTypeSyntax> const& tx_type
 ) {
     NY_ASSERT(source_ != nullptr);
-    TxBlockRate const rate = counter_.coefficients(*scratch_, block, tx_type);
+    TxBlockRate const rate = counter_.coefficients(*scratch_, block, tx_type, coded_eob(block));
     auto const* const from = reinterpret_cast<std::byte const*>(source_);
     auto* const to = reinterpret_cast<std::byte*>(scratch_.get());
     for (ByteRange const range : coefficient_state) {

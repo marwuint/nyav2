@@ -269,7 +269,12 @@ class Queries {
             static_cast<void>(counter.tx_size(*state, *syntax));
         }
         if (auto const block = queries.coefficients()) {
-            static_cast<void>(counter.coefficients(*state, block->first, block->second));
+            static_cast<void>(counter.coefficients(
+                *state,
+                block->first,
+                block->second,
+                nyav2::coded_eob(block->first)
+            ));
         }
     }
     return state;
@@ -405,8 +410,12 @@ void exact_model_equals_fresh_writers() {
         default:
             if (auto const block = queries.coefficients()) {
                 TxBlockRate const estimate = model.coefficients(block->first, block->second);
-                TxBlockRate const written =
-                    counter.coefficients(*fresh, block->first, block->second);
+                TxBlockRate const written = counter.coefficients(
+                    *fresh,
+                    block->first,
+                    block->second,
+                    nyav2::coded_eob(block->first)
+                );
                 CHECK(estimate.rate == written.rate);
                 CHECK(estimate.context == written.context);
                 queries.saw_context(written.context);

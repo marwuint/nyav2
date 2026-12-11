@@ -88,11 +88,13 @@ class SymbolCounter {
     [[nodiscard]] Rate inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax);
     [[nodiscard]] Rate tx_size(FrameContext& fc, BlockTxSyntax const& syntax);
 
+    // `eob` is the block's end of block, `coded_eob(block)`, which the caller knows.
     [[nodiscard]] TxBlockRate coefficients(
         FrameContext& fc,
         CoeffBlock const& block,
-        std::optional<TxTypeSyntax> const& tx_type
-    );
+        std::optional<TxTypeSyntax> const& tx_type,
+        int eob
+    ) NY_PRE(eob == coded_eob(block));
 
   private:
     // Restarts the coder; keeps the capacity of its byte buffer.

@@ -31,6 +31,10 @@ namespace nyav2 {
 
 namespace {
 
+// The levels of a transform block without coefficients, which the search does not store: the
+// largest coded size, 32x32.
+constexpr std::array<Coeff, size_t{32} * 32> no_coefficients{};
+
 class TileWriter {
   public:
     TileWriter(SequenceControl const& sequence, PictureControl& picture, int tile_index)
@@ -291,6 +295,7 @@ class TileWriter {
         clear_cdef(sb_top_mi_, mi_col);
         write_restoration_units(sb_top_mi_, mi_col);
         size_t next_partition = 0;
+        eobs_ = superblock.eobs;
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
         inter_modes_ = superblock.inter_modes;
@@ -510,8 +515,14 @@ class TileWriter {
         int const ss_y = place.plane == 0 ? 0 : partition_picture_.ss_y;
         auto const count = static_cast<size_t>(coded_tx_width(place.size))
                            * static_cast<size_t>(coded_tx_height(place.size));
-        std::span<Coeff const> const coeffs = coefficients_.first(count);
-        coefficients_ = coefficients_.subspan(count);
+        int const eob = eobs_.front();
+        eobs_ = eobs_.subspan(1);
+        // A block without coefficients has none stored.
+        std::span<Coeff const> const coeffs =
+            eob == 0 ? std::span{no_coefficients}.first(count) : coefficients_.first(count);
+        if (eob != 0) {
+            coefficients_ = coefficients_.subspan(count);
+        }
         auto const x4 = static_cast<size_t>(place.x / 4);
         auto const y4 = static_cast<size_t>((place.y - ((sb_top_mi_ * 4) / (1 + ss_y))) / 4);
         auto const w4 = static_cast<size_t>(tx_width_unit(place.size));
@@ -535,7 +546,7 @@ class TileWriter {
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
             .flags = coefficient_flags(is_inter),
         };
-        uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, [&](int eob) {
+        auto const write_type = [&](int const coded) {
             if (place.plane == 0) {
                 TxTypeSyntax const type{
                     .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
@@ -548,13 +559,14 @@ class TileWriter {
                     .sec_tx_type = transform.sec_tx_type,
                     .most_probable_stx_set = transform.stx_set,
                 };
-                write_transform_type(encoder_, *fc_, type, eob);
+                write_transform_type(encoder_, *fc_, type, coded);
             }
             // Plane 1 codes cctx_type only when cross-chroma transforms are on; they are off.
-        });
+        };
+        uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, eob, write_type);
         std::ranges::fill(above, context);
         std::ranges::fill(left, context);
-        return place.plane == 1 ? coded_eob(coeff_block) : eob_u;
+        return place.plane == 1 ? eob : eob_u;
     }
 
     SequenceControl const& sequence_;
@@ -585,7 +597,9 @@ class TileWriter {
     std::vector<int8_t> cdef_state_;
     // The Wiener filters the tile's restoration units signalled.
     WienerNsBank bank_;
-    // The coefficients and luma transform types of the current superblock not written yet.
+    // The ends of block, coefficients and luma transform types of the current superblock not
+    // written yet.
+    std::span<uint16_t const> eobs_;
     std::span<Coeff const> coefficients_;
     std::span<TxChoice const> tx_types_;
     std::span<InterModeSyntax const> inter_modes_;
