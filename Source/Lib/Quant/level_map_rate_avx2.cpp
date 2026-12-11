@@ -11,8 +11,10 @@
 //
 // The rates are new here: SVT-AV1 stores the contexts and walks the scan with them
 // (`svt_av1_cost_coeffs_txb`). This kernel turns each position's context, quantizer and level
-// into the index of its rate while they are in the register and gathers the rates of eight
-// positions at a time, the positions the scan has not reached masked off.
+// into the index of its rate while they are in the register, stores the 16 indices and loads
+// the rates of the positions the scan has reached one by one. A gather of eight rates at a
+// time from padded copies of the rows was measured against it on Zen 5 and was slower for
+// every block but a full 32x32: a quarter slower at 24 to 64 coefficients.
 //
 // A vector writes 16 bytes of `levels` where the region may end sooner: the bytes it writes
 // past the region are zeros, which the map holds already (the rows below the region and the
@@ -75,30 +77,20 @@ namespace {
     );
 }
 
-// The rate rows with the entry a gather reads after the last one: a gather of 32-bit lanes
-// reads two rates.
-struct Rows {
-    alignas(32) std::array<uint16_t, 128> base;
-    alignas(32) std::array<uint16_t, 32> br;
-};
-
-// The rates at eight indices (bytes) of `table`, for the lanes of `wanted` (bytes, the low
-// eight); zero in the others.
-[[nodiscard, gnu::always_inline]] inline __m256i level_map_gather(
+// The sum of the rates of `table` at the indices `at` whose bit of `wanted` is set.
+[[nodiscard, gnu::always_inline]] inline int32_t level_map_lookups(
     uint16_t const* const table,
-    __m128i const index,
-    __m128i const wanted
+    __m128i const at,
+    uint32_t const wanted
 ) {
-    __m256i const rates = _mm256_mask_i32gather_epi32(
-        _mm256_setzero_si256(),
-        // A gather reads `int`: two rates, of which the low one is the index's.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        reinterpret_cast<int const*>(table),
-        _mm256_cvtepu8_epi32(index),
-        _mm256_cvtepi8_epi32(wanted),
-        2
-    );
-    return _mm256_and_si256(rates, _mm256_set1_epi32(0xFFFF));
+    alignas(16) std::array<uint8_t, 16> index{};
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    _mm_store_si128(reinterpret_cast<__m128i*>(index.data()), at);
+    int32_t sum = 0;
+    for (uint32_t bits = wanted; bits != 0; bits &= bits - 1) {
+        sum += table[index[static_cast<size_t>(std::countr_zero(bits))]];
+    }
+    return sum;
 }
 
 // The low-frequency region of the 2D class: the first rows hold a falling number of columns of
@@ -265,17 +257,8 @@ struct Contexts {
     int const bwl = args.bwl;
     int const stride = levels_stride(bwl);
     bool const luma = args.plane == 0;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-    [[gnu::uninitialized]] Rows rows;
-    std::memcpy(
-        rows.base.data(),
-        args.base.data(),
-        (luma ? size_t{level_map_luma_base_contexts} * 2 : size_t{level_map_chroma_base_contexts})
-            * level_map_symbols * sizeof(uint16_t)
-    );
-    std::memcpy(rows.br.data(), args.br.data(), args.br.size_bytes());
     __m128i const three = _mm_set1_epi8(3);
-    __m256i sum = _mm256_setzero_si256();
+    int32_t sum = 0;
     for (int row = 0; row < args.rows; ++row) {
         ptrdiff_t const first = static_cast<ptrdiff_t>(row) << bwl;
         uint8_t const* const map_row = levels.data() + (static_cast<ptrdiff_t>(row) * stride);
@@ -302,44 +285,30 @@ struct Contexts {
                     contexts.base = _mm_add_epi8(contexts.base, quantizer);
                 }
             }
-            // Four rates a row: the index of a rate is four times its row plus its symbol. The
-            // positions the scan has not reached index the first rate.
+            // Four rates a row: the index of a rate is four times its row plus its symbol.
             auto const index = [&](__m128i const table_row, __m128i const symbol) {
                 __m128i const twice = _mm_add_epi8(table_row, table_row);
-                return _mm_and_si128(_mm_add_epi8(_mm_add_epi8(twice, twice), symbol), reached);
+                return _mm_add_epi8(_mm_add_epi8(twice, twice), symbol);
             };
             __m128i const base_index = index(contexts.base, _mm_min_epu8(coded, three));
-            sum = _mm256_add_epi32(sum, level_map_gather(rows.base.data(), base_index, reached));
-            sum = _mm256_add_epi32(
-                sum,
-                level_map_gather(
-                    rows.base.data(),
-                    _mm_unpackhi_epi64(base_index, base_index),
-                    _mm_unpackhi_epi64(reached, reached)
-                )
+            sum += level_map_lookups(
+                args.base.data(),
+                base_index,
+                static_cast<uint32_t>(_mm_movemask_epi8(reached))
             );
             // `coeff_br` is coded from the first level past the base symbols.
             __m128i const ranged = _mm_and_si128(reached, _mm_cmpgt_epi8(coded, _mm_set1_epi8(2)));
-            if (_mm_testz_si128(ranged, ranged) != 0) {
-                continue;
+            auto const wanted = static_cast<uint32_t>(_mm_movemask_epi8(ranged));
+            if (wanted != 0) {
+                sum += level_map_lookups(
+                    args.br.data(),
+                    index(contexts.range, _mm_subs_epu8(coded, three)),
+                    wanted
+                );
             }
-            __m128i const range_index =
-                _mm_and_si128(index(contexts.range, _mm_subs_epu8(coded, three)), ranged);
-            sum = _mm256_add_epi32(sum, level_map_gather(rows.br.data(), range_index, ranged));
-            sum = _mm256_add_epi32(
-                sum,
-                level_map_gather(
-                    rows.br.data(),
-                    _mm_unpackhi_epi64(range_index, range_index),
-                    _mm_unpackhi_epi64(ranged, ranged)
-                )
-            );
         }
     }
-    __m128i const halves =
-        _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
-    __m128i const pairs = _mm_add_epi32(halves, _mm_unpackhi_epi64(halves, halves));
-    return _mm_cvtsi128_si32(_mm_add_epi32(pairs, _mm_shuffle_epi32(pairs, 1)));
+    return sum;
 }
 
 // Eight bytes, or four 16-bit values, as a 64-bit lane.
@@ -443,22 +412,6 @@ struct CornerIndices {
     };
 }
 
-// The sum of the rates of `table` at the indices `at` whose bit of `wanted` is set.
-[[nodiscard, gnu::always_inline]] inline int32_t level_map_corner_rates(
-    uint16_t const* const table,
-    __m128i const at,
-    uint32_t const wanted
-) {
-    alignas(16) std::array<uint8_t, 16> index{};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    _mm_store_si128(reinterpret_cast<__m128i*>(index.data()), at);
-    int32_t sum = 0;
-    for (uint32_t bits = wanted; bits != 0; bits &= bits - 1) {
-        sum += table[index[static_cast<size_t>(std::countr_zero(bits))]];
-    }
-    return sum;
-}
-
 // The rates of the low-frequency region of a luma block (its first four anti-diagonals), from
 // the scan index `first` and before the last coefficient. Its ten positions lie in the block's
 // first four rows and columns, whose contexts come from six rows of the map at once; ten
@@ -501,13 +454,13 @@ struct CornerIndices {
         base = _mm_add_epi8(base, _mm_add_epi8(twice, _mm_add_epi8(twice, twice)));
     }
     auto const wanted = static_cast<uint32_t>(_mm_movemask_epi8(reached));
-    int32_t sum = level_map_corner_rates(args.base_lf.data(), base, wanted);
+    int32_t sum = level_map_lookups(args.base_lf.data(), base, wanted);
     // `coeff_br` is coded from the first level past the base symbols.
     auto const ranged = static_cast<uint32_t>(
         _mm_movemask_epi8(_mm_and_si128(reached, _mm_cmpgt_epi8(corner.coded, _mm_set1_epi8(4))))
     );
     if (ranged != 0) {
-        sum += level_map_corner_rates(args.br_lf.data(), corner.range, ranged);
+        sum += level_map_lookups(args.br_lf.data(), corner.range, ranged);
     }
     return sum;
 }
