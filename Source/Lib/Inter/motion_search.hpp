@@ -47,6 +47,13 @@ struct MotionSearchKernels {
         int cell_rows,
         std::span<uint32_t> sads
     );
+    void (*sad_grid_row)(
+        ConstPlaneView src,
+        ConstPlaneView ref,
+        int cell_rows,
+        int positions,
+        std::span<uint32_t> sads
+    );
     void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
     void (*convolve_horizontal)(
         ConstPlaneView src,
@@ -66,6 +73,7 @@ inline constexpr MotionSearchKernels scalar_motion_search_kernels{
     .sad = sad,
     .sse = sse,
     .sad_grid = sad_grid,
+    .sad_grid_row = sad_grid_row,
     .downsample_2x2 = downsample_2x2,
     .convolve_horizontal = convolve_horizontal,
     .convolve_vertical = convolve_vertical,
@@ -288,9 +296,10 @@ using GridMatches = std::inplace_vector<FullpelMatch, max_grid_blocks>;
 );
 
 // For each block in `blocks`, the vector of least SAD over the plan, as if `fullpel_search`
-// had run once per block with no rate term. One `sad_grid` call per vector serves every
-// block. `area.source` is a whole number of 8x8 cells, at most 128 samples on a side, and every
-// block lies inside it. The bounds are those of the whole area.
+// had run once per block with no rate term. Horizontally adjacent vectors are scored together
+// by `sad_grid_row`; each block still takes the first vector of least SAD. `area.source` is a
+// whole number of 8x8 cells, at most 128 samples on a side, and every block lies inside it.
+// The bounds are those of the whole area.
 [[nodiscard]] GridMatches multi_size_search(
     SearchBlock area,
     SearchPlane ref,
