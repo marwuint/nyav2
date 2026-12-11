@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Format and lint driver, run through `meson compile -C build lint|format`."""
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
@@ -45,22 +46,72 @@ def run(cmd: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
+def format_cache_dir() -> pathlib.Path:
+    """Where files known to be formatted are recorded: outside the checkout, so every agent
+    worktree shares it. The key is content, not path."""
+    return pathlib.Path.home() / ".cache" / "clang-format-lint"
+
+
+def format_key(path: str, salt: bytes) -> str:
+    return hashlib.sha256(salt + pathlib.Path(path).read_bytes()).hexdigest()
+
+
 def format_files(write: bool) -> int:
+    """clang-format over every source, one process per file. A file that passed once is skipped
+    until its text, `.clang-format` or the clang-format version changes (`CTCACHE_DISABLE=1`
+    ignores the record)."""
     exe = shutil.which("clang-format")
     if exe is None:
         print("clang-format not found", file=sys.stderr)
         return 1
-    files = sources(("*.cpp", "*.hpp", "*.h"))
-    return run([exe, "-i", *files] if write else [exe, "--dry-run", "-Werror", *files])
+    version = subprocess.run([exe, "--version"], capture_output=True, check=True).stdout
+    salt = version + (ROOT / ".clang-format").read_bytes() + b"\0"
+    record = format_cache_dir()
+    record.mkdir(parents=True, exist_ok=True)
+    use_record = not os.environ.get("CTCACHE_DISABLE")
+
+    def one(name: str) -> tuple[int, str]:
+        marker = record / format_key(name, salt)
+        if use_record and marker.exists():
+            return 0, ""
+        cmd = [exe, "-i", name] if write else [exe, "--dry-run", "-Werror", name]
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if done.returncode == 0:
+            # After `-i` the file is formatted, so its new text is the one to record.
+            (record / format_key(name, salt)).touch()
+        return done.returncode, done.stdout + done.stderr
+
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        results = list(pool.map(one, sources(("*.cpp", "*.hpp", "*.h"))))
+    for _, text in results:
+        print(text, end="", file=sys.stderr)
+    return 1 if any(code != 0 for code, _ in results) else 0
+
+
+# Object and dependency file names. clang-tidy writes neither, and a cache keyed on the command
+# would see them differ between a built checkout and a fresh worktree.
+OUTPUT_FLAGS = ("-MQ", "-MF", "-o")
+
+
+def drop_outputs(args: list[str]) -> list[str]:
+    kept: list[str] = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in OUTPUT_FLAGS:
+            skip = True
+        elif a != "-MD":
+            kept.append(a)
+    return kept
 
 
 def tidy_database() -> pathlib.Path:
     """Write the compile database without the flags clang does not know; return its directory."""
     db = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
     for entry in db:
-        entry["command"] = " ".join(
-            a for a in entry["command"].split() if not a.startswith(GCC_ONLY)
-        )
+        args = [a for a in entry["command"].split() if not a.startswith(GCC_ONLY)]
+        entry["command"] = " ".join(drop_outputs(args))
     out = BUILD / "tidy"
     out.mkdir(exist_ok=True)
     (out / "compile_commands.json").write_text(json.dumps(db, indent=1), encoding="utf-8")
@@ -95,11 +146,29 @@ def tidy() -> int:
         print("clang-tidy not found", file=sys.stderr)
         return 1
     out = tidy_database()
+    cache = None if os.environ.get("CTCACHE_DISABLE") else shutil.which("clang-tidy-cache")
     base = [exe, "-p", str(out), "--quiet", "--extra-arg=-Wno-unknown-warning-option"]
+    env = None
+    # The cache preprocesses with the database's relative paths (`-I../Source`), so it runs in the build directory.
+    if cache is not None:
+        # Local mode, persistent between runs; the output is stored so a hit prints what a run would.
+        base = [cache, *base]
+        # The cache hashes absolute paths (arguments, `# 1 "/path"` line markers in the
+        # preprocessed source), and every agent worktree has its own root. Stripping the checkout
+        # and build roots makes the key the same in all of them, so they share one cache.
+        roots = {re.escape(str(p)) for p in (ROOT, ROOT.resolve(), BUILD, BUILD.resolve())}
+        env = {
+            "CTCACHE_LOCAL": "1",
+            "CTCACHE_SAVE_OUTPUT": "1",
+            "CTCACHE_DIR": str(pathlib.Path.home() / ".cache" / "ctcache"),
+            "CTCACHE_STRIP": os.pathsep.join(sorted(roots, key=len, reverse=True)),
+            "CTCACHE_STRIP_SRC": "1",
+            **os.environ,
+        }
 
     def one(name: str) -> tuple[int, str]:
         done = subprocess.run(
-            [*base, name], capture_output=True, text=True, check=False
+            [*base, name], capture_output=True, text=True, check=False, env=env, cwd=BUILD
         )
         return done.returncode, done.stdout + done.stderr
 
