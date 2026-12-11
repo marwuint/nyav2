@@ -536,6 +536,51 @@ void rejects_bad_rate_control_options() {
     }
 }
 
+// A tuning list names the classes of pictures from the key up; an empty entry and the classes
+// past its end keep the measured value.
+void parses_the_tuning_options() {
+    auto const tuned = parse({
+        "-i",
+        "clip.y4m",
+        "--lambda-mode",
+        "150,,140",
+        "--lambda-trellis-chroma",
+        ",80",
+        "--layer-qp-offsets",
+        "-30,-14,0,0,0,0,0",
+    });
+    CHECK(tuned.has_value());
+    if (tuned) {
+        nyav2::TuningConfig const& tuning = tuned->config.tuning;
+        CHECK(tuning.lambda_mode[0] == 150);
+        CHECK(!tuning.lambda_mode[1]);
+        CHECK(tuning.lambda_mode[2] == 140);
+        CHECK(!tuning.lambda_mode[3]);
+        CHECK(!tuning.lambda_trellis_chroma[0]);
+        CHECK(tuning.lambda_trellis_chroma[1] == 80);
+        CHECK(tuning.qp_offsets[0] == -30);
+        CHECK(tuning.qp_offsets[1] == -14);
+        CHECK(tuning.qp_offsets[6] == 0);
+        CHECK(std::ranges::none_of(tuning.lambda_motion, [](std::optional<int> const value) {
+            return value.has_value();
+        }));
+    }
+    auto const defaults = parse({"-i", "clip.y4m"});
+    CHECK(defaults.has_value());
+    if (defaults) {
+        CHECK(!defaults->config.tuning.qp_offsets[0]);
+    }
+    CHECK(
+        parse({"-i", "clip.y4m", "--lambda-motion", "1,2,3,4,5,6,7,8"}).error()
+        == "--lambda-motion: '1,2,3,4,5,6,7,8' is not a list of at most 7 numbers"
+    );
+    CHECK(
+        parse({"-i", "clip.y4m", "--lambda-trellis-luma", "128,x"}).error()
+        == "--lambda-trellis-luma: '128,x' is not a list of at most 7 numbers"
+    );
+    CHECK(nyav2::usage().contains("--layer-qp-offsets"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -552,5 +597,6 @@ int main(int argc, char** argv) {
     parses_the_command_line();
     parses_the_rate_control_options();
     rejects_bad_rate_control_options();
+    parses_the_tuning_options();
     return check_result();
 }

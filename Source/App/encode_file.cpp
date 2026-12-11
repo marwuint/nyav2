@@ -473,6 +473,58 @@ constexpr std::array structure_options{
     },
 };
 
+// A list for the classes of pictures, key first and then the layers from 0: each entry a number
+// or empty for the table's value, and classes past the list's end keep the table's.
+[[nodiscard]] bool parse_per_class(
+    std::string_view text,
+    PerPictureClass<std::optional<int>>& row
+) {
+    size_t count = 0;
+    return std::ranges::all_of(std::views::split(text, ','), [&](auto const part) {
+        std::string_view const item(part.begin(), part.end());
+        if (count == row.size()) {
+            return false;
+        }
+        std::optional<int>& value = row[count];
+        ++count;
+        return item.empty() || parse_number(item, value.emplace());
+    });
+}
+
+struct TuningOption {
+    std::string_view name;
+    PerPictureClass<std::optional<int>> TuningConfig::* field;
+    std::string_view help;
+};
+
+constexpr std::array tuning_options{
+    TuningOption{
+        .name = "--layer-qp-offsets",
+        .field = &TuningConfig::qp_offsets,
+        .help = "quantizer index offsets from --qp, -128 to 127",
+    },
+    TuningOption{
+        .name = "--lambda-mode",
+        .field = &TuningConfig::lambda_mode,
+        .help = "mode decision's lambda in 1/128 of the quantizer's, 16 to 1024",
+    },
+    TuningOption{
+        .name = "--lambda-motion",
+        .field = &TuningConfig::lambda_motion,
+        .help = "the motion search's lambda in 1/128 of mode decision's",
+    },
+    TuningOption{
+        .name = "--lambda-trellis-luma",
+        .field = &TuningConfig::lambda_trellis_luma,
+        .help = "the trellis's lambda for luma in 1/128 of mode decision's",
+    },
+    TuningOption{
+        .name = "--lambda-trellis-chroma",
+        .field = &TuningConfig::lambda_trellis_chroma,
+        .help = "the trellis's lambda for chroma in 1/128 of mode decision's",
+    },
+};
+
 // An intra tool's switch: on or off whatever the preset; the preset decides without it.
 struct ToolOption {
     std::string_view name;
@@ -1074,6 +1126,14 @@ std::string usage() {
             option.help
         );
     }
+    for (TuningOption const& option : tuning_options) {
+        text += std::format(
+            "  {:<25} {}: for key pictures, then layer 0 and up; an empty or missing entry "
+            "keeps the measured value\n",
+            std::format("{} <k,l0,..>", option.name),
+            option.help
+        );
+    }
     for (DecisionOption const& option : decision_options) {
         text += std::format(
             "  {:<25} {}\n",
@@ -1160,6 +1220,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                     return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
                 }
                 options.config.intra_tools.*option.field = on ? ToolSwitch::On : ToolSwitch::Off;
+                known = true;
+                parsed = true;
+            }
+        }
+        for (TuningOption const& option : tuning_options) {
+            if (name == option.name) {
+                if (!parse_per_class(value, options.config.tuning.*option.field)) {
+                    return std::unexpected(
+                        std::format("{}: '{}' is not a list of at most 7 numbers", name, value)
+                    );
+                }
                 known = true;
                 parsed = true;
             }

@@ -328,10 +328,10 @@ struct PictureControl {
     // The reconstruction while this picture writes it.
     PoolPtr<Picture> reconstruction;
 
-    // Mode decision configuration: the quantizer and lambda of `qindex`, and the picture's
-    // decision map, null for none.
+    // Mode decision configuration: the quantizer of `qindex`, the lambda factors of the
+    // picture's type and layer, and the picture's decision map, null for none.
     QuantizerTables quantizer;
-    int64_t rdmult = 0;
+    LambdaFactors lambda;
     DecisionMap const* decision_map = nullptr;
     // Delta q (Codec/delta_q.hpp): delta_q_res when the frame codes superblock quantizers, and
     // what each superblock is coded with, its quantizer index the frame's without delta q.

@@ -1532,13 +1532,15 @@ class SuperblockSearch {
     SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;
     int64_t satd_multiplier_ = 1;
+    // The motion search's sqrt(lambda), in 1/256 (`LambdaFactors::motion`).
+    int64_t motion_multiplier_ = 1;
     // The trellis: 0 off, 1 the block search, 2 fast, 3 full
     // (`PictureFeatures::quantizer_level`), its options
-    // without and with TCQ, and its multiplier (`rdoq_multiplier`).
+    // without and with TCQ, and its multiplier (`rdoq_multiplier`) for luma and for chroma.
     uint8_t quantizer_level_ = 0;
     RdoqOptions rdoq_options_;
     RdoqOptions tcq_options_;
-    int64_t trellis_rdmult_ = 1;
+    std::array<int64_t, 2> trellis_rdmult_{1, 1};
     CoeffCodingFlags coeff_flags_;
     std::vector<DecisionRecord>* log_ = nullptr;
     std::vector<DecisionEntry>* answers_ = nullptr;

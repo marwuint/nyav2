@@ -1,9 +1,14 @@
 #pragma once
 
+#include "Bitstream/frame_type.hpp"
+#include "Codec/prediction_structure.hpp"
 #include "Common/sample.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Globals/contracts.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
@@ -57,13 +62,79 @@ inline constexpr int rd_dist_shift = 7;
     return scaled > 0 ? scaled : 1;
 }
 
+// The unit of a lambda factor: 128 leaves a lambda as it is (the unit of avm-enc's
+// rd_layer_depth_factor and SVT-AV1's rd_frame_type_factor).
+inline constexpr int lambda_factor_one = 128;
+inline constexpr int min_lambda_factor = 16;
+inline constexpr int max_lambda_factor = 1024;
+
+// The lambdas of one picture as multiples of what `rd_multiplier` gives its quantizer index.
+struct LambdaFactors {
+    // Mode decision: the rdmult of `rd_cost`, and through it every lambda below.
+    int mode = lambda_factor_one;
+    // The motion search's weight of a vector's rate, on top of `mode`.
+    int motion = lambda_factor_one;
+    // The trellis's weight of a level's rate in a luma and in a chroma block, on top of `mode`
+    // (avm-enc's `plane_rd_mult`, which is in sixteenths).
+    int trellis_luma = lambda_factor_one;
+    int trellis_chroma = lambda_factor_one;
+
+    friend constexpr bool operator==(LambdaFactors const&, LambdaFactors const&) = default;
+};
+
+// A value per class of pictures: {key, layer 0, ..., layer 5}.
+inline constexpr size_t picture_class_count = 1 + static_cast<size_t>(max_hierarchical_levels);
+template<typename T>
+using PerPictureClass = std::array<T, picture_class_count>;
+
+// The lambda factors of a stream, one row per kind.
+struct LambdaTable {
+    using Row = PerPictureClass<int16_t>;
+    Row mode{128, 128, 128, 128, 128, 128, 128};
+    Row motion{128, 128, 128, 128, 128, 128, 128};
+    Row trellis_luma{128, 128, 128, 128, 128, 128, 128};
+    Row trellis_chroma{128, 128, 128, 128, 128, 128, 128};
+
+    friend constexpr bool operator==(LambdaTable const&, LambdaTable const&) = default;
+};
+
+// The factors of a prediction structure, from the measured table in `rd_cost.cpp`.
+[[nodiscard]] LambdaTable lambda_table(StructureConfig const& structure) NY_PRE(
+    is_valid(structure)
+);
+
+// The factors of one picture: a key's, or those of an inter picture's temporal layer.
+[[nodiscard]] constexpr LambdaFactors lambda_factors(
+    LambdaTable const& table,
+    FrameType type,
+    int temporal_layer
+) NY_PRE(temporal_layer >= 0 && temporal_layer < max_hierarchical_levels) {
+    size_t const index = type == FrameType::Key ? 0 : 1 + static_cast<size_t>(temporal_layer);
+    return {
+        .mode = table.mode[index],
+        .motion = table.motion[index],
+        .trellis_luma = table.trellis_luma[index],
+        .trellis_chroma = table.trellis_chroma[index],
+    };
+}
+
+// `rdmult` times `factor` / 128, rounded.
+[[nodiscard]] constexpr int64_t apply_lambda_factor(int64_t rdmult, int factor) NY_PRE(
+    rdmult >= 0 && factor >= min_lambda_factor && factor <= max_lambda_factor
+) {
+    int64_t const scaled = ((rdmult * factor) + (lambda_factor_one / 2)) / lambda_factor_one;
+    return scaled > 0 ? scaled : 1;
+}
+
 // The multiplier RDOQ weighs its transform-domain distortion with, so that its costs are those
-// of `rd_cost` with `rdmult` (about four times over: see above). avm-enc multiplies by 17/16
-// for luma and 13/16 for chroma on top (`plane_rd_mult`); this one does not, so the levels it
-// chooses are the cheapest under the cost the search compares. Clamped to what RDOQ accepts.
-[[nodiscard]] constexpr int64_t rdoq_multiplier(int64_t rdmult) NY_PRE(rdmult >= 0) {
+// of `rd_cost` with `rdmult` (about four times over: see above), times the plane's `factor`.
+// With a factor of 128 the levels it chooses are the cheapest under the cost the search
+// compares. Clamped to what RDOQ accepts.
+[[nodiscard]] constexpr int64_t rdoq_multiplier(int64_t rdmult, int factor) NY_PRE(
+    rdmult >= 0 && factor >= min_lambda_factor && factor <= max_lambda_factor
+) {
     constexpr int64_t limit = (int64_t{1} << 32) - 1;
-    return rdmult < limit / 4 ? rdmult * 4 : limit;
+    return rdmult < limit / 4 ? std::min(apply_lambda_factor(rdmult * 4, factor), limit) : limit;
 }
 
 // avm-enc's D of a pixel-domain sum of squared errors.

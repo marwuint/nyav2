@@ -3,6 +3,7 @@
 #include "Bitstream/sequence_header.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
+#include "Codec/rd_cost.hpp"
 #include "Codec/scene_detection.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
@@ -190,6 +191,18 @@ struct LookaheadConfig {
     TemporalPrefilter const* prefilter = nullptr;
 };
 
+// Values in place of the measured tables', for measuring them again: per class of pictures
+// {key, layer 0, ..., layer 5}, nullopt for the table's value.
+struct TuningConfig {
+    // Quantizer index offsets from the `--qp` base (`LayerOffsets`), -128 to 127.
+    PerPictureClass<std::optional<int>> qp_offsets{};
+    // Lambda factors in 1/128 (`LambdaTable`), 16 to 1024.
+    PerPictureClass<std::optional<int>> lambda_mode{};
+    PerPictureClass<std::optional<int>> lambda_motion{};
+    PerPictureClass<std::optional<int>> lambda_trellis_luma{};
+    PerPictureClass<std::optional<int>> lambda_trellis_chroma{};
+};
+
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
 struct EncoderConfig {
     int width = 0;
@@ -240,6 +253,7 @@ struct EncoderConfig {
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
     IntraToolConfig intra_tools{};
+    TuningConfig tuning{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -261,6 +275,7 @@ enum class ConfigError : uint8_t {
     LoopFilter,
     Decisions,
     DecisionModels,
+    Tuning,
     OutOfMemory,
 };
 
@@ -362,6 +377,8 @@ class SequenceControl {
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};
     RateControlConfig rate_control;
+    // The lambda factors of each class of pictures (Codec/rd_cost.hpp).
+    LambdaTable lambda;
 
     // Kernels of the instruction set chosen at start.
     KernelTable const* kernels = nullptr;

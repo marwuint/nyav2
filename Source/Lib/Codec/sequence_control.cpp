@@ -6,6 +6,10 @@
 #include "Codec/temporal_filter.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -23,6 +27,40 @@ constexpr int max_tiles_per_axis = 64;
 constexpr int max_coding_states = 8;
 // AVM's AVM_BORDER_IN_PIXELS: a 256-sample superblock plus the interpolation margin.
 constexpr int picture_border = 288;
+
+[[nodiscard]] bool tuning_valid(TuningConfig const& tuning) {
+    auto const within = [](PerPictureClass<std::optional<int>> const& row, int low, int high) {
+        return std::ranges::all_of(row, [&](std::optional<int> const value) {
+            return !value || (*value >= low && *value <= high);
+        });
+    };
+    return within(tuning.qp_offsets, -128, 127)
+           && within(tuning.lambda_mode, min_lambda_factor, max_lambda_factor)
+           && within(tuning.lambda_motion, min_lambda_factor, max_lambda_factor)
+           && within(tuning.lambda_trellis_luma, min_lambda_factor, max_lambda_factor)
+           && within(tuning.lambda_trellis_chroma, min_lambda_factor, max_lambda_factor);
+}
+
+[[nodiscard]] LayerOffsets tuned_offsets(LayerOffsets offsets, TuningConfig const& tuning) {
+    offsets.key = tuning.qp_offsets[0].value_or(offsets.key);
+    for (size_t layer = 0; layer < offsets.layers.size(); ++layer) {
+        offsets.layers[layer] = tuning.qp_offsets[layer + 1].value_or(offsets.layers[layer]);
+    }
+    return offsets;
+}
+
+[[nodiscard]] LambdaTable tuned_lambda(LambdaTable table, TuningConfig const& tuning) {
+    auto const tune = [](LambdaTable::Row& row, PerPictureClass<std::optional<int>> const& values) {
+        for (size_t i = 0; i < row.size(); ++i) {
+            row[i] = static_cast<int16_t>(values[i].value_or(row[i]));
+        }
+    };
+    tune(table.mode, tuning.lambda_mode);
+    tune(table.motion, tuning.lambda_motion);
+    tune(table.trellis_luma, tuning.lambda_trellis_luma);
+    tune(table.trellis_chroma, tuning.lambda_trellis_chroma);
+    return table;
+}
 
 [[nodiscard]] bool superblock_size_from(int samples, BlockSize& size) {
     switch (samples) {
@@ -143,6 +181,9 @@ constexpr int picture_border = 288;
     if (!loop_filter_config_valid(config.filters)) {
         return std::unexpected(ConfigError::LoopFilter);
     }
+    if (!tuning_valid(config.tuning)) {
+        return std::unexpected(ConfigError::Tuning);
+    }
     DecisionConfig const& decisions = config.decisions;
     if (decisions.full_search_per_mille < 0 || decisions.full_search_per_mille > 1000
         || decisions.map_fallback == PolicyKind::Map) {
@@ -233,6 +274,9 @@ std::string_view config_error_message(ConfigError error) {
                "full or preset";
     case ConfigError::DecisionModels:
         return "an embedded decision model does not load";
+    case ConfigError::Tuning:
+        return "a layer qp offset must be between -128 and 127 and a lambda factor between 16 "
+               "and 1024";
     case ConfigError::OutOfMemory:
         break;
     }
@@ -318,7 +362,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.rate_control = {
         .mode = config.rate_control_mode,
         .qp = config.qp,
-        .offsets = layer_offsets(seq.structure),
+        .offsets = tuned_offsets(layer_offsets(seq.structure), config.tuning),
         .bitrate = config.bitrate,
         .buffer = config.buffer,
         .frame_rate_num = config.frame_rate_num,
@@ -329,6 +373,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         .lookahead = planned ? mini_gop_size(seq.structure) : 0,
         .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
     };
+    seq.lambda = tuned_lambda(lambda_table(seq.structure), config.tuning);
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
     // Every hardware thread, SMT siblings included. A second thread on each core shortened a

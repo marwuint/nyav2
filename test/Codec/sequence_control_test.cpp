@@ -421,6 +421,51 @@ void carries_the_rate_control_settings() {
     }
 }
 
+// A tuning value replaces the measured one of its class of pictures and no other, and one out
+// of range is an error.
+void tuning_replaces_single_table_values() {
+    for (auto const kind :
+         {nyav2::StructureKind::RandomAccess, nyav2::StructureKind::LowDelay}) {
+        EncoderConfig config = valid();
+        config.prediction_structure = kind;
+        auto const measured = SequenceControl::create(config);
+        config.tuning.qp_offsets[0] = -40;
+        config.tuning.qp_offsets[3] = 5;
+        config.tuning.lambda_mode[2] = 200;
+        config.tuning.lambda_motion[0] = 64;
+        config.tuning.lambda_trellis_luma[6] = 140;
+        config.tuning.lambda_trellis_chroma[1] = 80;
+        auto const tuned = SequenceControl::create(config);
+        CHECK(measured.has_value() && tuned.has_value());
+        if (!measured || !tuned) {
+            continue;
+        }
+        nyav2::LayerOffsets offsets = measured->rate_control.offsets;
+        offsets.key = -40;
+        offsets.layers[2] = 5;
+        CHECK(tuned->rate_control.offsets.key == offsets.key);
+        CHECK(tuned->rate_control.offsets.layers == offsets.layers);
+        nyav2::LambdaTable lambda = measured->lambda;
+        CHECK(lambda == nyav2::lambda_table(measured->structure));
+        lambda.mode[2] = 200;
+        lambda.motion[0] = 64;
+        lambda.trellis_luma[6] = 140;
+        lambda.trellis_chroma[1] = 80;
+        CHECK(tuned->lambda == lambda);
+    }
+    for (int const bad : {15, 1025, -128}) {
+        EncoderConfig config = valid();
+        config.tuning.lambda_trellis_chroma[4] = bad;
+        CHECK(SequenceControl::create(config).error() == ConfigError::Tuning);
+    }
+    for (int const bad : {-129, 128}) {
+        EncoderConfig config = valid();
+        config.tuning.qp_offsets[1] = bad;
+        CHECK(SequenceControl::create(config).error() == ConfigError::Tuning);
+    }
+    CHECK(nyav2::config_error_message(ConfigError::Tuning).contains("lambda factor"));
+}
+
 } // namespace
 
 int main() {
@@ -429,5 +474,6 @@ int main() {
     rejects_each_bad_setting();
     rejects_bad_scene_and_rate_settings();
     carries_the_rate_control_settings();
+    tuning_replaces_single_table_values();
     return check_result();
 }
