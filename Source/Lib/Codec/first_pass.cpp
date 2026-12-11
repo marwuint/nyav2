@@ -73,6 +73,7 @@ struct BlockSatd {
 
 void FirstPassPicture::clear() {
     stats = {};
+    fast_blocks = 0;
     regions = {};
 }
 
@@ -178,6 +179,7 @@ void first_pass_inter(
     [[gnu::uninitialized]] BlockResidual residual;
     int64_t inter_cost = 0;
     int32_t intra_blocks = 0;
+    int32_t fast_blocks = 0;
     size_t index = 0;
     for (int row = 0; row < rows; ++row) {
         PassVector left{};
@@ -242,12 +244,18 @@ void first_pass_inter(
             if (spatial < temporal) {
                 ++intra_blocks;
             }
+            // Two samples of the smallest pyramid level normally span eight source
+            // pixels. Ignore vectors that predict no better than an intra block.
+            if (temporal < spatial && std::max(std::abs(best.x), std::abs(best.y)) >= 2) {
+                ++fast_blocks;
+            }
             inter_cost += std::min(temporal, spatial);
             motion[col_index] = static_cast<int8_t>(best.x);
             motion[col_index + 1] = static_cast<int8_t>(best.y);
             left = best;
         }
     }
+    picture.fast_blocks = fast_blocks;
     picture.stats.inter_cost = inter_cost;
     picture.stats.intra_blocks = intra_blocks;
 }

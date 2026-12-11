@@ -67,6 +67,9 @@ struct FirstPassPicture {
     std::array<RegionHistogram, scene_region_count> regions{};
     // Each block's spatial cost, in raster order.
     std::vector<uint32_t> block_costs;
+    // Transient motion evidence for the planner. The second pass repeats the same
+    // motion search even when the statistics file came from a different preset.
+    int32_t fast_blocks = 0;
     int block_cols = 0;
     int block_rows = 0;
 

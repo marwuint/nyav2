@@ -712,6 +712,15 @@ constexpr std::array rate_options{
         .help = "level of the buffer the controller steers to (default 600)",
     },
     RateOption{
+        .name = "--adaptive-mini-gop",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.adaptive_mini_gop);
+            },
+        .help = "shorten random-access mini-GOPs on fast motion (default 0)",
+    },
+    RateOption{
         .name = "--scd",
         .value = "<0|1>",
         .parse =

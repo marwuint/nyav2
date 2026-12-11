@@ -161,7 +161,7 @@ class PictureDecision final : public OrderedStage {
         }
         int64_t const display_order = picture->display_order;
         held_.push_back(std::move(picture));
-        planner_.push(display_order, request, plans_);
+        planner_.push(display_order, request, plans_, &held_.back()->first_pass);
         release(out);
     }
 

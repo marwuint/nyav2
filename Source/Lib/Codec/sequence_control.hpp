@@ -215,6 +215,7 @@ struct EncoderConfig {
     // earliest key a scene cut may place.
     SceneConfig scene{};
     int min_key_interval = 0;
+    bool adaptive_mini_gop = false;
     // Rate control (Codec/rate_control.hpp): the mode, the bitrate in bits per second that
     // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer.
     RateControlMode rate_control_mode = RateControlMode::Crf;

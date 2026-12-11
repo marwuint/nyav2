@@ -1,5 +1,7 @@
 #include "Codec/prediction_structure.hpp"
 
+#include "Codec/first_pass.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -11,6 +13,15 @@ namespace {
 
 // Base pictures a random access base picture refers to: the latest ones.
 constexpr size_t kept_base_count = 2;
+
+// SVT-AV1's dynamic mini-GOP uses early motion and distortion. Here each picture
+// votes with the adjacent-frame search the first pass already made. A pan can be
+// well predicted despite large vectors, and occlusion can defeat the search entirely.
+[[nodiscard]] bool active(FirstPassPicture const& picture) {
+    FirstPassStats const& stats = picture.stats;
+    return (stats.blocks > 0 && picture.fast_blocks * 4 >= stats.blocks)
+           || (stats.intra_cost > 0 && stats.inter_cost * 5 >= stats.intra_cost * 2);
+}
 
 // Closest first; of two at the same distance the earlier one.
 void rank_references(int64_t display_order, std::vector<int64_t>& candidates, int limit) {
@@ -55,7 +66,8 @@ int mini_gop_size(StructureConfig const& config) {
 void StructurePlanner::push(
     int64_t display_order,
     KeyRequest request,
-    std::vector<PicturePlan>& out
+    std::vector<PicturePlan>& out,
+    FirstPassPicture const* analysis
 ) {
     bool const cut = request == KeyRequest::SceneCut && last_key_ >= 0;
     bool const cut_key = cut && display_order - last_key_ >= config_.min_key_interval;
@@ -75,7 +87,16 @@ void StructurePlanner::push(
         return;
     }
     pending_.push_back(display_order);
-    if (std::cmp_equal(pending_.size(), mini_gop_size(config_))) {
+    int const maximum = mini_gop_size(config_);
+    int const count = static_cast<int>(pending_.size());
+    if (config_.adaptive_mini_gop && analysis != nullptr && active(*analysis)) {
+        ++active_pictures_;
+    }
+    // Decide at powers of two. Sustained activity ends a group at a quarter of its
+    // maximum, a simple majority at half. Never split below a pair.
+    bool const quarter = count * 4 == maximum && active_pictures_ * 4 >= count * 3;
+    bool const half = count * 2 == maximum && active_pictures_ * 2 > count;
+    if (count == maximum || (count >= 2 && (quarter || half))) {
         plan_mini_gop(std::nullopt, out);
     }
 }
@@ -190,6 +211,7 @@ void StructurePlanner::plan_mini_gop(std::optional<int64_t> right, std::vector<P
         }
     }
     pending_.clear();
+    active_pictures_ = 0;
 }
 
 void StructurePlanner::plan_low_delay(int64_t display_order, std::vector<PicturePlan>& out) {

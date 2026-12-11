@@ -1,3 +1,4 @@
+#include "Codec/first_pass.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "check.hpp"
 
@@ -647,6 +648,36 @@ void a_scene_cut_after_an_open_key() {
     check_plan(config, 40, {}, {23});
 }
 
+// A still run fills all 16 positions. Large vectors shorten the next group to four,
+// a cut ends another early, then still pictures fill the hierarchy again.
+void motion_shortens_the_hierarchy() {
+    StructurePlanner planner({.levels = 5, .adaptive_mini_gop = true});
+    std::vector<PicturePlan> plans;
+    nyav2::FirstPassPicture analysis;
+    analysis.stats.blocks = 16;
+    analysis.stats.intra_cost = 100;
+    for (int display = 0; display <= 40; ++display) {
+        analysis.fast_blocks = display > 16 && display <= 20 ? 8 : 0;
+        planner.push(
+            display,
+            display == 24 ? KeyRequest::SceneCut : KeyRequest::None,
+            plans,
+            &analysis
+        );
+    }
+    planner.finish(plans);
+    DecoderModel decoder;
+    std::vector<int64_t> bases;
+    for (PicturePlan const& plan : plans) {
+        CHECK(decoder.decode(plan));
+        if (plan.temporal_layer == 0) {
+            bases.push_back(plan.display_order);
+        }
+    }
+    CHECK((bases == std::vector<int64_t>{0, 16, 20, 23, 24, 40}));
+    CHECK(decoder.finish().size() == 41);
+}
+
 // A broken plan fails the decoder model: a refresh that overwrites a slot still needed.
 void a_wrong_refresh_is_caught() {
     std::vector<PicturePlan> plans = plan_stream({.levels = 3, .max_references = 2}, 5);
@@ -665,6 +696,7 @@ void a_wrong_refresh_is_caught() {
 
 int main() {
     every_structure_decodes_in_display_order();
+    motion_shortens_the_hierarchy();
     shapes_of_the_structures();
     scene_cuts_decode_in_display_order();
     a_scene_cut_places_a_closed_key();

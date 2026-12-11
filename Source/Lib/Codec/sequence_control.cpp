@@ -314,6 +314,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         .open_gop = config.open_gop,
         .max_references = config.max_references,
         .min_key_interval = config.min_key_interval,
+        .adaptive_mini_gop = config.adaptive_mini_gop,
     };
     seq.scene = config.scene;
     seq.cdf_averaging = config.cdf_averaging;

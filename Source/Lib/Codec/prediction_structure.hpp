@@ -15,6 +15,8 @@
 
 namespace nyav2 {
 
+struct FirstPassPicture;
+
 inline constexpr int max_hierarchical_levels = 6;
 // Slots of the decoded picture buffer the encoder uses (NumRefFrames).
 inline constexpr int reference_slot_count = 8;
@@ -43,6 +45,8 @@ struct StructureConfig {
     int max_references = 4;
     // Pictures from a key to the earliest key a scene cut may place. 0: a cut always places one.
     int min_key_interval = 0;
+    // The configured hierarchy is an upper bound. Motion may shorten a mini-GOP.
+    bool adaptive_mini_gop = false;
 };
 
 [[nodiscard]] bool is_valid(StructureConfig const& config);
@@ -102,7 +106,12 @@ class StructurePlanner {
 
     // The next picture in display order. The key interval counts from a key the request
     // places. Appends the pictures that can now be planned to `out`.
-    void push(int64_t display_order, KeyRequest request, std::vector<PicturePlan>& out);
+    void push(
+        int64_t display_order,
+        KeyRequest request,
+        std::vector<PicturePlan>& out,
+        FirstPassPicture const* analysis = nullptr
+    );
 
     // No picture follows.
     void finish(std::vector<PicturePlan>& out);
@@ -135,6 +144,7 @@ class StructurePlanner {
     int64_t anchor_ = -1;
     // Pictures after `anchor_` waiting for their mini-GOP.
     std::vector<int64_t> pending_;
+    int active_pictures_ = 0;
     // Reference pictures kept for later mini-GOPs, newest last: the latest base pictures, or
     // with low delay the latest reference pictures.
     std::vector<int64_t> kept_;
