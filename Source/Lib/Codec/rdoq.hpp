@@ -9,6 +9,7 @@
 #include "Globals/contracts.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantize.hpp"
+#include "Quant/rounding.hpp"
 #include "Quant/tcq_search.hpp"
 
 #include <array>
@@ -69,26 +70,6 @@ inline constexpr int64_t rdoq_no_cost = tcq_search_no_cost;
 inline constexpr int rdoq_max_coeffs = 32 * 32;
 // TCQ states (AV2 spec 5.20.7.27 `Tcq_Next_State`, the eight-state machine).
 inline constexpr int rdoq_tcq_states = 8;
-
-// The fixed point of a rounding offset: 1/256 of a quantizer step.
-inline constexpr int rounding_bits = 8;
-// Round to the nearest reconstruction.
-inline constexpr uint8_t round_to_nearest = 1 << (rounding_bits - 1);
-
-// The plain rounding offset of each coefficient (its dead zone), in 1/256 of the distance
-// between the two reconstructions around the coefficient: the upper one is chosen when the
-// coefficient is at least `256 - offset` 256ths of the way to it. 128 rounds to the nearest,
-// smaller values widen the dead zone. `per_position` is empty (every coefficient uses
-// `uniform`) or holds one offset per coded coefficient in raster order. A rounding table or
-// a model predicting the offsets plugs in here.
-struct RoundingOffsets {
-    std::span<uint8_t const> per_position;
-    uint8_t uniform = round_to_nearest;
-
-    [[nodiscard]] constexpr int at(int const pos) const {
-        return per_position.empty() ? uniform : per_position[static_cast<size_t>(pos)];
-    }
-};
 
 // One transform block to quantize.
 struct RdoqBlock {
