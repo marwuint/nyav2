@@ -47,6 +47,13 @@ struct MotionSearchKernels {
         int cell_rows,
         std::span<uint32_t> sads
     );
+    void (*sad_grid_row)(
+        ConstPlaneView src,
+        ConstPlaneView ref,
+        int cell_rows,
+        int positions,
+        std::span<uint32_t> sads
+    );
     void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
     void (*convolve_horizontal)(
         ConstPlaneView src,
@@ -66,6 +73,7 @@ inline constexpr MotionSearchKernels scalar_motion_search_kernels{
     .sad = sad,
     .sse = sse,
     .sad_grid = sad_grid,
+    .sad_grid_row = sad_grid_row,
     .downsample_2x2 = downsample_2x2,
     .convolve_horizontal = convolve_horizontal,
     .convolve_vertical = convolve_vertical,
@@ -91,6 +99,28 @@ using MotionCost = uint64_t;
 // The rate term of a vector, in the units of the distortion it is added to (the caller folds
 // lambda in). It gets the full vector in 1/8 samples and returns 0 for a pure-distortion search.
 using MvCostFn = std::function_ref<MotionCost(Mv) const>;
+
+// The same for several vectors at once: `costs[i]` is the rate term of `mvs[i]`. A search calls
+// it once for the candidates it scores together.
+using MvCostsFn =
+    std::function_ref<void(std::span<Mv const> mvs, std::span<MotionCost> costs) const>;
+
+// A rate per vector as an `MvCostsFn`: `each_mv_cost(f)` costs `mvs[i]` at `f(mvs[i])`.
+template<typename Cost>
+struct EachMvCost {
+    Cost cost;
+
+    void operator()(std::span<Mv const> const mvs, std::span<MotionCost> const costs) const {
+        for (size_t i = 0; i < mvs.size(); ++i) {
+            costs[i] = cost(mvs[i]);
+        }
+    }
+};
+
+template<typename Cost>
+[[nodiscard]] constexpr EachMvCost<Cost> each_mv_cost(Cost cost) {
+    return {.cost = std::move(cost)};
+}
 
 // Whether a SAD reads every row, or every other row doubled (SVT-AV1's sub-sampled SAD).
 enum class SadRows : uint8_t {
@@ -266,9 +296,10 @@ using GridMatches = std::inplace_vector<FullpelMatch, max_grid_blocks>;
 );
 
 // For each block in `blocks`, the vector of least SAD over the plan, as if `fullpel_search`
-// had run once per block with no rate term. One `sad_grid` call per vector serves every
-// block. `area.source` is a whole number of 8x8 cells, at most 128 samples on a side, and every
-// block lies inside it. The bounds are those of the whole area.
+// had run once per block with no rate term. Horizontally adjacent vectors are scored together
+// by `sad_grid_row`; each block still takes the first vector of least SAD. `area.source` is a
+// whole number of 8x8 cells, at most 128 samples on a side, and every block lies inside it.
+// The bounds are those of the whole area.
 [[nodiscard]] GridMatches multi_size_search(
     SearchBlock area,
     SearchPlane ref,
@@ -429,11 +460,24 @@ enum class SubpelMetric : uint8_t {
     Sse,
 };
 
+// How a step chooses the vectors around its centre.
+enum class SubpelShape : uint8_t {
+    // `pattern` scaled by the step, around a centre that moves to the best vector at most
+    // `max_moves` times per step.
+    Pattern,
+    // SVT-AV1's tree (svt_av1_find_best_sub_pixel_tree): the four vectors one step across a
+    // side of the centre, then the corner between the better of each pair. Where that moved
+    // the best and `max_moves` is above 1, the two vectors beside the best that lead away
+    // from the centre, and the corner beyond them when one of the two is better. At most 8
+    // vectors a step, where the square pattern scores up to 13. `pattern` is not read, and
+    // no step is taken with a `max_moves` of 0.
+    Tree,
+};
+
 // Every start (1/8 samples) is evaluated, after it is clamped into the bounds and lowered to
-// `precision`, and the best is the first centre. Then for each step of 1/2, 1/4 and 1/8 sample
-// that `precision` allows, the pattern scaled by the step is evaluated around the centre, which
-// moves to the best vector at most `max_moves` times per step. Predictions use `filter` for
-// both directions, through the two passes of 7.13.3.18.
+// `precision`, and the best is the first centre. Then each step of 1/2, 1/4 and 1/8 sample
+// that `precision` allows evaluates the vectors of `shape` around the centre and moves to the
+// best. Predictions use `filter` for both directions, through the two passes of 7.13.3.18.
 struct SubpelPlan {
     std::span<Mv const> starts;
     std::span<FullpelMv const> pattern;
@@ -441,6 +485,7 @@ struct SubpelPlan {
     int max_moves = 1;
     InterpFilter filter = InterpFilter::EightTap;
     SubpelMetric metric = SubpelMetric::Sad;
+    SubpelShape shape = SubpelShape::Pattern;
 };
 
 [[nodiscard]] constexpr bool subpel_plan_valid(SubpelPlan const& plan) {
@@ -457,14 +502,16 @@ struct SubpelMatch {
     friend constexpr bool operator==(SubpelMatch, SubpelMatch) = default;
 };
 
-// The best vector the plan reaches, by distortion + mv_cost. The result is a multiple of the
-// precision's step.
+// The best vector the plan reaches, by distortion + rate. The result is a multiple of the
+// precision's step. The candidates around one centre are scored together: `mv_costs` is called
+// once for them, those in one column share the horizontal pass of their predictions, and a
+// vector the search scored before is not scored again (it cannot win: ties go to the first).
 [[nodiscard]] SubpelMatch subpel_search(
     SearchBlock block,
     SearchPlane ref,
     SubpelPlan const& plan,
     BitDepth depth,
-    MvCostFn mv_cost,
+    MvCostsFn mv_costs,
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && subpel_plan_valid(plan));
 

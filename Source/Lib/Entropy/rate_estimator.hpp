@@ -6,7 +6,7 @@
 #include "Entropy/frame_context.hpp"
 #include "Entropy/inter_mode_writer.hpp"
 #include "Entropy/intra_mode_writer.hpp"
-#include "Entropy/level_contexts.hpp"
+#include "Entropy/level_map_rate.hpp"
 #include "Entropy/mv_writer.hpp"
 #include "Entropy/palette_tokens.hpp"
 #include "Entropy/partition_writer.hpp"
@@ -177,6 +177,9 @@ enum class Adaptation : uint8_t {
     // the real cost by the arithmetic rounding only. The counter adapts the CDFs it codes with
     // and puts them back when it is destroyed.
     WithinItem,
+    // The same costs, and the CDFs stay adapted: the state the range encoder leaves, without
+    // its arithmetic.
+    Committed,
 };
 
 // The encoder the syntax writers are instantiated with for rate estimation: the
@@ -219,6 +222,8 @@ class CostCounter {
             saved.cdf = cdf.data();
             saved.size = static_cast<uint8_t>(cdf_size(nsymbs));
             std::copy_n(cdf.begin(), saved.size, saved.saved.begin());
+            update_cdf(cdf, symbol, nsymbs);
+        } else if (adaptation_ == Adaptation::Committed) {
             update_cdf(cdf, symbol, nsymbs);
         }
     }
@@ -672,14 +677,18 @@ struct CoeffRate {
 // The same for a caller that knows where the non-zero coefficients are (a quantizer does):
 // `nz` must be `non_zero_range(block.coeffs, ctx.scan.scan)`. Saves a pass over the block.
 //
-// `level_contexts` (Quant/level_contexts.hpp, the dispatch table's entry) switches a block of
-// the 2D class to the vector pass: the contexts of its whole level map at once, then the rate
-// by table look-ups. The result is the same; the pass pays from about a dozen coefficients up,
-// so a caller passes it for blocks that have that many.
+// `level_map_rate` (Quant/level_map_rate.hpp, the dispatch table's entry) switches a block of
+// the 2D class to the vector pass: the contexts of its whole level map at once, and the rates
+// of its positions as table look-ups. The result is the same; the pass pays from a few
+// coefficients up, so a caller passes it for blocks that have that many.
+//
+// `quantizer`, for a block with TCQ on that pass, is what a caller that walked the decoder's
+// states already has: per raster position, bit 1 of the state before each coefficient below
+// `nz.end` in scan order (the other positions hold anything). Empty: derived here.
 [[nodiscard]] CoeffRate
-coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block, NonZeroRange nz, LevelContextsFn level_contexts = nullptr) NY_PRE(
-    coeff_rate_args_valid(block)
-) NY_PRE(ctx.tables != nullptr) NY_PRE(nz.end >= 0 && nz.end <= ctx.seg_eob && nz.first >= 0 && nz.first <= nz.end);
+coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block, NonZeroRange nz, LevelMapRateFn level_map_rate = nullptr, std::span<uint8_t const> quantizer = {}) NY_PRE(coeff_rate_args_valid(block)) NY_PRE(ctx.tables != nullptr) NY_PRE(
+    nz.end >= 0 && nz.end <= ctx.seg_eob && nz.first >= 0 && nz.first <= nz.end
+) NY_PRE(quantizer.empty() || std::cmp_equal(quantizer.size(), ctx.seg_eob));
 
 } // namespace nyav2
 

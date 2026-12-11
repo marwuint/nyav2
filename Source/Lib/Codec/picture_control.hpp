@@ -182,10 +182,12 @@ struct FrameSetup {
 // Per-superblock results that later stages of the same picture read.
 struct SuperblockState {
     // Mode decision, for entropy coding: the partition of every block of the superblock's
-    // tree in the order `walk_partition` visits them, and the quantized coefficients of every
-    // transform block in the order `for_each_tx_block` visits them, each block's coded size
-    // in raster order. Capacity is reserved once, so coding a picture does not allocate.
+    // tree in the order `walk_partition` visits them, the end of block (`coded_eob`) of every
+    // transform block in the order `for_each_tx_block` visits them, and the quantized
+    // coefficients of those that have any, each block's coded size in raster order. Capacity
+    // is reserved once, so coding a picture does not allocate.
     std::vector<PartitionType> partitions;
+    std::vector<uint16_t> eobs;
     std::vector<Coeff> coefficients;
     // The transform of every luma transform block, in coding order; DCT_DCT for a block
     // without coefficients.

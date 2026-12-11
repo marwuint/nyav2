@@ -39,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <print>
 #include <random>
 #include <span>
@@ -1075,6 +1076,97 @@ void check_block_search() {
 // ---------------------------------------------------------------------------------------------
 // Determinism, allocation and the log.
 
+// A search given the cost `round_levels` returned for the block makes the same choice at the
+// same cost as one that rounds the block itself, with the same levels unless rounding is the
+// choice, which it then reports by its cost alone.
+void check_known_rounding() {
+    Rng rng(20261212); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    auto const work = std::make_unique<RdoqWorkspace>();
+    int cases = 0;
+    std::array<int, 3> choices{};
+    for (BitDepth const depth : {BitDepth::Eight, BitDepth::Ten}) {
+        for (size_t s = 0; s < tx_size_count; ++s) {
+            for (int i = 0; i < 80; ++i) {
+                int const top = max_qindex(depth);
+                int const qindex =
+                    std::clamp(((i / 20) * top / 4) + below(rng, (top / 4) + 1), 1, top);
+                Case const k = random_case(rng, depth, static_cast<TxSize>(s), qindex);
+                Outputs const rounding = run_rounding(k);
+                // The search of the block's kind, and the whole-block search where it applies.
+                for (bool const whole_block : {false, true}) {
+                    if (whole_block && !k.ctx.use_tcq) {
+                        continue;
+                    }
+                    auto const search = [&](std::optional<int64_t> const known) {
+                        Outputs o;
+                        o.q.assign(static_cast<size_t>(k.count()), 7);
+                        o.dq.assign(static_cast<size_t>(k.count()), 7);
+                        QuantOutput const out{.qcoeff = o.q, .dqcoeff = o.dq};
+                        if (whole_block) {
+                            o.result = tcq_block_quantize(
+                                k.block(),
+                                *work,
+                                out,
+                                nullptr,
+                                {.rounding = known}
+                            );
+                        } else if (k.ctx.use_tcq) {
+                            o.result = tcq_quantize(
+                                k.block(),
+                                {},
+                                *work,
+                                out,
+                                nullptr,
+                                {.rounding = known}
+                            );
+                        } else {
+                            o.result = rdoq_quantize(
+                                k.block(),
+                                {},
+                                *work,
+                                out,
+                                nullptr,
+                                {.rounding = known}
+                            );
+                        }
+                        return o;
+                    };
+                    Outputs const alone = search(std::nullopt);
+                    Outputs const given = search(rounding.result.cost);
+                    ++cases;
+                    ++choices[static_cast<size_t>(alone.result.choice)];
+                    CHECK(given.result.choice == alone.result.choice);
+                    CHECK(given.result.cost == alone.result.cost);
+                    if (alone.result.choice == RdoqChoice::Rounding) {
+                        CHECK(alone.q == rounding.q);
+                        CHECK(given.result.cost == rounding.result.cost);
+                    } else {
+                        CHECK(given.result.eob == alone.result.eob);
+                        CHECK(given.result.rate.total() == alone.result.rate.total());
+                        CHECK(given.result.distortion == alone.result.distortion);
+                        CHECK(given.result.search_estimate == alone.result.search_estimate);
+                        CHECK(given.result.search_exact == alone.result.search_exact);
+                        CHECK(given.q == alone.q);
+                        CHECK(given.dq == alone.dq);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(cases > 4000);
+    CHECK(choices[0] > 500);
+    CHECK(choices[1] > 100);
+    CHECK(choices[2] > 100);
+    std::println(
+        "known rounding: {} searches, the same with the rounding cost given (search {}, "
+        "rounding {}, all-zero {})",
+        cases,
+        choices[0],
+        choices[1],
+        choices[2]
+    );
+}
+
 void check_determinism_and_allocation() {
     Rng rng(99); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     // `dirty` serves every block in turn and starts with garbage in all but its level buffers,
@@ -1430,6 +1522,7 @@ int main(int const argc, char const* const* const argv) {
     check_properties();
     check_exhaustive();
     check_block_search();
+    check_known_rounding();
     check_determinism_and_allocation();
     check_log();
     check_sweep_digest();

@@ -8,6 +8,7 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/scan.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Globals/contracts.hpp"
 
@@ -182,6 +183,14 @@ struct NonZeroRange {
     std::span<int16_t const> scan
 ) NY_PRE(scan.size() >= coeffs.size());
 
+// The same range from both directions of the scan: the block is read in raster order, where the
+// zeros of most of it are skipped by groups, and only the coefficients that are not zero look up
+// their place in the scan.
+[[nodiscard]] NonZeroRange non_zero_range(
+    std::span<int32_t const> coeffs,
+    ScanOrder const& scan
+) NY_PRE(scan.iscan.size() >= coeffs.size());
+
 // Spec `parityHiding` and the `isHidden` it leads to: at least PHTHRESH non-zero coefficients
 // after the DC in scan order. `sum_parity` is the spec's `sumAbs1`.
 struct HiddenParity {
@@ -205,16 +214,17 @@ struct HiddenParity {
 [[nodiscard]] int coded_eob(CoeffBlock const& block) NY_PRE(is_codable(block));
 
 // `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
-// without coding it; the .cpp instantiates both.
-// Writes `all_zero` and, when the block has coefficients, the end of block. Returns
-// `coded_eob(block)`; when it is not 0 the caller writes the transform type syntax next and
-// then calls `write_coeff_levels`.
+// without coding it; the .cpp instantiates both. The writers take the block's end of block,
+// `coded_eob(block)`, from the caller, who mostly knows it: finding it reads every level.
+// Writes `all_zero` and, when the block has coefficients, the end of block. When `eob` is not
+// 0 the caller writes the transform type syntax next and then calls `write_coeff_levels`.
 template<class Encoder>
-[[nodiscard]] int write_all_zero_and_eob(
+void write_all_zero_and_eob(
     Encoder& enc,
     FrameContext& fc,
-    CoeffBlock const& block
-) NY_PRE(is_codable(block));
+    CoeffBlock const& block,
+    int eob
+) NY_PRE(is_codable(block) && eob == coded_eob(block));
 
 // Writes the levels, signs and escapes of a block with coefficients and returns the context
 // byte to store above and left of it: `min(sum of levels, 7)` plus the DC sign (see
@@ -227,13 +237,31 @@ template<class Encoder>
 [[nodiscard]] uint8_t write_coeff_levels(
     Encoder& enc,
     FrameContext& fc,
-    CoeffBlock const& block
-) NY_PRE(is_codable(block) && coded_eob(block) > 0);
+    CoeffBlock const& block,
+    int eob
+) NY_PRE(is_codable(block) && eob > 0 && eob == coded_eob(block));
 
-// The whole coefficients syntax of one transform block. `write_tx_type(eob)` is called with
-// `coded_eob(block)` between the end of block and the levels when the block has coefficients,
-// and must write the transform type syntax that goes there (or nothing). Returns the context
-// byte, 0 for an all-zero block.
+// The whole coefficients syntax of one transform block whose end of block is `eob`.
+// `write_tx_type(eob)` is called between the end of block and the levels when the block has
+// coefficients, and must write the transform type syntax that goes there (or nothing).
+// Returns the context byte, 0 for an all-zero block.
+template<class Encoder, std::invocable<int> WriteTxType>
+[[nodiscard]] uint8_t write_coefficients(
+    Encoder& enc,
+    FrameContext& fc,
+    CoeffBlock const& block,
+    int const eob,
+    WriteTxType&& write_tx_type
+) NY_PRE(is_codable(block) && eob == coded_eob(block)) {
+    write_all_zero_and_eob(enc, fc, block, eob);
+    if (eob == 0) {
+        return 0;
+    }
+    std::forward<WriteTxType>(write_tx_type)(eob);
+    return write_coeff_levels(enc, fc, block, eob);
+}
+
+// The same for a caller that does not know the end of block.
 template<class Encoder, std::invocable<int> WriteTxType>
 [[nodiscard]] uint8_t write_coefficients(
     Encoder& enc,
@@ -241,12 +269,13 @@ template<class Encoder, std::invocable<int> WriteTxType>
     CoeffBlock const& block,
     WriteTxType&& write_tx_type
 ) NY_PRE(is_codable(block)) {
-    int const eob = write_all_zero_and_eob(enc, fc, block);
-    if (eob == 0) {
-        return 0;
-    }
-    std::forward<WriteTxType>(write_tx_type)(eob);
-    return write_coeff_levels(enc, fc, block);
+    return write_coefficients(
+        enc,
+        fc,
+        block,
+        coded_eob(block),
+        std::forward<WriteTxType>(write_tx_type)
+    );
 }
 
 } // namespace nyav2

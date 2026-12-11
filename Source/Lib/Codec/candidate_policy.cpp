@@ -978,6 +978,19 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     return out;
 }
 
+SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
+    switch (speed.subpel_search_level) {
+    case 0:
+        return {.shape = SubpelShape::Pattern, .max_moves = 2};
+    case 1:
+        return {.shape = SubpelShape::Pattern, .max_moves = 1};
+    case 2:
+        return {.shape = SubpelShape::Tree, .max_moves = 2};
+    default:
+        return {.shape = SubpelShape::Tree, .max_moves = 1};
+    }
+}
+
 MotionCentres PresetPolicy::motion_centres(MotionFeatures const& features) const {
     // Motion estimation's vector for the block, the best of its area, and no motion.
     MotionCentres out;
