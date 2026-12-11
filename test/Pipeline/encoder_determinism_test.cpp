@@ -458,6 +458,32 @@ void the_filter_takes_neighbours_on_both_sides() {
     CHECK(recorder.seen() == expected);
 }
 
+// A base-layer picture takes no neighbour from the scene after it: picture 9 starts a scene too
+// close to the key for another, so picture 8 is filtered with the two before it alone.
+void the_filter_stays_inside_a_scene() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 4;
+    config.lookahead = 8;
+    config.min_key_interval = 32;
+    config.lookahead_tools.temporal_filter = true;
+    RecordingPrefilter const recorder;
+    config.lookahead_tools.prefilter = &recorder;
+    std::vector<Packet> const packets = encode(config, 4, {.picture_count = 17, .second_scene = 9});
+    CHECK(packets.size() == 17);
+    for (Packet const& packet : packets) {
+        CHECK(packet.scene_cut == (packet.display_order == 9));
+        CHECK((packet.type == FrameType::Key) == (packet.display_order == 0));
+    }
+    std::vector<std::vector<int>> const expected{
+        {-2, -1},
+        {-2, -1},
+        {-1, 1},
+        {-1, 1},
+        {1, 2, 3},
+    };
+    CHECK(recorder.seen() == expected);
+}
+
 // The hierarchical structure reorders: pictures leave in decode order, not display order.
 void decode_order_differs_from_display_order() {
     std::vector<Packet> const packets = encode(hierarchical(), 4, {.picture_count = 17});
@@ -611,6 +637,7 @@ int main() {
     output_depends_on_input();
     a_prefilter_replaces_the_filter();
     the_filter_takes_neighbours_on_both_sides();
+    the_filter_stays_inside_a_scene();
     decode_order_differs_from_display_order();
     a_scene_cut_is_a_key_picture();
     a_detected_scene_starts_with_a_key_picture();

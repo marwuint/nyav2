@@ -233,7 +233,8 @@ class PictureDecision final : public OrderedStage {
     // The first pictures in display order of the plans about to be released, for the filter of
     // the picture before them (`PictureControl::following`): those that are not filtered
     // themselves and that refer to that picture or to one already taken, so that none is coded,
-    // and its source recycled, before that picture is. All are still held here.
+    // and its source recycled, before that picture is. None where they start another scene.
+    // All are still held here.
     [[nodiscard]] FollowingSources following_sources() const {
         FollowingSources following;
         if (plans_.empty()) {
@@ -258,7 +259,7 @@ class PictureDecision final : public OrderedStage {
             auto const held = std::ranges::find(held_, wanted, [](auto const& p) {
                 return p->display_order;
             });
-            if (!depends || held == held_.end()) {
+            if (!depends || held == held_.end() || (*held)->scene_cut) {
                 break;
             }
             following.sources.push_back({.display_order = wanted, .picture = held->get()});
