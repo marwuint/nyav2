@@ -92,6 +92,28 @@ using MotionCost = uint64_t;
 // lambda in). It gets the full vector in 1/8 samples and returns 0 for a pure-distortion search.
 using MvCostFn = std::function_ref<MotionCost(Mv) const>;
 
+// The same for several vectors at once: `costs[i]` is the rate term of `mvs[i]`. A search calls
+// it once for the candidates it scores together.
+using MvCostsFn =
+    std::function_ref<void(std::span<Mv const> mvs, std::span<MotionCost> costs) const>;
+
+// A rate per vector as an `MvCostsFn`: `each_mv_cost(f)` costs `mvs[i]` at `f(mvs[i])`.
+template<typename Cost>
+struct EachMvCost {
+    Cost cost;
+
+    void operator()(std::span<Mv const> const mvs, std::span<MotionCost> const costs) const {
+        for (size_t i = 0; i < mvs.size(); ++i) {
+            costs[i] = cost(mvs[i]);
+        }
+    }
+};
+
+template<typename Cost>
+[[nodiscard]] constexpr EachMvCost<Cost> each_mv_cost(Cost cost) {
+    return {.cost = std::move(cost)};
+}
+
 // Whether a SAD reads every row, or every other row doubled (SVT-AV1's sub-sampled SAD).
 enum class SadRows : uint8_t {
     All,
@@ -457,14 +479,16 @@ struct SubpelMatch {
     friend constexpr bool operator==(SubpelMatch, SubpelMatch) = default;
 };
 
-// The best vector the plan reaches, by distortion + mv_cost. The result is a multiple of the
-// precision's step.
+// The best vector the plan reaches, by distortion + rate. The result is a multiple of the
+// precision's step. The candidates around one centre are scored together: `mv_costs` is called
+// once for them, those in one column share the horizontal pass of their predictions, and a
+// vector the search scored before is not scored again (it cannot win: ties go to the first).
 [[nodiscard]] SubpelMatch subpel_search(
     SearchBlock block,
     SearchPlane ref,
     SubpelPlan const& plan,
     BitDepth depth,
-    MvCostFn mv_cost,
+    MvCostsFn mv_costs,
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && subpel_plan_valid(plan));
 

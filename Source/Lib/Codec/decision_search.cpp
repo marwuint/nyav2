@@ -217,6 +217,7 @@ void SuperblockSearch::load_entropy() {
         buffers_.exact.set_context(*buffers_.frozen);
     }
     buffers_.memo.clear();
+    buffers_.mv_memo.clear();
 }
 
 void SuperblockSearch::store_entropy() {

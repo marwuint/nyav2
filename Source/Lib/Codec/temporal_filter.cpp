@@ -114,8 +114,8 @@ struct MovedBlock {
             .metric = SubpelMetric::Sse,
         },
         depth,
-        [](Mv) -> MotionCost {
-            return 0;
+        [](std::span<Mv const>, std::span<MotionCost> const costs) {
+            std::ranges::fill(costs, MotionCost{0});
         },
         kernels
     );

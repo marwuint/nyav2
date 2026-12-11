@@ -420,6 +420,8 @@ struct ModeDecisionScratch::Buffers {
     EstimatedRateModel estimated;
     ExactRateModel exact;
     RateMemo memo;
+    // The rates of motion vector differences, by difference and precision.
+    RateMemo mv_memo;
     SymbolCounter counter;
     // The entropy state the superblock's search reads.
     std::unique_ptr<FrameContext> frozen;
@@ -1457,6 +1459,11 @@ class SuperblockSearch {
 
     // Refines a NEWMV vector for reference `ref` around predictor `pred` from `centres`:
     // full-sample pattern search, then sub-sample search to the frame's precision.
+    // The estimated rate of a codable vector difference. The frozen state costs a difference
+    // the same for the whole superblock, and the searches of its blocks ask for the same few
+    // again and again, so the rates are kept (`Buffers::mv_memo`).
+    [[nodiscard]] Rate mv_difference_estimate(Mv diff, MvPrecision precision);
+
     [[nodiscard]] Mv search_new_mv(
         PartitionBlock const& block,
         int ref,

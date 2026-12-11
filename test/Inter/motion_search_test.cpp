@@ -622,7 +622,7 @@ void subpel_finds_planted(std::mt19937& rng) {
                             .max_moves = 0,
                         },
                         depth,
-                        zero_rate,
+                        nyav2::each_mv_cost(zero_rate),
                         kernels
                     );
                     CHECK(found.mv == planted);
@@ -661,11 +661,23 @@ void subpel_descent(std::mt19937& rng) {
                         .precision = precision,
                         .max_moves = 0,
                     };
-                    nyav2::SubpelMatch const start =
-                        nyav2::subpel_search(block, plane, plan, depth, length_rate, kernels);
+                    nyav2::SubpelMatch const start = nyav2::subpel_search(
+                        block,
+                        plane,
+                        plan,
+                        depth,
+                        nyav2::each_mv_cost(length_rate),
+                        kernels
+                    );
                     plan.max_moves = 4;
-                    nyav2::SubpelMatch const found =
-                        nyav2::subpel_search(block, plane, plan, depth, length_rate, kernels);
+                    nyav2::SubpelMatch const found = nyav2::subpel_search(
+                        block,
+                        plane,
+                        plan,
+                        depth,
+                        nyav2::each_mv_cost(length_rate),
+                        kernels
+                    );
                     CHECK(found.cost <= start.cost);
                     CHECK(nyav2::is_precision_compliant(found.mv, precision));
                     if (w * h >= 32 * 32 && std::min(w, h) >= 16) {
@@ -699,7 +711,7 @@ void subpel_starts_are_lowered(std::mt19937& rng) {
                     .max_moves = 0,
                 },
                 BitDepth::Ten,
-                zero_rate,
+                nyav2::each_mv_cost(zero_rate),
                 kernels
             );
             CHECK(found.mv == nyav2::lower_mv_precision(start, precision));
@@ -730,7 +742,7 @@ void subpel_prediction_is_the_real_one(std::mt19937& rng) {
                             .metric = metric,
                         },
                         depth,
-                        length_rate,
+                        nyav2::each_mv_cost(length_rate),
                         kernels
                     );
                     Block const prediction = predicted_block(
@@ -748,6 +760,127 @@ void subpel_prediction_is_the_real_one(std::mt19937& rng) {
                     CHECK(found.distortion == expected);
                     CHECK(found.cost == expected + length_rate(found.mv));
                     CHECK(nyav2::fullpel_bounds(plane, p.x, p.y, w, h).contains(found.mv));
+                }
+            }
+        }
+    }
+}
+
+// The search as it is defined: every candidate of the plan predicted whole (7.13.3.18) and
+// offered in the plan's order, a vector that comes up twice scored twice.
+nyav2::SubpelMatch one_by_one(
+    Picture const& ref,
+    SearchPlane const plane,
+    SearchBlock const block,
+    nyav2::SubpelPlan const& plan,
+    BitDepth const depth
+) {
+    int const w = block.source.width;
+    int const h = block.source.height;
+    nyav2::FullpelBounds const bounds = nyav2::fullpel_bounds(plane, block.x, block.y, w, h);
+    nyav2::SubpelMatch best;
+    bool found = false;
+    auto const offer = [&](Mv const mv) {
+        Block const prediction =
+            predicted_block(ref, {.x = block.x, .y = block.y, .width = w, .height = h}, mv, depth);
+        MotionCost const distortion =
+            plan.metric == nyav2::SubpelMetric::Sad
+                ? nyav2::sad(block.source, prediction.const_view())
+                : static_cast<MotionCost>(nyav2::sse(block.source, prediction.const_view()));
+        MotionCost const cost = distortion + length_rate(mv);
+        if (found && cost >= best.cost) {
+            return false;
+        }
+        best = {.mv = mv, .cost = cost, .distortion = distortion};
+        found = true;
+        return true;
+    };
+    for (Mv const start : plan.starts) {
+        Mv const clamped{
+            .row = std::clamp(start.row, bounds.min_row * 8, bounds.max_row * 8),
+            .col = std::clamp(start.col, bounds.min_col * 8, bounds.max_col * 8),
+        };
+        offer(nyav2::lower_mv_precision(clamped, plan.precision));
+    }
+    int const finest = 1 << nyav2::precision_shift(plan.precision);
+    for (int step = 4; step >= finest; step /= 2) {
+        for (int move = 0; move < plan.max_moves; ++move) {
+            Mv const centre = best.mv;
+            bool moved = false;
+            for (FullpelMv const offset : plan.pattern) {
+                Mv const mv{
+                    .row = centre.row + (step * offset.row),
+                    .col = centre.col + (step * offset.col),
+                };
+                if (bounds.contains(mv)) {
+                    moved = offer(mv) || moved;
+                }
+            }
+            if (!moved) {
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+// The search scores the candidates around a centre together, shares the horizontal pass of
+// those in one column, compares a whole-sample vector without filtering and skips a vector it
+// scored before. None of that shows: the match is the one the candidates give one by one, on
+// noise (many moves) and smooth texture, for every pattern, precision and metric, from one
+// start and from two, in blocks of one tile and of two, at the picture's edges.
+void subpel_equals_one_by_one(std::mt19937& rng) {
+    constexpr std::array<std::span<FullpelMv const>, 3> patterns{
+        nyav2::square_pattern,
+        nyav2::diamond_pattern,
+        nyav2::hexagon_pattern,
+    };
+    constexpr std::array precisions{
+        MvPrecision::HalfPel,
+        MvPrecision::QuarterPel,
+        MvPrecision::EighthPel,
+    };
+    std::vector<std::array<int, 2>> sizes(block_sizes.begin(), block_sizes.end());
+    sizes.push_back({128, 64});
+    std::uniform_int_distribution<int> fraction(-12, 12);
+    int index = 0;
+    for (BitDepth const depth : depths) {
+        for (Texture const texture : {Texture::Noise, Texture::Smooth}) {
+            Picture const ref = make_picture(256, 160, depth, texture, rng);
+            Picture const cur = make_picture(256, 160, depth, texture, rng);
+            SearchPlane const plane = nyav2::search_plane(ref, 0);
+            for (auto const [w, h] : sizes) {
+                for (Placement const& p : placements(256, 160, w, h)) {
+                    for (std::span<FullpelMv const> const pattern : patterns) {
+                        ++index;
+                        ConstPlaneView const source = cur.coded_plane(0).subview(p.x, p.y, w, h);
+                        SearchBlock const block{.source = source, .x = p.x, .y = p.y};
+                        Mv const whole = nyav2::to_mv(p.mv);
+                        std::vector<Mv> starts{whole};
+                        if (index % 2 == 0) {
+                            starts.push_back({
+                                .row = whole.row + fraction(rng),
+                                .col = whole.col + fraction(rng),
+                            });
+                        }
+                        nyav2::SubpelPlan const plan{
+                            .starts = starts,
+                            .pattern = pattern,
+                            .precision = precisions[static_cast<size_t>(index) % 3],
+                            .max_moves = index % 4,
+                            .metric = (index / 4) % 2 == 0 ? nyav2::SubpelMetric::Sad
+                                                           : nyav2::SubpelMetric::Sse,
+                        };
+                        nyav2::SubpelMatch const found = nyav2::subpel_search(
+                            block,
+                            plane,
+                            plan,
+                            depth,
+                            nyav2::each_mv_cost(length_rate),
+                            kernels
+                        );
+                        CHECK(found == one_by_one(ref, plane, block, plan, depth));
+                    }
                 }
             }
         }
@@ -845,7 +978,7 @@ void windows_outside_the_bounds(std::mt19937& rng) {
         plane,
         {.starts = subpel_starts, .pattern = nyav2::square_pattern, .max_moves = 3},
         BitDepth::Ten,
-        zero_rate,
+        nyav2::each_mv_cost(zero_rate),
         kernels
     );
     CHECK(bounds.contains(sub.mv));
@@ -992,7 +1125,7 @@ BlockResults search_block(Scene const& scene, int index) {
         ref,
         {.starts = subpel_starts, .pattern = nyav2::square_pattern, .max_moves = 2},
         BitDepth::Ten,
-        length_rate,
+        nyav2::each_mv_cost(length_rate),
         kernels
     );
     return results;
@@ -1109,7 +1242,7 @@ void benchmark_blocks(Picture const& ref, Picture const& cur) {
                            .max_moves = 2,
                        },
                        BitDepth::Ten,
-                       counted,
+                       nyav2::each_mv_cost(counted),
                        kernels
             )
                 .cost;
@@ -1227,6 +1360,7 @@ int main() {
     subpel_descent(rng);
     subpel_starts_are_lowered(rng);
     subpel_prediction_is_the_real_one(rng);
+    subpel_equals_one_by_one(rng);
     wider_window_is_never_worse(rng);
     windows_outside_the_bounds(rng);
     pyramid_levels(rng);

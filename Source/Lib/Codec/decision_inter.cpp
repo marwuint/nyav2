@@ -621,6 +621,21 @@ void SuperblockSearch::estimate_motion() {
     );
 }
 
+Rate SuperblockSearch::mv_difference_estimate(Mv const diff, MvPrecision const precision) {
+    // The magnitudes are coded apart from the signs (`write_mv_magnitudes`), so the four
+    // differences of the same magnitudes share a rate. A component is far inside 28 bits
+    // (MV_LOW to MV_UPP).
+    uint64_t const key = (static_cast<uint64_t>(std::to_underlying(precision)) << 56U)
+                         | (static_cast<uint64_t>(std::abs(diff.row)) << 28U)
+                         | static_cast<uint64_t>(std::abs(diff.col));
+    if (Rate const* const known = buffers_.mv_memo.find(key)) {
+        return *known;
+    }
+    Rate const rate = mv_difference_rate(buffers_.frozen->nmvc, diff, precision);
+    buffers_.mv_memo.insert(key, rate);
+    return rate;
+}
+
 Mv SuperblockSearch::search_new_mv(
     PartitionBlock const& block,
     int ref,
@@ -638,13 +653,12 @@ Mv SuperblockSearch::search_new_mv(
     SearchPlane const plane =
         search_plane(picture_.references[static_cast<size_t>(ref)]->reconstruction(), 0);
     MvPrecision const precision = inter_->tools.frame_precision;
-    NmvContext& nmvc = buffers_.frozen->nmvc;
     int64_t const multiplier = satd_multiplier_;
     // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD.
     auto const mv_cost = [&](Mv const mv) -> MotionCost {
         Mv const diff = mv_difference(mv, pred, precision, false);
         Rate const rate = mv_difference_codable(diff, precision, false)
-                              ? mv_difference_rate(nmvc, diff, precision)
+                              ? mv_difference_estimate(diff, precision)
                               : Rate::bits(64);
         return static_cast<MotionCost>(((int64_t{rate.value} * multiplier) >> rate_shift) >> 8);
     };
@@ -690,7 +704,7 @@ Mv SuperblockSearch::search_new_mv(
             .max_moves = 2,
         },
         sequence_.bit_depth,
-        mv_cost,
+        each_mv_cost(mv_cost),
         kernels
     );
     return fine.mv;
