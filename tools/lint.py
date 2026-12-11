@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Format and lint driver, run through `meson compile -C build lint|format`."""
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
@@ -45,13 +46,46 @@ def run(cmd: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
+def format_cache_dir() -> pathlib.Path:
+    """Where files known to be formatted are recorded: outside the checkout, so every agent
+    worktree shares it. The key is content, not path."""
+    return pathlib.Path.home() / ".cache" / "clang-format-lint"
+
+
+def format_key(path: str, salt: bytes) -> str:
+    return hashlib.sha256(salt + pathlib.Path(path).read_bytes()).hexdigest()
+
+
 def format_files(write: bool) -> int:
+    """clang-format over every source, one process per file. A file that passed once is skipped
+    until its text, `.clang-format` or the clang-format version changes (`CTCACHE_DISABLE=1`
+    ignores the record)."""
     exe = shutil.which("clang-format")
     if exe is None:
         print("clang-format not found", file=sys.stderr)
         return 1
-    files = sources(("*.cpp", "*.hpp", "*.h"))
-    return run([exe, "-i", *files] if write else [exe, "--dry-run", "-Werror", *files])
+    version = subprocess.run([exe, "--version"], capture_output=True, check=True).stdout
+    salt = version + (ROOT / ".clang-format").read_bytes() + b"\0"
+    record = format_cache_dir()
+    record.mkdir(parents=True, exist_ok=True)
+    use_record = not os.environ.get("CTCACHE_DISABLE")
+
+    def one(name: str) -> tuple[int, str]:
+        marker = record / format_key(name, salt)
+        if use_record and marker.exists():
+            return 0, ""
+        cmd = [exe, "-i", name] if write else [exe, "--dry-run", "-Werror", name]
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if done.returncode == 0:
+            # After `-i` the file is formatted, so its new text is the one to record.
+            (record / format_key(name, salt)).touch()
+        return done.returncode, done.stdout + done.stderr
+
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        results = list(pool.map(one, sources(("*.cpp", "*.hpp", "*.h"))))
+    for _, text in results:
+        print(text, end="", file=sys.stderr)
+    return 1 if any(code != 0 for code, _ in results) else 0
 
 
 # Object and dependency file names. clang-tidy writes neither, and a cache keyed on the command
