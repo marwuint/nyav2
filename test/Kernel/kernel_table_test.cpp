@@ -373,6 +373,11 @@ constexpr std::array entries{
         nyav2::test::check_scale_coefficients
     ),
     entry<&KernelTable::tcq_search>("tcq_search", nyav2::test::check_tcq_search),
+    entry<&KernelTable::tcq_block_candidates>(
+        "tcq_block_candidates",
+        nyav2::test::check_tcq_block_candidates
+    ),
+    entry<&KernelTable::tcq_block_walk>("tcq_block_walk", nyav2::test::check_tcq_block_walk),
     entry<&KernelTable::coeff_error>("coeff_error", nyav2::test::check_coeff_error),
     entry<&KernelTable::scan_end_scaled>("scan_end_scaled", nyav2::test::check_scan_end_scaled),
     entry<&KernelTable::round_plain_levels>(

@@ -1529,7 +1529,8 @@ class SuperblockSearch {
     SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;
     int64_t satd_multiplier_ = 1;
-    // The trellis: 0 off, 1 fast, 2 full (`PictureFeatures::quantizer_level`), its options
+    // The trellis: 0 off, 1 the block search, 2 fast, 3 full
+    // (`PictureFeatures::quantizer_level`), its options
     // without and with TCQ, and its multiplier (`rdoq_multiplier`).
     uint8_t quantizer_level_ = 0;
     RdoqOptions rdoq_options_;

@@ -7,6 +7,9 @@
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
 #include "Quant/quantize.hpp"
+#include "Quant/rounding.hpp"
+#include "Quant/tcq_block_common.hpp"
+#include "Quant/tcq_block_search.hpp"
 #include "Quant/tcq_search.hpp"
 #include "check.hpp"
 
@@ -24,8 +27,8 @@
 
 // Variant tests of the Quant kernels: every length up to that of a 32x32 transform and a few
 // past it, every shift and depth, with and without a matrix, random and extreme inputs,
-// guarded buffers (variant_check.hpp). The TCQ search: random searches over every transform
-// size (see `check_tcq_search`).
+// guarded buffers (variant_check.hpp). The TCQ searches: random searches over every transform
+// size (see `check_tcq_search` and `for_tcq_blocks`).
 
 namespace nyav2::test {
 
@@ -418,6 +421,287 @@ inline void check_tcq_search(KernelTable const& table, std::mt19937& rng) {
             }
         }
     }
+}
+
+// The kernels of the whole-block TCQ search (Quant/tcq_block_search.hpp) on random blocks of
+// every transform size: default and random rate rows, every regime of `TcqDraw` (values on the
+// lattice, where costs tie; values a moderate quantizer leaves; values past the largest
+// index), any end of search, with and without a quantizer matrix. The coefficients and the
+// scaled values sit against an inaccessible page at either end.
+struct TcqBlockTrial {
+    size_t tx_size = 0;
+    int trial = 0;
+    TcqRegime regime = TcqRegime::Ties;
+    bool matrix = false;
+};
+
+// Random rate rows: the default ones have regularities a wrong index can hide behind. A rate
+// is at most 15 bits a symbol (rate_estimator.hpp); `saturating` has rates near the largest
+// the walk takes, 2^15 - 1.
+inline void randomize_tcq_block_rates(
+    CoeffRateTables& tables,
+    TcqDraw& draw,
+    bool const saturating
+) {
+    auto const rate = [&] {
+        if (saturating) {
+            return draw.percent(70) ? draw.in(30000, 32767) : draw.in(0, 32767);
+        }
+        return draw.in(0, draw.percent(50) ? 2048 : 7680);
+    };
+    auto const randomize = [&](auto& rows) {
+        auto const bytes = std::as_writable_bytes(std::span{rows});
+        std::vector<uint16_t> values(bytes.size() / 2);
+        for (auto& v : values) {
+            v = static_cast<uint16_t>(rate());
+        }
+        std::memcpy(bytes.data(), values.data(), bytes.size());
+    };
+    randomize(tables.base);
+    randomize(tables.base_lf);
+    randomize(tables.base_eob);
+    randomize(tables.base_lf_eob);
+    randomize(tables.br);
+    randomize(tables.br_lf);
+    randomize(tables.dc_sign);
+}
+
+// A coefficient's magnitude in 1/256 of a half step, for a position whose levels reach `top`.
+[[nodiscard]] inline int64_t tcq_block_value(TcqDraw& draw, int64_t const top) {
+    switch (draw.regime) {
+    case TcqRegime::Ties:
+        // Quarter steps of a level: on the lattice points and half way between.
+        return 128 * draw.in(0, 4 * top);
+    case TcqRegime::Typical:
+        return draw.percent(40) ? draw.in(0, 600) : draw.in(0, 512 * top);
+    case TcqRegime::Extreme:
+        return draw.percent(60) ? draw.in(0, 512 * top) : draw.in(0, tcq_pow2(40));
+    }
+    return 0;
+}
+
+// One random block of the transform size of `ctx`, handed to `check`.
+template<class Check>
+void with_tcq_block(
+    CoeffRateContext const& ctx,
+    TcqDraw& draw,
+    TcqBlockTrial const& trial,
+    Check const& check
+) {
+    // A third of the trials with random rows, of every regime, has the cost of a step
+    // saturate on a path that is still there at the end: a bit of 256 units, a step's error
+    // past the cap, and a block of a few coefficients, where a lane has one source.
+    bool const saturating = trial.trial % 2 == 1 && trial.trial % 18 >= 6 && trial.trial % 18 < 12;
+    int const seg_eob = ctx.seg_eob;
+    int end = seg_eob;
+    if (!draw.percent(30)) {
+        end = static_cast<int>(draw.percent(30) ? draw.in(0, 12) : draw.in(0, seg_eob));
+        end = std::min(end, seg_eob);
+    }
+    if (saturating && draw.percent(60)) {
+        end = static_cast<int>(std::min<int64_t>(draw.in(1, 3), seg_eob));
+    }
+    Flush const flush = trial.trial % 4 < 2 ? Flush::End : Flush::Start;
+    Guarded<Coeff> const coeff(seg_eob, 1, 0, flush, 0x5A5A5A5A);
+    Guarded<int64_t> const scaled(seg_eob, 1, 0, flush, 0x5A5A5A5A5A5A5A5A);
+    auto const count = static_cast<size_t>(seg_eob);
+    BitDepth const depth = std::array{
+        BitDepth::Eight,
+        BitDepth::Ten,
+        BitDepth::Twelve,
+    }[static_cast<size_t>(draw.in(0, 2))];
+    int64_t const limit = tcq_pow2(bit_count(depth) + 8) - 1;
+    int const log_scale = tx_scale(static_cast<TxSize>(trial.tx_size));
+    // Steps of every size; the smallest, under the largest coefficients, scale past 32 bits.
+    bool const tiny = draw.regime == TcqRegime::Extreme && draw.percent(25);
+    auto const step_of = [&](int64_t const typical) {
+        if (tiny) {
+            return static_cast<int32_t>(draw.in(1, 3));
+        }
+        return static_cast<int32_t>(draw.in(1, draw.percent(80) ? typical : max_quant_step));
+    };
+    std::array<int32_t, 2> const dequant{step_of(2000), step_of(2000)};
+    std::vector<int32_t> step(count);
+    for (size_t i = 0; i < count; ++i) {
+        step[i] = trial.matrix ? step_of(4000) : dequant[i == 0 ? 0 : 1];
+    }
+    // The largest level a typical position holds, falling off along the scan or not.
+    int64_t const peak = draw.in(1, 14);
+    bool const falls = draw.percent(70);
+    for (int c = 0; c < seg_eob; ++c) {
+        auto const pos = static_cast<size_t>(ctx.scan.scan[static_cast<size_t>(c)]);
+        int64_t const top = falls ? std::max<int64_t>(1, peak - ((peak * c) / seg_eob)) : peak;
+        // With the smallest steps, any magnitude too: scaled values of up to 34 bits.
+        int64_t const magnitude =
+            tiny && draw.percent(30)
+                ? draw.in(0, limit)
+                : std::min(
+                      ((tcq_block_value(draw, top) * step[pos]) + tcq_pow2(11 + log_scale))
+                          / tcq_pow2(12 + log_scale),
+                      limit
+                  );
+        coeff.view().data[pos] = static_cast<Coeff>(draw.percent(50) ? -magnitude : magnitude);
+    }
+    scale_coefficients(
+        std::span<Coeff const>(coeff.view().data, count),
+        step,
+        quant_table_bits + log_scale + 1 + rounding_bits,
+        std::span<int64_t>(scaled.view().data, count)
+    );
+    // Saturating: a bit of 256 units where a step's error is 2^15 to 2^18.
+    int64_t const step_ac = dequant[1];
+    check(
+        TcqBlockArgs{
+            .rate = &ctx,
+            .coeff = std::span<Coeff const>(coeff.view().data, count),
+            .scaled = std::span<int64_t const>(scaled.view().data, count),
+            .dequant = dequant,
+            .step = trial.matrix ? std::span<int32_t const>(step) : std::span<int32_t const>{},
+            .log_scale = log_scale,
+            .depth = depth,
+            .end = end,
+            .rdmult = saturating
+                          ? std::clamp<int64_t>(
+                                (step_ac * step_ac) / tcq_pow2(static_cast<int>(draw.in(0, 3))),
+                                1,
+                                tcq_pow2(32) - 1
+                            )
+                          : draw.rdmult(),
+            .dc_only = draw.percent(70),
+        },
+        trial
+    );
+}
+
+// `check(args, trial)` on 90 random blocks of every transform size.
+template<class Check>
+void for_tcq_blocks(std::mt19937& rng, Check const& check) {
+    auto const fc = std::make_unique<FrameContext>();
+    init_default(*fc, 120, false);
+    auto const tables = std::make_unique<CoeffRateTables>();
+    std::array<uint8_t, 16> const neighbours{};
+    for (size_t s = 0; s < tx_size_count; ++s) {
+        auto const size = static_cast<TxSize>(s);
+        std::vector<Coeff> const zeros(static_cast<size_t>(txb_width(size) * txb_height(size)));
+        CoeffBlock const syntax{
+            .coeffs = zeros,
+            .tx_size = size,
+            .tx_type = TxType::DctDct,
+            .plane = 0,
+            .plane_bsize = BlockSize::Block64x64,
+            .neighbours =
+                {
+                    .above = std::span{neighbours}.first(static_cast<size_t>(tx_width_unit(size))),
+                    .left = std::span{neighbours}.first(static_cast<size_t>(tx_height_unit(size))),
+                },
+            .flags = {.allow_tcq = true},
+        };
+        CoeffRateContext const ctx = coeff_rate_context(*tables, syntax);
+        for (int trial = 0; trial < 90; ++trial) {
+            TcqDraw draw{.rng = rng, .regime = static_cast<TcqRegime>(trial % 3)};
+            static_cast<void>(tables->refresh(*fc));
+            if (trial % 2 == 1) {
+                randomize_tcq_block_rates(*tables, draw, trial % 18 >= 6 && trial % 18 < 12);
+            }
+            with_tcq_block(
+                ctx,
+                draw,
+                {.tx_size = s, .trial = trial, .regime = draw.regime, .matrix = trial % 6 == 5},
+                check
+            );
+        }
+    }
+}
+
+struct TcqBlockPaths {
+    std::array<std::vector<int32_t>, 2> levels{
+        std::vector<int32_t>(tcq_block_max_coeffs),
+        std::vector<int32_t>(tcq_block_max_coeffs),
+    };
+    std::array<std::vector<uint8_t>, 2> states{
+        std::vector<uint8_t>(tcq_block_max_coeffs),
+        std::vector<uint8_t>(tcq_block_max_coeffs),
+    };
+
+    [[nodiscard]] TcqBlockPath path(size_t const which) {
+        return {.level = levels[which], .state = states[which]};
+    }
+};
+
+inline void report_tcq_block(
+    char const* const kernel,
+    TcqBlockArgs const& args,
+    TcqBlockTrial const& trial
+) {
+    std::println(
+        stderr,
+        "  {}: tx size {}, trial {}, end {}, regime {}, matrix {}",
+        kernel,
+        trial.tx_size,
+        trial.trial,
+        args.end,
+        static_cast<int>(trial.regime),
+        trial.matrix
+    );
+}
+
+// The candidates of the search: with the variant in place of the scalar kernel, a search
+// leaves the same bytes in a scratch that held the same junk, so the variant writes what the
+// scalar kernel writes and nothing else.
+inline void check_tcq_block_candidates(KernelTable const& table, std::mt19937& rng) {
+    auto const want_scratch = std::make_unique<TcqBlockScratch>();
+    auto const got_scratch = std::make_unique<TcqBlockScratch>();
+    TcqBlockPaths paths;
+    for_tcq_blocks(rng, [&](TcqBlockArgs const& args, TcqBlockTrial const& trial) {
+        std::memset(static_cast<void*>(want_scratch.get()), 0xA5, sizeof(TcqBlockScratch));
+        std::memset(static_cast<void*>(got_scratch.get()), 0xA5, sizeof(TcqBlockScratch));
+        int const want = tcq_block_search(args, {}, *want_scratch, paths.path(0));
+        int const got = tcq_block_search(
+            args,
+            {.candidates = table.tcq_block_candidates},
+            *got_scratch,
+            paths.path(1)
+        );
+        bool const ok = want == got
+                        && std::memcmp(
+                               static_cast<void const*>(want_scratch.get()),
+                               static_cast<void const*>(got_scratch.get()),
+                               sizeof(TcqBlockScratch)
+                           ) == 0;
+        CHECK(ok);
+        if (!ok) {
+            report_tcq_block("tcq_block_candidates", args, trial);
+        }
+    });
+}
+
+// The walk of the search, after the scalar candidates. The variant's scratch holds junk where
+// nothing has been written. It must give the scalar walk's cost in every lane a path reaches,
+// and the same path.
+inline void check_tcq_block_walk(KernelTable const& table, std::mt19937& rng) {
+    auto const want_scratch = std::make_unique<TcqBlockScratch>();
+    auto const got_scratch = std::make_unique<TcqBlockScratch>();
+    TcqBlockPaths paths;
+    for_tcq_blocks(rng, [&](TcqBlockArgs const& args, TcqBlockTrial const& trial) {
+        std::memset(static_cast<void*>(got_scratch.get()), 0xA5, sizeof(TcqBlockScratch));
+        int const want = tcq_block_search(args, {}, *want_scratch, paths.path(0));
+        int const got =
+            tcq_block_search(args, {.walk = table.tcq_block_walk}, *got_scratch, paths.path(1));
+        bool ok = want == got;
+        for (size_t lane = 0; std::cmp_less(lane, tcq_block_lanes) && ok; ++lane) {
+            int32_t const cost = want_scratch->cost[lane];
+            ok = cost < tcq_block::dead_cost ? cost == got_scratch->cost[lane]
+                                             : got_scratch->cost[lane] >= tcq_block::dead_cost;
+        }
+        for (size_t c = 0; std::cmp_less(c, want) && ok; ++c) {
+            ok = paths.levels[0][c] == paths.levels[1][c]
+                 && paths.states[0][c] == paths.states[1][c];
+        }
+        CHECK(ok);
+        if (!ok) {
+            report_tcq_block("tcq_block_walk", args, trial);
+        }
+    });
 }
 
 } // namespace nyav2::test

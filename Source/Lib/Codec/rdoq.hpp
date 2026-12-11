@@ -10,7 +10,7 @@
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantize.hpp"
 #include "Quant/rounding.hpp"
-#include "Quant/tcq_quantize.hpp"
+#include "Quant/tcq_block_search.hpp"
 #include "Quant/tcq_search.hpp"
 
 #include <array>
@@ -21,7 +21,7 @@
 // Rate-distortion optimised quantization: choosing the levels of one transform block by
 // D + lambda * R instead of rounding each coefficient on its own. Encoder-only code.
 //
-// Three entry points share one block description (`RdoqBlock`) and one output:
+// Four entry points share one block description (`RdoqBlock`) and one output:
 //  - `round_levels`: plain rounding with a dead zone per position (`RdoqBlock::rounding`). With
 //    TCQ it rounds to the nearer point of the quantizer the decoder's state selects. It is the
 //    baseline the searches never lose to, and what a fast preset (or a learned rounding model)
@@ -34,6 +34,8 @@
 //    `Tcq_Next_State`; a state's quantizer is its bit 1, spec 7.14.4). Each state keeps the levels
 //    of its own survivor path on the two anti-diagonals the luma 2D contexts read, so the rates are
 //    those of the path (see `tcq_quantize`).
+//  - `tcq_block_quantize`: the same search in a form made for vector code, with integer costs
+//    and two candidates per state (Quant/tcq_block_search.hpp names what it approximates).
 //
 // Every entry point returns the levels, the end of block and the dequantised coefficients as
 // the decoder reconstructs them (`dequantize_coefficient`, and for TCQ the decoder's state
@@ -211,7 +213,7 @@ struct RdoqWorkspace {
     std::array<TcqCoefficient, rdoq_max_coeffs> tcq_coeffs;
     TcqTrellis trellis;
     TcqScratch tcq;
-    TcqQuantizeScratch tcq_quant;
+    TcqBlockScratch tcq_block;
     // The level buffers below, and those of `tcq`, are zero when no search runs. A workspace
     // is value-initialized (`std::make_unique<RdoqWorkspace>()`), and a search clears the
     // bytes it wrote before it returns, which costs what it wrote rather than a whole buffer
@@ -300,6 +302,21 @@ RdoqResult tcq_quantize(
     RdoqSink* sink = nullptr
 ) NY_PRE(rdoq_block_valid(block) && block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size());
+
+// The whole-block search with TCQ (Quant/tcq_block_search.hpp): `tcq_quantize`'s search of
+// every position with two candidates per quantizer and each path's own contexts, on integer
+// costs of 16 bits per candidate. It has no options: `RdoqOptions` narrows a search by
+// position or by candidate, and this one pays for neither. On `rdoq_test`'s sweep its levels
+// cost 0.14% more than those of `tcq_quantize` with its full options. An encode at preset 8
+// with it takes 0.69 of the cycles for 0.2% BD-rate (ticket 90).
+//
+// Like the other searches it returns the cheapest of its own result, `round_levels` and the
+// all-zero block at their exact cost, and the replay checks the states it visits. Its scratch
+// is `RdoqWorkspace::tcq_block`, `alt_level` and `states`; it allocates nothing.
+RdoqResult
+tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr) NY_PRE(
+    rdoq_block_valid(block) && block.rate->use_tcq
+) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size());
 
 // The decoder's reconstruction of `levels` (raster, coded size) for `block`: spec 7.14.4, with
 // the TCQ state machine when `block.rate->use_tcq`. Returns the end of block.

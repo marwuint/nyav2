@@ -913,6 +913,166 @@ void check_exhaustive() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The whole-block TCQ search (`tcq_block_quantize`).
+
+Outputs run_block_search(Case const& k, RdoqWorkspace& work, RdoqSink* sink = nullptr) {
+    Outputs o;
+    o.q.assign(static_cast<size_t>(k.count()), 7);
+    o.dq.assign(static_cast<size_t>(k.count()), 7);
+    o.result = tcq_block_quantize(k.block(), work, {.qcoeff = o.q, .dqcoeff = o.dq}, sink);
+    return o;
+}
+
+// The properties of every search on the TCQ blocks of the sweep of `check_properties`; the
+// cost against the trellis with its default options; the 4x4 optimum; a dirty workspace and
+// allocations.
+// What the block search did over the sweep of `check_block_search_sweep`.
+struct BlockSearchTally {
+    int cases = 0;
+    int qm_cases = 0;
+    int better_than_rounding = 0;
+    int rounding_codable = 0;
+    int worse_than_trellis = 0;
+    int better_than_trellis = 0;
+    int differences = 0;
+    long allocated = 0;
+    std::array<int, 3> choices{};
+    double block_total = 0;
+    double trellis_total = 0;
+};
+
+// One block of the sweep: the properties of a result, and the tally.
+void tally_block_search(
+    Case const& k,
+    RdoqWorkspace& work,
+    RdoqWorkspace& dirty,
+    BlockSearchTally& tally
+) {
+    Outputs const rounding = run_rounding(k);
+    Exact const r = exact_cost(k, rounding.q);
+    auto const n = static_cast<size_t>(k.count());
+    std::vector<Coeff> const zero(n, 0);
+    std::vector<Coeff> q(n);
+    std::vector<Coeff> dq(n);
+    RdoqBlock const block = k.block();
+    long const before = allocations.load();
+    static_cast<void>(tcq_block_quantize(block, work, {.qcoeff = q, .dqcoeff = dq}));
+    tally.allocated += allocations.load() - before;
+    Outputs const out = run_block_search(k, work);
+    int64_t const cost = check_result(k, out);
+    CHECK(cost <= exact_cost(k, zero).cost);
+    if (r.codable) {
+        ++tally.rounding_codable;
+        CHECK(cost <= r.cost);
+        tally.better_than_rounding += static_cast<int>(cost < r.cost);
+    }
+    ++tally.choices[static_cast<size_t>(out.result.choice)];
+    Outputs const again = run_block_search(k, dirty);
+    tally.differences += static_cast<int>(
+        again.q != out.q || again.dq != out.dq || again.result.cost != out.result.cost
+        || again.result.eob != out.result.eob || again.result.choice != out.result.choice
+    );
+    int64_t const trellis = run_search(k, {}, work).result.cost;
+    tally.worse_than_trellis += static_cast<int>(cost > trellis);
+    tally.better_than_trellis += static_cast<int>(cost < trellis);
+    tally.block_total += static_cast<double>(cost);
+    tally.trellis_total += static_cast<double>(trellis);
+    ++tally.cases;
+    tally.qm_cases += static_cast<int>(!k.inverse.empty());
+}
+
+// The block search on the TCQ blocks of the sweep: its result is exact, decodable, never
+// dearer than all-zero or plain rounding, the same from a dirty workspace, allocates nothing,
+// and costs close to the exact trellis in total.
+void check_block_search_sweep() {
+    Rng rng(20261211); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    auto const work = std::make_unique<RdoqWorkspace>();
+    // Garbage wherever a search leaves nothing behind (see `check_determinism_and_allocation`).
+    auto dirty = std::make_unique<RdoqWorkspace>();
+    std::ranges::fill(std::as_writable_bytes(std::span{dirty.get(), 1}), std::byte{0xA5});
+    for (auto& generation : dirty->tcq.views) {
+        for (auto& view : generation) {
+            view.fill(0);
+        }
+    }
+    dirty->tcq.zero_view.fill(0);
+    dirty->zero_view.fill(0);
+    dirty->levels.fill(0);
+    BlockSearchTally tally;
+    for (BitDepth const depth : {BitDepth::Eight, BitDepth::Ten}) {
+        for (size_t s = 0; s < tx_size_count; ++s) {
+            for (int i = 0; i < 240; ++i) {
+                int const top = max_qindex(depth);
+                int const qindex =
+                    std::clamp(((i / 60) * top / 4) + below(rng, (top / 4) + 1), 1, top);
+                Case const k = random_case(rng, depth, static_cast<TxSize>(s), qindex);
+                if (k.ctx.use_tcq) {
+                    tally_block_search(k, *work, *dirty, tally);
+                }
+            }
+        }
+    }
+    CHECK(tally.cases > 1000);
+    CHECK(tally.qm_cases > 300);
+    CHECK(tally.choices[0] > 0);
+    CHECK(tally.differences == 0);
+    CHECK(tally.allocated == 0);
+    double const excess = (tally.block_total - tally.trellis_total) / tally.trellis_total;
+    // Measured 0.14% on this sweep: the approximations of Quant/tcq_block_search.hpp, which
+    // cost most where the multiplier is several times the quantizer's own (a third candidate
+    // pays there) and at the smallest quantizers.
+    CHECK(excess < 0.003);
+    std::println(
+        "block search: {} TCQ blocks ({} with matrices); beat rounding on {} of {} codable "
+        "roundings; returned search {} rounding {} all-zero {}; against the trellis worse on {}, "
+        "better on {}, total cost {:+.4f}%; {} differences with a dirty workspace, {} allocations",
+        tally.cases,
+        tally.qm_cases,
+        tally.better_than_rounding,
+        tally.rounding_codable,
+        tally.choices[0],
+        tally.choices[1],
+        tally.choices[2],
+        tally.worse_than_trellis,
+        tally.better_than_trellis,
+        100.0 * excess,
+        tally.differences,
+        tally.allocated
+    );
+}
+
+// The block search against the 4x4 optimum, on the TCQ blocks of `check_exhaustive`.
+void check_block_search_optimum() {
+    auto const work = std::make_unique<RdoqWorkspace>();
+    Rng exhaustive_rng(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    ModeStats stats{.name = "block search"};
+    for (int i = 0; i < 2400; ++i) {
+        Case const k = exhaustive_case(exhaustive_rng, i);
+        if ((i & 1) == 0) {
+            continue;
+        }
+        int64_t const optimum = exhaustive_optimum(k);
+        if (optimum == std::numeric_limits<int64_t>::max()) {
+            continue;
+        }
+        int64_t const cost = check_result(k, run_block_search(k, *work));
+        stats.add(std::max(cost, optimum), optimum);
+    }
+    std::println("{:>22} {:>7} {:>9} {:>11} {:>11}", "mode", "blocks", "optimal", "mean", "worst");
+    print_stats(std::span{&stats, 1});
+    // Optimal on at least 98% of the blocks with a mean excess below 0.1% (measured 99.0% and
+    // 0.046%; the trellis with its default options finds every optimum).
+    CHECK(stats.blocks > 500);
+    CHECK(stats.optimal * 100 >= stats.blocks * 98);
+    CHECK(stats.mean() < 0.001);
+}
+
+void check_block_search() {
+    check_block_search_sweep();
+    check_block_search_optimum();
+}
+
+// ---------------------------------------------------------------------------------------------
 // Determinism, allocation and the log.
 
 void check_determinism_and_allocation() {
@@ -1269,6 +1429,7 @@ int main(int const argc, char const* const* const argv) {
     }
     check_properties();
     check_exhaustive();
+    check_block_search();
     check_determinism_and_allocation();
     check_log();
     check_sweep_digest();

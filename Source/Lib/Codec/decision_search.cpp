@@ -28,21 +28,24 @@ namespace {
         return features.quantizer_level;
     case QuantizerChoice::Rounding:
         return 0;
-    case QuantizerChoice::FastTrellis:
+    case QuantizerChoice::BlockSearch:
         return 1;
+    case QuantizerChoice::FastTrellis:
+        return 2;
     case QuantizerChoice::Trellis:
         break;
     }
-    return 2;
+    return 3;
 }
 
-// The trellis options of a quantizer level from 1, without and with TCQ. The fast ones follow
+// The trellis options of a quantizer level from 1, without and with TCQ (level 1 searches a
+// TCQ block with `tcq_block_quantize`, which takes none). The fast ones follow
 // ticket 62's fast configuration where ticket 63 measured it worth its loss: RDOQ searches the
 // last 16 positions with two levels per coefficient, one parity change and no refinement; TCQ
 // searches every position (a position left out takes TCQ rounding, which costs far more) with
 // two points per state and the best state's contexts shared by all states.
 [[nodiscard]] RdoqOptions trellis_options(uint8_t level, bool tcq) {
-    if (level >= 2) {
+    if (level >= 3) {
         return {};
     }
     if (tcq) {
