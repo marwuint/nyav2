@@ -14,6 +14,7 @@
 
 namespace {
 
+using nyav2::KeyRequest;
 using nyav2::PictureKind;
 using nyav2::PicturePlan;
 using nyav2::StructureConfig;
@@ -23,12 +24,19 @@ using nyav2::StructurePlanner;
 [[nodiscard]] std::vector<PicturePlan> plan_stream(
     StructureConfig const& config,
     int64_t pictures,
-    std::set<int64_t> const& forced_keys = {}
+    std::set<int64_t> const& forced_keys = {},
+    std::set<int64_t> const& scene_cuts = {}
 ) {
     StructurePlanner planner(config);
     std::vector<PicturePlan> plans;
     for (int64_t display = 0; display < pictures; ++display) {
-        planner.push(display, forced_keys.contains(display), plans);
+        KeyRequest request = KeyRequest::None;
+        if (forced_keys.contains(display)) {
+            request = KeyRequest::Forced;
+        } else if (scene_cuts.contains(display)) {
+            request = KeyRequest::SceneCut;
+        }
+        planner.push(display, request, plans);
     }
     planner.finish(plans);
     return plans;
@@ -189,8 +197,13 @@ class DecoderModel {
 };
 
 // Every property of a stream's plan the decoder and the rest of the encoder rely on.
-void check_plan(StructureConfig const& config, int64_t pictures, std::set<int64_t> const& keys) {
-    std::vector<PicturePlan> const plans = plan_stream(config, pictures, keys);
+void check_plan(
+    StructureConfig const& config,
+    int64_t pictures,
+    std::set<int64_t> const& keys,
+    std::set<int64_t> const& cuts = {}
+) {
+    std::vector<PicturePlan> const plans = plan_stream(config, pictures, keys, cuts);
     bool ok = std::cmp_equal(plans.size(), pictures);
     DecoderModel decoder;
     std::vector<int64_t> decoded;
@@ -202,13 +215,19 @@ void check_plan(StructureConfig const& config, int64_t pictures, std::set<int64_
         ok = ok && std::cmp_less(plan.temporal_layer, config.levels);
         ok = ok && std::cmp_less_equal(plan.references.size(), config.max_references);
         // Keys are where the configuration puts them and nowhere else.
+        // A scene cut places a closed key once the minimum interval has passed.
+        bool const cut_key = last_key && !keys.contains(plan.display_order)
+                             && cuts.contains(plan.display_order)
+                             && plan.display_order - *last_key >= config.min_key_interval;
         bool const due =
-            !last_key || keys.contains(plan.display_order)
+            !last_key || keys.contains(plan.display_order) || cut_key
             || (config.key_interval > 0 && plan.display_order - *last_key >= config.key_interval);
         // Leading pictures of an open key come after the key in decode order.
         if (plan.is_key()) {
             ok = ok && due && plan.temporal_layer == 0 && plan.references.empty();
-            ok = ok && (plan.kind == PictureKind::ClosedKey) == (!config.open_gop || !last_key);
+            ok = ok
+                 && (plan.kind == PictureKind::ClosedKey)
+                        == (!config.open_gop || !last_key || cut_key);
             last_key = plan.display_order;
         } else {
             ok = ok && (plan.leading || !due);
@@ -245,10 +264,12 @@ void check_plan(StructureConfig const& config, int64_t pictures, std::set<int64_
     if (!ok) {
         std::println(
             stderr,
-            "plan fails: kind {} levels {} key interval {} open {} references {} pictures {}",
+            "plan fails: kind {} levels {} key interval {} min {} open {} references {} pictures "
+            "{}",
             static_cast<int>(config.kind),
             config.levels,
             config.key_interval,
+            config.min_key_interval,
             config.open_gop,
             config.max_references,
             pictures
@@ -366,6 +387,272 @@ void shapes_of_the_structures() {
     CHECK((key_displays == std::vector<int64_t>{0, 2, 6, 10}));
 }
 
+[[nodiscard]] std::vector<int64_t> key_displays(std::vector<PicturePlan> const& plans) {
+    std::vector<int64_t> keys;
+    for (PicturePlan const& plan : plans) {
+        if (plan.is_key()) {
+            keys.push_back(plan.display_order);
+        }
+    }
+    std::ranges::sort(keys);
+    return keys;
+}
+
+[[nodiscard]] PicturePlan const& plan_of(std::vector<PicturePlan> const& plans, int64_t display) {
+    return *std::ranges::find(plans, display, &PicturePlan::display_order);
+}
+
+// True when every picture before `cut` is decoded before every picture at or after it.
+[[nodiscard]] bool ends_before(std::vector<PicturePlan> const& plans, int64_t cut) {
+    bool past = false;
+    for (PicturePlan const& plan : plans) {
+        if (plan.display_order >= cut) {
+            past = true;
+        } else if (past) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when no picture before `cut` names a picture at or after it.
+[[nodiscard]] bool looks_ahead_past(std::vector<PicturePlan> const& plans, int64_t cut) {
+    return std::ranges::none_of(plans, [&](PicturePlan const& plan) {
+        return plan.display_order < cut
+               && std::ranges::any_of(
+                   plan.references,
+                   [&](int64_t r) {
+                       return r >= cut;
+                   }
+               );
+    });
+}
+
+// True when no picture at or after `cut` names a picture before it.
+[[nodiscard]] bool looks_back_past(std::vector<PicturePlan> const& plans, int64_t cut) {
+    return std::ranges::none_of(plans, [&](PicturePlan const& plan) {
+        return plan.display_order >= cut && std::ranges::any_of(plan.references, [&](int64_t r) {
+                   return r < cut;
+               });
+    });
+}
+
+// Scene cuts, with any minimum key interval, give plans the decoder model accepts: pictures
+// decode, come out in display order, and keys are only where the cut rules put them.
+void scene_cuts_decode_in_display_order() {
+    for (int const levels : {1, 2, 3, 4, 5}) {
+        for (int const interval : {0, 12}) {
+            for (int const min_interval : {0, 1, 6}) {
+                for (int const references : {2, 4}) {
+                    for (bool const open : {false, true}) {
+                        StructureConfig const config{
+                            .kind = StructureKind::RandomAccess,
+                            .levels = levels,
+                            .key_interval = interval,
+                            .open_gop = open,
+                            .max_references = references,
+                            .min_key_interval = min_interval,
+                        };
+                        check_plan(config, 40, {}, {1, 5, 9, 10, 23, 24});
+                        // An open key before a cut is covered by its own test below.
+                        check_plan(
+                            config,
+                            40,
+                            open ? std::set<int64_t>{} : std::set<int64_t>{16},
+                            {1, 5, 9, 10, 23, 24}
+                        );
+                    }
+                }
+                if (levels <= 3) {
+                    StructureConfig const config{
+                        .kind = StructureKind::LowDelay,
+                        .levels = levels,
+                        .key_interval = interval,
+                        .max_references = 2,
+                        .min_key_interval = min_interval,
+                    };
+                    check_plan(config, 40, {}, {1, 5, 9, 10, 23});
+                    check_plan(config, 40, {16}, {1, 5, 9, 10, 23});
+                }
+            }
+        }
+    }
+}
+
+// A scene cut inside a mini-GOP places a closed key, also in an open GOP, and no reference
+// crosses the cut: the pictures before it end their own mini-GOP.
+void a_scene_cut_places_a_closed_key() {
+    for (int const levels : {2, 3, 4, 5}) {
+        int const mini_gop = 1 << (levels - 1);
+        for (bool const open : {false, true}) {
+            StructureConfig const config{.levels = levels, .open_gop = open, .max_references = 4};
+            int64_t const pictures = (4 * mini_gop) + 3;
+            for (int64_t cut = 2; cut < 3 * mini_gop; ++cut) {
+                if ((cut - 1) % mini_gop == 0) {
+                    continue; // the first picture of a mini-GOP: nothing straddles
+                }
+                // Without the cut the mini-GOP codes pictures on both sides of it.
+                CHECK(!ends_before(plan_stream(config, pictures), cut));
+
+                std::vector<PicturePlan> const plans = plan_stream(config, pictures, {}, {cut});
+                CHECK(std::cmp_equal(plans.size(), pictures));
+                CHECK((key_displays(plans) == std::vector<int64_t>{0, cut}));
+                PicturePlan const& key = plan_of(plans, cut);
+                CHECK(key.kind == PictureKind::ClosedKey);
+                CHECK(key.temporal_layer == 0);
+                CHECK(key.references.empty());
+                CHECK(ends_before(plans, cut));
+                CHECK(looks_ahead_past(plans, cut));
+                CHECK(looks_back_past(plans, cut));
+                check_plan(config, pictures, {}, {cut});
+            }
+        }
+    }
+}
+
+// A scene cut within `min_key_interval` of the last key places none, but the pictures before it
+// still end their mini-GOP; a cut at the interval or past it places a key.
+void a_scene_cut_close_to_a_key_places_none() {
+    for (int const levels : {2, 3, 4, 5}) {
+        int const mini_gop = 1 << (levels - 1);
+        StructureConfig config{.levels = levels, .max_references = 4};
+        config.min_key_interval = 2 * mini_gop;
+        int64_t const pictures = (4 * mini_gop) + 3;
+        for (int64_t cut = 2; cut < config.min_key_interval; ++cut) {
+            if ((cut - 1) % mini_gop == 0) {
+                continue;
+            }
+            CHECK(!ends_before(plan_stream(config, pictures), cut));
+            std::vector<PicturePlan> const plans = plan_stream(config, pictures, {}, {cut});
+            CHECK(std::cmp_equal(plans.size(), pictures));
+            CHECK((key_displays(plans) == std::vector<int64_t>{0}));
+            CHECK(ends_before(plans, cut));
+            CHECK(looks_ahead_past(plans, cut));
+            check_plan(config, pictures, {}, {cut});
+        }
+        // The interval counts from the last key: at it the cut places a key, one before it not.
+        for (int64_t const cut : {config.min_key_interval, config.min_key_interval + 1}) {
+            std::vector<PicturePlan> const plans = plan_stream(config, pictures, {}, {cut});
+            CHECK((key_displays(plans) == std::vector<int64_t>{0, cut}));
+            CHECK(plan_of(plans, cut).kind == PictureKind::ClosedKey);
+            CHECK(ends_before(plans, cut));
+            CHECK(looks_ahead_past(plans, cut));
+            CHECK(looks_back_past(plans, cut));
+        }
+        CHECK(
+            (key_displays(plan_stream(config, pictures, {}, {config.min_key_interval - 1}))
+             == std::vector<int64_t>{0})
+        );
+    }
+    // Without a minimum a cut one picture after a key places a key.
+    StructureConfig const none{.levels = 3, .max_references = 4};
+    CHECK((key_displays(plan_stream(none, 12, {}, {1})) == std::vector<int64_t>{0, 1}));
+    // A cut that placed no key does not count as one: the interval runs from the last key.
+    StructureConfig const eight{.levels = 3, .max_references = 4, .min_key_interval = 8};
+    CHECK((key_displays(plan_stream(eight, 24, {}, {5, 9})) == std::vector<int64_t>{0, 9}));
+    CHECK(
+        (key_displays(plan_stream(eight, 24, {}, {9, 12, 17})) == std::vector<int64_t>{0, 9, 17})
+    );
+}
+
+// A forced key is placed whatever `min_key_interval` says, like a key of the interval: open in
+// an open GOP, where a scene cut places a closed one.
+void a_forced_key_ignores_the_minimum_interval() {
+    for (bool const open : {false, true}) {
+        StructureConfig const config{
+            .levels = 3,
+            .open_gop = open,
+            .max_references = 4,
+            .min_key_interval = 100,
+        };
+        std::vector<PicturePlan> const forced = plan_stream(config, 20, {5});
+        CHECK((key_displays(forced) == std::vector<int64_t>{0, 5}));
+        CHECK(plan_of(forced, 5).kind == (open ? PictureKind::OpenKey : PictureKind::ClosedKey));
+        check_plan(config, 20, {5});
+        // The same position as a scene cut places none.
+        CHECK((key_displays(plan_stream(config, 20, {}, {5})) == std::vector<int64_t>{0}));
+    }
+    // An open GOP's scene cut is closed: the cut is not an open key.
+    StructureConfig const open{.levels = 3, .open_gop = true, .max_references = 4};
+    CHECK(plan_of(plan_stream(open, 20, {}, {5}), 5).kind == PictureKind::ClosedKey);
+}
+
+// Low delay: a scene cut places a closed key at the cut and the pictures after it refer to it
+// and not to what came before; a cut within the minimum interval changes nothing.
+void a_scene_cut_in_low_delay() {
+    StructureConfig config{.kind = StructureKind::LowDelay, .levels = 3, .max_references = 3};
+    for (int64_t const cut : {1, 2, 5, 9}) {
+        std::vector<PicturePlan> const plans = plan_stream(config, 16, {}, {cut});
+        CHECK((display_orders(plans) == display_orders(plan_stream(config, 16))));
+        CHECK((key_displays(plans) == std::vector<int64_t>{0, cut}));
+        PicturePlan const& key = plan_of(plans, cut);
+        CHECK(key.kind == PictureKind::ClosedKey);
+        CHECK(key.temporal_layer == 0);
+        CHECK(key.references.empty());
+        CHECK(looks_back_past(plans, cut));
+        check_plan(config, 16, {}, {cut});
+    }
+    config.min_key_interval = 6;
+    std::vector<PicturePlan> const baseline = plan_stream(config, 16);
+    for (int64_t const cut : {1, 3, 5}) {
+        std::vector<PicturePlan> const plans = plan_stream(config, 16, {}, {cut});
+        CHECK((key_displays(plans) == std::vector<int64_t>{0}));
+        CHECK(plans.size() == baseline.size());
+        for (size_t i = 0; i < plans.size() && i < baseline.size(); ++i) {
+            CHECK(plans[i].display_order == baseline[i].display_order);
+            CHECK(plans[i].temporal_layer == baseline[i].temporal_layer);
+            CHECK(plans[i].references == baseline[i].references);
+        }
+    }
+    CHECK((key_displays(plan_stream(config, 16, {}, {6})) == std::vector<int64_t>{0, 6}));
+    // A forced key still places one.
+    CHECK((key_displays(plan_stream(config, 16, {3})) == std::vector<int64_t>{0, 3}));
+}
+
+// The key interval counts from a key a scene cut places, as from a forced key, and not from a
+// cut that placed none.
+void a_scene_cut_key_restarts_the_key_interval() {
+    StructureConfig cut{.levels = 1, .key_interval = 4, .max_references = 1};
+    CHECK((key_displays(plan_stream(cut, 12, {}, {2})) == std::vector<int64_t>{0, 2, 6, 10}));
+    CHECK((key_displays(plan_stream(cut, 12, {2})) == std::vector<int64_t>{0, 2, 6, 10}));
+    cut.min_key_interval = 3;
+    CHECK((key_displays(plan_stream(cut, 12, {}, {2})) == std::vector<int64_t>{0, 4, 8}));
+    CHECK((key_displays(plan_stream(cut, 12, {}, {3})) == std::vector<int64_t>{0, 3, 7, 11}));
+
+    StructureConfig ra{.levels = 3, .key_interval = 10, .max_references = 4};
+    CHECK((key_displays(plan_stream(ra, 30, {}, {6})) == std::vector<int64_t>{0, 6, 16, 26}));
+    ra.kind = StructureKind::LowDelay;
+    CHECK((key_displays(plan_stream(ra, 30, {}, {6})) == std::vector<int64_t>{0, 6, 16, 26}));
+}
+
+// A negative minimum key interval is not a configuration.
+void a_negative_minimum_key_interval_is_invalid() {
+    StructureConfig config{.levels = 3};
+    CHECK(nyav2::is_valid(config));
+    config.min_key_interval = 1000;
+    CHECK(nyav2::is_valid(config));
+    config.min_key_interval = -1;
+    CHECK(!nyav2::is_valid(config));
+}
+
+// Pictures coded after an open key still end their mini-GOP before a scene cut, which places a
+// closed key; the plan stays a valid stream.
+void a_scene_cut_after_an_open_key() {
+    StructureConfig const config{
+        .levels = 4,
+        .key_interval = 16,
+        .open_gop = true,
+        .max_references = 4,
+    };
+    std::vector<PicturePlan> const plans = plan_stream(config, 40, {}, {23});
+    CHECK((key_displays(plans) == std::vector<int64_t>{0, 16, 23, 39}));
+    CHECK(plan_of(plans, 16).kind == PictureKind::OpenKey);
+    CHECK(plan_of(plans, 23).kind == PictureKind::ClosedKey);
+    CHECK(ends_before(plans, 23));
+    CHECK(looks_back_past(plans, 23));
+    check_plan(config, 40, {}, {23});
+}
+
 // A broken plan fails the decoder model: a refresh that overwrites a slot still needed.
 void a_wrong_refresh_is_caught() {
     std::vector<PicturePlan> plans = plan_stream({.levels = 3, .max_references = 2}, 5);
@@ -385,6 +672,15 @@ void a_wrong_refresh_is_caught() {
 int main() {
     every_structure_decodes_in_display_order();
     shapes_of_the_structures();
+    scene_cuts_decode_in_display_order();
+    a_scene_cut_places_a_closed_key();
+    a_scene_cut_close_to_a_key_places_none();
+    a_forced_key_ignores_the_minimum_interval();
+    a_scene_cut_in_low_delay();
+    a_scene_cut_key_restarts_the_key_interval();
+    a_negative_minimum_key_interval_is_invalid();
     a_wrong_refresh_is_caught();
+    // Last: a contract violation in the planner aborts the process.
+    a_scene_cut_after_an_open_key();
     return check_result();
 }

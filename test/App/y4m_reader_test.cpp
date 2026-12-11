@@ -304,6 +304,113 @@ void test_chroma_sizes_round_up() {
     CHECK(nyav2::chroma_height(ChromaFormat::Yuv400, 3) == 0);
 }
 
+// The bytes of one frame of `samples` samples: small values, two bytes each when `ten_bit`.
+std::string frame_payload(size_t samples, bool ten_bit) {
+    std::string out;
+    for (size_t i = 0; i < samples; ++i) {
+        out.push_back(static_cast<char>(i));
+        if (ten_bit) {
+            out.push_back('\0');
+        }
+    }
+    return out;
+}
+
+// `count` frames of `samples` samples each, behind a bare FRAME tag.
+std::string frames_of(int count, size_t samples, bool ten_bit = false) {
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+        out += "FRAME\n" + frame_payload(samples, ten_bit);
+    }
+    return out;
+}
+
+// Reads the file to its end and returns the frames read.
+int frames_read(Y4mReader& reader, int width, int height, int chroma_w, int chroma_h) {
+    std::vector<Sample> y(static_cast<size_t>(width * height));
+    std::vector<Sample> u(static_cast<size_t>(chroma_w * chroma_h));
+    std::vector<Sample> v(static_cast<size_t>(chroma_w * chroma_h));
+    int count = 0;
+    while (reader
+               .read_frame(
+                   view(y, width, height),
+                   view(u, chroma_w, chroma_h),
+                   view(v, chroma_w, chroma_h)
+               )
+               .value_or(false)) {
+        ++count;
+    }
+    return count;
+}
+
+// The frame count comes from the file size: whole frames of 8-bit or 10-bit 4:2:0, and it
+// agrees with the frames the reader then returns.
+void test_frame_count_of_whole_frames(std::string const& dir) {
+    // 4x2 luma and two 2x1 chroma planes: 12 samples.
+    for (int const count : {0, 1, 2, 7}) {
+        auto const path8 = write_file(
+            dir,
+            "y4m_count_8bit.y4m",
+            "YUV4MPEG2 W4 H2 F30:1 C420\n" + frames_of(count, 12)
+        );
+        auto reader8 = Y4mReader::open(path8);
+        CHECK(reader8.has_value());
+        if (reader8) {
+            CHECK(reader8->frame_count() == count);
+            CHECK(frames_read(*reader8, 4, 2, 2, 1) == count);
+        }
+        auto const path10 = write_file(
+            dir,
+            "y4m_count_10bit.y4m",
+            "YUV4MPEG2 W4 H2 F30:1 C420p10\n" + frames_of(count, 12, true)
+        );
+        auto reader10 = Y4mReader::open(path10);
+        CHECK(reader10.has_value());
+        if (reader10) {
+            CHECK(reader10->frame_count() == count);
+            CHECK(frames_read(*reader10, 4, 2, 2, 1) == count);
+        }
+    }
+    // Odd sizes round the chroma planes up: 3x3 is 9 + 2 * 4 samples.
+    auto const odd = write_file(
+        dir,
+        "y4m_count_odd.y4m",
+        "YUV4MPEG2 W3 H3 F30:1 C420jpeg X comment\n" + frames_of(5, 17)
+    );
+    auto reader = Y4mReader::open(odd);
+    CHECK(reader.has_value());
+    if (reader) {
+        CHECK(reader->frame_count() == 5);
+    }
+}
+
+// A last frame that is cut short is not counted: the count is of the frames the file holds.
+void test_frame_count_ignores_a_truncated_last_frame(std::string const& dir) {
+    std::string const header = "YUV4MPEG2 W4 H2 F30:1 C420\n";
+    // One byte short, half a frame, the tag alone, and part of the tag.
+    for (size_t const extra : {size_t{0}, size_t{1}, size_t{6}, size_t{12}, size_t{17}}) {
+        std::string const partial = (std::string{"FRAME\n"} + sequence(0, 12)).substr(0, extra);
+        auto const path =
+            write_file(dir, "y4m_count_truncated.y4m", header + frames_of(3, 12) + partial);
+        auto reader = Y4mReader::open(path);
+        CHECK(reader.has_value());
+        if (reader) {
+            CHECK(reader->frame_count() == 3);
+        }
+    }
+    auto const short_ten = write_file(
+        dir,
+        "y4m_count_truncated10.y4m",
+        "YUV4MPEG2 W4 H2 F30:1 C420p10\n" + frames_of(2, 12, true)
+            + (std::string{"FRAME\n"} + frame_payload(12, true).substr(0, 23))
+    );
+    auto reader = Y4mReader::open(short_ten);
+    CHECK(reader.has_value());
+    if (reader) {
+        CHECK(reader->frame_count() == 2);
+    }
+}
+
 } // namespace
 
 int main(int argc, char* const* argv) {
@@ -322,5 +429,7 @@ int main(int argc, char* const* argv) {
     test_plane_geometry_must_match(dir);
     test_missing_file_is_reported(dir);
     test_chroma_sizes_round_up();
+    test_frame_count_of_whole_frames(dir);
+    test_frame_count_ignores_a_truncated_last_frame(dir);
     return check_result();
 }

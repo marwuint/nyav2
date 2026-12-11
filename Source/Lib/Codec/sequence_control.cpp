@@ -15,6 +15,8 @@ namespace {
 constexpr int max_picture_size = 65536;
 constexpr int min_picture_size = 16;
 constexpr int max_lookahead = 120;
+constexpr int64_t min_bitrate = 1000;
+constexpr int64_t max_bitrate = 4'000'000'000;
 constexpr int max_threads = 256;
 constexpr int max_tiles_per_axis = 64;
 constexpr int max_coding_states = 8;
@@ -124,6 +126,16 @@ constexpr int picture_border = 288;
     if (config.lookahead < -1 || config.lookahead > max_lookahead) {
         return std::unexpected(ConfigError::Lookahead);
     }
+    if (!is_valid(config.scene) || config.min_key_interval < 0) {
+        return std::unexpected(ConfigError::SceneDetection);
+    }
+    bool const crf = config.rate_control_mode == RateControlMode::Crf;
+    bool const cbr = config.rate_control_mode == RateControlMode::Cbr;
+    if ((!crf && (config.bitrate < min_bitrate || config.bitrate > max_bitrate))
+        || (cbr && config.prediction_structure != StructureKind::LowDelay)
+        || !is_valid(config.buffer) || config.picture_count < 0) {
+        return std::unexpected(ConfigError::RateControl);
+    }
     if (config.thread_count < 0 || config.thread_count > max_threads) {
         return std::unexpected(ConfigError::ThreadCount);
     }
@@ -180,6 +192,13 @@ std::string_view config_error_message(ConfigError error) {
         return "references must be between 1 and 7, and an open GOP needs random access";
     case ConfigError::Lookahead:
         return "lookahead must be between 0 and 120, or -1 for the preset's choice";
+    case ConfigError::SceneDetection:
+        return "the scene cut threshold must be between 0 and 100, and the minimum key interval "
+               "must not be negative";
+    case ConfigError::RateControl:
+        return "a bitrate mode needs a bitrate between 1 kbps and 4 Gbps, cbr needs the low "
+               "delay structure, and the buffer levels must be between 20 ms and its size, "
+               "which is at most 10000 ms";
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
     case ConfigError::SuperblockSize:
@@ -271,14 +290,27 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         .key_interval = config.intra_period,
         .open_gop = config.open_gop,
         .max_references = config.max_references,
+        .min_key_interval = config.min_key_interval,
     };
+    seq.scene = config.scene;
     seq.cdf_averaging = config.cdf_averaging;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
     seq.lookahead_tools = config.lookahead_tools;
+    bool const planned = config.rate_control_mode == RateControlMode::Vbr
+                         || config.rate_control_mode == RateControlMode::CappedCrf;
     seq.rate_control = {
-        .mode = RateControlMode::Crf,
+        .mode = config.rate_control_mode,
         .qp = config.qp,
         .offsets = layer_offsets(seq.structure),
+        .bitrate = config.bitrate,
+        .buffer = config.buffer,
+        .frame_rate_num = config.frame_rate_num,
+        .frame_rate_den = config.frame_rate_den,
+        .picture_count = config.picture_count,
+        .structure = seq.structure,
+        // The controller plans a mini-GOP ahead; `Cbr` adds no delay.
+        .lookahead = planned ? mini_gop_size(seq.structure) : 0,
+        .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
     };
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
@@ -293,8 +325,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     // lets a picture go on, so the input pool must be larger than both together.
     seq.coding_state_count =
         static_cast<size_t>(std::clamp(seq.thread_count, 2, max_coding_states));
-    seq.picture_count = static_cast<size_t>(mini_gop_size(seq.structure) + seq.lookahead)
-                        + (2 * seq.coding_state_count);
+    // Picture decision also holds one picture back for the scene detector.
+    seq.picture_count =
+        static_cast<size_t>(
+            mini_gop_size(seq.structure) + std::max(seq.lookahead, seq.rate_control.lookahead) + 1
+        )
+        + (2 * seq.coding_state_count);
     // Room for every coding state to be busy while the earliest picture in flight waits for
     // its references, and as many again to start when it finishes.
     seq.decode_window = 2 * seq.coding_state_count;

@@ -6,6 +6,7 @@
 #include <expected>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace nyav2 {
 
@@ -31,6 +32,10 @@ struct EncodeOptions {
     std::string decision_map_output;
     // Write the decision log here as tab-separated text. Empty: do not write it.
     std::string decision_log_path;
+    // Write the pass statistics here (Codec/first_pass.hpp). Empty: do not write them.
+    std::string stats_path;
+    // Pictures, by display order, to code as key pictures.
+    std::vector<int64_t> forced_keys;
 };
 
 struct EncodeSummary {

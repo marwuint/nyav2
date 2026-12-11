@@ -272,7 +272,26 @@ std::expected<Y4mReader, std::string> Y4mReader::open(std::string const& path) {
     if (!info) {
         return std::unexpected{info.error()};
     }
-    return Y4mReader{std::move(stream), *info};
+    Y4mReader reader{std::move(stream), *info};
+    // The rest of the file is frames: a "FRAME\n" tag and the samples of every plane.
+    std::streampos const start = reader.stream_.tellg();
+    reader.stream_.seekg(0, std::ios::end);
+    std::streampos const end = reader.stream_.tellg();
+    reader.stream_.clear();
+    reader.stream_.seekg(start);
+    if (start != std::streampos(-1) && end != std::streampos(-1) && reader.stream_.good()) {
+        int64_t const sample_bytes = info->bit_depth == BitDepth::Eight ? 1 : 2;
+        int64_t samples = int64_t{info->width} * info->height;
+        if (info->chroma_format != ChromaFormat::Yuv400) {
+            samples += 2 * int64_t{chroma_width(info->chroma_format, info->width)}
+                       * chroma_height(info->chroma_format, info->height);
+        }
+        int64_t const frame_bytes = std::ssize(frame_tag) + 1 + (samples * sample_bytes);
+        reader.frame_count_ = static_cast<int64_t>(end - start) / frame_bytes;
+    } else {
+        reader.stream_.clear();
+    }
+    return reader;
 }
 
 std::expected<bool, std::string> Y4mReader::read_frame(PlaneView y, PlaneView u, PlaneView v) {

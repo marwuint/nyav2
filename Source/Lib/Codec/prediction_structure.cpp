@@ -37,7 +37,8 @@ PicturePlan new_plan(int64_t display_order, PictureKind kind) {
 
 bool is_valid(StructureConfig const& config) {
     return config.levels >= 1 && config.levels <= max_hierarchical_levels
-           && config.key_interval >= 0 && config.max_references >= 1
+           && config.key_interval >= 0 && config.min_key_interval >= 0
+           && config.max_references >= 1
            && config.max_references <= max_references
            && (!config.open_gop || config.kind != StructureKind::LowDelay);
 }
@@ -52,13 +53,23 @@ int mini_gop_size(StructureConfig const& config) {
     return static_cast<int>(1U << static_cast<unsigned>(config.levels - 1));
 }
 
-void StructurePlanner::push(int64_t display_order, bool force_key, std::vector<PicturePlan>& out) {
+void StructurePlanner::push(
+    int64_t display_order,
+    KeyRequest request,
+    std::vector<PicturePlan>& out
+) {
+    bool const cut = request == KeyRequest::SceneCut && last_key_ >= 0;
+    bool const cut_key = cut && display_order - last_key_ >= config_.min_key_interval;
     bool const key =
-        last_key_ < 0 || force_key
+        last_key_ < 0 || request == KeyRequest::Forced || cut_key
         || (config_.key_interval > 0 && display_order - last_key_ >= config_.key_interval);
     if (key) {
-        plan_key(display_order, out);
+        plan_key(display_order, cut_key, out);
         return;
+    }
+    if (cut && !pending_.empty()) {
+        // Too close to the last key for another: the mini-GOP still ends before the cut.
+        plan_mini_gop(std::nullopt, out);
     }
     if (config_.kind == StructureKind::LowDelay) {
         plan_low_delay(display_order, out);
@@ -76,8 +87,12 @@ void StructurePlanner::finish(std::vector<PicturePlan>& out) {
     }
 }
 
-void StructurePlanner::plan_key(int64_t display_order, std::vector<PicturePlan>& out) {
-    bool const open = config_.open_gop && last_key_ >= 0;
+void StructurePlanner::plan_key(
+    int64_t display_order,
+    bool closed,
+    std::vector<PicturePlan>& out
+) {
+    bool const open = config_.open_gop && last_key_ >= 0 && !closed;
     last_key_ = display_order;
     if (!open) {
         // A closed GOP: the pictures before the key end their own mini-GOP first.

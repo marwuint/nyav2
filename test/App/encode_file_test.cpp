@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <fstream>
 #include <iterator>
 #include <span>
@@ -275,6 +276,177 @@ void parses_the_command_line() {
     CHECK(nyav2::usage().contains("--preset"));
 }
 
+std::expected<EncodeOptions, std::string> parse(std::vector<char const*> const& arguments) {
+    return nyav2::parse_options(arguments);
+}
+
+// The rate control, scene detection and key picture options land in their own fields; without
+// them the encoder keeps constant quality and detects scene cuts.
+void parses_the_rate_control_options() {
+    auto const defaults = parse({"-i", "clip.y4m"});
+    CHECK(defaults.has_value());
+    if (defaults) {
+        CHECK(defaults->config.rate_control_mode == nyav2::RateControlMode::Crf);
+        CHECK(defaults->config.bitrate == 0);
+        CHECK(defaults->config.scene.enabled);
+        CHECK(defaults->config.scene.threshold == 20);
+        CHECK(defaults->config.min_key_interval == 0);
+        CHECK(defaults->forced_keys.empty());
+        CHECK(defaults->stats_path.empty());
+    }
+
+    // Bitrates are given in kilobits per second and kept in bits per second.
+    auto const vbr = parse({"-i", "clip.y4m", "--rc", "vbr", "--tbr", "2500"});
+    CHECK(vbr.has_value());
+    if (vbr) {
+        CHECK(vbr->config.rate_control_mode == nyav2::RateControlMode::Vbr);
+        CHECK(vbr->config.bitrate == 2'500'000);
+    }
+    auto const cbr = parse(
+        {"-i",
+         "clip.y4m",
+         "--rc",
+         "cbr",
+         "--tbr",
+         "800",
+         "--buf-sz",
+         "2000",
+         "--buf-initial-sz",
+         "1500",
+         "--buf-optimal-sz",
+         "1200"}
+    );
+    CHECK(cbr.has_value());
+    if (cbr) {
+        CHECK(cbr->config.rate_control_mode == nyav2::RateControlMode::Cbr);
+        CHECK(cbr->config.bitrate == 800'000);
+        CHECK(cbr->config.buffer.size_ms == 2000);
+        CHECK(cbr->config.buffer.initial_ms == 1500);
+        CHECK(cbr->config.buffer.optimal_ms == 1200);
+    }
+    auto const crf = parse({"-i", "clip.y4m", "--rc", "crf"});
+    CHECK(crf.has_value());
+    if (crf) {
+        CHECK(crf->config.rate_control_mode == nyav2::RateControlMode::Crf);
+    }
+    // A maximum bitrate makes constant quality capped.
+    auto const capped = parse({"-i", "clip.y4m", "--qp", "120", "--mbr", "1500"});
+    CHECK(capped.has_value());
+    if (capped) {
+        CHECK(capped->config.rate_control_mode == nyav2::RateControlMode::CappedCrf);
+        CHECK(capped->config.bitrate == 1'500'000);
+        CHECK(capped->config.qp == 120);
+    }
+    auto const capped_after_rc = parse({"-i", "clip.y4m", "--rc", "crf", "--mbr", "900"});
+    CHECK(capped_after_rc.has_value());
+    if (capped_after_rc) {
+        CHECK(capped_after_rc->config.rate_control_mode == nyav2::RateControlMode::CappedCrf);
+        CHECK(capped_after_rc->config.bitrate == 900'000);
+    }
+    auto const largest = parse({"-i", "clip.y4m", "--rc", "vbr", "--tbr", "4000000"});
+    CHECK(largest.has_value());
+    if (largest) {
+        CHECK(largest->config.bitrate == 4'000'000'000);
+    }
+
+    auto const scenes = parse(
+        {"-i",
+         "clip.y4m",
+         "--scd",
+         "0",
+         "--scd-threshold",
+         "35",
+         "--min-keyint",
+         "12",
+         "--force-key",
+         "3,9,40",
+         "--stats",
+         "pass.txt"}
+    );
+    CHECK(scenes.has_value());
+    if (scenes) {
+        CHECK(!scenes->config.scene.enabled);
+        CHECK(scenes->config.scene.threshold == 35);
+        CHECK(scenes->config.min_key_interval == 12);
+        CHECK((scenes->forced_keys == std::vector<int64_t>{3, 9, 40}));
+        CHECK(scenes->stats_path == "pass.txt");
+    }
+    auto const scd_on = parse({"-i", "clip.y4m", "--scd", "1", "--force-key", "7"});
+    CHECK(scd_on.has_value());
+    if (scd_on) {
+        CHECK(scd_on->config.scene.enabled);
+        CHECK((scd_on->forced_keys == std::vector<int64_t>{7}));
+    }
+    // A later list replaces an earlier one.
+    auto const replaced = parse({"-i", "clip.y4m", "--force-key", "1,2", "--force-key", "5"});
+    CHECK(replaced.has_value());
+    if (replaced) {
+        CHECK((replaced->forced_keys == std::vector<int64_t>{5}));
+    }
+    CHECK(nyav2::usage().contains("--tbr"));
+    CHECK(nyav2::usage().contains("--force-key"));
+}
+
+// A bitrate target needs a bitrate, and every option takes only a value of its own form.
+void rejects_bad_rate_control_options() {
+    auto const no_vbr_rate = parse({"-i", "clip.y4m", "--rc", "vbr"});
+    CHECK(!no_vbr_rate.has_value());
+    if (!no_vbr_rate) {
+        CHECK(
+            no_vbr_rate.error()
+            == "--rc vbr and --rc cbr need a target bitrate; give one with --tbr"
+        );
+    }
+    auto const no_cbr_rate = parse({"-i", "clip.y4m", "--rc", "cbr", "--buf-sz", "1000"});
+    CHECK(!no_cbr_rate.has_value());
+    if (!no_cbr_rate) {
+        CHECK(
+            no_cbr_rate.error()
+            == "--rc vbr and --rc cbr need a target bitrate; give one with --tbr"
+        );
+    }
+    // The bitrate may come after the mode, or before it.
+    CHECK(parse({"-i", "clip.y4m", "--tbr", "500", "--rc", "cbr"}).has_value());
+
+    struct Bad {
+        std::vector<char const*> arguments;
+        std::string_view error;
+    };
+
+    for (Bad const& bad : {
+             Bad{{"--rc", "abr"}, "--rc: 'abr' is not of the form <crf|vbr|cbr>"},
+             Bad{{"--rc", "1"}, "--rc: '1' is not of the form <crf|vbr|cbr>"},
+             Bad{{"--tbr", "fast"}, "--tbr: 'fast' is not of the form <kbps>"},
+             Bad{{"--tbr", "0"}, "--tbr: '0' is not of the form <kbps>"},
+             Bad{{"--tbr", "-100"}, "--tbr: '-100' is not of the form <kbps>"},
+             Bad{{"--tbr", "4000001"}, "--tbr: '4000001' is not of the form <kbps>"},
+             Bad{{"--tbr", "1.5"}, "--tbr: '1.5' is not of the form <kbps>"},
+             Bad{{"--mbr", "x"}, "--mbr: 'x' is not of the form <kbps>"},
+             Bad{{"--mbr", "0"}, "--mbr: '0' is not of the form <kbps>"},
+             Bad{{"--buf-sz", "big"}, "--buf-sz: 'big' is not of the form <ms>"},
+             Bad{{"--buf-initial-sz", "x"}, "--buf-initial-sz: 'x' is not of the form <ms>"},
+             Bad{{"--buf-optimal-sz", "x"}, "--buf-optimal-sz: 'x' is not of the form <ms>"},
+             Bad{{"--scd", "2"}, "--scd: '2' is not of the form <0|1>"},
+             Bad{{"--scd", "on"}, "--scd: 'on' is not of the form <0|1>"},
+             Bad{{"--scd-threshold", "high"},
+                 "--scd-threshold: 'high' is not of the form <0..100>"},
+             Bad{{"--min-keyint", "x"}, "--min-keyint: 'x' is not of the form <n>"},
+             Bad{{"--force-key", "3,,5"}, "--force-key: '3,,5' is not of the form <n,n,...>"},
+             Bad{{"--force-key", "x"}, "--force-key: 'x' is not of the form <n,n,...>"},
+             Bad{{"--force-key", "3,x"}, "--force-key: '3,x' is not of the form <n,n,...>"},
+             Bad{{"--force-key", "3,-1"}, "--force-key: '3,-1' is not of the form <n,n,...>"},
+             Bad{{"--force-key", "-2"}, "--force-key: '-2' is not of the form <n,n,...>"},
+         }) {
+        std::vector<char const*> arguments{"-i", "clip.y4m"};
+        arguments.insert(arguments.end(), bad.arguments.begin(), bad.arguments.end());
+        auto const parsed = parse(arguments);
+        CHECK(!parsed.has_value());
+        if (!parsed) {
+            CHECK(parsed.error() == bad.error);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -288,5 +460,7 @@ int main(int argc, char** argv) {
     writes_the_stream(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
+    parses_the_rate_control_options();
+    rejects_bad_rate_control_options();
     return check_result();
 }

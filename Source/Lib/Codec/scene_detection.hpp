@@ -1,0 +1,75 @@
+#pragma once
+
+#include "Codec/first_pass.hpp"
+
+#include <array>
+#include <cstdint>
+
+// Scene-cut detection over the first pass (Codec/first_pass.hpp), in display order.
+//
+// Two tests name a picture the first of a scene, and either suffices:
+// - x264's (slicetype.c, scenecut_internal): predicting the picture from the one before it
+//   costs nearly what coding it by itself does, `inter_cost >= (1 - threshold) * intra_cost`;
+// - SVT-AV1's (pd_process.c, scene_transition_detector): in half of the 4x4 regions the
+//   distance between the luma histograms of the picture and the one before it leaves its
+//   running average by more than 3000/4096 of the region's samples.
+// Two tests on the regions' mean luma, also SVT-AV1's, then clear it:
+// - a flash: in half of the regions the picture after it is like the picture before it (within
+//   5 levels of 255) and the picture differs from both;
+// - a fade: in half of the regions the mean moves by less than 3 levels to either neighbour.
+//   A picture that fades in from black fails both tests above for many pictures in a row
+//   (its texture grows faster than any prediction follows, and a dark histogram moves bins
+//   with one level), and this is what tells it from a cut. It also clears a cut between two
+//   scenes of the same brightness in half of the regions, which is then coded as inter.
+// The picture after a flash is not judged: its costs compare it with the flash.
+
+namespace nyav2 {
+
+struct SceneConfig {
+    // Whether the encoder acts on a cut. The detector judges either way, and the statistics
+    // file names the cuts it found.
+    bool enabled = true;
+    // Percent, x264's --scenecut scale: a cut needs inter_cost >= (100 - threshold)% of
+    // intra_cost. 0 turns the cost test off.
+    int threshold = 20;
+};
+
+[[nodiscard]] constexpr bool is_valid(SceneConfig const& config) {
+    return config.threshold >= 0 && config.threshold <= 100;
+}
+
+enum class SceneChange : uint8_t {
+    None,
+    Cut,
+    // An abrupt change that a flash or a fade explains.
+    Flash,
+    Fade,
+};
+
+class SceneDetector {
+  public:
+    explicit SceneDetector(SceneConfig const& config);
+
+    // Judges `current`, the picture after the last one judged. `next` is the picture after it,
+    // null when the stream ends with `current`. The first picture of a stream is no change.
+    [[nodiscard]] SceneChange judge(FirstPassPicture const& current, FirstPassPicture const* next);
+
+  private:
+    struct Region {
+        std::array<uint32_t, scene_histogram_bins> bins{};
+        uint32_t running_distance = 0;
+        uint8_t mean = 0;
+    };
+
+    void remember(FirstPassPicture const& picture);
+
+    SceneConfig config_;
+    bool first_ = true;
+    bool after_flash_ = false;
+    // The running averages restart after an abrupt change, as they start.
+    bool restart_average_ = true;
+    // The last picture judged that was not a flash.
+    std::array<Region, scene_region_count> previous_{};
+};
+
+} // namespace nyav2
