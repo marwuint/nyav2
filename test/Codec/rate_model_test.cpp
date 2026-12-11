@@ -427,8 +427,6 @@ void exact_model_equals_fresh_writers() {
     CHECK(compared > 4000);
 }
 
-} // namespace
-
 // A counter that commits without the range coder leaves the state the range coder leaves: the
 // search's next superblock reads the same CDFs either way.
 void committing_without_the_coder_adapts_the_same() {
@@ -442,6 +440,8 @@ void committing_without_the_coder_adapts_the_same() {
     nyav2::init_default(*fresh, 120, false);
     CHECK(std::memcmp(fresh.get(), adapted.get(), sizeof(FrameContext)) != 0);
 }
+
+} // namespace
 
 int main() {
     committing_without_the_coder_adapts_the_same();

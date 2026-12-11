@@ -245,8 +245,7 @@ RdoqResult SuperblockSearch::quantize(
     CoeffBlock const& syntax,
     CoeffRateContext const& rate_context,
     bool trellis,
-    std::optional<int64_t> const rounding,
-    RdoqFacts const facts
+    RdoqKnown const& known
 ) {
     size_t const coded = coeffs.size();
     RdoqBlock const block{
@@ -274,11 +273,11 @@ RdoqResult SuperblockSearch::quantize(
     }
     if (rate_context.use_tcq) {
         if (quantizer_level_ == 1) {
-            return tcq_block_quantize(block, work, out, nullptr, rounding, facts);
+            return tcq_block_quantize(block, work, out, nullptr, known);
         }
-        return tcq_quantize(block, tcq_options_, work, out, nullptr, rounding, facts);
+        return tcq_quantize(block, tcq_options_, work, out, nullptr, known);
     }
-    return rdoq_quantize(block, rdoq_options_, work, out, nullptr, rounding, facts);
+    return rdoq_quantize(block, rdoq_options_, work, out, nullptr, known);
 }
 
 std::optional<TxTypeSyntax> SuperblockSearch::tx_type_syntax(
@@ -647,9 +646,9 @@ struct SuperblockSearch::TxBlockSearch {
     CoefficientContexts neighbours;
     // The transform whose rounding was the last call on the quantizer's workspace, which
     // then holds what a trellis of the same transform starts from (`RdoqFacts`).
-    std::optional<TxChoice> rounded_last{};
+    std::optional<TxChoice> rounded_last;
     // The transforms the first pass could code, in the order tried.
-    std::inplace_vector<RoundedTx, tx_choice_capacity> rounded{};
+    std::inplace_vector<RoundedTx, tx_choice_capacity> rounded;
 };
 
 SuperblockSearch::TxTried SuperblockSearch::offer_tx_levels(
@@ -707,10 +706,11 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
         choice_coefficients(place, choice, tx.type_context.intra_mode, tx.transformed, secondary);
     CoeffBlock const syntax = coeff_block(tx.block, place, choice.type, tx.search, tx.neighbours);
     CoeffRateContext const rate_context = coeff_rate_context(*buffers_.tables, syntax);
-    std::optional<int64_t> const cost = first ? std::nullopt : again->rounding;
-    RdoqFacts const facts =
-        trellis && tx.rounded_last == choice ? RdoqFacts::InWorkspace : RdoqFacts::Compute;
-    RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis, cost, facts);
+    RdoqKnown const from_rounding{
+        .rounding = first ? std::nullopt : again->rounding,
+        .facts = trellis && tx.rounded_last == choice ? RdoqFacts::InWorkspace : RdoqFacts::Compute,
+    };
+    RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis, from_rounding);
     tx.rounded_last = trellis ? std::nullopt : std::optional{choice};
     if (secondary) {
         clear_secondary(place, *secondary);
@@ -753,6 +753,8 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .search = search,
         .type_context = tx_type_context(place.size, luma),
         .neighbours = coefficient_contexts(place),
+        .rounded_last = std::nullopt,
+        .rounded = {},
     };
     for (TxChoice const choice : search.types) {
         if (first_tx_pass(tx, choice)) {

@@ -1503,10 +1503,9 @@ RdoqResult rdoq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    std::optional<int64_t> const rounding,
-    RdoqFacts const known
+    RdoqKnown const& known
 ) {
-    Facts const facts = workspace_facts(block, false, work, known);
+    Facts const facts = workspace_facts(block, false, work, known.facts);
     int const end = search_end(block, facts, false);
     // The search clears its levels buffer when it ends, before the log reuses it.
     RdoqResult const result = [&] {
@@ -1518,7 +1517,7 @@ RdoqResult rdoq_quantize(
             work,
             out,
             {.states = {}, .rate = search.rate(), .found = found},
-            rounding
+            known.rounding
         );
     }();
     if (sink != nullptr) {
@@ -1623,13 +1622,12 @@ RdoqResult tcq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    std::optional<int64_t> const rounding,
-    RdoqFacts const known
+    RdoqKnown const& known
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::ranges::fill(out.qcoeff, 0);
-    Facts const facts = workspace_facts(block, true, work, known);
+    Facts const facts = workspace_facts(block, true, work, known.facts);
     int const end = search_end(block, facts, true);
     std::span<TcqCoefficient> const coeffs = std::span{work.tcq_coeffs}.first(as_index(end));
     fill_tcq_coefficients(
@@ -1673,7 +1671,7 @@ RdoqResult tcq_quantize(
         work,
         out,
         {.states = states, .rate = found.rate, .found = found.best_state >= 0, .eob = eob},
-        rounding
+        known.rounding
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);
@@ -1686,12 +1684,11 @@ RdoqResult tcq_block_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    std::optional<int64_t> const rounding,
-    RdoqFacts const known
+    RdoqKnown const& known
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
-    Facts const facts = workspace_facts(block, true, work, known);
+    Facts const facts = workspace_facts(block, true, work, known.facts);
     int const end = search_end(block, facts, true);
     TcqBlockArgs const args{
         .rate = &ctx,
@@ -1728,7 +1725,7 @@ RdoqResult tcq_block_quantize(
             .found = false,
             .eob = eob,
         },
-        rounding
+        known.rounding
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);

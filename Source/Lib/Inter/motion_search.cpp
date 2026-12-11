@@ -600,8 +600,8 @@ struct SubpelEvaluator {
         return compare(block.source, padded_region(ref, at.x0, at.y0, width, height));
     }
 
-    // Adds to `totals[i]` the distortion at `positions[members[i]]`. The members lie in one
-    // column and start at most `shared_pass_rows` rows below `top`: each tile is filtered
+    // Adds to `totals[m]` the distortion at `positions[m]` for each `m` of `members`. They lie in
+    // one column and start at most `shared_pass_rows` rows below `top`: each tile is filtered
     // across once, and down once per member.
     void column(
         std::span<SubpelPosition const> const positions,
@@ -631,8 +631,8 @@ struct SubpelEvaluator {
                 kernels.convolve_horizontal(src, kernel_x, im, depth);
                 PlaneView const pred(scratch.prediction.data(), tw, tw, th);
                 ConstPlaneView const original = block.source.subview(tx, ty, tw, th);
-                for (size_t i = 0; i < members.size(); ++i) {
-                    SubpelPosition const& at = positions[members[i]];
+                for (uint8_t const member : members) {
+                    SubpelPosition const& at = positions[member];
                     kernels.convolve_vertical(
                         ConstInterIntermediateView(im)
                             .subview(0, at.y0 - top, tw, th + inter_extra_rows),
@@ -640,7 +640,7 @@ struct SubpelEvaluator {
                         pred,
                         depth
                     );
-                    totals[members[i]] += compare(original, pred);
+                    totals[member] += compare(original, pred);
                 }
             }
         }
@@ -694,8 +694,8 @@ struct SubpelSearch {
     MvCostsFn mv_costs;
     FullpelBounds bounds;
     Best<SubpelMatch> best{};
-    std::inplace_vector<Mv, subpel_batch> batch{};
-    std::inplace_vector<Mv, subpel_memory> scored{};
+    std::inplace_vector<Mv, subpel_batch> batch;
+    std::inplace_vector<Mv, subpel_memory> scored;
     bool moved = false;
 
     // A step starts from its centre. The vectors of the steps before lie on a coarser grid
@@ -712,7 +712,7 @@ struct SubpelSearch {
             return;
         }
         batch.push_back(mv);
-        if (batch.size() == batch.capacity()) {
+        if (batch.size() == subpel_batch) {
             score();
         }
     }
@@ -721,7 +721,7 @@ struct SubpelSearch {
         std::array<MotionCost, subpel_batch> costs{};
         offer(batch, costs);
         for (Mv const mv : batch) {
-            if (scored.size() < scored.capacity()) {
+            if (scored.size() < subpel_memory) {
                 scored.push_back(mv);
             }
         }
@@ -748,7 +748,7 @@ struct SubpelSearch {
     // most, as svt_check_better has it.
     template<size_t N>
     std::array<MotionCost, N> offer_inside(std::array<Mv, N> const& mvs) {
-        std::array<MotionCost, N> costs;
+        std::array<MotionCost, N> costs{};
         costs.fill(std::numeric_limits<MotionCost>::max());
         std::inplace_vector<Mv, N> inside;
         std::inplace_vector<uint8_t, N> index;
@@ -792,12 +792,14 @@ struct SubpelSearch {
     // svt_second_level_check_v2 where `second` asks for it.
     void tree_step(int const step, bool const second) {
         Mv const centre = best.match.mv;
-        std::array<MotionCost, 4> const side = offer_inside<4>({{
-            {.row = centre.row, .col = centre.col - step},
-            {.row = centre.row, .col = centre.col + step},
-            {.row = centre.row - step, .col = centre.col},
-            {.row = centre.row + step, .col = centre.col},
-        }});
+        std::array<MotionCost, 4> const side = offer_inside(
+            std::array{
+                Mv{.row = centre.row, .col = centre.col - step},
+                Mv{.row = centre.row, .col = centre.col + step},
+                Mv{.row = centre.row - step, .col = centre.col},
+                Mv{.row = centre.row + step, .col = centre.col},
+            }
+        );
         Mv diagonal{
             .row = side[2] <= side[3] ? -step : step,
             .col = side[0] <= side[1] ? -step : step,
@@ -814,10 +816,12 @@ struct SubpelSearch {
             diagonal.col = -diagonal.col;
         }
         MotionCost const before = best.match.cost;
-        offer_inside<2>({{
-            {.row = first.row + diagonal.row, .col = first.col},
-            {.row = first.row, .col = first.col + diagonal.col},
-        }});
+        offer_inside(
+            std::array{
+                Mv{.row = first.row + diagonal.row, .col = first.col},
+                Mv{.row = first.row, .col = first.col + diagonal.col},
+            }
+        );
         if (best.match.cost < before) {
             offer_inside<1>({{{.row = first.row + diagonal.row, .col = first.col + diagonal.col}}});
         }
@@ -846,7 +850,13 @@ SubpelMatch subpel_search(
         .depth = depth,
         .kernels = kernels,
     };
-    SubpelSearch search{.evaluator = evaluator, .mv_costs = mv_costs, .bounds = bounds};
+    SubpelSearch search{
+        .evaluator = evaluator,
+        .mv_costs = mv_costs,
+        .bounds = bounds,
+        .batch = {},
+        .scored = {},
+    };
 
     // Starts are clamped to the whole-sample bounds, which are multiples of every step down to
     // one sample, so lowering keeps them inside.

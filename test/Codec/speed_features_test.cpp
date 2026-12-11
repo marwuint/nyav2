@@ -165,8 +165,9 @@ void subpel_levels_name_a_refinement() {
         SubpelRefinement{.shape = SubpelShape::Tree, .max_moves = 2},
         SubpelRefinement{.shape = SubpelShape::Tree, .max_moves = 1},
     };
-    for (uint8_t level = 0; level < expected.size(); ++level) {
-        CHECK(nyav2::subpel_refinement({.subpel_search_level = level}) == expected[level]);
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.subpel_search_level = static_cast<uint8_t>(level)};
+        CHECK(nyav2::subpel_refinement(speed) == expected[level]);
     }
 }
 

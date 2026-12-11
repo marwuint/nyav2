@@ -273,6 +273,14 @@ enum class RdoqFacts : uint8_t {
     InWorkspace,
 };
 
+// What the caller of a search has from a `round_levels` of the same block.
+struct RdoqKnown {
+    // The cost it returned: the search then compares rounding at that cost and does not
+    // evaluate it again.
+    std::optional<int64_t> rounding;
+    RdoqFacts facts = RdoqFacts::Compute;
+};
+
 // The search without TCQ (`!block.rate->use_tcq`).
 //
 // In reverse scan order each coefficient chooses among the rounded level (nearest), the level
@@ -294,11 +302,10 @@ RdoqResult rdoq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* sink = nullptr,
-    std::optional<int64_t> rounding = std::nullopt,
-    RdoqFacts facts = RdoqFacts::Compute
+    RdoqKnown const& known = {}
 ) NY_PRE(rdoq_block_valid(block) && !block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
-    NY_PRE(sink == nullptr || !rounding);
+    NY_PRE(sink == nullptr || !known.rounding);
 
 // The TCQ search (`block.rate->use_tcq`: luma, 2D transform class, no parity hiding).
 //
@@ -328,11 +335,10 @@ RdoqResult tcq_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* sink = nullptr,
-    std::optional<int64_t> rounding = std::nullopt,
-    RdoqFacts facts = RdoqFacts::Compute
+    RdoqKnown const& known = {}
 ) NY_PRE(rdoq_block_valid(block) && block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
-    NY_PRE(sink == nullptr || !rounding);
+    NY_PRE(sink == nullptr || !known.rounding);
 
 // The whole-block search with TCQ (Quant/tcq_block_search.hpp): `tcq_quantize`'s search of
 // every position with two candidates per quantizer and each path's own contexts, on integer
@@ -345,9 +351,9 @@ RdoqResult tcq_quantize(
 // all-zero block at their exact cost, and the replay checks the states it visits. Its scratch
 // is `RdoqWorkspace::tcq_block`, `alt_level` and `states`; it allocates nothing.
 RdoqResult
-tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, std::optional<int64_t> rounding = std::nullopt, RdoqFacts facts = RdoqFacts::Compute) NY_PRE(
+tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, RdoqKnown const& known = {}) NY_PRE(
     rdoq_block_valid(block) && block.rate->use_tcq
-) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size()) NY_PRE(sink == nullptr || !rounding);
+) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size()) NY_PRE(sink == nullptr || !known.rounding);
 
 // The decoder's reconstruction of `levels` (raster, coded size) for `block`: spec 7.14.4, with
 // the TCQ state machine when `block.rate->use_tcq`. Returns the end of block.
