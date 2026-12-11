@@ -27,6 +27,12 @@ constexpr Ladder<uint8_t> chroma_from_luma_ladder{     1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> rect_partition_ladder{       4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> partition_exit_ladder{       0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> exit_cost_ladder{            0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   3,   3,   3,   3};
+constexpr Ladder<uint8_t> child_exit_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
+constexpr Ladder<uint8_t> depth_prediction_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
+constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   4,   4};
+constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
+constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
@@ -38,11 +44,22 @@ constexpr Ladder<uint8_t> cfl_exact_ladder{          255, 255,   8,   6,   4,   
 constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
+// Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
+constexpr Ladder<uint8_t> inter_pic_angle_delta_ladder{   2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_luma_exact_ladder{  255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
+constexpr Ladder<uint8_t> inter_pic_luma_refine_ladder{ 255, 255,   6,   4,   3,   3,   2,   2,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_pic_chroma_level_ladder{  2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_chroma_exact_ladder{255, 255, 255,   6,   5,   4,   3,   3,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> inter_pic_cfl_exact_ladder{   255, 255,   8,   6,   4,   4,   3,   3,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> intra_after_inter_ladder{       0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> intra_mode_reduction_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   2,   2};
+constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255, 255, 255, 255,  10,  10,  10,  10,   0,   0};
+constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> tx_type_trellis_ladder{    255, 255, 255,   4,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
-constexpr Ladder<uint8_t> quantizer_ladder{            2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1};
+constexpr Ladder<uint8_t> quantizer_ladder{            3,   3,   3,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_radius_ladder{       24,  24,  16,  16,  16,  12,  12,  12,   8,   8,   8,   6,   6,   4};
 constexpr Ladder<uint8_t> inter_refs_ladder{           7,   7,   7,   5,   4,   4,   3,   3,   3,   2,   2,   2,   1,   1};
@@ -96,6 +113,12 @@ PictureFeatures derive_picture_features(
         .ext_partition_level = ext_partition_ladder[p],
         .rect_partition_level = rect_partition_ladder[p],
         .partition_early_exit = partition_exit_ladder[p],
+        .partition_exit_cost = exit_cost_ladder[p],
+        .partition_child_exit = child_exit_ladder[p],
+        .partition_depth_prediction = depth_prediction_ladder[p],
+        .partition_depth_window = depth_window_ladder[p],
+        .partition_none_skip = none_skip_ladder[p],
+        .partition_rect_motion = rect_motion_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],
@@ -133,12 +156,27 @@ PictureFeatures derive_picture_features(
     features.intra_mhccp_level = tools.mhccp ? std::max<uint8_t>(features.intra_mhccp_level, 1) : 0;
     features.intra_mrl_level = tools.mrls ? std::max<uint8_t>(features.intra_mrl_level, 1) : 0;
     features.intra_ist_level = tools.ist ? std::max<uint8_t>(features.intra_ist_level, 1) : 0;
+    if (!traits.is_intra) {
+        features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
+        features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
+        features.intra_luma_refine_count = inter_pic_luma_refine_ladder[p];
+        features.intra_chroma_level = inter_pic_chroma_level_ladder[p];
+        features.intra_chroma_exact_count = inter_pic_chroma_exact_ladder[p];
+        features.intra_cfl_exact_count = inter_pic_cfl_exact_ladder[p];
+        features.intra_after_inter = intra_after_inter_ladder[p];
+        features.intra_mode_reduction = intra_mode_reduction_ladder[p];
+        features.intra_refine_margin = intra_refine_margin_ladder[p];
+        features.inter_exact_margin = inter_exact_margin_ladder[p];
+    }
     if (traits.is_intra) {
         features.motion_search_level = 0;
         features.inter_reference_count = 0;
         features.inter_compound_count = 0;
         features.inter_skip_mode = 0;
         features.inter_ref_frame_mvs = 0;
+        // The first blocks of an intra split predict its cost poorly: abandoning on them makes
+        // the search code large blocks at many more bits (a third more at QP 60).
+        features.partition_child_exit = 0;
     }
     if (!traits.is_reference) {
         uint8_t const drop = fast_picture_drop_ladder[p];
@@ -147,6 +185,12 @@ PictureFeatures derive_picture_features(
         features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
         features.tx_type_level = lowered(features.tx_type_level, drop, 0);
         features.motion_search_level = lowered(features.motion_search_level, drop, 0);
+        // An intra picture keeps its modes (nothing else can code its blocks), and so does an
+        // inter picture whose preset does not reduce them.
+        if (!traits.is_intra && features.intra_mode_reduction != 0) {
+            features.intra_mode_reduction =
+                static_cast<uint8_t>(std::min(features.intra_mode_reduction + drop, 2));
+        }
     }
     return features;
 }

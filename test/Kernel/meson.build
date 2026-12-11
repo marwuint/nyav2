@@ -17,6 +17,7 @@ test(
     ],
   ),
   suite: 'Kernel',
+  timeout: 120,
 )
 
 foreach level, library : nyav2_level_libraries

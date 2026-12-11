@@ -6,19 +6,71 @@
 
 namespace nyav2::decision {
 
+namespace {
+
+// The most a PARTITION_NONE of `size` without coefficients may cost and still end the search
+// (`PartitionCandidates::exact_count`, 32nds of a bit per sample); -1 without that exit.
+[[nodiscard]] RdCost zero_residual_exit_cost(
+    PartitionCandidates const& answer,
+    BlockSize size,
+    int64_t rdmult
+) {
+    if (answer.early_exit != EarlyExit::OnZeroResidual) {
+        return -1;
+    }
+    if (answer.exact_count == all_candidates) {
+        return infeasible_cost;
+    }
+    int64_t const samples = int64_t{block_width(size)} * block_height(size);
+    return (samples * rdmult * answer.exact_count) >> 5;
+}
+
+// The cost per sample at which the blocks of a partition before its last abandon it:
+// `refine_count` / 128 of the best cost's (`PartitionCandidates`). The best cost is below 2^61,
+// so a 128th of it times 255 does not overflow.
+[[nodiscard]] RdCost abandon_per_sample(
+    PartitionCandidates const& answer,
+    BlockSize size,
+    RdCost best_cost
+) {
+    if (answer.refine_count == all_candidates || best_cost >= infeasible_cost) {
+        return infeasible_cost;
+    }
+    int64_t const samples = int64_t{block_width(size)} * block_height(size);
+    return ((best_cost >> 7) * answer.refine_count) / samples;
+}
+
+} // namespace
+
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
     BlockFeatures const features = block_features(block);
     if (inter_ == nullptr) {
-        return search_intra(block, features, bound, out);
+        return search_intra(block, features, infeasible_cost, bound, out);
     }
     push_checkpoint(block, 0, planes_);
     bool saved = false;
-    RdCost best = search_intra(block, features, bound, out);
-    if (best < infeasible_cost) {
-        keep_best(saved, block, 0, planes_);
+    RdCost best = infeasible_cost;
+    if (picture_.features.intra_after_inter != 0) {
+        // Inter first: the intra search is bounded by the best inter cost, which also competes
+        // with the luma modes in its plain-transform stage.
+        search_inter(block, features, bound, best, out, saved);
+        restore_checkpoint();
+        LeafOutcome intra;
+        RdCost const limit = std::min(bound, best);
+        RdCost const cost = search_intra(block, features, best, limit, intra);
+        if (cost < limit) {
+            best = cost;
+            out = intra;
+            keep_best(saved, block, 0, planes_);
+        }
+    } else {
+        best = search_intra(block, features, infeasible_cost, bound, out);
+        if (best < infeasible_cost) {
+            keep_best(saved, block, 0, planes_);
+        }
+        search_inter(block, features, bound, best, out, saved);
     }
-    search_inter(block, features, bound, best, out, saved);
     if (saved) {
         take_best();
     } else {
@@ -31,10 +83,11 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
 RdCost SuperblockSearch::search_intra(
     PartitionBlock const& block,
     BlockFeatures const& features,
+    RdCost inter_cost,
     RdCost bound,
     LeafOutcome& out
 ) {
-    LumaChoice const luma = search_luma(block, features, bound);
+    LumaChoice const luma = search_luma(block, features, inter_cost, bound);
     if (luma.cost >= infeasible_cost) {
         return infeasible_cost;
     }
@@ -127,6 +180,62 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
     return legal;
 }
 
+void SuperblockSearch::gather_area_motion() {
+    has_area_motion_ = picture_.features.motion_search_level != 0;
+    if (!has_area_motion_) {
+        return;
+    }
+    int const areas_per_row = std::max(1, (sb_mi() * 4) / motion_area_side);
+    // A square has an exact match where it lies inside the part of the picture motion
+    // estimation searched: whole 8x8 cells.
+    int const width = (sequence_.mi_cols * 4) & ~7;
+    int const height = (sequence_.mi_rows * 4) & ~7;
+    for (int area = 0; area < areas_per_row * areas_per_row; ++area) {
+        int const x0 = (root_.mi_col * 4) + ((area % areas_per_row) * motion_area_side);
+        int const y0 = (root_.mi_row * 4) + ((area / areas_per_row) * motion_area_side);
+        std::span<SquareMotion> const squares = std::span{buffers_.area_motion}.subspan(
+            static_cast<size_t>(area) * motion_square_count,
+            motion_square_count
+        );
+        for (int side = 8; side <= motion_area_side; side *= 2) {
+            for (int y = 0; y < motion_area_side; y += side) {
+                for (int x = 0; x < motion_area_side; x += side) {
+                    SquareMotion best;
+                    bool const inside = x0 + x + side <= width && y0 + y + side <= height;
+                    for (int ref = 0; inside && ref < inter_->tools.num_total_refs; ++ref) {
+                        std::optional<MotionEstimate> const estimate =
+                            buffers_.motion.find(ref, x0 + x, y0 + y, side, side);
+                        if (estimate && estimate->match.cost < best.sad) {
+                            best = {
+                                .sad = static_cast<uint32_t>(estimate->match.cost),
+                                .ref = static_cast<uint8_t>(ref),
+                                .row = static_cast<int16_t>(estimate->match.mv.row),
+                                .col = static_cast<int16_t>(estimate->match.mv.col),
+                            };
+                        }
+                    }
+                    squares[motion_square_slot(side, x, y)] = best;
+                }
+            }
+        }
+    }
+}
+
+std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const& block) const {
+    if (!has_area_motion_ || block_width(block.size) > motion_area_side
+        || block_height(block.size) > motion_area_side) {
+        return {};
+    }
+    constexpr int area_mi = motion_area_side / 4;
+    int const areas_per_row = std::max(1, sb_mi() / area_mi);
+    int const area = (((block.mi_row - root_.mi_row) / area_mi) * areas_per_row)
+                     + ((block.mi_col - root_.mi_col) / area_mi);
+    return std::span<SquareMotion const>{buffers_.area_motion}.subspan(
+        static_cast<size_t>(area) * motion_square_count,
+        motion_square_count
+    );
+}
+
 // The partition search recurses over the partition tree, at most six levels from a 128x128
 // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
 // and best by hand.
@@ -159,9 +268,10 @@ RdCost SuperblockSearch::try_partition(
     PartitionType partition,
     int depth,
     int rect_depth,
-    RdCost bound,
+    PartitionBounds const& bounds,
     LeafOutcome& leaf
 ) {
+    RdCost const bound = bounds.bound;
     RdCost total = cost(partition_rate(partition_syntax(block, partition)), 0);
     if (total >= bound) {
         return infeasible_cost;
@@ -178,13 +288,19 @@ RdCost SuperblockSearch::try_partition(
         child_rect_depth = square ? 1 : rect_depth + 1;
     }
     size_t const parts = partition_children(partition, block.size).size();
+    int64_t done = 0;
     for (size_t i = 0; i < parts; ++i) {
-        RdCost const part = search(child(block, partition, i), depth + 1, child_rect_depth);
+        PartitionBlock const part_block = child(block, partition, i);
+        RdCost const part = search(part_block, depth + 1, child_rect_depth);
         if (part >= infeasible_cost) {
             return infeasible_cost;
         }
         total += part;
         if (total >= bound) {
+            return infeasible_cost;
+        }
+        done += int64_t{block_width(part_block.size)} * block_height(part_block.size);
+        if (i + 1 < parts && total / done > bounds.per_sample) {
             return infeasible_cost;
         }
     }
@@ -209,9 +325,14 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     BlockFeatures features;
     if (decides) {
         features = block_features(block);
-        answer = policy_.partitions(
-            {.block = features, .legal = legal, .depth = depth, .rect_depth = rect_depth}
-        );
+        answer = policy_.partitions({
+            .block = features,
+            .legal = legal,
+            .depth = depth,
+            .rect_depth = rect_depth,
+            .rdmult = rdmult_,
+            .motion = area_motion(block),
+        });
         record(partition_key, to_answer(answer));
         for (PartitionType const p : answer.items) {
             if (legal.contains(p) && std::ranges::find(candidates, p) == candidates.end()) {
@@ -247,13 +368,22 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     RdCost best_cost = infeasible_cost;
     bool first = true;
     bool saved = false;
+    RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
+    // Returns whether the search of the block ends here.
     auto const evaluate = [&](PartitionType partition) {
         if (!first) {
             restore_checkpoint();
         }
         first = false;
         LeafOutcome leaf;
-        RdCost const total = try_partition(block, partition, depth, rect_depth, best_cost, leaf);
+        RdCost const total = try_partition(
+            block,
+            partition,
+            depth,
+            rect_depth,
+            {.bound = best_cost, .per_sample = abandon_per_sample(answer, block.size, best_cost)},
+            leaf
+        );
         if (logging) {
             partition_note.cost(static_cast<uint8_t>(partition), total);
         }
@@ -262,12 +392,11 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
             best = {.partition = partition, .leaf = leaf.leaf};
             keep_best(saved, block, 0, planes_);
         }
-        return partition == PartitionType::None && total < infeasible_cost
-               && !leaf.has_coefficients;
+        return partition == PartitionType::None && total < infeasible_cost && !leaf.has_coefficients
+               && total <= exit_cost;
     };
     for (PartitionType const partition : candidates) {
-        bool const empty = evaluate(partition);
-        if (empty && answer.early_exit == EarlyExit::OnZeroResidual) {
+        if (evaluate(partition)) {
             break;
         }
     }

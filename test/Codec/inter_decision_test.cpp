@@ -303,15 +303,19 @@ void a_still_picture_is_skipped() {
 }
 
 // The texture stays, but in the second picture a flat 32x32 patch appears where the first
-// had texture: nothing in the reference predicts it, so the blocks inside it are intra.
-void an_appearing_patch_is_coded_intra() {
+// had texture: nothing in the reference predicts it, so the blocks inside it are intra, also at
+// a preset that searches intra blocks of inter pictures only after the inter candidates and
+// with DC_PRED alone.
+void an_appearing_patch_is_coded_intra(int preset) {
     constexpr int width = 128;
     constexpr int height = 128;
     auto const in_patch = [](int x, int y) {
         return x >= 48 && x < 80 && y >= 48 && y < 80;
     };
+    EncoderConfig config = low_delay(width, height);
+    config.preset = preset;
     std::vector<PictureDecisions> const pictures =
-        encode(low_delay(width, height), 2, [&](int frame, int plane, int x, int y) {
+        encode(config, 2, [&](int frame, int plane, int x, int y) {
             int const scale = plane == 0 ? 1 : 2;
             if (frame == 1 && in_patch(x * scale, y * scale)) {
                 return 700 + (plane * 40);
@@ -343,7 +347,8 @@ void an_appearing_patch_is_coded_intra() {
         }
     }
     std::println(
-        "patch: {} of {} samples inside intra, {} of {} outside inter",
+        "preset {} patch: {} of {} samples inside intra, {} of {} outside inter",
+        preset,
         intra,
         patch,
         outside_inter,
@@ -407,11 +412,13 @@ void a_cross_fade_takes_both_references() {
 
 // The rates of inter superblocks: what the search estimated, what the final pass committed and
 // what the tile writer wrote, as mode_decision_test checks them for intra pictures, on a
-// moving texture in random access. The estimate of an inter picture is allowed 12% where the
-// key is allowed 3.9% (3.2% measured at presets 4 and 8, the key's quantizer index 32 below
+// moving texture in random access. The estimate of an inter picture is allowed 14% where the
+// key is allowed 3.9% (3.4% measured at presets 4 and 8, the key's quantizer index 32 below
 // `--qp`): the coefficient tables hold each CDF fixed through a transform
 // block, the committed rate adapts it symbol by symbol, and the large transform blocks of
-// inter blocks adapt the most (9.3% measured at preset 8, 4% of it inside a block). A
+// inter blocks adapt the most (12.4% measured at preset 8 with the block search of its
+// quantizer level, 7.4% of it inside a block; 12.0% with the trellis's fast options and 9.5%
+// with its full ones). A
 // superblock's committed rate may exceed what was written by 48 bits where intra ones are
 // allowed 8: it counts every syntax element on a fresh range coder, which costs a fraction of
 // a bit each, and a superblock of a fast preset has many small skipped blocks (38 bits measured
@@ -467,7 +474,7 @@ void the_inter_rates_agree_with_the_writer() {
             CHECK(!picture.superblocks.empty());
             CHECK(outliers == 0);
             CHECK(within(written, committed, committed, 4, 0));
-            CHECK(within(estimated, committed, committed, picture.display_order == 0 ? 10 : 31, 0));
+            CHECK(within(estimated, committed, committed, picture.display_order == 0 ? 10 : 36, 0));
         }
     }
 }
@@ -479,7 +486,8 @@ int main() {
     large_motions_are_found();
     motion_into_the_border_is_taken();
     a_still_picture_is_skipped();
-    an_appearing_patch_is_coded_intra();
+    an_appearing_patch_is_coded_intra(8);
+    an_appearing_patch_is_coded_intra(13);
     a_cross_fade_takes_both_references();
     the_inter_rates_agree_with_the_writer();
     return check_result();

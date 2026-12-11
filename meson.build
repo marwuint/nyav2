@@ -51,6 +51,11 @@ endif
 if get_option('b_coverage')
   cpp_flags += ['-fprofile-update=atomic']
 endif
+if get_option('b_pgo') == 'generate'
+  cpp_flags += ['-fprofile-update=prefer-atomic']
+elif get_option('b_pgo') == 'use'
+  cpp_flags += ['-Wno-missing-profile']
+endif
 add_project_arguments(cxx.get_supported_arguments(cpp_flags), language: 'cpp')
 
 subdir('Source/Lib')

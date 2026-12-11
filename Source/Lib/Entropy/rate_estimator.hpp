@@ -6,6 +6,7 @@
 #include "Entropy/frame_context.hpp"
 #include "Entropy/inter_mode_writer.hpp"
 #include "Entropy/intra_mode_writer.hpp"
+#include "Entropy/level_contexts.hpp"
 #include "Entropy/mv_writer.hpp"
 #include "Entropy/palette_tokens.hpp"
 #include "Entropy/partition_writer.hpp"
@@ -670,8 +671,13 @@ struct CoeffRate {
 
 // The same for a caller that knows where the non-zero coefficients are (a quantizer does):
 // `nz` must be `non_zero_range(block.coeffs, ctx.scan.scan)`. Saves a pass over the block.
+//
+// `level_contexts` (Quant/level_contexts.hpp, the dispatch table's entry) switches a block of
+// the 2D class to the vector pass: the contexts of its whole level map at once, then the rate
+// by table look-ups. The result is the same; the pass pays from about a dozen coefficients up,
+// so a caller passes it for blocks that have that many.
 [[nodiscard]] CoeffRate
-coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block, NonZeroRange nz) NY_PRE(
+coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block, NonZeroRange nz, LevelContextsFn level_contexts = nullptr) NY_PRE(
     coeff_rate_args_valid(block)
 ) NY_PRE(ctx.tables != nullptr) NY_PRE(nz.end >= 0 && nz.end <= ctx.seg_eob && nz.first >= 0 && nz.first <= nz.end);
 

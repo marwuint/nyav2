@@ -391,7 +391,7 @@ def qindex_map(target: Path, frames: int, size: tuple[int, int], spec: tuple[int
     mi_rows, mi_cols = (size[1] + 7) // 8 * 2, (size[0] + 7) // 8 * 2
     sb_mi = sb // 4
     superblocks = -(-mi_rows // sb_mi) * -(-mi_cols // sb_mi)
-    out = bytearray(b"SVTDMAP1")
+    out = bytearray(b"SVTDMAP2")
     for display in range(frames):
         out += display.to_bytes(8, "little")
         out += b"".join(value.to_bytes(4, "little") for value in (mi_rows, mi_cols, sb_mi))
@@ -560,7 +560,7 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
     append_picture_map's in Codec/decision_map.cpp."""
     rng = random.Random(seed)
     data = source.read_bytes()
-    if data[:8] != b"SVTDMAP1":
+    if data[:8] != b"SVTDMAP2":
         raise conformance.HarnessError(f"{source} is not a file of decision maps")
     out = bytearray(data[:8])
     pos = 8
@@ -595,10 +595,12 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
         out += entries.to_bytes(4, "little")
         for _ in range(entries):
             out += take(8)  # kind, size, mi_row, mi_col, sub
-            counts = take(4)  # exact_count, refine_count, early_exit, candidate count
-            take(counts[3])
+            # exact_count, refine_count, early_exit, exact_margin, refine_margin, candidate count
+            counts = take(6)
+            take(counts[5])
             candidates = rng.randrange(9)
-            out += bytes([rng.randrange(4), rng.randrange(4), rng.randrange(2), candidates])
+            out += bytes([rng.randrange(4), rng.randrange(4), rng.randrange(2)])
+            out += bytes([rng.randrange(256), rng.randrange(256), candidates])
             out += noise(candidates)
     target.write_bytes(bytes(out))
 
