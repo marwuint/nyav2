@@ -1,5 +1,6 @@
 #include "Codec/rate_control.hpp"
 
+#include "Bitstream/obu.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/tpl.hpp"
 
@@ -213,7 +214,62 @@ template<typename Bits>
     return low;
 }
 
+// Only pad a deficit after the whole stream so far, so a large key is repaid before
+// padding resumes. Carry fractional bytes and a one-byte gap to the next tick.
+[[nodiscard]] int64_t padding_bytes(
+    RateControlConfig const& config,
+    int64_t count,
+    int64_t coded_bits
+) {
+    if (!config.buffer.padding) {
+        return 0;
+    }
+    __int128_t const budget =
+        (__int128_t{config.bitrate} * count * config.frame_rate_den) / config.frame_rate_num;
+    __int128_t const bytes = (budget - coded_bits) / 8;
+    return bytes < 2 ? 0 : static_cast<int64_t>(std::min<__int128_t>(bytes, UINT32_MAX));
+}
+
 } // namespace
+
+void pad_cbr(
+    RateControlConfig const& config,
+    int64_t decode_order,
+    int64_t bits_before,
+    std::vector<uint8_t>& unit
+) {
+    auto size = static_cast<size_t>(
+        padding_bytes(config, decode_order + 1, bits_before + (8 * std::ssize(unit)))
+    );
+    if (size == 0) {
+        return;
+    }
+    // AV2 5.16 and 6.15. Layer zero, one-byte header. Empty payloads are legal.
+    // When leb128 grows by one byte (e.g. 129 bytes total), no single OBU has
+    // exactly that length. Split off a two-byte empty OBU.
+    static uint8_t const header = [] {
+        BitWriter writer;
+        write_obu_header(writer, {.type = ObuType::Padding, .xlayer_id = 0});
+        return writer.bytes().front();
+    }();
+    auto const body_size = [](size_t bytes) {
+        size_t const minimum = bytes - leb128_size(bytes - 1);
+        return bytes - leb128_size(minimum);
+    };
+    size_t body = body_size(size);
+    if (body + leb128_size(body) != size) {
+        write_leb128(unit, 1);
+        unit.push_back(header);
+        size -= 2;
+        body = body_size(size);
+    }
+    write_leb128(unit, body);
+    unit.push_back(header);
+    if (body > 1) {
+        unit.resize(unit.size() + body - 1, 0);
+        unit.back() = 0x80;
+    }
+}
 
 bool valid_first_pass(RateControlConfig const& config, BitDepth depth) {
     auto const records = config.first_pass;
@@ -660,7 +716,9 @@ std::optional<int> RateController::start(
 
 void RateController::finish(int64_t bits) {
     ++status_.pictures;
-    status_.bits += bits;
+    int64_t const padding = 8 * padding_bytes(config_, status_.pictures, status_.bits + bits);
+    status_.bits += bits + padding;
+    status_.padding_bits += padding;
     if (config_.mode == RateControlMode::Crf) {
         return;
     }
@@ -740,7 +798,7 @@ void RateController::finish(int64_t bits) {
     }
     if (channel_rate_ > 0) {
         // The decoder takes the picture out, then the channel delivers until the next one.
-        status_.buffer_level -= bits;
+        status_.buffer_level -= bits + padding;
         if (status_.buffer_level < 0) {
             ++status_.underflows;
         }

@@ -603,6 +603,53 @@ void cbr_fits_a_small_buffer() {
     }
 }
 
+// A large key followed by cheap pictures. The channel runs at a fractional
+// number of bytes per tick for long enough to expose drift or a lost carry.
+void cbr_pads_only_the_cumulative_deficit() {
+    StructureConfig const structure{.kind = StructureKind::LowDelay};
+    RateControlConfig config = model_config(RateControlMode::Cbr, structure, 810'000, 0);
+    config.buffer.padding = true;
+    config.frame_rate_num = 30000;
+    config.frame_rate_den = 1001;
+    RateController controller(config, BitDepth::Ten);
+    int64_t sent = 0;
+    for (RatePicture const& picture : model_stream(structure, 1001, 0, 0).pictures) {
+        CHECK(controller.start(picture, std::span(&picture, 1), std::nullopt).has_value());
+        std::vector<uint8_t> unit(picture.decode_order == 0 ? 18000 : 100);
+        controller.finish(8 * std::ssize(unit));
+        pad_cbr(config, picture.decode_order, sent, unit);
+        sent += 8 * std::ssize(unit);
+        CHECK(sent == controller.status().bits);
+        if (picture.decode_order > 5) {
+            int64_t const expected = (config.bitrate * (picture.decode_order + 1) * 1001) / 30000;
+            CHECK(sent <= expected);
+            CHECK(expected - sent < 16);
+        } else if (picture.decode_order < 5) {
+            CHECK(controller.status().padding_bits == 0);
+        }
+    }
+    CHECK(controller.status().underflows == 0);
+    CHECK(controller.status().overflows == 0);
+    CHECK(controller.status().padding_bits > 0);
+}
+
+// A leb128 size field can grow by one byte exactly where the remaining payload
+// shrinks below its boundary. Two padding OBUs fill those lengths exactly.
+void cbr_padding_handles_leb_boundaries() {
+    StructureConfig const structure{.kind = StructureKind::LowDelay};
+    for (int const bytes : {1, 2, 3, 127, 128, 129, 130, 16385, 16386, 16387, 2097155}) {
+        RateControlConfig config =
+            model_config(RateControlMode::Cbr, structure, int64_t{bytes} * 400, 0);
+        config.buffer.padding = true;
+        std::vector<uint8_t> unit;
+        pad_cbr(config, 0, 0, unit);
+        CHECK(std::ssize(unit) == (bytes == 1 ? 0 : bytes));
+        if (bytes > 2) {
+            CHECK(unit.back() == 0x80);
+        }
+    }
+}
+
 // The arithmetic holds at the largest bitrate and a fractional frame rate.
 void large_targets_do_not_overflow() {
     StructureConfig const structure{.levels = 4};
@@ -634,6 +681,8 @@ int main() {
     vbv_limits_bursts();
     cbr_never_empties_the_buffer();
     cbr_fits_a_small_buffer();
+    cbr_pads_only_the_cumulative_deficit();
+    cbr_padding_handles_leb_boundaries();
     large_targets_do_not_overflow();
     return check_result();
 }

@@ -684,6 +684,15 @@ constexpr std::array rate_options{
         .help = "maximum bitrate for capped CRF or VBR (at least --tbr)",
     },
     RateOption{
+        .name = "--cbr-padding",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.buffer.padding);
+            },
+        .help = "fill unused CBR bandwidth with padding OBUs (default 0)",
+    },
+    RateOption{
         .name = "--buf-sz",
         .value = "<ms>",
         .parse =
@@ -947,6 +956,9 @@ void print_packet(Packet const& packet) {
 [[nodiscard]] std::expected<void, std::string> settle_rate_control(EncodeOptions& options) {
     bool const targets = options.config.rate_control_mode == RateControlMode::Vbr
                          || options.config.rate_control_mode == RateControlMode::Cbr;
+    if (options.config.buffer.padding && options.config.rate_control_mode != RateControlMode::Cbr) {
+        return std::unexpected("--cbr-padding needs --rc cbr");
+    }
     if (!options.stats_input.empty() && options.config.rate_control_mode != RateControlMode::Vbr) {
         return std::unexpected("--stats-in needs --rc vbr");
     }

@@ -134,6 +134,10 @@ constexpr int picture_border = 288;
     bool const cbr = config.rate_control_mode == RateControlMode::Cbr;
     if ((!crf && (config.bitrate < min_bitrate || config.bitrate > max_bitrate))
         || (cbr && config.prediction_structure != StructureKind::LowDelay)
+        || (config.buffer.padding
+            && (!cbr
+                || int64_t{config.buffer.initial_ms} * config.frame_rate_num
+                       < int64_t{1000} * config.frame_rate_den))
         || (config.buffer.max_rate != 0
             && (config.rate_control_mode != RateControlMode::Vbr
                 || config.buffer.max_rate < config.bitrate || config.buffer.max_rate > max_bitrate))
@@ -224,7 +228,7 @@ std::string_view config_error_message(ConfigError error) {
         return "bitrates must be between 1 kbps and 4 Gbps, a VBR maximum must be at least "
                "the target, cbr needs the low "
                "delay structure, and the buffer levels must be between 20 ms and its size, "
-               "which is at most 10000 ms";
+               "which is at most 10000 ms. Padded CBR needs at least one frame of initial buffer";
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
     case ConfigError::SuperblockSize:

@@ -41,6 +41,8 @@ struct BufferConfig {
     // VBR peak in bits per second. Zero disables VBV for VBR. Capped CRF and CBR use
     // their configured bitrate as the channel rate.
     int64_t max_rate = 0;
+    // Fill an unused cumulative CBR budget with AV2 padding OBUs.
+    bool padding = false;
 };
 
 [[nodiscard]] constexpr bool is_valid(BufferConfig const& buffer) {
@@ -156,9 +158,19 @@ struct RateStatus {
     // short of their bits (an underflow: the decoder would have to wait) or left it full (an
     // overflow: the channel would have to idle or carry padding).
     int64_t buffer_level = 0;
+    int64_t padding_bits = 0;
     int64_t underflows = 0;
     int64_t overflows = 0;
 };
+
+// Called in decode order, before publishing a packet. bits_before includes earlier
+// padding. The model learns from the unpadded size and debits the same padded size.
+void pad_cbr(
+    RateControlConfig const& config,
+    int64_t decode_order,
+    int64_t bits_before,
+    std::vector<uint8_t>& unit
+);
 
 // The rate controller of the bitrate modes. It lives in the picture manager, which calls it
 // in decode order.

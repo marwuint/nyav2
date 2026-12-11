@@ -410,6 +410,8 @@ def rate_cases(first: int) -> list[Case]:
         Case(odd, 10, QPS[0], ld2, frames=13, pan=(6, 2)),
         Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "200", "--buf-sz", "200", "--buf-initial-sz", "100",
                                "--buf-optimal-sz", "100"], frames=13, pan=(6, 2), differs_from=ld_crf),
+        Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "5000", "--cbr-padding", "1"],
+             frames=13, pan=(6, 2)),
         # Key pictures where a scene cut would place them: inside a mini-GOP, which ends before
         # the key; two in a row; as an open GOP's key, with leading pictures; and in low delay.
         Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),

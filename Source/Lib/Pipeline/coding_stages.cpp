@@ -372,6 +372,15 @@ class Packetization final : public OrderedStage {
         if (DecisionSink* const sink = sequence_.decisions.sink) {
             sink->picture(collect_decisions(sequence_, *picture));
         }
+        if (sequence_.rate_control.buffer.padding) {
+            auto& unit = picture->temporal_unit;
+            size_t const coded = unit.size();
+            pad_cbr(sequence_.rate_control, picture->decode_order, bits_sent_, unit);
+            bits_sent_ += 8 * std::ssize(unit);
+            for (uint8_t const byte : std::span(unit).subspan(coded)) {
+                picture->digest = digest_mix(picture->digest, byte);
+            }
+        }
         stream_digest_ = digest_mix(stream_digest_, picture->digest);
         output_.push({
             .decode_order = picture->decode_order,
@@ -393,6 +402,7 @@ class Packetization final : public OrderedStage {
   private:
     SequenceControl const& sequence_;
     PacketQueue& output_;
+    int64_t bits_sent_ = 0;
     uint64_t stream_digest_ = 0;
 };
 
