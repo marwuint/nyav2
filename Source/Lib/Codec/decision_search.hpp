@@ -114,6 +114,8 @@ enum class CellFlag : uint8_t {
 }
 
 inline constexpr size_t max_tx_samples = size_t{64} * 64;
+// 4x4 units along the side of the largest transform.
+inline constexpr size_t max_tx_units = 16;
 // Coded coefficients of the largest transform: a 64 sample side codes 32.
 inline constexpr size_t max_coded_coeffs = size_t{32} * 32;
 // The transforms one luma transform block can try: every primary type, then each secondary
@@ -432,6 +434,55 @@ struct ModeDecisionScratch::Buffers {
     std::array<Coeff, decision::max_coded_coeffs> qcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
+
+    // The luma transform blocks the superblock's search quantized, each with the levels that
+    // its type search kept, for a later stage that quantizes the same residual the same way:
+    // the stage that refines a mode rounds again what the plain stage rounded, and the final
+    // pass quantizes the chosen blocks again. The levels, their cost and the reconstruction
+    // follow from the key and the residual alone.
+    struct QuantizedTxKey {
+        int x = 0;
+        int y = 0;
+        TxSize size = TxSize::Tx4x4;
+        BlockSize block_size = BlockSize::Block4x4;
+        TxChoice choice;
+        bool trellis = false;
+        bool is_inter = false;
+        PredictionMode intra_mode = PredictionMode::Dc;
+        // The coefficient context bytes above and left, zero past the block.
+        std::array<uint8_t, decision::max_tx_units> above{};
+        std::array<uint8_t, decision::max_tx_units> left{};
+
+        friend bool operator==(QuantizedTxKey const&, QuantizedTxKey const&) = default;
+    };
+
+    struct QuantizedTx {
+        QuantizedTxKey key;
+        RdCost cost = 0;
+        int eob = 0;
+        uint8_t context = 0;
+        // Where the residual and reconstruction start in `quantized_residual` and
+        // `quantized_reconstruction`, and the levels in `quantized_levels`.
+        uint32_t samples = 0;
+        uint32_t levels = 0;
+        // The entry kept before it in the same bucket of `quantized_heads`, or -1.
+        int32_t next = -1;
+    };
+
+    // The superblock (`stamp`) whose blocks the entries are: the rate tables are its own.
+    uint32_t quantized_stamp = 0;
+    std::vector<QuantizedTx> quantized_tx;
+    std::vector<Residual> quantized_residual;
+    std::vector<Sample> quantized_reconstruction;
+    std::vector<Coeff> quantized_levels;
+    // The last entry of each bucket of positions, or -1.
+    std::array<int32_t, 256> quantized_heads{};
+    // At most this many samples are kept; a block that does not fit empties the store first.
+    // A 64x64 superblock at preset 12 keeps at most 65 000. A 128x128 one at preset 8 fills
+    // it several times: kept whole (up to 5 MB) the store missed L1 9% more often and saved
+    // no cycles; at this size (1.5 MB at most) the final pass finds fewer of its blocks but
+    // the copies stay in cache.
+    static constexpr size_t quantized_tx_samples = size_t{1} << 18U;
     // The inter prediction of the block being coded, per plane, its width per row.
     std::array<std::vector<Sample>, 3> inter_prediction;
     // A compound's prediction of each list (Preds) of one plane, before the average.
@@ -863,6 +914,60 @@ class SuperblockSearch {
 
     // Keeps the levels and reconstruction of the transform block just coded as the best.
     void keep_best_tx(TxBlockPlace const& place);
+
+    // The luma transform blocks the search quantized (`Buffers::quantized_tx`): the key of
+    // `place` quantized with `choice` (`trellis` or by rounding); the entry that holds it with
+    // the residual now in the residual buffer, null if none; its levels and reconstruction put back
+    // in the buffers that quantizing writes, and its cost; and keeping the best levels,
+    // reconstruction and cost just chosen for a block.
+    using QuantizedTxKey = ModeDecisionScratch::Buffers::QuantizedTxKey;
+    using QuantizedTx = ModeDecisionScratch::Buffers::QuantizedTx;
+    [[nodiscard]] QuantizedTxKey quantized_key(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxChoice choice,
+        bool trellis,
+        TxTypeContext const& type_context,
+        CoefficientContexts const& neighbours
+    ) const;
+    [[nodiscard]] QuantizedTx const* find_quantized(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxChoice choice,
+        bool trellis,
+        TxTypeContext const& type_context,
+        CoefficientContexts const& neighbours
+    );
+    TxCandidate take_quantized(TxBlockPlace const& place, QuantizedTx const& known);
+    void keep_quantized(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxOutcome const& best,
+        uint8_t context,
+        TxTypeContext const& type_context,
+        CoefficientContexts const& neighbours
+    );
+
+    // In the final pass: commits the rate of the levels `best` chose to the row's state.
+    void commit_tx_rate(
+        PartitionBlock const& block,
+        TxBlockPlace const& place,
+        TxOutcome const& best,
+        TxTypeSearch const& search,
+        TxTypeContext const& type_context,
+        CoefficientContexts const& neighbours
+    );
+
+    // The coefficients of `choice` for the residual buffer: its primary transform, which
+    // `type_coeffs` keeps per type (`transformed` has a bit for each type done), then its
+    // secondary transform, in `secondary`, which the caller clears after quantizing.
+    std::span<Coeff const> choice_coefficients(
+        TxBlockPlace const& place,
+        TxChoice choice,
+        PredictionMode intra_mode,
+        uint32_t& transformed,
+        std::optional<SecondaryTxBlock>& secondary
+    );
 
     // Writes the best reconstruction and context bytes of the transform block, and in the final
     // pass its levels and type.
