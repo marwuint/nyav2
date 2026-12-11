@@ -724,6 +724,11 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=9, pan=(12, 6)),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--inter-intra", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--inter-intra", "1"], frames=3, divided=True),
+        Case(size, 10, 145, [*ra, "--inter-intra", "1", "--switchable-filter", "1", "--jmvd", "1",
+                              "--flex-mvres", "1", "--adaptive-mvd", "1", "--mvd-sign-derive", "1"],
+             frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, [*ra, "--switchable-filter", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case((176, 144), 8, 125, ["--preset", "6", "--switchable-filter", "1",
                                    "--speed-feature", "inter_frame_filter=6"], frames=5),

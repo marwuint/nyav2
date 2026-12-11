@@ -241,6 +241,14 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     MvPrecision const precision = choice.precision;
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
+    if (choice.intra) {
+        mode.motion_mode = MotionMode::InterIntra;
+        mode.inter_intra = true;
+        mode.interintra_mode = *choice.intra;
+        mode.wedge_interintra = choice.intra_wedge >= 0;
+        mode.interintra_wedge_index = choice.intra_wedge;
+        mode.compound_type = mode.wedge_interintra ? CompoundType::Wedge : CompoundType::Intra;
+    }
     mode.use_amvd = choice.use_amvd;
     mode.jmvd_scale_mode = choice.jmvd_scale_mode;
     mode.precision = precision;
@@ -509,7 +517,9 @@ void SuperblockSearch::predict_inter_block(
                 lists[list] = view;
             }
         }
-        if (compound && choice.wedge >= 0) {
+        if (choice.intra) {
+            blend_intra_prediction(block, choice, plane, dst);
+        } else if (compound && choice.wedge >= 0) {
             sequence_.kernels->blend_compound(
                 dst,
                 lists[0],
@@ -1324,6 +1334,7 @@ void SuperblockSearch::rank_inter_candidates(
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
     bool const precision = plan.flex_mvres > 0 && inter_->tools.per_block_precision;
     bool const differences = plan.jmvd > 0 || plan.adaptive_mvd;
+    bool const blends = plan.inter_intra > 0;
     bool const wedges =
         plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
     // Joint refinement holds its target in a list slot.
@@ -1335,8 +1346,8 @@ void SuperblockSearch::rank_inter_candidates(
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && inter_->tools.interpolation_filter && !differences && !precision && !weights && !wedges
-        && !joint) {
+        && inter_->tools.interpolation_filter && !blends && !differences && !precision && !weights
+        && !wedges && !joint) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1346,8 +1357,11 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((differences || precision || weights || wedges) && !candidates.empty()) {
+    if ((blends || differences || precision || weights || wedges) && !candidates.empty()) {
         size_t const plain = candidates.size();
+        if (blends) {
+            add_intra_blends(block, plain);
+        }
         if (differences) {
             add_difference_candidates(block, plain, plan);
         }
@@ -1518,6 +1532,9 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.mode = leaf.inter.mode;
         record.is_inter = true;
         record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
+        if (leaf.inter.intra) {
+            record.ref_frame[1] = RefFrame::Intra;
+        }
         record.mv = leaf.inter.mv;
         record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);
         record.precision = leaf.inter.precision;

@@ -56,6 +56,8 @@ InterFrame make_inter_frame(
     tools.allow_warpmv_mode = params.allow_warpmv_mode;
     tools.enable_six_param_warp_delta = seq.enable_six_param_warp_delta;
     tools.enabled_motion_modes = {};
+    tools.enabled_motion_modes[static_cast<size_t>(MotionMode::InterIntra)] =
+        params.motion_modes.interintra;
     tools.opfl_refine = params.opfl_refine;
     tools.enable_refinemv = seq.enable_refinemv;
     tools.enable_cwp = seq.enable_cwp;
@@ -164,7 +166,8 @@ InterNeighbour inter_neighbour(
         .use_amvd = is_inter && motion.use_amvd,
         .comp_group_idx = masked_compound ? 1 : 0,
         .interp_filter = is_inter ? motion.filter : frame_filter,
-        .motion_mode = MotionMode::Simple,
+        .motion_mode =
+            ref_frame[1] == RefFrame::Intra ? MotionMode::InterIntra : MotionMode::Simple,
         .use_most_probable_precision = is_inter && motion.precision == frame_precision,
         .precision = is_inter ? motion.precision : frame_precision,
     };

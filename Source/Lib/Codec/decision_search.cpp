@@ -932,6 +932,9 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
         info.ref_frame = {static_cast<int8_t>(intra_frame), static_cast<int8_t>(no_ref_frame)};
         if (leaf.is_inter) {
             info.ref_frame = leaf.inter.refs;
+            if (leaf.inter.intra) {
+                info.ref_frame[1] = intra_frame;
+            }
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
             info.cwp = leaf.inter.cwp;

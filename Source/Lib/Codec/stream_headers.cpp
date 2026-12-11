@@ -130,7 +130,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
     inter.enabled_motion_modes = {
-        .interintra = false,
+        .interintra = sequence.inter_tools.inter_intra,
         .local_warp = false,
         .delta_warp = false,
         .extend_warp = false,

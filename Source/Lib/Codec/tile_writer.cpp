@@ -479,7 +479,11 @@ class TileWriter {
                 inter_modes_ = inter_modes_.subspan(1);
                 // Later blocks read the mode info as neighbour context, so it must describe
                 // the block as written.
-                NY_ASSERT(std::ranges::equal(inter.inter.ref_frames, info->ref_frame));
+                [[maybe_unused]] auto refs = inter.inter.ref_frames;
+                if (inter.inter.inter_intra) {
+                    refs[1] = intra_frame;
+                }
+                NY_ASSERT(std::ranges::equal(refs, info->ref_frame));
             }
             write_inter_frame_mode_info(encoder_, *fc_, inter);
         } else {

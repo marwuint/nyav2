@@ -1002,6 +1002,8 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
 
 InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     InterToolPlan plan;
+    plan.inter_intra = speed.inter_intra ? 1 : 0;
+    plan.exact_budget[static_cast<size_t>(InterTool::InterIntra)] = 1;
     plan.jmvd = speed.jmvd ? 2 : 0;
     plan.adaptive_mvd = speed.adaptive_mvd;
     plan.exact_budget[static_cast<size_t>(InterTool::Difference)] = 1;

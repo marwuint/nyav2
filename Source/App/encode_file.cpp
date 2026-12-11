@@ -524,6 +524,13 @@ constexpr std::array tool_options{
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
     ToolOption{
+        .name = "--inter-intra",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.inter_intra;
+        },
+        .help = "blend inter prediction with an intra predictor using smooth masks or wedges",
+    },
+    ToolOption{
         .name = "--switchable-filter",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.switchable_filter;

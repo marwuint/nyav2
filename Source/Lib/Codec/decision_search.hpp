@@ -191,6 +191,8 @@ struct ModeDecisionScratch::Buffers {
         MvPrecision precision = MvPrecision::EighthPel; // capped by FrameMvPrecision
         bool use_amvd = false;
         uint8_t jmvd_scale_mode = 0;
+        std::optional<InterIntraMode> intra{};
+        int8_t intra_wedge = -1;
         InterpFilter filter = InterpFilter::EightTap;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
@@ -1723,6 +1725,13 @@ class SuperblockSearch {
         InterToolPlan const& plan
     );
     void settle_differences(InterChoice& choice, ReferencePrediction const& prediction) const;
+    void add_intra_blends(PartitionBlock const& block, size_t count);
+    void blend_intra_prediction(
+        PartitionBlock const& block,
+        InterChoice const& choice,
+        int plane,
+        PlaneView dst
+    );
     void choose_block_filters(PartitionBlock const& block);
     void add_precision_candidates(
         PartitionBlock const& block,
