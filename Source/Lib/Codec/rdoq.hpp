@@ -10,6 +10,7 @@
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantize.hpp"
 #include "Quant/rounding.hpp"
+#include "Quant/tcq_quantize.hpp"
 #include "Quant/tcq_search.hpp"
 
 #include <array>
@@ -210,6 +211,7 @@ struct RdoqWorkspace {
     std::array<TcqCoefficient, rdoq_max_coeffs> tcq_coeffs;
     TcqTrellis trellis;
     TcqScratch tcq;
+    TcqQuantizeScratch tcq_quant;
     // The level buffers below, and those of `tcq`, are zero when no search runs. A workspace
     // is value-initialized (`std::make_unique<RdoqWorkspace>()`), and a search clears the
     // bytes it wrote before it returns, which costs what it wrote rather than a whole buffer
