@@ -72,6 +72,9 @@ namespace {
 
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
+    if (large_block(block.size)) {
+        return search_large(block, bound, out);
+    }
     BlockFeatures const features = block_features(block);
     if (inter_ == nullptr) {
         return search_intra(block, features, infeasible_cost, bound, out);
@@ -191,7 +194,8 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
             continue;
         }
         if (partition == PartitionType::None) {
-            if (is_coded_block(partition_picture_, block)) {
+            if (is_coded_block(partition_picture_, block)
+                && (!large_block(block.size) || allow_large_blocks(picture_.features))) {
                 legal.insert(partition);
             }
             continue;
@@ -283,6 +287,10 @@ RdCost SuperblockSearch::apply(PartitionBlock const& block) {
     }
     RdCost total = cost(partition_rate(partition_syntax(block, partition)), 0);
     if (partition == PartitionType::None) {
+        if (large_block(block.size)) {
+            LeafOutcome out{.leaf = leaf};
+            return total + code_large(block, out);
+        }
         return total + code_block(block, leaf);
     }
     size_t const parts = partition_children(partition, block.size).size();

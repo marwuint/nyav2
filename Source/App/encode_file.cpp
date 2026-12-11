@@ -576,7 +576,8 @@ constexpr std::array decision_options{
                 return true;
             },
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
-                "intra or inter pictures only; repeatable. Features: partition_none_stop, "
+                "intra or inter pictures only; repeatable. Features: large_blocks, "
+                "partition_none_stop, "
                 "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{

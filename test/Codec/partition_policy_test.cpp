@@ -320,6 +320,16 @@ void the_exits_tighten_with_the_level() {
         previous_exit = out.exact_count;
         previous_child = out.refine_count;
     }
+    // A skip based only on predicted motion has a stricter exit. A 64x64
+    // block still gets the usual threshold.
+    speed.large_blocks = 1;
+    BlockRect const large{.size = BlockSize::Block128x128};
+    CHECK(answer(speed, large, {}).exact_count == 1);
+    CHECK(answer(speed, whole, {}).exact_count == previous_exit);
+    speed.large_blocks = 2;
+    PartitionCandidates const forced = answer(speed, large, {});
+    CHECK(forced.items.size() == 1);
+    CHECK(has(forced, PartitionType::None));
     // Without the zero-residual exit the gate has nothing to gate.
     speed.partition_early_exit = 0;
     CHECK(answer(speed, whole, {}).early_exit == nyav2::EarlyExit::None);

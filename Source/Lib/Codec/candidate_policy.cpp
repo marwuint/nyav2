@@ -1,5 +1,6 @@
 #include "Codec/candidate_policy.hpp"
 
+#include "Codec/block_walk.hpp"
 #include "Codec/learned_models.hpp"
 #include "Intra/intra_block.hpp"
 
@@ -679,6 +680,10 @@ SuperblockPrior PresetPolicy::superblock(SuperblockFeatures const& /*features*/)
     return {};
 }
 
+bool allow_large_blocks(PictureFeatures const& speed) {
+    return speed.large_blocks != 0;
+}
+
 PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) const {
     using enum PartitionType;
     PictureFeatures const& speed = features.block.picture->speed;
@@ -686,6 +691,11 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     int const width = block_width(features.block.rect.size);
     int const height = block_height(features.block.rect.size);
     bool const square = width == height;
+    if (speed.large_blocks >= 2 && large_block(features.block.rect.size)
+        && features.legal.contains(None)) {
+        out.items.push_back(None);
+        return out;
+    }
     // The split of a rectangle's long side, which leads back towards squares.
     auto const squarer = [&](PartitionType p) {
         return (p == Vert && width > height) || (p == Horz && height > width);
@@ -716,7 +726,11 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     if (speed.partition_early_exit != 0) {
         out.early_exit = EarlyExit::OnZeroResidual;
         constexpr std::array<uint8_t, 4> exit_costs{all_candidates, 254, 128, 64};
-        out.exact_count = exit_costs[std::min<size_t>(speed.partition_exit_cost, 3)];
+        // The large leaf tests predicted motion only. A less accurate skip
+        // must compete with smaller blocks that can search for their motion.
+        out.exact_count = speed.large_blocks != 0 && large_block(features.block.rect.size)
+                              ? 1
+                              : exit_costs[std::min<size_t>(speed.partition_exit_cost, 3)];
     }
     constexpr std::array<uint8_t, 4> child_exits{all_candidates, 112, 96, 80};
     out.refine_count = child_exits[std::min<size_t>(speed.partition_child_exit, 3)];

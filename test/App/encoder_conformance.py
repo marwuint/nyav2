@@ -190,6 +190,9 @@ def cases() -> list[Case]:
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    large = ["--sb-size", "128", "--speed-feature", "large_blocks=2"]
+    for depth in (8, 10):
+        matrix.append(Case((192, 192), depth, 125, [*large, *ALL_FILTERS], frames=5))
     return matrix
 
 

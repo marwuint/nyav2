@@ -33,6 +33,7 @@ constexpr Ladder<uint8_t> depth_prediction_ladder{     0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   4,   4};
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -88,8 +89,9 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 5> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 6> settable{
     {
+        {"large_blocks", &PictureFeatures::large_blocks},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"subpel_search_level", &PictureFeatures::subpel_search_level},
         {"tx_type_level", &PictureFeatures::tx_type_level},
@@ -180,6 +182,7 @@ PictureFeatures derive_picture_features(
         .partition_none_skip = none_skip_ladder[p],
         .partition_rect_motion = rect_motion_ladder[p],
         .partition_none_stop = none_stop_ladder[p],
+        .large_blocks = large_blocks_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],

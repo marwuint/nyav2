@@ -711,6 +711,10 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
+    constexpr std::array large{"large_blocks=2"};
+    EncoderConfig blocks = with_features(large, false);
+    blocks.superblock_size = 128;
+    identical_for_every_thread_count("128-wide blocks", blocks, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);

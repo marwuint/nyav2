@@ -480,6 +480,8 @@ struct SubpelRefinement {
 
 [[nodiscard]] SubpelRefinement subpel_refinement(PictureFeatures const& speed);
 
+[[nodiscard]] bool allow_large_blocks(PictureFeatures const& speed);
+
 class CandidatePolicy {
   public:
     CandidatePolicy() = default;

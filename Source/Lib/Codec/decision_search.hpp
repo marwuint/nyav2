@@ -1344,6 +1344,9 @@ class SuperblockSearch {
         bool has_coefficients = true;
     };
 
+    RdCost search_large(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
+    RdCost code_large(PartitionBlock const& block, LeafOutcome& out);
+
     // Searches the modes of a block; leaves it coded with the best. In an inter picture with
     // `intra_after_inter` the inter candidates come first.
     RdCost search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
