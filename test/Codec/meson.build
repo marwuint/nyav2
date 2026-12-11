@@ -1,6 +1,7 @@
 module_tests = [
   'block_geometry_oracle',
   'block_geometry_test',
+  'cctx_oracle',
   'delta_q_test',
   'first_pass_test',
   'inter_decision_test',

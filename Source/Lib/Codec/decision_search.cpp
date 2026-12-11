@@ -180,6 +180,7 @@ void SuperblockSearch::run() {
     superblock_.eobs.clear();
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
+    superblock_.cctx_types.clear();
     superblock_.inter_modes.clear();
     RdCost const applied = apply(root_);
     NY_ASSERT(applied == cost);

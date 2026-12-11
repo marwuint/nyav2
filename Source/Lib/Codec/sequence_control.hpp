@@ -344,6 +344,7 @@ class SequenceControl {
     bool uneven_4way_partitions = false;
     // The intra tools the sequence header turns on.
     IntraToolSet intra_tools{};
+    bool enable_cctx = false;
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.

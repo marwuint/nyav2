@@ -265,6 +265,10 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     }
     seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
     seq.decisions = config.decisions;
+    // The sequence must allow the symbol in both picture classes even if only one searches.
+    seq.enable_cctx = seq.format != ChromaFormat::Yuv400
+                      && (seq.picture_features({.is_intra = true}).cctx_level != 0
+                          || seq.picture_features({.is_intra = false}).cctx_level != 0);
 
     // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128
     // ones; the encoder codes every frame of a stream with one size.

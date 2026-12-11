@@ -89,6 +89,9 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         superblock.eobs.reserve(tx_blocks);
         superblock.coefficients.reserve(samples);
         superblock.tx_types.reserve(units);
+        if (sequence.enable_cctx) {
+            superblock.cctx_types.reserve((tx_blocks - units) / 2);
+        }
         superblock.inter_modes.reserve(units / 4);
     }
 }
@@ -100,6 +103,7 @@ void CodingState::recycle() {
         superblock.eobs.clear();
         superblock.coefficients.clear();
         superblock.tx_types.clear();
+        superblock.cctx_types.clear();
         superblock.inter_modes.clear();
         superblock.cost = 0;
         superblock.estimated_rate = {};

@@ -480,6 +480,8 @@ struct SubpelRefinement {
 
 [[nodiscard]] SubpelRefinement subpel_refinement(PictureFeatures const& speed);
 
+using CctxCandidates = std::inplace_vector<CctxType, cctx_type_count>;
+
 class CandidatePolicy {
   public:
     CandidatePolicy() = default;
@@ -512,6 +514,12 @@ class CandidatePolicy {
     [[nodiscard]] virtual TxTypeCandidates tx_types(TxTypeFeatures const& features) const = 0;
     // The secondary transforms to try on the transform block's DCT_DCT and ADST_ADST types,
     // asked for an intra luma block where the sequence turns IST on.
+    // Rotations to compare with coding the planes separately.
+    [[nodiscard]] virtual CctxCandidates cctx_choices(
+        PictureFeatures const& speed,
+        std::span<Coeff const> u,
+        std::span<Coeff const> v
+    ) const;
     [[nodiscard]] virtual IstCandidates ist_choices(TxTypeFeatures const& features) const = 0;
     [[nodiscard]] virtual InterReferenceCandidates inter_references(
         InterFeatures const& features
@@ -550,6 +558,11 @@ class FullPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] CctxCandidates cctx_choices(
+        PictureFeatures const& speed,
+        std::span<Coeff const> u,
+        std::span<Coeff const> v
+    ) const override;
     [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features

@@ -298,6 +298,7 @@ class TileWriter {
         eobs_ = superblock.eobs;
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
+        cctx_types_ = superblock.cctx_types;
         inter_modes_ = superblock.inter_modes;
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
@@ -329,6 +330,7 @@ class TileWriter {
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
         NY_ASSERT(tx_types_.empty() && inter_modes_.empty());
+        NY_ASSERT(cctx_types_.empty());
         superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
     }
 
@@ -495,10 +497,24 @@ class TileWriter {
             reset_block_context(block);
             return;
         }
+        cctx_context_ = {
+            .enable_cctx = sequence_.enable_cctx,
+            .is_inter = info->is_inter,
+            .ss_x = partition_picture_.ss_x,
+            .ss_y = partition_picture_.ss_y,
+            .chroma_block_size = block.size,
+        };
+        bool const paired = sequence_.enable_cctx && is_cctx_allowed(cctx_context_);
         int eob_u = 0;
-        for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, info->is_inter, place, eob_u);
-        });
+        for_each_tx_block(
+            partition_picture_,
+            block,
+            tx_partition,
+            [&](TxBlockPlace const& place) {
+                eob_u = write_tx_block(block, luma, info->is_inter, place, eob_u);
+            },
+            paired
+        );
     }
 
     // AV2 spec 5.20.7.27, coeffs, and the context arrays it updates. Returns the coded end of
@@ -546,6 +562,11 @@ class TileWriter {
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
             .flags = coefficient_flags(is_inter),
         };
+        CctxType angle = CctxType::None;
+        if (place.plane == 1 && sequence_.enable_cctx && is_cctx_allowed(cctx_context_)) {
+            angle = cctx_types_.front();
+            cctx_types_ = cctx_types_.subspan(1);
+        }
         auto const write_type = [&](int const coded) {
             if (place.plane == 0) {
                 TxTypeSyntax const type{
@@ -560,8 +581,9 @@ class TileWriter {
                     .most_probable_stx_set = transform.stx_set,
                 };
                 write_transform_type(encoder_, *fc_, type, coded);
+            } else if (place.plane == 1 && sequence_.enable_cctx) {
+                write_cctx_type(encoder_, *fc_, cctx_context_, angle, coded);
             }
-            // Plane 1 codes cctx_type only when cross-chroma transforms are on; they are off.
         };
         uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, eob, write_type);
         std::ranges::fill(above, context);
@@ -602,6 +624,8 @@ class TileWriter {
     std::span<uint16_t const> eobs_;
     std::span<Coeff const> coefficients_;
     std::span<TxChoice const> tx_types_;
+    CctxContext cctx_context_;
+    std::span<CctxType const> cctx_types_;
     std::span<InterModeSyntax const> inter_modes_;
 };
 

@@ -102,7 +102,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_chroma_dctonly = true;
     tools.enable_inter_ddt = false;
     tools.reduced_tx_part_set = false;
-    tools.enable_cctx = false;
+    tools.enable_cctx = sequence.enable_cctx;
     CoefficientTool const coefficient_tool = sequence.decisions.coefficient_tool;
     tools.tcq = coefficient_tool == CoefficientTool::Tcq ? TcqMode::Enabled : TcqMode::Disabled;
     tools.enable_parity_hiding = coefficient_tool == CoefficientTool::ParityHiding;

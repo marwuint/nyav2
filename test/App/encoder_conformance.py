@@ -190,6 +190,19 @@ def cases() -> list[Case]:
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    # Both intra streams signal enable_cctx. Only the second searches rotations on the
+    # anticorrelated chroma, so a change proves that the decision reached the stream.
+    clip, origin = TEXTURE
+    cctx = [*ALL_INTRA, "--cfl", "0", "--mhccp", "0", "--speed-feature"]
+    control = len(matrix)
+    matrix += [
+        Case((176, 144), 10, QPS[0], [*cctx, "cctx_level@inter=1"],
+             clip=clip, origin=origin, chroma_from_luma="line"),
+        Case((176, 144), 10, QPS[0], [*cctx, "cctx_level=1"],
+             clip=clip, origin=origin, chroma_from_luma="line", differs_from=control),
+        Case((202, 118), 8, QPS[0], ["--speed-feature", "cctx_level=2", "--rate-model", "exact"],
+             frames=5, clip=clip, origin=origin),
+    ]
     return matrix
 
 

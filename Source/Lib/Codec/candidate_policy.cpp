@@ -1,5 +1,6 @@
 #include "Codec/candidate_policy.hpp"
 
+#include "Codec/cctx.hpp"
 #include "Codec/learned_models.hpp"
 #include "Intra/intra_block.hpp"
 
@@ -625,6 +626,38 @@ TxTypeCandidates FullPolicy::tx_types(TxTypeFeatures const& features) const {
         }
     }
     return out;
+}
+
+CctxCandidates FullPolicy::cctx_choices(
+    PictureFeatures const& /*speed*/,
+    std::span<Coeff const> /*u*/,
+    std::span<Coeff const> /*v*/
+) const {
+    return {
+        CctxType::Rotate45,
+        CctxType::Rotate30,
+        CctxType::Rotate60,
+        CctxType::RotateMinus45,
+        CctxType::RotateMinus30,
+        CctxType::RotateMinus60,
+    };
+}
+
+CctxCandidates CandidatePolicy::cctx_choices(
+    PictureFeatures const& speed,
+    std::span<Coeff const> u,
+    std::span<Coeff const> v
+) const {
+    if (speed.cctx_level >= 2) {
+        return FullPolicy{}.cctx_choices(speed, u, v);
+    }
+    if (speed.cctx_level == 1) {
+        CctxType const type = strongest_rotation(u, v);
+        if (type != CctxType::None) {
+            return {type};
+        }
+    }
+    return {};
 }
 
 IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& /*features*/) const {
