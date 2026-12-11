@@ -72,6 +72,9 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     , tile_cdfs(saved_cdf_tiles(sequence))
     , filters(sequence, std::move(cdef_frame))
     , decisions(sequence) {
+    if (sequence.screen_content != ScreenContent::Off) {
+        palettes.resize(area(sequence.mi_cols, sequence.mi_rows));
+    }
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
     // than twice its 4x4 units.
     auto const units = static_cast<size_t>(sequence.superblock_size_mi)
@@ -91,6 +94,12 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         superblock.tx_types.reserve(units);
         superblock.inter_modes.reserve(units / 4);
     }
+}
+
+PaletteChoice const& CodingState::palette_at(int row, int col) const {
+    auto const* info = mode_info.find(PlaneGroup::Luma, row, col);
+    NY_ASSERT(info != nullptr);
+    return palettes[mode_info.cell(info->mi_row, info->mi_col)];
 }
 
 void CodingState::recycle() {

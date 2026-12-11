@@ -450,6 +450,15 @@ constexpr std::array structure_options{
                 "with screen content, force enables every picture",
     },
     StructureOption{
+        .name = "--palette",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.palette);
+            },
+        .help = "search luma palettes on screen pictures (default 1, requires --screen-content)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =

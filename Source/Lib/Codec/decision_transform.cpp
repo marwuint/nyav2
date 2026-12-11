@@ -67,6 +67,16 @@ int64_t SuperblockSearch::predict(
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     PlaneView const prediction(buffers_.prediction.data(), width, width, height);
+    if (active_palette_.size != 0 && place.plane == 0) {
+        predict_palette(
+            prediction,
+            active_palette_,
+            buffers_.color_map,
+            place.x - block.mi_col * 4,
+            place.y - block.mi_row * 4
+        );
+        return residual_sse(place, prediction);
+    }
     if (inter_block_) {
         // The transform block's part of the block's inter prediction.
         auto const p = static_cast<size_t>(place.plane);

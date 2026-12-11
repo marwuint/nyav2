@@ -203,6 +203,7 @@ struct ModeDecisionScratch::Buffers {
         CflChoice cfl{};
         TxPartition tx_partition = TxPartition::None;
         LumaTx luma_tx{};
+        PaletteChoice palette{};
         // The chroma transform blocks, U's then V's, whose levels came from the trellis.
         uint8_t chroma_trellis = 0;
         bool is_inter = false;
@@ -222,6 +223,8 @@ struct ModeDecisionScratch::Buffers {
         // AboveMiSizes and LeftMiSizes of the superblock's columns and rows.
         std::array<BlockSize, decision::max_sb_mi> above_sizes{};
         std::array<BlockSize, decision::max_sb_mi> left_sizes{};
+        std::array<Palette, decision::max_sb_mi> above_palettes{};
+        std::array<Palette, decision::max_sb_mi> left_palettes{};
         // Coefficient context bytes per plane, in 4x4 units of the plane.
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
@@ -468,6 +471,7 @@ struct ModeDecisionScratch::Buffers {
     CflBlock cfl;
     // One transform block's work.
     std::array<Sample, decision::max_tx_samples> prediction{};
+    ColorMap color_map;
     std::array<Sample, decision::max_tx_samples> reconstruction{};
     std::array<Sample, decision::max_tx_samples> best_reconstruction{};
     std::array<Residual, decision::max_tx_samples> residual{};
@@ -802,9 +806,7 @@ class SuperblockSearch {
 
     [[nodiscard]] Rate partition_rate(PartitionSyntax const& syntax);
 
-    // The tools the search codes with (`tools_`) leave out every per-block flag that depends on
-    // the block's position (filters, delta q, segmentation, palette), so the mode info rate is
-    // a function of the block size, the modes and the neighbours' modes.
+    // A palette reads the neighbouring colours and bypasses the mode memo.
     [[nodiscard]] Rate mode_info_estimate(IntraBlockSyntax const& syntax);
 
     [[nodiscard]] Rate mode_info_rate(IntraBlockSyntax const& syntax);
@@ -1151,7 +1153,22 @@ class SuperblockSearch {
         TxPartition partition = TxPartition::None;
         LumaTx tx{};
         bool has_coefficients = false;
+        PaletteChoice palette{};
     };
+
+    [[nodiscard]] PaletteTokensSyntax palette_tokens(
+        PartitionBlock const& block,
+        PaletteChoice const& choice
+    ) const;
+    [[nodiscard]] ConstPlaneView palette_source(PartitionBlock const& block) const;
+    [[nodiscard]] Rate map_rate(PaletteTokensSyntax const& tokens);
+    void search_palette(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound,
+        LumaChoice& best,
+        BestState& saved
+    );
 
     // Searches the transform partitions and types of one luma mode, from the state before the
     // block's luma; leaves the luma area in an unspecified state. Every result below `bound`
@@ -1652,6 +1669,7 @@ class SuperblockSearch {
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;
+    Palette active_palette_{};
     // The superblock's quantizer (Codec/delta_q.hpp) and lambda.
     SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;

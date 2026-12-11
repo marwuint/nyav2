@@ -423,8 +423,6 @@ class TileWriter {
             .mrl_index = info->mrl_index,
         };
         auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
-        // No block uses forward skip coding, DIP, intra block copy or a palette, so of the
-        // neighbour values their contexts read only UsesMrls is set.
         IntraBlockSyntax syntax;
         syntax.tools = tools_;
         syntax.size = block.size;
@@ -455,6 +453,22 @@ class TileWriter {
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+        PaletteDirection direction = PaletteDirection::Rows;
+        if (tools_.allow_screen_content_tools && !info->is_inter) {
+            // AV2 spec 5.20.8.1. The cache reads the final neighbours.
+            auto const& coding = *picture_.coding;
+            PaletteChoice const& choice = coding.palette_at(r, c);
+            syntax.palette = choice.palette;
+            direction = choice.direction;
+            if (syntax.palette.size != 0) {
+                if (bounds_.contains(r - 1, c)) {
+                    syntax.above_palette = coding.palette_at(r - 1, c).palette;
+                }
+                if (bounds_.contains(r, c - 1)) {
+                    syntax.left_palette = coding.palette_at(r, c - 1).palette;
+                }
+            }
+        }
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
@@ -475,6 +489,24 @@ class TileWriter {
             write_inter_frame_mode_info(encoder_, *fc_, inter);
         } else {
             write_intra_frame_mode_info(encoder_, *fc_, syntax);
+        }
+        if (syntax.palette.size != 0) {
+            // Rebuild the same nearest-colour map from the coding source.
+            OnscreenSize const visible =
+                onscreen_size(block.size, r, c, sequence_.mi_rows, sequence_.mi_cols);
+            auto const source = std::as_const(picture_.source)
+                                    .coded_plane(0)
+                                    .subview(c * 4, r * 4, visible.width, visible.height);
+            static_cast<void>(palette_map(source, block.size, syntax.palette, color_map_));
+            write_palette_tokens(
+                encoder_,
+                *fc_,
+                {.size = block.size,
+                 .palette_size = syntax.palette.size,
+                 .onscreen = visible,
+                 .direction = direction},
+                color_map_
+            );
         }
         write_block_tx_size(
             encoder_,
@@ -580,6 +612,7 @@ class TileWriter {
     IntraFrameTools tools_;
     size_t tile_index_;
     RangeEncoder encoder_;
+    ColorMap color_map_;
     // AboveMiSizes[0] by 4x4 column of the frame and LeftMiSizes[0] by 4x4 row of the
     // superblock row (spec 5.20.4.1).
     std::vector<BlockSize> above_sizes_;

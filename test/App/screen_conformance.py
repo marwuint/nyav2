@@ -36,22 +36,27 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
             clip = scratch / "screen.y4m"
             fmt = pattern(clip, depth)
             expected = None
-            for mode, threads in (("force", 1), ("auto", 4), ("off", 1)):
+            for mode, threads, palette in (("force", 1, "1"), ("auto", 4, "1"), ("force", 1, "0"), ("off", 1, "0")):
                 stream = scratch / f"{mode}.ivf"
                 recon = scratch / f"{mode}.yuv"
                 encode(encoder, clip, stream, recon, 125, threads, [
-                    "--screen-content", mode, "--preset", "8", "--sb-size", "64",
+                    "--screen-content", mode, "--palette", palette, "--preset", "8", "--sb-size", "64",
+                    "--rate-model", "exact" if depth == 8 else "estimated",
                     "--tile-rows", "2", "--tile-columns", "2",
                 ])
                 result = stream.read_bytes(), recon.read_bytes()
-                if mode == "force":
+                if mode == "force" and palette == "1":
                     expected = result
                     errors = judge(stream, recon, fmt, decoders, scratch)
                     if errors:
                         raise AssertionError(errors)
+                elif mode == "force":
+                    if result[0] == expected[0]:
+                        raise AssertionError("no palette chosen")
+                    without_palette = result[0]
                 elif mode == "auto" and result != expected:
                     raise AssertionError("detected screen differs from forced screen")
-                elif mode == "off" and result[0] == expected[0]:
+                elif mode == "off" and result[0] == without_palette:
                     raise AssertionError("screen tools did not change the stream")
 
 

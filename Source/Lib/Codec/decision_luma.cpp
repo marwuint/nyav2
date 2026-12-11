@@ -420,6 +420,9 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
             best = choice;
         }
     }
+    if (tools_.allow_screen_content_tools && sequence_.palette) {
+        search_palette(block, features, std::min(bound, best.cost), best, saved);
+    }
     if (best.cost >= infeasible_cost) {
         restore_checkpoint();
         pop_checkpoint();

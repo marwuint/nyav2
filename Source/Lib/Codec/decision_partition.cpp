@@ -127,6 +127,7 @@ RdCost SuperblockSearch::search_intra(
                 .uv = UvPredictionMode::Dc,
                 .tx_partition = luma.partition,
                 .luma_tx = luma.tx,
+                .palette = luma.palette,
             },
         .has_coefficients = luma.has_coefficients,
     };
@@ -134,7 +135,9 @@ RdCost SuperblockSearch::search_intra(
     if (planes_ > 1) {
         RdCost const chroma_bound =
             bound >= infeasible_cost ? infeasible_cost : std::max<RdCost>(0, bound - luma.cost);
+        active_palette_ = luma.palette.palette;
         ChromaChoice const chroma = search_chroma(block, features, luma.luma, chroma_bound);
+        active_palette_ = {};
         if (chroma.cost >= infeasible_cost) {
             return infeasible_cost;
         }

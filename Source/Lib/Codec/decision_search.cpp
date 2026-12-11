@@ -280,6 +280,14 @@ void SuperblockSearch::load_context() {
     auto const col0 = static_cast<size_t>(root_.mi_col);
     size_t const row0 = static_cast<size_t>(sb_row_) * static_cast<size_t>(sb_mi());
     for (size_t i = 0; std::cmp_less(i, sb_mi()); ++i) {
+        if (tools_.allow_screen_content_tools) {
+            // The palette cache drops the above palette at every 64-row boundary.
+            context_.above_palettes[i] = {};
+            int const r = root_.mi_row + static_cast<int>(i);
+            context_.left_palettes[i] = left || r >= sequence_.mi_rows
+                                            ? Palette{}
+                                            : coding_.palette_at(r, root_.mi_col - 1).palette;
+        }
         context_.above_sizes[i] = top ? cleared_partition_context : saved.above_sizes[col0 + i];
         context_.left_sizes[i] = left ? cleared_partition_context : saved.left_sizes[row0 + i];
     }
@@ -415,6 +423,10 @@ void SuperblockSearch::for_each_context_run(BlockRect const& rect, Visit const& 
     auto const cols = static_cast<size_t>(block_width_mi(rect.size));
     visit(std::as_writable_bytes(std::span{context_.above_sizes}.subspan(col, cols)));
     visit(std::as_writable_bytes(std::span{context_.left_sizes}.subspan(row, rows)));
+    if (tools_.allow_screen_content_tools) {
+        visit(std::as_writable_bytes(std::span{context_.above_palettes}.subspan(col, cols)));
+        visit(std::as_writable_bytes(std::span{context_.left_palettes}.subspan(row, rows)));
+    }
     // A plane's units of the block: those it starts in up to those it ends in.
     auto const units = [](size_t first, size_t count, int shift) {
         auto const s = static_cast<unsigned>(shift);
@@ -676,6 +688,10 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
+    if (syntax.palette.size != 0) {
+        return inter_ == nullptr ? rates_.intra_mode_info(syntax)
+                                 : rates_.inter_frame_mode_info(inter_frame_syntax(syntax));
+    }
     uint64_t const key =
         (uint64_t{1} << 40U) | (static_cast<uint64_t>(to_index(syntax.size)) << 32U)
         | (static_cast<uint64_t>(syntax.is_chroma_ref) << 31U)
@@ -778,6 +794,13 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
     syntax.mi_row = block.mi_row;
     syntax.mi_col = block.mi_col;
     syntax.is_chroma_ref = with_chroma;
+    if (tools_.allow_screen_content_tools) {
+        syntax.palette = active_palette_;
+        syntax.above_palette =
+            context_.above_palettes[static_cast<size_t>(block.mi_col - root_.mi_col)];
+        syntax.left_palette =
+            context_.left_palettes[static_cast<size_t>(block.mi_row - root_.mi_row)];
+    }
     syntax.chroma_size = block.size;
     syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
     syntax.chroma = chroma_mode_syntax(uv, cfl);
@@ -834,6 +857,18 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         std::span{context_.left_sizes}.subspan(row),
         block.size
     );
+    if (tools_.allow_screen_content_tools) {
+        std::fill_n(
+            context_.above_palettes.begin() + static_cast<ptrdiff_t>(col),
+            block_width_mi(block.size),
+            leaf.palette.palette
+        );
+        std::fill_n(
+            context_.left_palettes.begin() + static_cast<ptrdiff_t>(row),
+            block_height_mi(block.size),
+            leaf.palette.palette
+        );
+    }
     auto const joint = static_cast<uint8_t>(joint_index(leaf.luma));
     bool const intra = !leaf.is_inter;
     auto const flags = static_cast<uint8_t>(
@@ -878,6 +913,9 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             PlaneGroup::Luma,
             {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}
         );
+        if (tools_.allow_screen_content_tools) {
+            coding_.palettes[coding_.mode_info.cell(block.mi_row, block.mi_col)] = leaf.palette;
+        }
         info.mode = static_cast<uint8_t>(leaf.luma.mode);
         info.angle_delta = leaf.luma.angle_delta;
         info.mrl_index = leaf.is_inter ? 0 : leaf.luma.mrl_index;
@@ -915,7 +953,15 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
     // The same split of the mode info rate as the search's, so the costs agree to the unit:
     // the luma part with the transform size, then what chroma adds.
     bool const chroma = planes_ > 1;
+    active_palette_ = leaf.palette.palette;
     Rate const mode_info = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, chroma, leaf.cfl));
+    Rate map{};
+    if (active_palette_.size != 0) {
+        static_cast<void>(
+            palette_map(palette_source(block), block.size, active_palette_, buffers_.color_map)
+        );
+        map = map_rate(palette_tokens(block, leaf.palette));
+    }
     Rate const luma_only =
         chroma ? mode_info_estimate(mode_syntax(block, leaf.luma, leaf.uv, false)) : mode_info;
     Rate const tx_size = tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
@@ -928,7 +974,8 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
         &leaf.luma_tx,
         infeasible_cost
     );
-    RdCost total = cost(luma_only + tx_size, 0) + luma.cost;
+    active_palette_ = {};
+    RdCost total = cost(luma_only + map + tx_size, 0) + luma.cost;
     if (chroma) {
         if (leaf.uv == UvPredictionMode::Cfl) {
             prepare_cfl(block, leaf.luma);

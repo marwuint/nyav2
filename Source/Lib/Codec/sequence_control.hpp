@@ -228,6 +228,7 @@ struct EncoderConfig {
     // header's enable_avg_cdf and avg_cdf_type).
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
     LookaheadConfig lookahead_tools{};
@@ -361,6 +362,7 @@ class SequenceControl {
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};

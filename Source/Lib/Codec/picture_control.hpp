@@ -7,6 +7,7 @@
 #include "Codec/first_pass.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
+#include "Codec/palette.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -240,6 +241,10 @@ struct CodingState {
     void recycle();
 
     ModeInfoGrid mode_info;
+    // At the top-left 4x4 unit of each block, only in screen sequences.
+    std::vector<PaletteChoice> palettes;
+    [[nodiscard]] PaletteChoice const& palette_at(int row, int col) const;
+
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
