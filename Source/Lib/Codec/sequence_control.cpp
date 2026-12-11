@@ -172,13 +172,14 @@ constexpr int picture_border = 288;
 }
 
 // The intra tools of the sequence: the caller's choice where it made one, else the preset's.
+[[nodiscard]] bool resolve(ToolSwitch choice, bool by_preset) {
+    return choice == ToolSwitch::Preset ? by_preset : choice == ToolSwitch::On;
+}
+
 [[nodiscard]] IntraToolSet resolved_intra_tools(
     EncoderConfig const& config,
     IntraToolSet const& preset
 ) {
-    auto const resolve = [](ToolSwitch choice, bool by_preset) {
-        return choice == ToolSwitch::Preset ? by_preset : choice == ToolSwitch::On;
-    };
     return {
         // Chroma from luma needs chroma.
         .cfl = config.format != ChromaFormat::Yuv400 && resolve(config.intra_tools.cfl, preset.cfl),
@@ -187,6 +188,15 @@ constexpr int picture_border = 288;
                  && resolve(config.intra_tools.mhccp, preset.mhccp),
         .mrls = resolve(config.intra_tools.mrls, preset.mrls),
         .ist = resolve(config.intra_tools.ist, preset.ist),
+    };
+}
+
+[[nodiscard]] InterToolSet resolved_inter_tools(
+    EncoderConfig const& config,
+    InterToolSet const& preset
+) {
+    return {
+        .cwp = resolve(config.inter_tools.cwp, preset.cwp),
     };
 }
 
@@ -258,6 +268,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
     seq.intra_tools = resolved_intra_tools(config, features.intra_tools);
+    seq.inter_tools = resolved_inter_tools(config, features.inter_tools);
     seq.policy = make_policy(config.decisions);
     auto models = LearnedModels::load();
     if (!models) {

@@ -893,6 +893,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             info.ref_frame = leaf.inter.refs;
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
+            info.cwp = leaf.inter.cwp;
         }
         record_filter_block(
             sequence_,

@@ -473,33 +473,48 @@ constexpr std::array structure_options{
     },
 };
 
-// An intra tool's switch: on or off whatever the preset; the preset decides without it.
+// A coding tool's switch: on or off whatever the preset; the preset decides without it.
 struct ToolOption {
     std::string_view name;
-    ToolSwitch IntraToolConfig::* field;
+    ToolSwitch& (*field)(EncoderConfig&);
     std::string_view help;
 };
 
 constexpr std::array tool_options{
     ToolOption{
         .name = "--cfl",
-        .field = &IntraToolConfig::cfl,
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.intra_tools.cfl;
+        },
         .help = "chroma from luma (enable_cfl_intra)",
     },
     ToolOption{
         .name = "--mhccp",
-        .field = &IntraToolConfig::mhccp,
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.intra_tools.mhccp;
+        },
         .help = "multi-hypothesis chroma from luma, 4:2:0 only (enable_mhccp)",
     },
     ToolOption{
         .name = "--mrls",
-        .field = &IntraToolConfig::mrls,
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.intra_tools.mrls;
+        },
         .help = "reference lines for directional luma modes (enable_mrls)",
     },
     ToolOption{
         .name = "--ist",
-        .field = &IntraToolConfig::ist,
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.intra_tools.ist;
+        },
         .help = "secondary transforms of intra luma blocks (enable_intra_ist)",
+    },
+    ToolOption{
+        .name = "--cwp",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.cwp;
+        },
+        .help = "compound weights other than the plain average (enable_cwp)",
     },
 };
 
@@ -1159,7 +1174,7 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                 if (!parse_switch(value, on)) {
                     return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
                 }
-                options.config.intra_tools.*option.field = on ? ToolSwitch::On : ToolSwitch::Off;
+                option.field(options.config) = on ? ToolSwitch::On : ToolSwitch::Off;
                 known = true;
                 parsed = true;
             }

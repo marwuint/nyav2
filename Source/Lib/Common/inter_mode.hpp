@@ -4,6 +4,7 @@
 #include "Common/syntax_limits.hpp"
 #include "Globals/contracts.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -59,6 +60,16 @@ enum class CompoundType : uint8_t {
 
 // CWP_EQUAL: the weight of the first prediction in an average without a CWP index (cwp_idx 0).
 inline constexpr int cwp_equal = 8;
+
+// MAX_CWP_NUM and Cwp_Weighting_Factor (5.20.7.6): the weights cwp_idx chooses from, for
+// references on opposite sides of the frame and for references on the same side.
+inline constexpr int max_cwp_count = 5;
+inline constexpr std::array<std::array<int8_t, max_cwp_count>, 2> cwp_weighting_factor{
+    {
+        {8, 12, 4, 10, 6},
+        {8, 12, 4, 20, -4},
+    },
+};
 
 // enable_opfl_refine (Table 6.5) and opfl_refine_type (5.18.3.2), which takes the first three.
 enum class OpflRefine : uint8_t {

@@ -37,6 +37,14 @@ struct IntraToolSet {
     friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
 };
 
+// The inter coding tools the sequence header turns on. A tool that is off here is off for
+// every picture, whatever the picture features say.
+struct InterToolSet {
+    bool cwp = false; // enable_cwp: compound weights other than the plain average
+
+    friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;
+};
+
 // Choices that hold for the whole sequence.
 struct SequenceFeatures {
     // Temporal layers of the prediction structure; the mini-GOP has 2^(levels-1) pictures.
@@ -50,6 +58,7 @@ struct SequenceFeatures {
     bool ext_partitions = false; // enable_ext_partitions: the 3-way and 4-way partitions
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
     IntraToolSet intra_tools{};
+    InterToolSet inter_tools{};
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the
@@ -205,6 +214,10 @@ struct PictureFeatures {
     // 1 NEW_NEWMV, each vector once; 2 NEW_NEARMV and NEAR_NEWMV as well, the new vector
     // against the near one's prediction; 3 NEW_NEWMV twice.
     uint8_t inter_joint_search = 0;
+    // Compound weights (cwp_idx, `inter_tool_plan`), tried in the prediction-cost stage on the
+    // NEAR_NEARMV candidates nearest the best: 0 none; 1 the best pair, the weights in the
+    // fast order; 2 the best two pairs; 3 every pair and every weight.
+    uint8_t inter_cwp_level = 0;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
     // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the
@@ -257,7 +270,8 @@ void apply_feature_overrides(
 [[nodiscard]] PictureFeatures derive_picture_features(
     Preset preset,
     PictureTraits traits,
-    IntraToolSet const& tools
+    IntraToolSet const& tools,
+    InterToolSet const& inter_tools
 ) NY_PRE(is_valid(preset));
 
 } // namespace nyav2

@@ -996,6 +996,27 @@ InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     plan.joint_rounds =
         speed.inter_joint_search >= 3 ? 2 : std::min<uint8_t>(speed.inter_joint_search, 1);
     plan.joint_near = speed.inter_joint_search >= 2;
+    auto& weighted = plan.exact_budget[static_cast<size_t>(InterTool::Weighted)];
+    switch (speed.inter_cwp_level) {
+    case 0:
+        weighted = 0;
+        break;
+    case 1:
+        plan.cwp_pairs = 1;
+        plan.cwp_margin = 5;
+        weighted = 1;
+        break;
+    case 2:
+        plan.cwp_pairs = 2;
+        plan.cwp_margin = 10;
+        weighted = 1;
+        break;
+    default:
+        plan.cwp_pairs = all_candidates;
+        plan.cwp_all_weights = true;
+        weighted = 2;
+        break;
+    }
     return plan;
 }
 

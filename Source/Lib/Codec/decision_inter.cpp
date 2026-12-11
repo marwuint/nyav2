@@ -58,6 +58,22 @@ namespace {
     }
 }
 
+// Whether the block codes cwp_idx (5.20.7.6): a NEAR_NEARMV average outside skip mode.
+[[nodiscard]] bool codes_cwp(InterFrameTools const& tools, InterChoice const& choice) {
+    return tools.enable_cwp && is_compound(choice) && !choice.skip_mode
+           && choice.mode == PredictionMode::NearNearMv;
+}
+
+// The weights cwp_idx chooses from for the block's references.
+[[nodiscard]] std::array<int8_t, max_cwp_count> const& cwp_weights(
+    InterFrameTools const& tools,
+    InterChoice const& choice
+) {
+    return cwp_weighting_factor[static_cast<size_t>(
+        same_side(tools, {choice.refs[0], choice.refs[1]})
+    )];
+}
+
 // The full-sample vector nearest to `mv`.
 // Whole samples, rounded to the nearest and half away from zero.
 [[nodiscard]] FullpelMv fullpel(Mv const mv) {
@@ -252,10 +268,31 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     }
     mode.interp_filter = choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
     mode.new_mv_context = prediction.new_mv_context;
+    if (codes_cwp(inter_->tools, choice)) {
+        auto const& weights = cwp_weights(inter_->tools, choice);
+        mode.cwp_index = static_cast<int>(std::ranges::find(weights, choice.cwp) - weights.begin());
+    }
     return syntax;
 }
 
 InterChoice SuperblockSearch::codable_choice(
+    InterChoice choice,
+    ReferencePrediction const& prediction
+) const {
+    choice = codable_vectors(choice, prediction);
+    // The weight: skip mode takes its predictor's, NEAR_NEARMV codes one of its pair's.
+    InterFrameTools const& tools = inter_->tools;
+    if (tools.enable_cwp && is_compound(choice) && choice.skip_mode) {
+        choice.cwp = static_cast<int8_t>(prediction.stack.candidates[choice.drl[0]].cwp_idx);
+    } else if (
+        !codes_cwp(tools, choice) || !std::ranges::contains(cwp_weights(tools, choice), choice.cwp)
+    ) {
+        choice.cwp = cwp_equal;
+    }
+    return choice;
+}
+
+InterChoice SuperblockSearch::codable_vectors(
     InterChoice choice,
     ReferencePrediction const& prediction
 ) const {
@@ -459,7 +496,7 @@ void SuperblockSearch::predict_inter_block(
         }
         if (compound) {
             sequence_.kernels
-                ->compound_average(lists[0], lists[1], cwp_equal, dst, sequence_.bit_depth);
+                ->compound_average(lists[0], lists[1], choice.cwp, dst, sequence_.bit_depth);
         }
     }
 }
@@ -1060,29 +1097,83 @@ void SuperblockSearch::search_compounds(
     }
 }
 
+RdCost SuperblockSearch::inter_prediction_cost(
+    PartitionBlock const& block,
+    InterCandidate const& candidate
+) {
+    ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
+    predict_inter_block(block, candidate.choice, 1);
+    Rate const rate = rates_.inter_frame_mode_info(
+        inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
+    );
+    return satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
+}
+
+void SuperblockSearch::add_weighted_candidates(
+    PartitionBlock const& block,
+    InterToolPlan const& plan
+) {
+    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    size_t const plain = candidates.size();
+    RdCost const best = candidates.front().score;
+    uint8_t pairs = 0;
+    for (size_t i = 0; i < plain && pairs < plan.cwp_pairs; ++i) {
+        // A copy: the candidates grow below.
+        InterCandidate const equal = candidates[i];
+        if (!within_margin(equal.score, best, plan.cwp_margin)) {
+            break;
+        }
+        if (!codes_cwp(inter_->tools, equal.choice)) {
+            continue;
+        }
+        ++pairs;
+        auto const& weights = cwp_weights(inter_->tools, equal.choice);
+        auto const add = [&](size_t const index) {
+            InterCandidate weighted = equal;
+            weighted.choice.cwp = weights[index];
+            weighted.tool = InterTool::Weighted;
+            weighted.score = inter_prediction_cost(block, weighted);
+            candidates.push_back(weighted);
+            return weighted.score;
+        };
+        // cwp_idx 1 and 2 weigh one list three times the other; 3 and 4 lie beyond them on
+        // the same sides (references on one side of the frame) or between them and the plain
+        // average.
+        RdCost const first = add(1);
+        RdCost const second = add(2);
+        if (plan.cwp_all_weights) {
+            add(3);
+            add(4);
+        } else if (std::min(first, second) < equal.score) {
+            add(first <= second ? 3 : 4);
+        }
+    }
+}
+
 void SuperblockSearch::rank_inter_candidates(
     PartitionBlock const& block,
-    size_t keep,
+    uint8_t const exact_count,
     uint8_t margin,
     InterToolPlan const& plan
 ) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
-    if (keep >= candidates.size() && margin == no_margin) {
+    bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
+    if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
+        && !weights) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
-        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
-        predict_inter_block(block, candidate.choice, 1);
-        Rate const rate = rates_.inter_frame_mode_info(
-            inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
-        );
-        candidate.score = satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
+        candidate.score = inter_prediction_cost(block, candidate);
     }
     std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+    if (weights && !candidates.empty()) {
+        add_weighted_candidates(block, plan);
+        std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+    }
     size_t kept = 0;
     take_ranked(
         std::span<InterCandidate const>(candidates),
-        std::min(keep, candidates.size()),
+        stage_size(exact_count, candidates.size()),
         margin,
         plan,
         [&](size_t const index) {
@@ -1164,12 +1255,7 @@ void SuperblockSearch::search_inter(
     }
 
     // The prediction-cost stage: luma SATD and the mode info rate of the residual form.
-    rank_inter_candidates(
-        block,
-        stage_size(answer.exact_count, buffers_.inter_candidates.size()),
-        answer.exact_margin,
-        plan
-    );
+    rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
 
     // The exact stage: each candidate skipped, then with its residual coded (skip mode only
     // skipped).
@@ -1238,6 +1324,7 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.is_inter = true;
         record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
         record.mv = leaf.inter.mv;
+        record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);
     }
     return record;
 }

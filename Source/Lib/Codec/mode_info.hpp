@@ -128,6 +128,8 @@ struct BlockModeInfo {
     std::array<Mv, 2> mv{};
     // YMode of an inter block (`mode` stays DC_PRED, as the intra mode contexts read it).
     PredictionMode inter_mode = PredictionMode::Dc;
+    // CwpIdx of a compound: the first reference's weight of 16 (CWP_EQUAL without one).
+    int8_t cwp = cwp_equal;
     // mrl_index; mrl_sec_index is 0.
     uint8_t mrl_index = 0;
     // With UV_CFL_PRED.

@@ -168,6 +168,11 @@ class Case:
     qindex_map: tuple[int, int, int] | None = None
     # The case whose stream this one's must differ from.
     differs_from: int | None = None
+    # Every frame is a blend of the cut's first frame and that frame upside down: the weight of
+    # the second in each frame, of 16 (see faded).
+    fade: tuple[int, ...] = ()
+    # The case whose stream this one's must be smaller than.
+    smaller_than: int | None = None
 
 
 def cases() -> list[Case]:
@@ -294,6 +299,22 @@ def intra_tool_cases(first: int) -> list[Case]:
              origin=origin, map_from=ist_record, same_stream_as=ist_record),
     ]
     return matrix
+
+
+def faded(fmt: conformance.FrameFormat, frames: list[bytes], weights: tuple[int, ...]) -> list[bytes]:
+    """A cross-fade from the first 10-bit frame to the same frame upside down: frame i is
+    ((16 - weights[i]) * first + weights[i] * flipped + 8) >> 4."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    flipped = []
+    origin = 0
+    for width, height in fmt.planes:
+        for row in reversed(range(height)):
+            flipped += first[origin + row * width : origin + (row + 1) * width]
+        origin += width * height
+    return [
+        struct.pack(f"<{len(first)}H", *(((16 - w) * a + w * b + 8) >> 4 for a, b in zip(first, flipped)))
+        for w in weights
+    ]
 
 
 def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes], shape: str) -> list[bytes]:
@@ -527,12 +548,24 @@ def inter_tool_cases(first: int) -> list[Case]:
         return Case(size, 10, 145, [*structure, "--speed-feature", feature], frames=frames, clip=clip,
                     origin=origin, differs_from=plain)
 
+    # A fade in which each picture of a mini-GOP of four is three parts its nearer reference
+    # and one part the farther: the weights 12 and 4 predict it, the plain average does not.
+    fade = (0, 1, 4, 7, 16)
+    cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
         # Joint refinement of compound vectors, at its widest level.
         forced(ra, "inter_joint_search=3", first, 9),
         forced(ld, "inter_joint_search=3", first + 1, 7),
+        # Compound weights: every pair and weight tried. Low delay has both references on one
+        # side, with the weights 20 and -4.
+        Case(size, 10, 145, [*ra, *cwp], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, *cwp], frames=7, clip=clip, origin=origin, differs_from=first + 1),
+        Case((176, 144), 10, 145, ra, frames=5, fade=fade),
+        Case((176, 144), 10, 145, [*ra, *cwp], frames=5, fade=fade, smaller_than=first + 6),
+        Case((202, 118), 8, QPS[0], [*ra, *cwp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             frames=9, pan=(12, 6)),
     ]
 
 
@@ -739,6 +772,11 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = chroma_from_luma(cut_fmt, cut_frames, case.chroma_from_luma)
         label += f" chroma a {case.chroma_from_luma} of luma"
+    if case.fade:
+        if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
+            cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
+        cut_frames = faded(cut_fmt, cut_frames, case.fade)
+        label += f" faded by {','.join(map(str, case.fade))}"
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:
@@ -778,6 +816,8 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         out.lines.append(f"{label}: the stream differs from case {case.same_stream_as}'s")
     if case.differs_from is not None and earlier[case.differs_from].result().stream == out.stream:
         out.lines.append(f"{label}: the stream equals case {case.differs_from}'s")
+    if case.smaller_than is not None and len(out.stream) >= len(earlier[case.smaller_than].result().stream):
+        out.lines.append(f"{label}: the stream is not smaller than case {case.smaller_than}'s")
     if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log-{THREADS[0]}.tsv"):
         out.lines.append(f"{label}: the log does not mark some superblocks sampled and some not")
     for kind, values in case.chooses:
@@ -804,7 +844,7 @@ def selected(every_case: list[Case], ranges: str | None) -> list[int]:
     pending = sorted(index for index in chosen if index < len(every_case))
     while pending:
         case = every_case[pending.pop()]
-        for other in (case.unfiltered, case.map_from, case.same_stream_as, case.differs_from):
+        for other in (case.unfiltered, case.map_from, case.same_stream_as, case.differs_from, case.smaller_than):
             if other is not None and other not in chosen:
                 chosen.add(other)
                 pending.append(other)

@@ -122,12 +122,12 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     };
     header.film_grain_params_present = false;
     // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
-    // translational prediction from one reference or the plain average of two, with one
-    // interpolation filter and one vector precision per frame; every tool it does not search
-    // is off, so no block codes its syntax: TIP, global motion, BRU, the warp and inter-intra
-    // motion modes, masked compounds and their implicit masks, compound weights, optical flow,
-    // vector refinement, the adaptive and sign-derived differences, per-block precision and
-    // the bank of recent vectors.
+    // translational prediction from one reference or the average of two, with one
+    // interpolation filter and one vector precision per frame, and the tools of the
+    // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
+    // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, masked compounds
+    // and their implicit masks, optical flow, vector refinement, the adaptive and sign-derived
+    // differences, per-block precision and the bank of recent vectors.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -144,7 +144,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.enable_tip_hole_fill = false;
     inter.enable_tip_refinemv = false;
     inter.enable_bawp = false;
-    inter.enable_cwp = false;
+    inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
     inter.enable_refinemv = false;

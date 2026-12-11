@@ -168,6 +168,11 @@ struct IntraToolConfig {
     ToolSwitch ist = ToolSwitch::Preset;
 };
 
+// The inter tools of `InterToolSet`, each as the user sets it.
+struct InterToolConfig {
+    ToolSwitch cwp = ToolSwitch::Preset;
+};
+
 class TemporalPrefilter;
 
 // The tools that look at source pictures ahead of coding, and how their results are coded.
@@ -240,6 +245,7 @@ struct EncoderConfig {
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
     IntraToolConfig intra_tools{};
+    InterToolConfig inter_tools{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -292,7 +298,8 @@ class SequenceControl {
 
     // Feature levels for one picture. The preset itself is not readable from here.
     [[nodiscard]] PictureFeatures picture_features(PictureTraits traits) const {
-        PictureFeatures features = derive_picture_features(preset_, traits, intra_tools);
+        PictureFeatures features =
+            derive_picture_features(preset_, traits, intra_tools, inter_tools);
         apply_feature_overrides(decisions.feature_overrides, traits, features);
         return features;
     }
@@ -342,8 +349,9 @@ class SequenceControl {
     // The partition types the sequence header turns on.
     bool ext_partitions = false;
     bool uneven_4way_partitions = false;
-    // The intra tools the sequence header turns on.
+    // The intra and inter tools the sequence header turns on.
     IntraToolSet intra_tools{};
+    InterToolSet inter_tools{};
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.

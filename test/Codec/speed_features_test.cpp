@@ -18,10 +18,11 @@ constexpr PictureTraits key{.is_intra = true, .is_reference = true, .temporal_la
 constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
 constexpr nyav2::IntraToolSet all_tools{.cfl = true, .mhccp = true, .mrls = true, .ist = true};
+constexpr nyav2::InterToolSet all_inter_tools{.cwp = true};
 
 // The features of a picture of a sequence with every intra tool on.
 PictureFeatures features(int preset, PictureTraits traits) {
-    return nyav2::derive_picture_features(Preset{preset}, traits, all_tools);
+    return nyav2::derive_picture_features(Preset{preset}, traits, all_tools, all_inter_tools);
 }
 
 // A faster preset never searches more than a slower one.
@@ -66,6 +67,7 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_refine_margin <= slow.intra_refine_margin);
             CHECK(fast.inter_exact_margin <= slow.inter_exact_margin);
             CHECK(fast.inter_joint_search <= slow.inter_joint_search);
+            CHECK(fast.inter_cwp_level <= slow.inter_cwp_level);
         }
     }
 }
@@ -145,8 +147,13 @@ void intra_rules_of_inter_pictures() {
 void sequence_tools_gate_the_levels() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
         for (PictureTraits const traits : {key, base, leaf}) {
-            PictureFeatures const off =
-                nyav2::derive_picture_features(Preset{preset}, traits, nyav2::IntraToolSet{});
+            PictureFeatures const off = nyav2::derive_picture_features(
+                Preset{preset},
+                traits,
+                nyav2::IntraToolSet{},
+                {}
+            );
+            CHECK(off.inter_cwp_level == 0);
             CHECK(off.intra_cfl_level == 0);
             CHECK(off.intra_mhccp_level == 0);
             CHECK(off.intra_mrl_level == 0);
@@ -199,6 +206,40 @@ void joint_search_levels_name_a_plan() {
     // Intra pictures search no vectors.
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
         CHECK(features(preset, key).inter_joint_search == 0);
+    }
+}
+
+// The compound weight levels: none, the best pair, the best two, then every pair and weight.
+void cwp_levels_name_a_plan() {
+    using nyav2::InterTool;
+    auto const weighted = static_cast<size_t>(InterTool::Weighted);
+
+    struct Expected {
+        uint8_t pairs;
+        bool all_weights;
+        uint8_t budget;
+    };
+
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.pairs = 0, .all_weights = false, .budget = 0},
+            {.pairs = 1, .all_weights = false, .budget = 1},
+            {.pairs = 2, .all_weights = false, .budget = 1},
+            {.pairs = nyav2::all_candidates, .all_weights = true, .budget = 2},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_cwp_level = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.cwp_pairs == expected[level].pairs);
+        CHECK(plan.cwp_all_weights == expected[level].all_weights);
+        CHECK(plan.exact_budget[weighted] == expected[level].budget);
+    }
+    // The sequence's tool gates the level: at least 1 in inter pictures where it is on.
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_cwp_level == 0);
+        CHECK(features(preset, base).inter_cwp_level >= 1);
+        CHECK(features(preset, leaf).inter_cwp_level >= 1);
     }
 }
 
@@ -329,6 +370,7 @@ int main() {
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     joint_search_levels_name_a_plan();
+    cwp_levels_name_a_plan();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();

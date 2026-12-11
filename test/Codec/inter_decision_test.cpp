@@ -405,6 +405,67 @@ void a_cross_fade_takes_both_references() {
     CHECK(compound * 10 >= total * 9);
 }
 
+// An uneven cross-fade: the middle picture is three parts the picture before and one part the
+// picture after. With compound weights most of it takes a weight that is not the plain
+// average's and the picture costs less; without them in the sequence no block has one.
+void an_uneven_cross_fade_takes_a_weight() {
+    constexpr int width = 128;
+    constexpr int height = 128;
+    std::array<int64_t, 2> weighted{};
+    std::array<int64_t, 2> cost{};
+    for (bool const on : {false, true}) {
+        EncoderConfig config = low_delay(width, height);
+        config.prediction_structure = StructureKind::RandomAccess;
+        config.hierarchical_levels = 2;
+        config.max_references = 2;
+        config.inter_tools.cwp = on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+        // The step to the middle picture is a third of the step from it.
+        config.scene.enabled = false;
+        // Every weight of every pair: the fast levels try a weight only where the plain
+        // average is near the best candidate, and here one reference alone predicts as well.
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::inter_cwp_level, .level = 3}
+        );
+        std::vector<PictureDecisions> const pictures =
+            encode(config, 3, [](int frame, int plane, int x, int y) {
+                int const from = texture(plane, x, y);
+                int const to = cells(plane, x, y);
+                switch (frame) {
+                case 0:
+                    return from;
+                case 1:
+                    return ((3 * from) + to + 2) / 4;
+                default:
+                    return to;
+                }
+            });
+        CHECK(pictures.size() == 3);
+        if (pictures.size() != 3) {
+            return;
+        }
+        for (BlockModeInfo const& block : pictures[1].blocks) {
+            bool const compound = block.is_inter && block.ref_frame[1] != nyav2::no_ref_frame;
+            if (!compound) {
+                CHECK(block.cwp == nyav2::cwp_equal);
+            }
+            weighted[static_cast<size_t>(on)] += block.cwp != nyav2::cwp_equal ? area(block) : 0;
+        }
+        for (SuperblockRates const& rates : pictures[1].superblocks) {
+            cost[static_cast<size_t>(on)] += rates.cost;
+        }
+    }
+    std::println(
+        "uneven cross-fade: {} of {} samples weighted, cost {} against {} without weights",
+        weighted[1],
+        width * height,
+        cost[1],
+        cost[0]
+    );
+    CHECK(weighted[0] == 0);
+    CHECK(weighted[1] * 10 >= int64_t{width} * height * 8);
+    CHECK(cost[1] * 10 < cost[0] * 9);
+}
+
 [[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
     // `bits` in 1/512 bit, times 256.
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
@@ -491,6 +552,7 @@ int main() {
     an_appearing_patch_is_coded_intra(8);
     an_appearing_patch_is_coded_intra(13);
     a_cross_fade_takes_both_references();
+    an_uneven_cross_fade_takes_a_weight();
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

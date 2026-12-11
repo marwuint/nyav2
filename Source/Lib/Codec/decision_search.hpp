@@ -172,6 +172,10 @@ struct ModeDecisionScratch::Buffers {
         std::array<Mv, 2> mv{};
         // skip_mode: NEAR_NEARMV from the references skip_mode_frames gives, no residual.
         bool skip_mode = false;
+        // CwpIdx: the weight of the first list's prediction in the average, of 16. CWP_EQUAL
+        // unless the sequence has compound weights and the block is NEAR_NEARMV, which codes
+        // one (cwp_idx), or skip mode, which takes its vector predictor's.
+        int8_t cwp = cwp_equal;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -1451,6 +1455,10 @@ class SuperblockSearch {
     // off the precision's lattice around its predictor moves onto it, and one the syntax
     // cannot code as a difference turns the block into NEARMV (NEAR_NEARMV for a pair; a
     // single NEWMV also without a difference).
+    [[nodiscard]] InterChoice codable_vectors(
+        InterChoice choice,
+        ReferencePrediction const& prediction
+    ) const;
     [[nodiscard]] InterChoice codable_choice(
         InterChoice choice,
         ReferencePrediction const& prediction
@@ -1622,10 +1630,23 @@ class SuperblockSearch {
     // most `plan`'s budget; all of them, unranked, when there are no more and no margin.
     void rank_inter_candidates(
         PartitionBlock const& block,
-        size_t keep,
+        uint8_t exact_count,
         uint8_t margin,
         InterToolPlan const& plan
     );
+
+    // The prediction cost of a candidate: luma SATD and the mode info rate of its residual
+    // form.
+    [[nodiscard]] RdCost inter_prediction_cost(
+        PartitionBlock const& block,
+        InterCandidate const& candidate
+    );
+
+    // Adds, for the NEAR_NEARMV candidates nearest the best (`candidates` in ascending order
+    // of prediction cost), the candidates with the other compound weights, each with its
+    // prediction cost. The two list predictions are the pair's: a weight costs one average
+    // and one SATD.
+    void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
 
     // The inter candidates of a block before or after its intra decision: the policy's
     // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by
