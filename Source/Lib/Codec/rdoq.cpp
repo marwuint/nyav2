@@ -630,15 +630,30 @@ int plain_rounding(
                 }
             }
         }
-        // Both quantizers' levels: the state only picks one.
+        if (eob == 0) {
+            return 0;
+        }
+        // Both quantizers' levels: the state only picks one. Of the rows the block reaches:
+        // the scan of the 2D class walks the anti-diagonals in turn, so a block that ends on
+        // anti-diagonal d lies in the first d + 1 rows.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
         [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level0;
         [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level1;
         // NOLINTEND(cppcoreguidelines-pro-type-member-init)
-        auto const n = block.coeff.size();
+        size_t n = block.coeff.size();
+        if (ctx.cls == TxClass::Class2d) {
+            int const last_pos = scan[as_index(eob - 1)];
+            int const row = last_pos >> ctx.bwl;
+            int const diagonals = row + (last_pos - (row << ctx.bwl)) + 1;
+            n = std::min(n, as_index(diagonals) << as_index(ctx.bwl));
+        }
+        RoundingOffsets rounding = block.rounding;
+        if (!uniform) {
+            rounding.per_position = rounding.per_position.first(n);
+        }
         kernels.round_tcq_levels(
-            facts.scaled,
-            block.rounding,
+            facts.scaled.first(n),
+            rounding,
             std::span{level0}.first(n),
             std::span{level1}.first(n)
         );
