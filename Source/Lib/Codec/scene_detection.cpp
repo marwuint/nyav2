@@ -61,10 +61,9 @@ SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPictu
         uint32_t const departure = distance > before.running_distance
                                        ? distance - before.running_distance
                                        : before.running_distance - distance;
-        bool const abrupt =
-            uint64_t{departure} * histogram_threshold_den
-                > uint64_t{region.samples} * histogram_threshold_num
-            && distance >= departure;
+        bool const abrupt = uint64_t{departure} * histogram_threshold_den
+                                > uint64_t{region.samples} * histogram_threshold_num
+                            && distance >= departure;
         if (abrupt) {
             ++abrupt_regions;
         } else {
@@ -81,6 +80,9 @@ SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPictu
             if (to_after < fade_level && to_before < fade_level) {
                 ++still_regions;
             }
+        } else if (to_before < fade_level) {
+            // The stream ends here: a fade is told by the picture before alone.
+            ++still_regions;
         }
     }
     restart_average_ = abrupt_regions >= region_majority;

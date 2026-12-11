@@ -109,9 +109,7 @@ void first_pass_inter(
     KernelTable const& kernels,
     FirstPassPicture& picture,
     std::vector<int8_t>& motion
-) NY_PRE(search_plane_valid(plane) && search_plane_valid(previous)) NY_PRE(
-    first_pass_fits(plane, picture)
-);
+) NY_PRE(search_plane_valid(plane) && search_plane_valid(previous)) NY_PRE(first_pass_fits(plane, picture));
 
 // One picture's line of the statistics file: what the first pass measured, how the picture
 // was planned and what coding it cost. A two-pass mode reads the file of an earlier encode.

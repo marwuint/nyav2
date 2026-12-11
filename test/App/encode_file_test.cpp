@@ -1,3 +1,4 @@
+#include "Codec/first_pass.hpp"
 #include "check.hpp"
 #include "encode_file.hpp"
 
@@ -199,6 +200,28 @@ void writes_the_stream(std::string const& dir) {
     CHECK(!nyav2::encode_file(options).has_value());
 }
 
+// `--stats` writes a record per picture, and says so when it cannot.
+void writes_the_pass_statistics(std::string const& dir) {
+    std::string const stats_path = dir + "/encode_file_test.stats";
+    EncodeOptions options = options_for(write_clip(dir, false), 2);
+    options.stats_path = stats_path;
+    CHECK(nyav2::encode_file(options).has_value());
+    std::ifstream in{stats_path};
+    std::string const text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    auto const records = nyav2::parse_pass_file(text);
+    CHECK(records.has_value());
+    if (records) {
+        CHECK(std::cmp_equal(records->size(), frames));
+    }
+
+    options.stats_path = dir + "/no_such_directory/pass.stats";
+    auto const failed = nyav2::encode_file(options);
+    CHECK(!failed.has_value());
+    if (!failed) {
+        CHECK(failed.error() == options.stats_path + ": cannot write the pass statistics");
+    }
+}
+
 void reports_errors(std::string const& path) {
     auto const missing = nyav2::encode_file(options_for(path + ".missing", 1));
     CHECK(!missing.has_value());
@@ -302,20 +325,20 @@ void parses_the_rate_control_options() {
         CHECK(vbr->config.rate_control_mode == nyav2::RateControlMode::Vbr);
         CHECK(vbr->config.bitrate == 2'500'000);
     }
-    auto const cbr = parse(
-        {"-i",
-         "clip.y4m",
-         "--rc",
-         "cbr",
-         "--tbr",
-         "800",
-         "--buf-sz",
-         "2000",
-         "--buf-initial-sz",
-         "1500",
-         "--buf-optimal-sz",
-         "1200"}
-    );
+    auto const cbr = parse({
+        "-i",
+        "clip.y4m",
+        "--rc",
+        "cbr",
+        "--tbr",
+        "800",
+        "--buf-sz",
+        "2000",
+        "--buf-initial-sz",
+        "1500",
+        "--buf-optimal-sz",
+        "1200",
+    });
     CHECK(cbr.has_value());
     if (cbr) {
         CHECK(cbr->config.rate_control_mode == nyav2::RateControlMode::Cbr);
@@ -343,26 +366,33 @@ void parses_the_rate_control_options() {
         CHECK(capped_after_rc->config.rate_control_mode == nyav2::RateControlMode::CappedCrf);
         CHECK(capped_after_rc->config.bitrate == 900'000);
     }
+    // The order of the mode and the maximum does not matter.
+    auto const capped_before_rc = parse({"-i", "clip.y4m", "--mbr", "900", "--rc", "crf"});
+    CHECK(capped_before_rc.has_value());
+    if (capped_before_rc) {
+        CHECK(capped_before_rc->config.rate_control_mode == nyav2::RateControlMode::CappedCrf);
+        CHECK(capped_before_rc->config.bitrate == 900'000);
+    }
     auto const largest = parse({"-i", "clip.y4m", "--rc", "vbr", "--tbr", "4000000"});
     CHECK(largest.has_value());
     if (largest) {
         CHECK(largest->config.bitrate == 4'000'000'000);
     }
 
-    auto const scenes = parse(
-        {"-i",
-         "clip.y4m",
-         "--scd",
-         "0",
-         "--scd-threshold",
-         "35",
-         "--min-keyint",
-         "12",
-         "--force-key",
-         "3,9,40",
-         "--stats",
-         "pass.txt"}
-    );
+    auto const scenes = parse({
+        "-i",
+        "clip.y4m",
+        "--scd",
+        "0",
+        "--scd-threshold",
+        "35",
+        "--min-keyint",
+        "12",
+        "--force-key",
+        "3,9,40",
+        "--stats",
+        "pass.txt",
+    });
     CHECK(scenes.has_value());
     if (scenes) {
         CHECK(!scenes->config.scene.enabled);
@@ -407,6 +437,24 @@ void rejects_bad_rate_control_options() {
     }
     // The bitrate may come after the mode, or before it.
     CHECK(parse({"-i", "clip.y4m", "--tbr", "500", "--rc", "cbr"}).has_value());
+    // A target and a maximum belong to different modes, in either order.
+    for (std::vector<char const*> const& arguments : {
+             std::vector<char const*>{"--rc", "vbr", "--tbr", "500", "--mbr", "900"},
+             std::vector<char const*>{"--mbr", "900", "--tbr", "500", "--rc", "vbr"},
+         }) {
+        std::vector<char const*> all{"-i", "clip.y4m"};
+        all.insert(all.end(), arguments.begin(), arguments.end());
+        auto const both = parse(all);
+        CHECK(!both.has_value());
+        if (!both) {
+            CHECK(both.error() == "--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+        }
+    }
+    auto const stray_target = parse({"-i", "clip.y4m", "--tbr", "500"});
+    CHECK(!stray_target.has_value());
+    if (!stray_target) {
+        CHECK(stray_target.error() == "--tbr needs --rc vbr or --rc cbr");
+    }
 
     struct Bad {
         std::vector<char const*> arguments;
@@ -414,28 +462,69 @@ void rejects_bad_rate_control_options() {
     };
 
     for (Bad const& bad : {
-             Bad{{"--rc", "abr"}, "--rc: 'abr' is not of the form <crf|vbr|cbr>"},
-             Bad{{"--rc", "1"}, "--rc: '1' is not of the form <crf|vbr|cbr>"},
-             Bad{{"--tbr", "fast"}, "--tbr: 'fast' is not of the form <kbps>"},
-             Bad{{"--tbr", "0"}, "--tbr: '0' is not of the form <kbps>"},
-             Bad{{"--tbr", "-100"}, "--tbr: '-100' is not of the form <kbps>"},
-             Bad{{"--tbr", "4000001"}, "--tbr: '4000001' is not of the form <kbps>"},
-             Bad{{"--tbr", "1.5"}, "--tbr: '1.5' is not of the form <kbps>"},
-             Bad{{"--mbr", "x"}, "--mbr: 'x' is not of the form <kbps>"},
-             Bad{{"--mbr", "0"}, "--mbr: '0' is not of the form <kbps>"},
-             Bad{{"--buf-sz", "big"}, "--buf-sz: 'big' is not of the form <ms>"},
-             Bad{{"--buf-initial-sz", "x"}, "--buf-initial-sz: 'x' is not of the form <ms>"},
-             Bad{{"--buf-optimal-sz", "x"}, "--buf-optimal-sz: 'x' is not of the form <ms>"},
-             Bad{{"--scd", "2"}, "--scd: '2' is not of the form <0|1>"},
-             Bad{{"--scd", "on"}, "--scd: 'on' is not of the form <0|1>"},
-             Bad{{"--scd-threshold", "high"},
-                 "--scd-threshold: 'high' is not of the form <0..100>"},
-             Bad{{"--min-keyint", "x"}, "--min-keyint: 'x' is not of the form <n>"},
-             Bad{{"--force-key", "3,,5"}, "--force-key: '3,,5' is not of the form <n,n,...>"},
-             Bad{{"--force-key", "x"}, "--force-key: 'x' is not of the form <n,n,...>"},
-             Bad{{"--force-key", "3,x"}, "--force-key: '3,x' is not of the form <n,n,...>"},
-             Bad{{"--force-key", "3,-1"}, "--force-key: '3,-1' is not of the form <n,n,...>"},
-             Bad{{"--force-key", "-2"}, "--force-key: '-2' is not of the form <n,n,...>"},
+             Bad{
+                 .arguments = {"--rc", "abr"},
+                 .error = "--rc: 'abr' is not of the form <crf|vbr|cbr>",
+             },
+             Bad{.arguments = {"--rc", "1"}, .error = "--rc: '1' is not of the form <crf|vbr|cbr>"},
+             Bad{
+                 .arguments = {"--tbr", "fast"},
+                 .error = "--tbr: 'fast' is not of the form <kbps>",
+             },
+             Bad{.arguments = {"--tbr", "0"}, .error = "--tbr: '0' is not of the form <kbps>"},
+             Bad{
+                 .arguments = {"--tbr", "-100"},
+                 .error = "--tbr: '-100' is not of the form <kbps>",
+             },
+             Bad{
+                 .arguments = {"--tbr", "4000001"},
+                 .error = "--tbr: '4000001' is not of the form <kbps>",
+             },
+             Bad{.arguments = {"--tbr", "1.5"}, .error = "--tbr: '1.5' is not of the form <kbps>"},
+             Bad{.arguments = {"--mbr", "x"}, .error = "--mbr: 'x' is not of the form <kbps>"},
+             Bad{.arguments = {"--mbr", "0"}, .error = "--mbr: '0' is not of the form <kbps>"},
+             Bad{
+                 .arguments = {"--buf-sz", "big"},
+                 .error = "--buf-sz: 'big' is not of the form <ms>",
+             },
+             Bad{
+                 .arguments = {"--buf-initial-sz", "x"},
+                 .error = "--buf-initial-sz: 'x' is not of the form <ms>",
+             },
+             Bad{
+                 .arguments = {"--buf-optimal-sz", "x"},
+                 .error = "--buf-optimal-sz: 'x' is not of the form <ms>",
+             },
+             Bad{.arguments = {"--scd", "2"}, .error = "--scd: '2' is not of the form <0|1>"},
+             Bad{.arguments = {"--scd", "on"}, .error = "--scd: 'on' is not of the form <0|1>"},
+             Bad{
+                 .arguments = {"--scd-threshold", "high"},
+                 .error = "--scd-threshold: 'high' is not of the form <0..100>",
+             },
+             Bad{
+                 .arguments = {"--min-keyint", "x"},
+                 .error = "--min-keyint: 'x' is not of the form <n>",
+             },
+             Bad{
+                 .arguments = {"--force-key", "3,,5"},
+                 .error = "--force-key: '3,,5' is not of the form <n,n,...>",
+             },
+             Bad{
+                 .arguments = {"--force-key", "x"},
+                 .error = "--force-key: 'x' is not of the form <n,n,...>",
+             },
+             Bad{
+                 .arguments = {"--force-key", "3,x"},
+                 .error = "--force-key: '3,x' is not of the form <n,n,...>",
+             },
+             Bad{
+                 .arguments = {"--force-key", "3,-1"},
+                 .error = "--force-key: '3,-1' is not of the form <n,n,...>",
+             },
+             Bad{
+                 .arguments = {"--force-key", "-2"},
+                 .error = "--force-key: '-2' is not of the form <n,n,...>",
+             },
          }) {
         std::vector<char const*> arguments{"-i", "clip.y4m"};
         arguments.insert(arguments.end(), bad.arguments.begin(), bad.arguments.end());
@@ -458,6 +547,7 @@ int main(int argc, char** argv) {
     encodes_the_file(path);
     writes_the_reconstruction(arguments[1]);
     writes_the_stream(arguments[1]);
+    writes_the_pass_statistics(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
     parses_the_rate_control_options();

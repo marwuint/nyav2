@@ -14,21 +14,27 @@ namespace nyav2 {
 
 namespace {
 
-constexpr int block = first_pass_block_side;
-constexpr size_t block_samples = static_cast<size_t>(block) * block;
+constexpr int block_side = first_pass_block_side;
+constexpr size_t pass_block_samples = static_cast<size_t>(block_side) * block_side;
+
+// Where the sample at (x, y) of a block is in its residual.
+[[nodiscard]] constexpr size_t sample_in_block(int x, int y) {
+    return (static_cast<size_t>(y) * static_cast<size_t>(block_side)) + static_cast<size_t>(x);
+}
+
 // The search follows the gradient from the best of three predictors for at most this many
 // steps, and a vector reaches at most this many samples of the analysed plane.
 constexpr int max_search_steps = 8;
-constexpr int max_vector = 16;
+constexpr int max_pass_vector = 16;
 
-using BlockResidual = std::array<Residual, block_samples>;
-using BlockCoeffs = std::array<Coeff, block_samples>;
+using BlockResidual = std::array<Residual, pass_block_samples>;
+using BlockCoeffs = std::array<Coeff, pass_block_samples>;
 
-struct Vector {
+struct PassVector {
     int x = 0;
     int y = 0;
 
-    friend constexpr bool operator==(Vector, Vector) = default;
+    friend constexpr bool operator==(PassVector, PassVector) = default;
 };
 
 // The SATD of `residual` with and without its DC term.
@@ -37,20 +43,29 @@ struct BlockSatd {
     uint32_t ac = 0;
 };
 
-[[nodiscard]] BlockSatd block_satd(BlockResidual const& residual, KernelTable const& kernels) {
+[[nodiscard]] BlockSatd pass_block_satd(BlockResidual const& residual, KernelTable const& kernels) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): hadamard_8x8 writes all of it.
     [[gnu::uninitialized]] BlockCoeffs coeffs;
-    kernels.hadamard_8x8(ConstResidualView(residual.data(), block, block, block), coeffs);
+    kernels.hadamard_8x8(
+        ConstResidualView(residual.data(), block_side, block_side, block_side),
+        coeffs
+    );
     auto const all = static_cast<uint32_t>(kernels.satd(coeffs));
     return {.all = all, .ac = all - static_cast<uint32_t>(std::abs(coeffs[0]))};
 }
 
 [[nodiscard]] int block_count(int samples) {
-    return samples / block;
+    return samples / block_side;
+}
+
+// The blocks along `length` luma samples of a picture whose smallest pyramid level, the one
+// the first pass analyses, is `shift` levels down.
+[[nodiscard]] int blocks_along(int length, int shift) {
+    return block_count(length >> shift); // NOLINT(bugprone-signed-bitwise): not negative.
 }
 
 // The region a sample belongs to along one axis of `size` samples.
-[[nodiscard]] int region_of(int position, int size) {
+[[nodiscard]] int scene_region_of(int position, int size) {
     return std::min((position * scene_regions_per_side) / size, scene_regions_per_side - 1);
 }
 
@@ -62,11 +77,10 @@ void FirstPassPicture::clear() {
 }
 
 FirstPassPicture first_pass_layout(int coded_width, int coded_height) {
-    // The smallest level of the source pyramid.
     int const shift = motion_pyramid_levels(coded_width, coded_height) - 1;
     FirstPassPicture picture;
-    picture.block_cols = block_count(coded_width >> shift);
-    picture.block_rows = block_count(coded_height >> shift);
+    picture.block_cols = blocks_along(coded_width, shift);
+    picture.block_rows = blocks_along(coded_height, shift);
     picture.block_costs.resize(
         static_cast<size_t>(picture.block_cols) * static_cast<size_t>(picture.block_rows)
     );
@@ -75,7 +89,7 @@ FirstPassPicture first_pass_layout(int coded_width, int coded_height) {
 
 int32_t first_pass_blocks(int coded_width, int coded_height) {
     int const shift = motion_pyramid_levels(coded_width, coded_height) - 1;
-    return block_count(coded_width >> shift) * block_count(coded_height >> shift);
+    return blocks_along(coded_width, shift) * blocks_along(coded_height, shift);
 }
 
 SearchPlane first_pass_plane(MotionPyramid const& pyramid, SearchPlane full) {
@@ -91,14 +105,15 @@ void first_pass_intra(
     picture.clear();
     ConstPlaneView const coded =
         plane.padded.subview(plane.border_x, plane.border_y, plane.width(), plane.height());
-    int const shift = bit_count(depth) - 8;
+    auto const shift = static_cast<unsigned>(bit_count(depth) - 8);
     std::array<uint64_t, scene_region_count> sums{};
     for (int y = 0; y < coded.height; ++y) {
-        int const region_row = region_of(y, coded.height) * scene_regions_per_side;
+        size_t const region_row =
+            static_cast<size_t>(scene_region_of(y, coded.height)) * scene_regions_per_side;
         std::span<Sample const> const row = coded.row(y);
         for (int x = 0; x < coded.width; ++x) {
-            auto const region = static_cast<size_t>(region_row + region_of(x, coded.width));
-            auto const level = std::min<uint32_t>(row[static_cast<size_t>(x)] >> shift, 255);
+            size_t const region = region_row + static_cast<size_t>(scene_region_of(x, coded.width));
+            uint32_t const level = std::min(uint32_t{row[static_cast<size_t>(x)]} >> shift, 255U);
             ++picture.regions[region].bins[level];
             sums[region] += level;
         }
@@ -111,28 +126,30 @@ void first_pass_intra(
             histogram.samples += count;
         }
         if (histogram.samples > 0) {
-            histogram.mean = static_cast<uint8_t>(
-                (sums[region] + (histogram.samples / 2)) / histogram.samples
-            );
+            histogram.mean =
+                static_cast<uint8_t>((sums[region] + (histogram.samples / 2)) / histogram.samples);
         }
         total += sums[region];
         samples += histogram.samples;
     }
-    picture.stats.mean = static_cast<uint8_t>((total + (samples / 2)) / samples);
+    if (samples > 0) {
+        picture.stats.mean = static_cast<uint8_t>((total + (samples / 2)) / samples);
+    }
 
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): filled for each block.
     [[gnu::uninitialized]] BlockResidual residual;
     size_t index = 0;
     for (int row = 0; row < picture.block_rows; ++row) {
         for (int col = 0; col < picture.block_cols; ++col) {
-            for (int y = 0; y < block; ++y) {
-                std::span<Sample const> const samples_row = coded.row((row * block) + y);
-                for (int x = 0; x < block; ++x) {
-                    residual[static_cast<size_t>((y * block) + x)] =
-                        static_cast<Residual>(samples_row[static_cast<size_t>((col * block) + x)]);
+            size_t const first = static_cast<size_t>(col) * static_cast<size_t>(block_side);
+            for (int y = 0; y < block_side; ++y) {
+                std::span<Sample const> const samples_row = coded.row((row * block_side) + y);
+                for (int x = 0; x < block_side; ++x) {
+                    residual[sample_in_block(x, y)] =
+                        static_cast<Residual>(samples_row[first + static_cast<size_t>(x)]);
                 }
             }
-            uint32_t const cost = block_satd(residual, kernels).ac;
+            uint32_t const cost = pass_block_satd(residual, kernels).ac;
             picture.block_costs[index++] = cost;
             picture.stats.intra_cost += cost;
         }
@@ -155,30 +172,31 @@ void first_pass_inter(
     int const rows = picture.block_rows;
     // The vectors of the row above, x then y for each block.
     motion.assign(static_cast<size_t>(cols) * 2, 0);
-    int const reach_x = std::min(max_vector, plane.border_x);
-    int const reach_y = std::min(max_vector, plane.border_y);
+    int const reach_x = std::min(max_pass_vector, plane.border_x);
+    int const reach_y = std::min(max_pass_vector, plane.border_y);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): filled for each block.
     [[gnu::uninitialized]] BlockResidual residual;
     int64_t inter_cost = 0;
     int32_t intra_blocks = 0;
     size_t index = 0;
     for (int row = 0; row < rows; ++row) {
-        Vector left{};
+        PassVector left{};
         for (int col = 0; col < cols; ++col) {
-            int const x0 = plane.border_x + (col * block);
-            int const y0 = plane.border_y + (row * block);
-            ConstPlaneView const source = plane.padded.subview(x0, y0, block, block);
-            auto const reference = [&](Vector const vector) {
-                return previous.padded.subview(x0 + vector.x, y0 + vector.y, block, block);
+            int const x0 = plane.border_x + (col * block_side);
+            int const y0 = plane.border_y + (row * block_side);
+            ConstPlaneView const source = plane.padded.subview(x0, y0, block_side, block_side);
+            auto const reference = [&](PassVector const vector) {
+                return previous.padded
+                    .subview(x0 + vector.x, y0 + vector.y, block_side, block_side);
             };
-            auto const sad = [&](Vector const vector) {
+            auto const sad = [&](PassVector const vector) {
                 return kernels.sad(source, reference(vector));
             };
             auto const col_index = static_cast<size_t>(col) * 2;
-            Vector const above{.x = motion[col_index], .y = motion[col_index + 1]};
-            Vector best{};
+            PassVector const above{.x = motion[col_index], .y = motion[col_index + 1]};
+            PassVector best{};
             uint32_t best_sad = sad(best);
-            for (Vector const candidate : {left, above}) {
+            for (PassVector const candidate : {left, above}) {
                 if (candidate != best) {
                     uint32_t const candidate_sad = sad(candidate);
                     if (candidate_sad < best_sad) {
@@ -188,14 +206,14 @@ void first_pass_inter(
                 }
             }
             for (int step = 0; step < max_search_steps && best_sad > 0; ++step) {
-                Vector const centre = best;
-                for (Vector const offset : {
-                         Vector{.x = -1, .y = 0},
-                         Vector{.x = 1, .y = 0},
-                         Vector{.x = 0, .y = -1},
-                         Vector{.x = 0, .y = 1},
+                PassVector const centre = best;
+                for (PassVector const offset : {
+                         PassVector{.x = -1, .y = 0},
+                         PassVector{.x = 1, .y = 0},
+                         PassVector{.x = 0, .y = -1},
+                         PassVector{.x = 0, .y = 1},
                      }) {
-                    Vector const candidate{.x = centre.x + offset.x, .y = centre.y + offset.y};
+                    PassVector const candidate{.x = centre.x + offset.x, .y = centre.y + offset.y};
                     if (std::abs(candidate.x) > reach_x || std::abs(candidate.y) > reach_y) {
                         continue;
                     }
@@ -210,16 +228,16 @@ void first_pass_inter(
                 }
             }
             ConstPlaneView const predicted = reference(best);
-            for (int y = 0; y < block; ++y) {
+            for (int y = 0; y < block_side; ++y) {
                 std::span<Sample const> const source_row = source.row(y);
                 std::span<Sample const> const predicted_row = predicted.row(y);
-                for (int x = 0; x < block; ++x) {
+                for (int x = 0; x < block_side; ++x) {
                     auto const at = static_cast<size_t>(x);
-                    residual[static_cast<size_t>((y * block) + x)] =
+                    residual[sample_in_block(x, y)] =
                         static_cast<Residual>(source_row[at] - predicted_row[at]);
                 }
             }
-            uint32_t const temporal = block_satd(residual, kernels).all;
+            uint32_t const temporal = pass_block_satd(residual, kernels).all;
             uint32_t const spatial = picture.block_costs[index++];
             if (spatial < temporal) {
                 ++intra_blocks;
@@ -318,14 +336,13 @@ std::expected<std::vector<PassRecord>, std::string> parse_pass_file(std::string_
             .scene_cut = values[4] == 1,
             .qindex = static_cast<int>(values[5]),
             .bits = values[6],
-            .stats =
-                {
-                    .blocks = static_cast<int32_t>(values[7]),
-                    .intra_cost = values[8],
-                    .inter_cost = values[9],
-                    .intra_blocks = static_cast<int32_t>(values[10]),
-                    .mean = static_cast<uint8_t>(values[11]),
-                },
+            .stats = {
+                .blocks = static_cast<int32_t>(values[7]),
+                .intra_cost = values[8],
+                .inter_cost = values[9],
+                .intra_blocks = static_cast<int32_t>(values[10]),
+                .mean = static_cast<uint8_t>(values[11]),
+            },
         });
     }
     if (line_number < 2) {

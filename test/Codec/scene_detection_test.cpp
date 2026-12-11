@@ -84,10 +84,10 @@ FirstPassPicture quiet(uint8_t level) {
 }
 
 using Changes = std::vector<SceneChange>;
-constexpr SceneChange None = SceneChange::None;
-constexpr SceneChange Cut = SceneChange::Cut;
-constexpr SceneChange Flash = SceneChange::Flash;
-constexpr SceneChange Fade = SceneChange::Fade;
+constexpr SceneChange none = SceneChange::None;
+constexpr SceneChange cut = SceneChange::Cut;
+constexpr SceneChange flash = SceneChange::Flash;
+constexpr SceneChange fade = SceneChange::Fade;
 
 // --- Configuration ------------------------------------------------------------------------------
 
@@ -108,15 +108,15 @@ void the_first_picture_is_no_change() {
     FirstPassPicture const first = flat(100, dear_inter);
     FirstPassPicture const second = flat(200, dear_inter);
     SceneDetector with_next(SceneConfig{});
-    CHECK(with_next.judge(first, &second) == None);
+    CHECK(with_next.judge(first, &second) == none);
     SceneDetector alone(SceneConfig{});
-    CHECK(alone.judge(first, nullptr) == None);
+    CHECK(alone.judge(first, nullptr) == none);
 }
 
 // Content that stays as it is, and is predicted well, is never a change.
 void steady_content_is_no_change() {
     std::vector<FirstPassPicture> const stream(8, flat(120));
-    CHECK(judge_all({}, stream) == Changes(8, None));
+    CHECK(judge_all({}, stream) == Changes(8, none));
 }
 
 // Content that moves a lot but whose brightness stays is predicted well enough, and its
@@ -129,7 +129,7 @@ void well_predicted_content_is_no_change_even_when_the_costs_vary() {
         flat(120, 500),
         flat(120, 7000),
     };
-    CHECK(judge_all({}, stream) == Changes(5, None));
+    CHECK(judge_all({}, stream) == Changes(5, none));
 }
 
 // --- The cost test
@@ -140,7 +140,7 @@ void well_predicted_content_is_no_change_even_when_the_costs_vary() {
 void a_picture_that_prediction_does_not_help_is_a_cut() {
     std::vector<FirstPassPicture> const
         stream{flat(50), flat(200, dear_inter), flat(200), flat(200)};
-    CHECK(judge_all({}, stream) == Changes({None, Cut, None, None}));
+    CHECK(judge_all({}, stream) == Changes({none, cut, none, none}));
 }
 
 // A cut needs inter_cost >= (100 - threshold)% of intra_cost, exactly: one unit under is no cut.
@@ -155,9 +155,9 @@ void the_cost_test_is_exact_at_the_threshold() {
                 quiet(200),
             };
         };
-        CHECK(judge_all(config, stream(needed)) == Changes({None, Cut, None}));
-        CHECK(judge_all(config, stream(needed - 1)) == Changes({None, None, None}));
-        CHECK(judge_all(config, stream(1000)) == Changes({None, Cut, None}));
+        CHECK(judge_all(config, stream(needed)) == Changes({none, cut, none}));
+        CHECK(judge_all(config, stream(needed - 1)) == Changes({none, none, none}));
+        CHECK(judge_all(config, stream(1000)) == Changes({none, cut, none}));
     }
 }
 
@@ -168,14 +168,14 @@ void a_larger_threshold_finds_more_cuts() {
         picture(uniform(200), 1000, 600),
         flat(200),
     };
-    CHECK(judge_all({.threshold = 20}, stream) == Changes({None, None, None}));
-    CHECK(judge_all({.threshold = 50}, stream) == Changes({None, Cut, None}));
+    CHECK(judge_all({.threshold = 20}, stream) == Changes({none, none, none}));
+    CHECK(judge_all({.threshold = 50}, stream) == Changes({none, cut, none}));
 }
 
 // A picture that costs less to predict than a cut needs is no cut, whatever its brightness does.
 void a_cheap_prediction_is_no_cut() {
     std::vector<FirstPassPicture> const stream{flat(50), flat(200), flat(200), flat(200)};
-    CHECK(judge_all({}, stream)[1] == None);
+    CHECK(judge_all({}, stream)[1] == none);
 }
 
 // --- The histogram test
@@ -191,7 +191,7 @@ void the_histogram_test_finds_a_cut_with_the_cost_test_off() {
         flat(200, dear_inter),
         flat(200, dear_inter),
     };
-    CHECK(judge_all(config, stream) == Changes({None, None, Cut, None}));
+    CHECK(judge_all(config, stream) == Changes({none, none, cut, none}));
 }
 
 // With the cost test off, costs mean nothing: a steady picture is no change, however dear its
@@ -199,7 +199,7 @@ void the_histogram_test_finds_a_cut_with_the_cost_test_off() {
 void threshold_zero_ignores_the_costs() {
     SceneConfig const config{.threshold = 0};
     std::vector<FirstPassPicture> const stream(6, flat(90, intra));
-    CHECK(judge_all(config, stream) == Changes(6, None));
+    CHECK(judge_all(config, stream) == Changes(6, none));
 }
 
 // The histogram test needs half of the regions: 7 of 16 are no cut, 8 are one (here cleared as a
@@ -215,10 +215,10 @@ void the_histogram_test_needs_half_of_the_regions() {
         };
         return judge_all(config, stream)[2];
     };
-    CHECK(result(7) == None);
-    CHECK(result(8) != None);
-    CHECK(result(9) == Cut);
-    CHECK(result(16) == Cut);
+    CHECK(result(7) == none);
+    CHECK(result(8) != none);
+    CHECK(result(9) == cut);
+    CHECK(result(16) == cut);
 }
 
 // --- Flash and fade ----------------------------------------------------------------------------
@@ -235,7 +235,7 @@ void a_change_that_is_undone_is_a_flash() {
         flat(50),
         flat(50),
     };
-    CHECK(judge_all({}, stream) == Changes({None, None, Flash, None, None, None}));
+    CHECK(judge_all({}, stream) == Changes({none, none, flash, none, none, none}));
 }
 
 // A picture that is back to the level before the flash within 5 levels is a flash, and 5 or
@@ -251,12 +251,12 @@ void a_flash_returns_to_within_five_levels() {
         };
         return judge_all({}, stream)[2];
     };
-    CHECK(result(50) == Flash);
-    CHECK(result(46) == Flash);
-    CHECK(result(54) == Flash);
-    CHECK(result(55) == Cut);
-    CHECK(result(45) == Cut);
-    CHECK(result(120) == Cut);
+    CHECK(result(50) == flash);
+    CHECK(result(46) == flash);
+    CHECK(result(54) == flash);
+    CHECK(result(55) == cut);
+    CHECK(result(45) == cut);
+    CHECK(result(120) == cut);
 }
 
 // A flash needs half of the regions: 8 of 16 flash, 7 do not (the other regions here change for
@@ -274,9 +274,9 @@ void a_flash_needs_half_of_the_regions() {
         };
         return judge_all({}, stream)[2];
     };
-    CHECK(result(16) == Flash);
-    CHECK(result(8) == Flash);
-    CHECK(result(7) == Cut);
+    CHECK(result(16) == flash);
+    CHECK(result(8) == flash);
+    CHECK(result(7) == cut);
 }
 
 // A change of brightness that moves by less than 3 levels from one picture to the next is a
@@ -289,7 +289,7 @@ void a_slow_change_of_brightness_is_a_fade() {
         flat(106, dear_inter),
         flat(106),
     };
-    CHECK(judge_all({}, stream) == Changes({None, Fade, Fade, Fade, None}));
+    CHECK(judge_all({}, stream) == Changes({none, fade, fade, fade, none}));
 }
 
 // A fade fades in either direction.
@@ -300,7 +300,7 @@ void a_fade_may_go_down() {
         flat(96, dear_inter),
         flat(96),
     };
-    CHECK(judge_all({}, stream) == Changes({None, Fade, Fade, None}));
+    CHECK(judge_all({}, stream) == Changes({none, fade, fade, none}));
 }
 
 // A step of 3 levels is not slow: the picture is a cut.
@@ -311,16 +311,16 @@ void a_step_of_three_levels_is_a_cut() {
         flat(106, dear_inter),
     };
     auto const changes = judge_all({}, stream);
-    CHECK(changes[1] == Cut);
+    CHECK(changes[1] == cut);
     // The next step is one too.
-    CHECK(changes[2] == Cut);
+    CHECK(changes[2] == cut);
 }
 
 // A slow change that prediction follows well is no change at all.
 void a_slow_change_that_is_predicted_is_no_change() {
     std::vector<FirstPassPicture> const
         stream{flat(100), flat(102), flat(104), flat(106), flat(106)};
-    CHECK(judge_all({}, stream) == Changes(5, None));
+    CHECK(judge_all({}, stream) == Changes(5, none));
 }
 
 // A fade is told by the pictures on both sides: the brightness that moves slowly out and then
@@ -333,7 +333,7 @@ void a_fade_that_ends_in_a_jump_is_a_cut_at_the_jump() {
         flat(220, dear_inter),
         flat(220),
     };
-    CHECK(judge_all({}, stream) == Changes({None, None, None, Cut, None}));
+    CHECK(judge_all({}, stream) == Changes({none, none, none, cut, none}));
 }
 
 // --- The end of a stream
@@ -342,21 +342,32 @@ void a_fade_that_ends_in_a_jump_is_a_cut_at_the_jump() {
 // The last picture is judged with no picture after it, and a cut on it is found.
 void a_cut_on_the_last_picture_is_found() {
     std::vector<FirstPassPicture> const by_cost{flat(50), flat(50), flat(200, dear_inter)};
-    CHECK(judge_all({}, by_cost) == Changes({None, None, Cut}));
+    CHECK(judge_all({}, by_cost) == Changes({none, none, cut}));
 
     std::vector<FirstPassPicture> const by_histogram{
         flat(50, dear_inter),
         flat(50, dear_inter),
         flat(200, dear_inter),
     };
-    CHECK(judge_all({.threshold = 0}, by_histogram) == Changes({None, None, Cut}));
+    CHECK(judge_all({.threshold = 0}, by_histogram) == Changes({none, none, cut}));
+}
+
+// A stream that ends inside a fade ends with a fade: the last picture has no picture after it
+// to be compared with, and the one before it tells.
+void a_fade_that_ends_the_stream_is_a_fade() {
+    std::vector<FirstPassPicture> const stream{
+        flat(100),
+        flat(102, dear_inter),
+        flat(104, dear_inter),
+    };
+    CHECK(judge_all({}, stream) == Changes({none, fade, fade}));
 }
 
 // A last picture that is no change is no change, and a stream of one picture is no change.
 void the_last_picture_may_be_no_change() {
     std::vector<FirstPassPicture> const stream{flat(50), flat(50), flat(50)};
-    CHECK(judge_all({}, stream) == Changes(3, None));
-    CHECK(judge_all({}, {flat(50, dear_inter)}) == Changes({None}));
+    CHECK(judge_all({}, stream) == Changes(3, none));
+    CHECK(judge_all({}, {flat(50, dear_inter)}) == Changes({none}));
 }
 
 // A detector can be given a null next picture at any time and goes on judging afterwards.
@@ -365,9 +376,9 @@ void a_null_next_picture_does_not_stop_the_detector() {
     FirstPassPicture const a = flat(50);
     FirstPassPicture const b = flat(200, dear_inter);
     FirstPassPicture const c = flat(200);
-    CHECK(detector.judge(a, nullptr) == None);
-    CHECK(detector.judge(b, nullptr) == Cut);
-    CHECK(detector.judge(c, nullptr) == None);
+    CHECK(detector.judge(a, nullptr) == none);
+    CHECK(detector.judge(b, nullptr) == cut);
+    CHECK(detector.judge(c, nullptr) == none);
 }
 
 } // namespace
@@ -393,6 +404,7 @@ int main() {
     a_slow_change_that_is_predicted_is_no_change();
     a_fade_that_ends_in_a_jump_is_a_cut_at_the_jump();
     a_cut_on_the_last_picture_is_found();
+    a_fade_that_ends_the_stream_is_a_fade();
     the_last_picture_may_be_no_change();
     a_null_next_picture_does_not_stop_the_detector();
     return check_result();

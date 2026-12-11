@@ -390,8 +390,10 @@ void test_frame_count_ignores_a_truncated_last_frame(std::string const& dir) {
     // One byte short, half a frame, the tag alone, and part of the tag.
     for (size_t const extra : {size_t{0}, size_t{1}, size_t{6}, size_t{12}, size_t{17}}) {
         std::string const partial = (std::string{"FRAME\n"} + sequence(0, 12)).substr(0, extra);
-        auto const path =
-            write_file(dir, "y4m_count_truncated.y4m", header + frames_of(3, 12) + partial);
+        std::string contents = header;
+        contents += frames_of(3, 12);
+        contents += partial;
+        auto const path = write_file(dir, "y4m_count_truncated.y4m", contents);
         auto reader = Y4mReader::open(path);
         CHECK(reader.has_value());
         if (reader) {

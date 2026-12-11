@@ -7,8 +7,8 @@
 #include <array>
 #include <bit>
 #include <cstddef>
-#include <cstdlib>
 #include <cstdint>
+#include <cstdlib>
 #include <span>
 
 namespace nyav2 {
@@ -62,8 +62,7 @@ size_t rate_horizon_capacity(SequenceControl const& sequence) {
     // A release of picture decision holds at most the end of one mini-GOP and a key, or one
     // mini-GOP; initial rate control adds its window.
     return (2 * static_cast<size_t>(mini_gop_size(sequence.structure)))
-           + static_cast<size_t>(std::max(sequence.lookahead, sequence.rate_control.lookahead))
-           + 2;
+           + static_cast<size_t>(std::max(sequence.lookahead, sequence.rate_control.lookahead)) + 2;
 }
 
 QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& input) {
@@ -85,6 +84,8 @@ QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& in
     return {.qindex = std::min(table, modelled)};
 }
 
+// Fixed point: the shifts below scale values that are not negative.
+// NOLINTBEGIN(bugprone-signed-bitwise)
 namespace {
 
 // log2 of `value` in 1/65536, rounded down. `value` is at least 1.
@@ -107,8 +108,22 @@ namespace {
 
 // 2^(2^-k) for k from 1 to 16, in 1/2^32.
 constexpr std::array<uint64_t, 16> binary_roots{
-    6074001000, 5107605667, 4683695048, 4485121744, 4389014833, 4341736423, 4318288544, 4306612134,
-    4300785774, 4297875550, 4296421177, 4295694175, 4295330720, 4295149004, 4295058149, 4295012722,
+    6074001000,
+    5107605667,
+    4683695048,
+    4485121744,
+    4389014833,
+    4341736423,
+    4318288544,
+    4306612134,
+    4300785774,
+    4297875550,
+    4296421177,
+    4295694175,
+    4295330720,
+    4295149004,
+    4295058149,
+    4295012722,
 };
 constexpr int64_t max_exponent_q16 = int64_t{60} << 16;
 
@@ -126,7 +141,7 @@ constexpr int64_t max_exponent_q16 = int64_t{60} << 16;
     return static_cast<int64_t>(whole >= 30 ? mantissa << (whole - 30) : mantissa >> (30 - whole));
 }
 
-static_assert(log2_q16(1) == 0 && log2_q16(1024) == 10 * 65536);
+static_assert(log2_q16(1) == 0 && log2_q16(1024) == int64_t{10} * 65536);
 static_assert(exp2_q16(0) == 1 && exp2_q16(20 << 16) == 1 << 20);
 // log2(181) is 7.49985, and 2^10.5 is 1448.15.
 static_assert(log2_q16(181) >= 491500 && log2_q16(181) <= 491520);
@@ -134,26 +149,27 @@ static_assert(exp2_q16((21 << 16) / 2) == 1448);
 
 // The rate model's starting point per class: the level at quantizer index 0 and the slope per
 // index, both log2 in 1/65536, for a cost per block and a quantizer index of 8-bit video.
-// Measured on 48 frames of the four 1080p clips at `--qp` 65 to 245 (ticket 88): the slopes
-// are 1.1 (keys) to 1.6 (top layers) per doubling of the quantizer step, and clips differ
-// from the levels by up to a factor of two either way.
+// Fitted to 48 frames of three 1080p clips at presets 8 and 12 and `--qp` 65 to 245 (ticket
+// 88; the fourth clip opens on black). Bits halve 1.1 times (keys) to 1.8 times (top layers)
+// per doubling of the quantizer step. A clip's pictures cost up to 2.8 times more or less than
+// the levels say, the top layers' the most, which the first coded picture of a class corrects.
 struct ClassModel {
     int64_t level_q16;
     int64_t slope_q16;
 };
 
 constexpr std::array<ClassModel, 1 + max_hierarchical_levels> class_models{
-    ClassModel{.level_q16 = 125745, .slope_q16 = 3004},
-    ClassModel{.level_q16 = 217945, .slope_q16 = 3550},
-    ClassModel{.level_q16 = 233521, .slope_q16 = 3823},
-    ClassModel{.level_q16 = 230016, .slope_q16 = 4096},
-    ClassModel{.level_q16 = 217036, .slope_q16 = 4369},
-    ClassModel{.level_q16 = 217036, .slope_q16 = 4369},
-    ClassModel{.level_q16 = 217036, .slope_q16 = 4369},
+    ClassModel{.level_q16 = 133410, .slope_q16 = 2994},
+    ClassModel{.level_q16 = 253866, .slope_q16 = 3739},
+    ClassModel{.level_q16 = 257303, .slope_q16 = 4016},
+    ClassModel{.level_q16 = 260482, .slope_q16 = 4315},
+    ClassModel{.level_q16 = 272658, .slope_q16 = 4760},
+    ClassModel{.level_q16 = 253550, .slope_q16 = 4992},
+    ClassModel{.level_q16 = 253550, .slope_q16 = 4992},
 };
 // What is added to the cost per block, and the bits a picture takes whatever its content,
 // as blocks over `overhead_blocks`.
-constexpr int64_t cost_floor = 64;
+constexpr int64_t cost_floor = 8;
 constexpr int64_t overhead_blocks = 2;
 // The least content the model tells from none, as a share of the overhead.
 constexpr int64_t least_content_share = 4;
@@ -162,9 +178,9 @@ constexpr int64_t least_content_share = 4;
 constexpr int64_t min_slope_q16 = 65536 / 48;
 constexpr int64_t max_slope_q16 = 65536 / 6;
 constexpr int min_slope_distance = 8;
-// The most one decision of `Vbr` and `CappedCrf` lowers the base below the one before.
-constexpr int max_base_drop = 10;
 constexpr int full_slope_distance = 32;
+// The most one decision of `Vbr` and `CappedCrf` lowers the base below the one before.
+constexpr int max_base_drop = 16;
 
 // Of a coded picture's error in log2: how much of it the level takes, and how far one picture
 // may move it.
@@ -205,6 +221,7 @@ RateController::RateController(RateControlConfig const& config, BitDepth depth)
     , base_qp_(config.qp) {
     // The picture manager admits a bounded number of pictures at once.
     pending_.reserve(32);
+    group_.reserve(size_t{1} << (max_hierarchical_levels - 1));
     if (config_.mode == RateControlMode::Cbr) {
         buffer_size_ = (config_.bitrate * config_.buffer.size_ms) / 1000;
         buffer_optimal_ = (config_.bitrate * config_.buffer.optimal_ms) / 1000;
@@ -224,8 +241,7 @@ int64_t RateController::budget(int64_t pictures) const {
 int64_t RateController::level_q16(size_t rate_class, int qindex) const {
     ClassState const& state = classes_[rate_class];
     if (state.observations > 0) {
-        int64_t const slope =
-            qindex < state.anchor ? state.slope_below_q16 : state.slope_above_q16;
+        int64_t const slope = qindex < state.anchor ? state.slope_below_q16 : state.slope_above_q16;
         return state.level_q16 - (slope * (qindex - state.anchor));
     }
     ClassModel const& model = class_models[rate_class];
@@ -241,8 +257,9 @@ int64_t RateController::level_q16(size_t rate_class, int qindex) const {
     for (size_t other = 1; other < classes_.size(); ++other) {
         ClassState const& seen = classes_[other];
         if (seen.observations > 0) {
-            sum += seen.level_q16
-                   - (class_models[other].level_q16 - (class_models[other].slope_q16 * seen.anchor));
+            sum +=
+                seen.level_q16
+                - (class_models[other].level_q16 - (class_models[other].slope_q16 * seen.anchor));
             ++count;
         }
     }
@@ -279,6 +296,15 @@ int64_t RateController::scale_q16(RatePicture const& picture) const {
     return log2_q16(static_cast<uint64_t>(cost + (cost_floor * blocks)));
 }
 
+// The share of a picture's scale that the first pass measured, in 1/256: none for a black
+// picture, nearly all for a textured one.
+int64_t RateController::measured_q8(RatePicture const& picture) const {
+    bool const key = picture.type == FrameType::Key;
+    int64_t const blocks = std::max(config_.first_pass_blocks, 1);
+    int64_t const cost = (key ? picture.intra_cost : picture.inter_cost) >> (bit_count(depth_) - 8);
+    return (256 * cost) / (cost + (cost_floor * blocks));
+}
+
 int64_t RateController::predicted_bits(RatePicture const& picture, int qindex) const {
     int const qindex8 = qindex - (24 * (bit_count(depth_) - 8));
     int64_t const overhead = std::max(config_.first_pass_blocks, 1) / overhead_blocks;
@@ -291,9 +317,8 @@ int64_t RateController::period_bits(int base_qp, RatePicture const& picture) con
     for (unsigned position = 0; position < (1U << static_cast<unsigned>(levels - 1)); ++position) {
         RatePicture at = picture;
         at.type = FrameType::Inter;
-        at.temporal_layer = static_cast<uint8_t>(
-            position == 0 ? 0 : levels - 1 - std::countr_zero(position)
-        );
+        at.temporal_layer =
+            static_cast<uint8_t>(position == 0 ? 0 : levels - 1 - std::countr_zero(position));
         bits += predicted_bits(at, planned_qindex(base_qp, at));
     }
     return bits;
@@ -310,22 +335,20 @@ int RateController::planned_qp(
         ++own;
     }
     // The first listed mini-GOP of inter pictures stands for the pictures past the listed one.
-    // A decision at a layer 1 picture lists its mini-GOP without the head, which is coded.
-    bool const headless =
-        !low_delay && horizon[0].temporal_layer > 0 && base_picture_.has_value();
+    // A decision above the base layer lists its mini-GOP without the pictures that are started.
+    bool const headless = !low_delay && horizon[0].temporal_layer > 0;
     size_t const typical_begin = horizon[0].type == FrameType::Inter ? 0 : own;
     size_t typical_end = std::min(typical_begin + 1, horizon.size());
     while (!low_delay && typical_end < horizon.size() && horizon[typical_end].temporal_layer > 0) {
         ++typical_end;
     }
-    bool const typical = typical_begin < horizon.size()
-                         && horizon[typical_begin].type == FrameType::Inter;
+    bool const typical =
+        typical_begin < horizon.size() && horizon[typical_begin].type == FrameType::Inter;
 
     auto const own_count = static_cast<int64_t>(own);
     int64_t const fps = std::max<int64_t>(config_.frame_rate_num / config_.frame_rate_den, 1);
-    int64_t window = config_.structure.key_interval > 0
-                         ? config_.structure.key_interval
-                         : window_seconds * fps;
+    int64_t window =
+        config_.structure.key_interval > 0 ? config_.structure.key_interval : window_seconds * fps;
     if (config_.picture_count > started_) {
         window = config_.picture_count - started_;
     }
@@ -335,8 +358,7 @@ int RateController::planned_qp(
     if (int64_t const interval = config_.structure.key_interval; interval > 0) {
         // Pictures from the last key to the first picture past the listed mini-GOP: the keys
         // fall on the multiples of the interval.
-        int64_t const position =
-            (horizon[0].type == FrameType::Key ? 0 : since_key_) + own_count;
+        int64_t const position = (horizon[0].type == FrameType::Key ? 0 : since_key_) + own_count;
         future_keys = ((position + rest - 1) / interval) - ((position - 1) / interval);
     }
     if (!typical) {
@@ -378,8 +400,10 @@ int RateController::planned_qp(
             int64_t group_size = low_delay ? int64_t{1} << (config_.structure.levels - 1)
                                            : static_cast<int64_t>(typical_end - typical_begin);
             if (headless) {
-                group += predicted_bits(*base_picture_, planned_qindex(base_qp, *base_picture_));
-                ++group_size;
+                for (RatePicture const& picture : group_) {
+                    group += predicted_bits(picture, planned_qindex(base_qp, picture));
+                }
+                group_size += std::ssize(group_);
             }
             sum += (group * (rest - future_keys)) / group_size;
         }
@@ -391,8 +415,7 @@ int RateController::planned_qp(
     return lowest_qp(std::max(capped ? config_.qp : 0, floor), max_base_qp, target, bits);
 }
 
-int RateController::buffered_qp(RatePicture const& picture, std::optional<int> retained_q16)
-    const {
+int RateController::buffered_qp(RatePicture const& picture, std::optional<int> retained_q16) const {
     int64_t const share = budget(1);
     int64_t const level = std::max<int64_t>(status_.buffer_level, 0);
     auto const own_bits = [&](int base_qp) {
@@ -438,9 +461,14 @@ std::optional<int> RateController::start(
     if (!horizon.empty()) {
         // The decision reads every earlier picture's size.
         NY_ASSERT(pending_.empty());
-        base_qp_ = config_.mode == RateControlMode::Cbr
-                       ? buffered_qp(picture, retained_q16)
-                       : planned_qp(horizon, retained_q16);
+        if (picture.scene_cut) {
+            // What the scene before taught the model is about other content: the new scene
+            // starts as a stream does.
+            classes_ = {};
+            decisions_ = 0;
+        }
+        base_qp_ = config_.mode == RateControlMode::Cbr ? buffered_qp(picture, retained_q16)
+                                                        : planned_qp(horizon, retained_q16);
         ++decisions_;
     }
     int const qindex = exact_qindex(base_qp_, picture, retained_q16);
@@ -448,13 +476,17 @@ std::optional<int> RateController::start(
         .rate_class = class_of(picture),
         .qindex = qindex - (24 * (bit_count(depth_) - 8)),
         .scale_q16 = scale_q16(picture),
+        .measured_q8 = measured_q8(picture),
         .tpl_offset = qindex - exact_qindex(base_qp_, picture, std::nullopt),
         .has_tpl = retained_q16.has_value(),
     });
     ++started_;
     since_key_ = picture.type == FrameType::Key ? 1 : since_key_ + 1;
-    if (picture.type == FrameType::Inter && picture.temporal_layer == 0) {
-        base_picture_ = picture;
+    if (picture.temporal_layer == 0) {
+        group_.clear();
+    }
+    if (picture.type == FrameType::Inter && group_.size() < group_.capacity()) {
+        group_.push_back(picture);
     }
     return base_qp_;
 }
@@ -484,7 +516,10 @@ void RateController::finish(int64_t bits) {
         -max_innovation_q16,
         max_innovation_q16
     );
-    int64_t const gain = state.observations == 0 ? first_level_gain_q8 : level_gain_q8;
+    // A picture with little measured cost says little of what a unit of cost costs: its size
+    // is the floor's, so the level takes that much less of its error.
+    int64_t const gain =
+        ((state.observations == 0 ? first_level_gain_q8 : level_gain_q8) * done.measured_q8) / 256;
     int const distance = done.qindex - state.anchor;
     if (state.observations == 0) {
         state.slope_below_q16 = class_models[done.rate_class].slope_q16;
@@ -494,14 +529,30 @@ void RateController::finish(int64_t bits) {
         // apart the two are. It describes the side of the new point that the old one is on.
         // Bits fall faster at fine quantizers than at coarse ones, so the far side is at
         // least as steep below and at most as steep above.
+        bool const below = distance < 0;
         int64_t const between =
             std::clamp((state.level_q16 - coded_q16) / distance, min_slope_q16, max_slope_q16);
         int64_t const weight = std::min(std::abs(distance), full_slope_distance);
-        int64_t const used = distance < 0 ? state.slope_below_q16 : state.slope_above_q16;
+        int64_t const used = below ? state.slope_below_q16 : state.slope_above_q16;
         int64_t const measured = used + (((between - used) * weight) / full_slope_distance);
-        if (distance < 0) {
+        if (below) {
             state.slope_above_q16 = measured;
             state.slope_below_q16 = std::max(state.slope_below_q16, measured);
+            if (done.rate_class > 0) {
+                // What made this class steeper than its constants below a quantizer, noise
+                // that the step stopped removing, is in the other layers' pictures too.
+                int64_t const excess = between - class_models[done.rate_class].slope_q16;
+                for (size_t other = 1; other < classes_.size(); ++other) {
+                    ClassState& shared = classes_[other];
+                    if (other != done.rate_class && shared.observations > 0) {
+                        shared.slope_below_q16 = std::clamp(
+                            class_models[other].slope_q16 + excess,
+                            shared.slope_below_q16,
+                            max_slope_q16
+                        );
+                    }
+                }
+            }
         } else {
             state.slope_below_q16 = measured;
             state.slope_above_q16 = std::min(state.slope_above_q16, measured);
@@ -526,5 +577,7 @@ void RateController::finish(int64_t bits) {
         }
     }
 }
+
+// NOLINTEND(bugprone-signed-bitwise)
 
 } // namespace nyav2

@@ -156,21 +156,23 @@ struct LayoutCase {
 // A picture is measured in 8x8 blocks of its smallest pyramid level, a quarter of its size when
 // it has three levels: 1920x1080 is 60x33 blocks, and a picture too small for one has none.
 void blocks_follow_the_smallest_pyramid_level() {
-    constexpr std::array<LayoutCase, 11> cases{{
-        {.width = 1920, .height = 1080, .cols = 60, .rows = 33},
-        {.width = 1280, .height = 720, .cols = 40, .rows = 22},
-        {.width = 3840, .height = 2160, .cols = 120, .rows = 67},
-        {.width = 128, .height = 72, .cols = 4, .rows = 2},
-        {.width = 64, .height = 64, .cols = 2, .rows = 2},
-        // Two pyramid levels, then one.
-        {.width = 32, .height = 32, .cols = 2, .rows = 2},
-        {.width = 16, .height = 16, .cols = 2, .rows = 2},
-        {.width = 24, .height = 16, .cols = 3, .rows = 2},
-        {.width = 8, .height = 8, .cols = 1, .rows = 1},
-        // Too small for a block.
-        {.width = 4, .height = 4, .cols = 0, .rows = 0},
-        {.width = 4, .height = 64, .cols = 0, .rows = 8},
-    }};
+    constexpr std::array<LayoutCase, 11> cases{
+        {
+            {.width = 1920, .height = 1080, .cols = 60, .rows = 33},
+            {.width = 1280, .height = 720, .cols = 40, .rows = 22},
+            {.width = 3840, .height = 2160, .cols = 120, .rows = 67},
+            {.width = 128, .height = 72, .cols = 4, .rows = 2},
+            {.width = 64, .height = 64, .cols = 2, .rows = 2},
+            // Two pyramid levels, then one.
+            {.width = 32, .height = 32, .cols = 2, .rows = 2},
+            {.width = 16, .height = 16, .cols = 2, .rows = 2},
+            {.width = 24, .height = 16, .cols = 3, .rows = 2},
+            {.width = 8, .height = 8, .cols = 1, .rows = 1},
+            // Too small for a block.
+            {.width = 4, .height = 4, .cols = 0, .rows = 0},
+            {.width = 4, .height = 64, .cols = 0, .rows = 8},
+        },
+    };
     for (LayoutCase const& c : cases) {
         FirstPassPicture const layout = first_pass_layout(c.width, c.height);
         CHECK(layout.block_cols == c.cols);
@@ -204,9 +206,9 @@ void a_flat_plane_has_no_intra_cost() {
             FirstPassPicture const measured = measure_plane(picture, depth);
             CHECK(measured.stats.blocks == 64);
             CHECK(measured.stats.intra_cost == 0);
-            CHECK(measured.stats.mean == level);
+            CHECK(std::cmp_equal(measured.stats.mean, level));
             for (RegionHistogram const& region : measured.regions) {
-                CHECK(region.mean == level);
+                CHECK(std::cmp_equal(region.mean, level));
                 CHECK(region.samples == 256);
                 CHECK(region.bins[static_cast<size_t>(level)] == 256);
             }
@@ -494,7 +496,7 @@ bool names(
     std::expected<std::vector<PassRecord>, std::string> const& result,
     std::string_view line
 ) {
-    return !result.has_value() && result.error().find(line) != std::string::npos;
+    return !result.has_value() && result.error().contains(line);
 }
 
 // The file starts with the magic that names the format and its version, on a line of its own.
@@ -520,7 +522,7 @@ void records_round_trip() {
 
 // The extremes of every field survive the file.
 void extreme_records_round_trip() {
-    PassRecord largest{
+    PassRecord const largest{
         .display_order = INT64_MAX,
         .decode_order = INT64_MAX,
         .frame_type = 1,

@@ -16,7 +16,8 @@
 // Two tests on the regions' mean luma, also SVT-AV1's, then clear it:
 // - a flash: in half of the regions the picture after it is like the picture before it (within
 //   5 levels of 255) and the picture differs from both;
-// - a fade: in half of the regions the mean moves by less than 3 levels to either neighbour.
+// - a fade: in half of the regions the mean moves by less than 3 levels to either neighbour,
+//   or to the picture before it when the stream ends with the picture.
 //   A picture that fades in from black fails both tests above for many pictures in a row
 //   (its texture grows faster than any prediction follows, and a dark histogram moves bins
 //   with one level), and this is what tells it from a cut. It also clears a cut between two
@@ -26,8 +27,7 @@
 namespace nyav2 {
 
 struct SceneConfig {
-    // Whether the encoder acts on a cut. The detector judges either way, and the statistics
-    // file names the cuts it found.
+    // Whether the encoder acts on a cut. When it does not, no picture is named a scene cut.
     bool enabled = true;
     // Percent, x264's --scenecut scale: a cut needs inter_cost >= (100 - threshold)% of
     // intra_cost. 0 turns the cost test off.

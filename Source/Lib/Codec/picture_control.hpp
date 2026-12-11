@@ -272,6 +272,8 @@ struct PictureControl {
     Picture source;
     int64_t display_order = -1;
     bool force_key = false;
+    // Picture decision: the scene detector's verdict (Codec/scene_detection.hpp).
+    bool scene_cut = false;
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
@@ -290,10 +292,8 @@ struct PictureControl {
     PoolPtr<Picture> filter_buffer;
 
     // The first pass (Codec/first_pass.hpp): picture analysis measures the picture by itself and
-    // picture decision against the picture before it in display order. `scene_cut` is the
-    // scene detector's verdict (Codec/scene_detection.hpp).
+    // picture decision against the picture before it in display order.
     FirstPassPicture first_pass;
-    bool scene_cut = false;
     // Rate control (Codec/rate_control.hpp). For a picture the controller decides at: the
     // pictures known when it is released, in decode order from the picture itself, which
     // picture decision and initial rate control fill. Picture manager: the `--qp` base the

@@ -38,7 +38,7 @@ percent. It is `n/a` where the two curves share no quality range. `--tolerance P
 `run` and `report` exit with 1 when a point misses its target by more, and `--no-late` when a
 picture is late.
 
-The bench times nothing, so it claims no cores; `--jobs` encodes run side by side.
+The bench times nothing, so it claims no cores; `--jobs N` runs N encodes side by side.
 `selftest` checks the buffer arithmetic and the statistics parser.
 """
 
@@ -48,7 +48,6 @@ import argparse
 import dataclasses
 import json
 import multiprocessing
-import os
 import shlex
 import statistics
 import subprocess
@@ -326,7 +325,7 @@ def run(args: argparse.Namespace) -> int:
             Task(kind=args.mode, value=t, rate=rate_options(args, t), **shared)
             for t in args.targets
         ]
-    jobs = args.jobs or max(1, (os.cpu_count() or 2) // 2)
+    jobs = args.jobs or 1
     with multiprocessing.Pool(min(jobs, len(tasks))) as pool:
         points = pool.map(measure, tasks, chunksize=1)
     result = {
@@ -398,7 +397,7 @@ def main() -> int:
     run_parser.add_argument("--crf-qps", type=int, nargs="*", default=[105, 125, 145, 165])
     run_parser.add_argument("--capped-qp", type=int, default=105, help="--qp of mode capped")
     run_parser.add_argument("--frames", type=int, default=0, help="frames per clip (0: all)")
-    run_parser.add_argument("--jobs", type=int, default=0, help="encodes at once")
+    run_parser.add_argument("--jobs", type=int, default=0, help="encodes at once (default 1)")
     run_parser.add_argument(
         "--buffer",
         type=int,

@@ -44,7 +44,7 @@ void fill(nyav2::Picture& picture, int index, bool spoil, bool second_scene = fa
             for (int x = 0; x < view.width; ++x) {
                 int const value =
                     second_scene
-                        ? 600 + (((x / 5) * 37 + (y / 3) * 91 + index) % 300) + (plane * 40)
+                        ? 600 + ((((x / 5) * 37) + ((y / 3) * 91) + index) % 300) + (plane * 40)
                         : (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
                 row[static_cast<size_t>(x)] = static_cast<Sample>(value % 1024);
             }
@@ -399,8 +399,8 @@ void a_scene_cut_is_a_key_picture() {
 }
 
 // A scene the detector finds starts with a key picture, at any thread count, and the pictures
-// before it end their mini-GOP ahead of it. With detection off the picture is still named in
-// the packet and coded as the structure says.
+// before it end their mini-GOP ahead of it. With detection off no picture is named a scene cut
+// and each is coded as the structure says.
 void a_detected_scene_starts_with_a_key_picture() {
     constexpr int count = 21;
     constexpr int cut = 11;
@@ -421,7 +421,7 @@ void a_detected_scene_starts_with_a_key_picture() {
     EncoderConfig undetected = hierarchical();
     undetected.scene.enabled = false;
     for (Packet const& packet : encode(undetected, 4, input)) {
-        CHECK(packet.scene_cut == (packet.display_order == cut));
+        CHECK(!packet.scene_cut);
         CHECK((packet.type == FrameType::Key) == (packet.display_order == 0));
     }
 

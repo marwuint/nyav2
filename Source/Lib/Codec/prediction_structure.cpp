@@ -37,8 +37,7 @@ PicturePlan new_plan(int64_t display_order, PictureKind kind) {
 
 bool is_valid(StructureConfig const& config) {
     return config.levels >= 1 && config.levels <= max_hierarchical_levels
-           && config.key_interval >= 0 && config.min_key_interval >= 0
-           && config.max_references >= 1
+           && config.key_interval >= 0 && config.min_key_interval >= 0 && config.max_references >= 1
            && config.max_references <= max_references
            && (!config.open_gop || config.kind != StructureKind::LowDelay);
 }
@@ -87,23 +86,22 @@ void StructurePlanner::finish(std::vector<PicturePlan>& out) {
     }
 }
 
-void StructurePlanner::plan_key(
-    int64_t display_order,
-    bool closed,
-    std::vector<PicturePlan>& out
-) {
+void StructurePlanner::plan_key(int64_t display_order, bool closed, std::vector<PicturePlan>& out) {
     bool const open = config_.open_gop && last_key_ >= 0 && !closed;
-    last_key_ = display_order;
     if (!open) {
-        // A closed GOP: the pictures before the key end their own mini-GOP first.
+        // A closed GOP: the pictures before the key end their own mini-GOP first. They may
+        // follow an open key, whose slot `emit` keeps by `last_key_`, so the key is not the
+        // last one until they are planned.
         if (!pending_.empty()) {
             plan_mini_gop(std::nullopt, out);
         }
+        last_key_ = display_order;
         emit(new_plan(display_order, PictureKind::ClosedKey), out);
         anchor_ = display_order;
         kept_ = {display_order};
         return;
     }
+    last_key_ = display_order;
     plan_mini_gop(display_order, out);
 }
 

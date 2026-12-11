@@ -84,6 +84,7 @@ class PictureManager final : public OrderedStage {
                     .temporal_layer = picture->temporal_layer,
                     .intra_cost = picture->first_pass.stats.intra_cost,
                     .inter_cost = picture->first_pass.stats.inter_cost,
+                    .scene_cut = picture->scene_cut,
                 },
                 picture->rate_horizon,
                 tpl_retained_q16(picture->tpl)

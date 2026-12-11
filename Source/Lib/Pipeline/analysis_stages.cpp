@@ -173,13 +173,9 @@ class PictureDecision final : public OrderedStage {
         return *found;
     }
 
-    // Whether the rate controller chooses a quantizer base at the picture of `plan`: at the
-    // first two pictures of each mini-GOP in decode order, which are those of layers 0 and 1,
-    // and at every picture in low delay.
+    // Whether the rate controller chooses a quantizer base at the picture of `plan`.
     [[nodiscard]] bool decides_at(PicturePlan const& plan) const {
-        return sequence_.rate_control.mode != RateControlMode::Crf
-               && (plan.temporal_layer <= 1
-                   || sequence_.structure.kind == StructureKind::LowDelay);
+        return rate_decision_at(sequence_.rate_control, plan.temporal_layer);
     }
 
     void release(Emitter& out) {
@@ -220,8 +216,10 @@ class PictureDecision final : public OrderedStage {
             });
             attach_sources(*picture);
             if (decides_at(plan)) {
-                picture->rate_horizon
-                    .assign(batch_.begin() + static_cast<ptrdiff_t>(index), batch_.end());
+                picture->rate_horizon.assign(
+                    batch_.begin() + static_cast<ptrdiff_t>(index),
+                    batch_.end()
+                );
             }
             out.emit(std::move(picture));
         }

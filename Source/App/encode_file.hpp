@@ -36,6 +36,11 @@ struct EncodeOptions {
     std::string stats_path;
     // Pictures, by display order, to code as key pictures.
     std::vector<int64_t> forced_keys;
+    // `--tbr` and `--mbr` as given, in bits per second, 0 when absent. `parse_options` settles
+    // them with `--rc` into `config.rate_control_mode` and `config.bitrate`, whatever the
+    // order of the three on the command line; `encode_file` reads only `config`.
+    int64_t target_bitrate = 0;
+    int64_t max_bitrate = 0;
 };
 
 struct EncodeSummary {

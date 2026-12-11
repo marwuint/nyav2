@@ -454,13 +454,7 @@ void scene_cuts_decode_in_display_order() {
                             .min_key_interval = min_interval,
                         };
                         check_plan(config, 40, {}, {1, 5, 9, 10, 23, 24});
-                        // An open key before a cut is covered by its own test below.
-                        check_plan(
-                            config,
-                            40,
-                            open ? std::set<int64_t>{} : std::set<int64_t>{16},
-                            {1, 5, 9, 10, 23, 24}
-                        );
+                        check_plan(config, 40, {16}, {1, 5, 9, 10, 23, 24});
                     }
                 }
                 if (levels <= 3) {
@@ -483,11 +477,11 @@ void scene_cuts_decode_in_display_order() {
 // crosses the cut: the pictures before it end their own mini-GOP.
 void a_scene_cut_places_a_closed_key() {
     for (int const levels : {2, 3, 4, 5}) {
-        int const mini_gop = 1 << (levels - 1);
+        int const mini_gop = nyav2::mini_gop_size({.levels = levels});
         for (bool const open : {false, true}) {
             StructureConfig const config{.levels = levels, .open_gop = open, .max_references = 4};
-            int64_t const pictures = (4 * mini_gop) + 3;
-            for (int64_t cut = 2; cut < 3 * mini_gop; ++cut) {
+            int64_t const pictures = (int64_t{4} * mini_gop) + 3;
+            for (int64_t cut = 2; cut < int64_t{3} * mini_gop; ++cut) {
                 if ((cut - 1) % mini_gop == 0) {
                     continue; // the first picture of a mini-GOP: nothing straddles
                 }
@@ -514,10 +508,10 @@ void a_scene_cut_places_a_closed_key() {
 // still end their mini-GOP; a cut at the interval or past it places a key.
 void a_scene_cut_close_to_a_key_places_none() {
     for (int const levels : {2, 3, 4, 5}) {
-        int const mini_gop = 1 << (levels - 1);
+        int const mini_gop = nyav2::mini_gop_size({.levels = levels});
         StructureConfig config{.levels = levels, .max_references = 4};
         config.min_key_interval = 2 * mini_gop;
-        int64_t const pictures = (4 * mini_gop) + 3;
+        int64_t const pictures = (int64_t{4} * mini_gop) + 3;
         for (int64_t cut = 2; cut < config.min_key_interval; ++cut) {
             if ((cut - 1) % mini_gop == 0) {
                 continue;

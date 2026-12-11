@@ -6,6 +6,7 @@
 #include "Globals/contracts.hpp"
 #include "Quant/quantizer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -89,7 +90,20 @@ struct RatePicture {
     uint8_t temporal_layer = 0;
     int64_t intra_cost = 0;
     int64_t inter_cost = 0;
+    // The first picture of a scene (Codec/scene_detection.hpp).
+    bool scene_cut = false;
 };
+
+// Whether the controller chooses a `--qp` base at a picture of this layer: at every picture
+// in low delay, and in random access at the pictures below the top two layers (of layers 0
+// and 1 at least). A mini-GOP of 8 has two such pictures and one of 16 has four, so a decision
+// covers about four pictures at any size, and the pictures between two decisions still run
+// side by side.
+[[nodiscard]] constexpr bool rate_decision_at(RateControlConfig const& config, int temporal_layer) {
+    return config.mode != RateControlMode::Crf
+           && (config.structure.kind == StructureKind::LowDelay
+               || temporal_layer <= std::max(1, config.structure.levels - 3));
+}
 
 // The most pictures a `PictureControl::rate_horizon` of `sequence` holds.
 [[nodiscard]] size_t rate_horizon_capacity(SequenceControl const& sequence);
@@ -120,11 +134,9 @@ inline constexpr int max_base_qp = max_qp + 40;
 
 // A pure function: the same input gives the same quantizer on any thread at any time.
 [[nodiscard]] QpDecision
-assign_qp(RateControlConfig const& config, RateControlInput const& input) NY_PRE(
-    config.qp >= 0 && config.qp <= max_qp
-) NY_PRE(input.temporal_layer < max_hierarchical_levels) NY_PRE(
-    !input.base_qp || (*input.base_qp >= 0 && *input.base_qp <= max_base_qp)
-);
+assign_qp(RateControlConfig const& config, RateControlInput const& input) NY_PRE(config.qp >= 0 && config.qp <= max_qp) NY_PRE(
+    input.temporal_layer < max_hierarchical_levels
+) NY_PRE(!input.base_qp || (*input.base_qp >= 0 && *input.base_qp <= max_base_qp));
 
 // What the controller has done so far, for tests and reports.
 struct RateStatus {
@@ -147,36 +159,42 @@ struct RateStatus {
 // Bits fall with the quantizer at a rate that depends on the content: by half for each
 // doubling of the step for most pictures, and three times as fast where a picture is noise
 // that a coarser step stops coding (ticket 88 measured both on the 1080p clips). So each class
-// keeps a point and a slope, not a factor: the level at the quantizer index it last coded
-// at, corrected by half of each coded picture's error in log2 as x264's predictors
-// (ratecontrol.c, update_predictor) and libaom's rate correction factors are, and the slope
-// between two pictures coded at least 8 indices apart. A class starts from measured
-// constants, and an inter class that has coded nothing takes the mean distance of the other
-// inter classes from theirs. Everything is integer, so the decisions are the same on every
-// machine.
+// keeps a point and two slopes, not a factor. The point is the level at the quantizer index
+// the class last coded at, corrected by half of each coded picture's error in log2 as x264's
+// predictors (ratecontrol.c, update_predictor) and libaom's rate correction factors are. The
+// less of a picture's predicted size the first pass measured, the less of its error the level
+// takes: a black picture teaches nothing. The slopes are the one below the point and the one
+// above it, each learned between two pictures coded at least 8 indices apart. What makes one
+// layer steeper below a quantizer than its constants is noise, which every layer has, so the
+// other inter classes take the excess too. A class starts from measured constants, and an
+// inter class that has coded nothing takes the mean distance of the other inter classes from
+// theirs. A scene cut starts every class from its constants again. Everything is integer, so
+// the decisions are the same on every machine.
 //
-// `Vbr` and `CappedCrf` decide twice per mini-GOP, at its first picture in decode order and
-// again at the next, the layer 1 picture, which waits for the first anyway and then knows
-// what the mini-GOP's most expensive picture cost. For both, picture decision and initial rate
-// control list the pictures known then (`PictureControl::rate_horizon`): the rest of the
-// mini-GOP and the lookahead behind it. The controller
-// picks the `--qp` base at which the model predicts that a window of pictures meets its
-// budget: the listed mini-GOP, then pictures like the first listed inter mini-GOP up to the
+// `Vbr` and `CappedCrf` decide at the pictures `rate_decision_at` names: the first of a
+// mini-GOP in decode order and the pictures of the layers below the top two. Each waits for the
+// sizes of the pictures before it, the most expensive of the mini-GOP. For a decision, picture
+// decision and initial rate control list the pictures known then
+// (`PictureControl::rate_horizon`): the rest of the mini-GOP and the lookahead behind it. The
+// controller picks the `--qp` base at which the model predicts that a window of pictures meets
+// its budget: the listed mini-GOP, then pictures like the first listed inter mini-GOP up to the
 // window's end, and the keys the key interval places there. The window is the rest of the
-// stream when its length is known, else the key interval or four seconds, and its budget is
-// its share of the bitrate less what the stream is over so far. So a key is paid for over
-// the window, not by the mini-GOP after it, and a wrong prediction is corrected over the
-// window, not at once: between corrections the stream is coded as constant quality is, with
-// the layer table and the temporal dependency model on top of the chosen base. `CappedCrf`
-// takes the coarser of that base and `--qp`, and banks nothing while it is under the cap.
+// stream when its length is known, else the key interval or four seconds, and its budget is its
+// share of the bitrate less what the stream is over so far. So a key is paid for over the
+// window, not by the mini-GOP after it, and a wrong prediction is corrected over the window,
+// not at once: between corrections the stream is coded as constant quality is, with the layer
+// table and the temporal dependency model on top of the chosen base. A decision lowers the base
+// by a bounded step, because the model is least reliable at quantizers finer than it has seen.
+// `CappedCrf` takes the coarser of that base and `--qp`, and banks nothing while it is under
+// the cap.
 //
 // `Cbr` decides at every picture, with the target size and the buffer of libaom's one-pass
 // CBR (av1_calc_pframe_target_size_one_pass_cbr, av1_calc_iframe_target_size_one_pass_cbr,
 // update_buffer_level): the picture's share of the bitrate, moved by up to half with the
-// buffer's distance from its optimal level; half the buffer's level for the first key. The
-// base is the one at which a period of the low-delay layers meets that target per picture,
-// made coarser until the picture itself is predicted to take at most half of what the buffer
-// holds.
+// buffer's distance from its optimal level. The base is the one at which a period of the
+// low-delay layers meets that target per picture, made coarser until the picture itself is
+// predicted to take at most half of what the buffer holds, or a quarter for the first picture
+// of its class, whose size nothing has checked the model against. A key takes that much.
 //
 // Determinism. A decision reads the sizes of every picture before it in decode order, and
 // the picture manager takes such a picture in only when they are all known.
@@ -220,8 +238,10 @@ class RateController {
     struct Pending {
         size_t rate_class = 0;
         int qindex = 0;
-        // log2 of blocks times cost per block, in 1/65536.
+        // log2 of blocks times cost per block, in 1/65536, and the share of that cost the
+        // first pass measured (the rest is the floor every picture gets), in 1/256.
         int64_t scale_q16 = 0;
+        int64_t measured_q8 = 0;
         int tpl_offset = 0;
         bool has_tpl = false;
     };
@@ -230,6 +250,7 @@ class RateController {
     // The level of a class at a quantizer index of 8-bit video.
     [[nodiscard]] int64_t level_q16(size_t rate_class, int qindex) const;
     [[nodiscard]] int64_t scale_q16(RatePicture const& picture) const;
+    [[nodiscard]] int64_t measured_q8(RatePicture const& picture) const;
     // The quantizer index of a picture coded at `base_qp`: of the picture being started, whose
     // share from the temporal dependency model is known, and of a picture ahead of it.
     [[nodiscard]] int exact_qindex(
@@ -245,8 +266,10 @@ class RateController {
         std::span<RatePicture const> horizon,
         std::optional<int> retained_q16
     ) const;
-    [[nodiscard]] int buffered_qp(RatePicture const& picture, std::optional<int> retained_q16)
-        const;
+    [[nodiscard]] int buffered_qp(
+        RatePicture const& picture,
+        std::optional<int> retained_q16
+    ) const;
 
     RateControlConfig config_;
     BitDepth depth_;
@@ -257,8 +280,8 @@ class RateController {
     int64_t started_ = 0;
     int64_t decisions_ = 0;
     int64_t since_key_ = 0;
-    // The latest inter picture of the base layer started: the head of the current mini-GOP.
-    std::optional<RatePicture> base_picture_;
+    // The pictures started of the current mini-GOP of inter pictures, from its head.
+    std::vector<RatePicture> group_;
     // The buffer of `Cbr`, in bits.
     int64_t buffer_size_ = 0;
     int64_t buffer_optimal_ = 0;

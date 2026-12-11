@@ -2,6 +2,7 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -249,10 +250,11 @@ void rejects_bad_scene_and_rate_settings() {
     CHECK(SequenceControl::create(config).has_value());
 
     // A bitrate mode needs a bitrate of 1 kbps to 4 Gbps.
-    for (auto const mode :
-         {nyav2::RateControlMode::Vbr,
-          nyav2::RateControlMode::CappedCrf,
-          nyav2::RateControlMode::Cbr}) {
+    for (auto const mode : {
+             nyav2::RateControlMode::Vbr,
+             nyav2::RateControlMode::CappedCrf,
+             nyav2::RateControlMode::Cbr,
+         }) {
         for (int64_t const bitrate :
              {int64_t{0}, int64_t{-1}, int64_t{999}, int64_t{4'000'000'001}}) {
             config = valid();
@@ -279,14 +281,14 @@ void rejects_bad_scene_and_rate_settings() {
     CHECK(SequenceControl::create(config).has_value());
 
     // The decoder buffer of Cbr: 20 to 10000 ms, its levels from 20 ms up to its size.
-    constexpr nyav2::BufferConfig bad_buffers[] = {
+    constexpr auto bad_buffers = std::to_array<nyav2::BufferConfig>({
         {.size_ms = 10001, .initial_ms = 600, .optimal_ms = 600},
         {.size_ms = 19, .initial_ms = 19, .optimal_ms = 19},
         {.size_ms = 1000, .initial_ms = 1001, .optimal_ms = 600},
         {.size_ms = 1000, .initial_ms = 19, .optimal_ms = 600},
         {.size_ms = 1000, .initial_ms = 600, .optimal_ms = 1001},
         {.size_ms = 1000, .initial_ms = 600, .optimal_ms = 19},
-    };
+    });
     for (nyav2::BufferConfig const& buffer : bad_buffers) {
         config = valid();
         config.rate_control_mode = nyav2::RateControlMode::Cbr;
@@ -295,11 +297,11 @@ void rejects_bad_scene_and_rate_settings() {
         config.buffer = buffer;
         expects_error(config, ConfigError::RateControl);
     }
-    constexpr nyav2::BufferConfig good_buffers[] = {
+    constexpr auto good_buffers = std::to_array<nyav2::BufferConfig>({
         {.size_ms = 10000, .initial_ms = 10000, .optimal_ms = 20},
         {.size_ms = 20, .initial_ms = 20, .optimal_ms = 20},
         {.size_ms = 1000, .initial_ms = 600, .optimal_ms = 600},
-    };
+    });
     for (nyav2::BufferConfig const& buffer : good_buffers) {
         config = valid();
         config.rate_control_mode = nyav2::RateControlMode::Cbr;
@@ -329,13 +331,41 @@ void carries_the_rate_control_settings() {
     };
 
     for (Case const& c : {
-             Case{nyav2::RateControlMode::Crf, nyav2::StructureKind::RandomAccess, false},
-             Case{nyav2::RateControlMode::Crf, nyav2::StructureKind::LowDelay, false},
-             Case{nyav2::RateControlMode::Vbr, nyav2::StructureKind::RandomAccess, true},
-             Case{nyav2::RateControlMode::Vbr, nyav2::StructureKind::LowDelay, true},
-             Case{nyav2::RateControlMode::CappedCrf, nyav2::StructureKind::RandomAccess, true},
-             Case{nyav2::RateControlMode::CappedCrf, nyav2::StructureKind::LowDelay, true},
-             Case{nyav2::RateControlMode::Cbr, nyav2::StructureKind::LowDelay, false},
+             Case{
+                 .mode = nyav2::RateControlMode::Crf,
+                 .structure = nyav2::StructureKind::RandomAccess,
+                 .plans_ahead = false,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Crf,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = false,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Vbr,
+                 .structure = nyav2::StructureKind::RandomAccess,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Vbr,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::CappedCrf,
+                 .structure = nyav2::StructureKind::RandomAccess,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::CappedCrf,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Cbr,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = false,
+             },
          }) {
         for (int const levels : {3, 4}) {
             EncoderConfig config = valid();
@@ -365,7 +395,9 @@ void carries_the_rate_control_settings() {
                 CHECK(rate.lookahead == nyav2::mini_gop_size(sequence->structure));
                 CHECK(
                     rate.lookahead
-                    == (c.structure == nyav2::StructureKind::LowDelay ? 1 : 1 << (levels - 1))
+                    == (c.structure == nyav2::StructureKind::LowDelay
+                            ? 1
+                            : static_cast<int>(1U << static_cast<unsigned>(levels - 1)))
                 );
             } else {
                 CHECK(rate.lookahead == 0);
