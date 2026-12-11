@@ -98,8 +98,10 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_idtx_intra = false;
     tools.enable_intra_ist = sequence.intra_tools.ist;
     tools.enable_inter_ist = false;
-    // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
-    tools.enable_chroma_dctonly = true;
+    // Without the tool mode decision codes chroma with DCT_DCT only. A monochrome sequence
+    // infers the flag 0.
+    tools.enable_chroma_dctonly =
+        sequence.format != ChromaFormat::Yuv400 && !sequence.derived_tools.chroma_tx_types;
     tools.enable_inter_ddt = false;
     tools.reduced_tx_part_set = false;
     tools.enable_cctx = false;

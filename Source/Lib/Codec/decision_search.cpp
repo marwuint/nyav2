@@ -912,10 +912,9 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
                  + code_chroma_blocks(
                        block,
                        leaf.luma,
-                       leaf.uv,
+                       {.uv = leaf.uv, .cfl = leaf.cfl},
                        infeasible_cost,
-                       leaf.chroma_trellis,
-                       leaf.cfl
+                       leaf.chroma_trellis
                  )
                        .cost;
     }

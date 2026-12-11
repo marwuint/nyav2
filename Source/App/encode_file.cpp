@@ -516,6 +516,11 @@ constexpr std::array derived_tool_options{
         .field = &DerivedToolConfig::ref_mv_bank,
         .help = "the bank of recent motion vectors in the vector stacks (enable_refmvbank)",
     },
+    DerivedToolOption{
+        .name = "--chroma-tx-types",
+        .field = &DerivedToolConfig::chroma_tx_types,
+        .help = "chroma transform types the decoder derives (enable_chroma_dctonly off)",
+    },
 };
 
 struct DecisionOption {

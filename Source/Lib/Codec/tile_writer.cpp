@@ -491,8 +491,9 @@ class TileWriter {
             return;
         }
         int eob_u = 0;
+        auto const uv = static_cast<UvPredictionMode>(info->uv_mode);
         for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, info->is_inter, place, eob_u);
+            eob_u = write_tx_block(block, luma, uv, info->is_inter, place, eob_u);
         });
     }
 
@@ -501,6 +502,7 @@ class TileWriter {
     int write_tx_block(
         PartitionBlock const& block,
         LumaMode luma,
+        UvPredictionMode uv,
         bool is_inter,
         TxBlockPlace const& place,
         int eob_u
@@ -518,11 +520,24 @@ class TileWriter {
         auto const h4 = static_cast<size_t>(tx_height_unit(place.size));
         std::span<uint8_t> const above = std::span{above_contexts_[plane]}.subspan(x4, w4);
         std::span<uint8_t> const left = std::span{left_contexts_[plane]}.subspan(y4, h4);
-        // Chroma is DCT_DCT: the sequence sets enable_chroma_dctonly.
+        // Luma codes its type; chroma takes the one the decoder derives (compute_tx_type), an
+        // inter block's from TxTypes at the block's top left: the first luma block's type,
+        // recorded as DCT_DCT where that block codes no coefficient.
         TxChoice transform;
         if (place.plane == 0) {
             transform = tx_types_.front();
             tx_types_ = tx_types_.subspan(1);
+            if (place.row_off == 0 && place.col_off == 0) {
+                first_luma_type_ = transform.type;
+            }
+        } else {
+            transform.type = chroma_tx_type(
+                place.size,
+                is_inter,
+                !sequence_.derived_tools.chroma_tx_types,
+                first_luma_type_,
+                chroma_intra_dir(uv, luma, place.size)
+            );
         }
         TxType const tx_type = transform.type;
         CoeffBlock const coeff_block{
@@ -588,6 +603,8 @@ class TileWriter {
     // The coefficients and luma transform types of the current superblock not written yet.
     std::span<Coeff const> coefficients_;
     std::span<TxChoice const> tx_types_;
+    // TxTypes at the top left of the block being written.
+    TxType first_luma_type_ = TxType::DctDct;
     std::span<InterModeSyntax const> inter_modes_;
 };
 

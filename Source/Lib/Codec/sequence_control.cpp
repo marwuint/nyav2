@@ -197,6 +197,9 @@ constexpr int picture_border = 288;
 ) {
     return {
         .ref_mv_bank = resolve(config.derived_tools.ref_mv_bank, preset.ref_mv_bank),
+        // Chroma types need chroma.
+        .chroma_tx_types = config.format != ChromaFormat::Yuv400
+                           && resolve(config.derived_tools.chroma_tx_types, preset.chroma_tx_types),
     };
 }
 

@@ -171,6 +171,7 @@ struct IntraToolConfig {
 // The tools of `DerivedToolSet`, each as the user sets it.
 struct DerivedToolConfig {
     ToolSwitch ref_mv_bank = ToolSwitch::Preset;
+    ToolSwitch chroma_tx_types = ToolSwitch::Preset;
 };
 
 class TemporalPrefilter;

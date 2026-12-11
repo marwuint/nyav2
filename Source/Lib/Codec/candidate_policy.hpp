@@ -147,6 +147,15 @@ struct LumaMode {
     is_valid(size)
 );
 
+// The mode spec compute_tx_type reads for an intra chroma transform of `size`: the chroma mode
+// `uv` of a block whose luma mode is `luma` (AngleDeltaUV is the luma delta where the two modes
+// are one, else 0) after wide angle mapping; DC_PRED for UV_CFL_PRED.
+[[nodiscard]] PredictionMode chroma_intra_dir(
+    UvPredictionMode uv,
+    LumaMode luma,
+    TxSize size
+) NY_PRE(is_valid(uv)) NY_PRE(is_valid(luma)) NY_PRE(is_valid(size));
+
 // IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use. The reference
 // line is not part of it; luma_mode_of_joint gives line 0.
 [[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));

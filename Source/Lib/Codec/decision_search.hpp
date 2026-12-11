@@ -64,7 +64,8 @@
 // the policy's transform partitions, and for each transform block the policy's transform types,
 // each evaluated exactly: transform, quantize, the rate of the coefficients, reconstruct, SSE.
 // Then chroma: the policy's chroma modes for the chosen luma mode, ranked and evaluated the same
-// way (one transform type: the sequence codes chroma with DCT_DCT only).
+// way (one transform type: DCT_DCT, or with the sequence's chroma types the one the decoder
+// derives from the chroma mode, or for an inter block from its first luma transform).
 //
 // Rates. Every rate is the rate model's (`EstimatedRateModel`, or the real writers' bit count
 // with `ExactRateModel`) with the entropy state the superblock starts from, frozen for the whole
@@ -159,6 +160,10 @@ struct ModeDecisionScratch::Buffers {
         // The blocks whose levels came from the trellis rather than from plain rounding, one
         // bit per block: coding the block again runs only that quantizer.
         uint8_t trellis = 0;
+        // TxTypes at the block's top left, which the chroma transforms of an inter block take
+        // (spec compute_tx_type): the first block's primary type, DCT_DCT when it codes no
+        // coefficient. Set again each time the blocks are coded.
+        TxType first_coded = TxType::DctDct;
     };
 
     // The inter decisions of a block: what inter_block_mode_info codes and the vectors it
@@ -1102,15 +1107,23 @@ class SuperblockSearch {
         uint8_t trellis = 0;
     };
 
-    // Codes U then V of the block with `uv`, searching the quantizer of each transform block or
-    // with the `fixed` ones. Returns their cost, infeasible from `bound` on.
+    // What the chroma of a block is coded from: an intra block's mode and its chroma from luma
+    // choice, and for an inter block the type its transform types follow (`LumaTx::first_coded`).
+    struct ChromaCoding {
+        UvPredictionMode uv = UvPredictionMode::Dc;
+        CflChoice cfl{};
+        TxType luma_type = TxType::DctDct;
+    };
+
+    // Codes U then V of the block as `chroma` says, searching the quantizer of each transform
+    // block or with the `fixed` ones, each with the transform type the decoder derives
+    // (`chroma_tx_type`). Returns their cost, infeasible from `bound` on.
     ChromaOutcome code_chroma_blocks(
         PartitionBlock const& block,
         LumaMode luma,
-        UvPredictionMode uv,
+        ChromaCoding chroma,
         RdCost bound,
-        std::optional<uint8_t> fixed = std::nullopt,
-        CflChoice cfl = {}
+        std::optional<uint8_t> fixed = std::nullopt
     );
 
     // ---- Blocks.

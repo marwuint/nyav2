@@ -54,7 +54,9 @@ buffer. Each must change the stream the constant quantizer gives. Forced key pic
 for scene cuts: inside a mini-GOP, two in a row, in an open GOP and in low delay.
 
 The tools the decoder derives get cases last: the bank of recent vectors in random access and
-low delay, in tiles, at presets that read two entries of a vector stack and in the full search.
+low delay, in tiles, at presets that read two entries of a vector stack and in the full search;
+and chroma transform types in key frames and inter frames, at presets that search
+few, the networks' and every luma type.
 
 All the other cases code every picture as a key frame (--keyint 1).
 
@@ -434,6 +436,8 @@ def derived_tool_cases(first: int) -> list[Case]:
     street = [*ra, "--hierarchical-levels", "3", "--preset", "8", "--sb-size", "64"]
     street_off = first
     bank = ["--ref-mv-bank", "1"]
+    chroma = ["--chroma-tx-types", "1"]
+    clip, origin = TEXTURE
     return [
         Case((384, 256), 10, 145, [*street, "--ref-mv-bank", "0"], frames=9, clip=STREET, origin=(1280, 824)),
         # The bank of recent vectors. It follows the decode order: across the superblocks of a
@@ -450,6 +454,24 @@ def derived_tool_cases(first: int) -> list[Case]:
         Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128", *bank],
              frames=13, pan=(4, 2)),
         Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL, *bank], frames=2, pan=(2, 2)),
+        # Chroma transform types (enable_chroma_dctonly off). An inter block's chroma takes its
+        # first luma transform's type, so the cases run presets that search luma types: 8 two, 6
+        # and 4 the networks', and the full search every type of the set, which reaches the
+        # identity and the one-dimensional types and their scans. An intra block's takes the
+        # type of its chroma mode: key frames at both depths and sizes, in tiles and with chroma
+        # from luma.
+        Case((384, 256), 10, 145, [*street, *chroma], frames=9, clip=STREET, origin=(1280, 824),
+             differs_from=street_off),
+        Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "2", "--preset", "4", "--sb-size", "64", *chroma],
+             frames=3, clip=STREET, origin=(1280, 824)),
+        Case(small, 8, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *chroma], frames=3,
+             clip=STREET, origin=(1280, 824)),
+        Case(odd, 10, FILTER_QP, [*ra, "--hierarchical-levels", "3", "--preset", "6", *chroma], frames=9, pan=(12, 6)),
+        *[Case(size, depth, qp, [*ALL_INTRA, *chroma]) for size in SIZES for depth in (8, 10) for qp in QPS],
+        Case(small, 10, QPS[0], [*ALL_INTRA, "--preset", "6", *tiles, *chroma], clip=clip, origin=origin),
+        Case(odd, 8, QPS[0], [*ALL_INTRA, "--cfl", "1", "--mhccp", "1", *chroma], clip=clip, origin=origin,
+             chroma_from_luma="curve"),
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL, *chroma], frames=2, pan=(2, 2)),
     ]
 
 

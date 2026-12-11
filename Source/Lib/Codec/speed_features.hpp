@@ -43,6 +43,10 @@ struct DerivedToolSet {
     // enable_refmvbank: the bank of the vectors of recently coded blocks, which the vector
     // stacks read after the spatial and temporal candidates.
     bool ref_mv_bank = false;
+    // enable_chroma_dctonly off: a chroma transform takes the type the decoder derives, an inter
+    // block's from its first luma transform and an intra block's from its chroma mode. Off,
+    // every chroma transform is DCT_DCT.
+    bool chroma_tx_types = false;
 
     friend constexpr bool operator==(DerivedToolSet const&, DerivedToolSet const&) = default;
 };

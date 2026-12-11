@@ -177,11 +177,11 @@ int64_t SuperblockSearch::predict_cfl(TxBlockPlace const& place, CflChoice choic
 SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
     PartitionBlock const& block,
     LumaMode luma,
-    UvPredictionMode uv,
+    ChromaCoding chroma,
     RdCost bound,
-    std::optional<uint8_t> fixed,
-    CflChoice cfl
+    std::optional<uint8_t> fixed
 ) {
+    UvPredictionMode const uv = chroma.uv;
     auto const [mode, delta] = chroma_prediction(uv, luma);
     bool const from_luma = uv == UvPredictionMode::Cfl;
     NY_ASSERT(
@@ -193,7 +193,7 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
     RdCost& total = out.cost;
     int eob_u = 0;
     int index = 0;
-    constexpr std::array<TxChoice, 1> dct{TxChoice{}};
+    bool const dct_only = !sequence_.derived_tools.chroma_tx_types;
     for (int plane = 1; plane < planes_ && total < infeasible_cost; ++plane) {
         for_each_plane_tx_block(
             partition_picture_,
@@ -205,7 +205,7 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
                     return;
                 }
                 if (from_luma) {
-                    static_cast<void>(predict_cfl(place, cfl));
+                    static_cast<void>(predict_cfl(place, chroma.cfl));
                 } else {
                     static_cast<void>(predict(block, place, mode, delta));
                 }
@@ -216,12 +216,22 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
                 if (fixed) {
                     quantizer = (*fixed & bit) != 0 ? TxQuantizer::Trellis : TxQuantizer::Rounding;
                 }
+                // The type the decoder derives; the stream codes none for chroma.
+                TxChoice const type{
+                    .type = chroma_tx_type(
+                        place.size,
+                        inter_block_,
+                        dct_only,
+                        chroma.luma_type,
+                        chroma_intra_dir(uv, luma, place.size)
+                    ),
+                };
                 TxOutcome const result = finish_tx_block(
                     block,
                     place,
                     luma,
                     {
-                        .types = dct,
+                        .types = {&type, 1},
                         .quantizer = quantizer,
                         .eob_u_nonzero = eob_u != 0,
                         .bound = bound - total,
@@ -476,7 +486,7 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
             return infeasible_cost;
         }
         ChromaOutcome const coded =
-            code_chroma_blocks(block, luma, uv, limit - header, std::nullopt, cfl);
+            code_chroma_blocks(block, luma, {.uv = uv, .cfl = cfl}, limit - header);
         RdCost const total = coded.cost >= infeasible_cost ? infeasible_cost : header + coded.cost;
         if (total < best.cost) {
             best = {

@@ -493,6 +493,8 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     bool fixed
 ) {
     InterOutcome luma_out;
+    // TxTypes at the block's top left, which its chroma transforms take.
+    TxType first_coded = TxType::DctDct;
     if (fixed) {
         Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
         LumaOutcome const luma = code_luma_blocks(
@@ -504,6 +506,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
             infeasible_cost
         );
         luma_out = {.cost = cost(rate, 0) + luma.cost, .has_coefficients = luma.has_coefficients};
+        first_coded = luma.tx.first_coded;
     } else {
         bool saved = false;
         LumaChoice const luma =
@@ -515,6 +518,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
         leaf.tx_partition = luma.partition;
         leaf.luma_tx = luma.tx;
         luma_out = {.cost = luma.cost, .has_coefficients = luma.has_coefficients};
+        first_coded = luma.tx.first_coded;
     }
     if (planes_ == 1) {
         return luma_out;
@@ -526,7 +530,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     ChromaOutcome const chroma = code_chroma_blocks(
         block,
         LumaMode{},
-        UvPredictionMode::Dc,
+        {.luma_type = first_coded},
         fixed ? infeasible_cost : bound - luma_out.cost,
         trellis
     );
