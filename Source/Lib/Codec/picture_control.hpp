@@ -274,6 +274,11 @@ struct PictureControl {
     // chosen by initial rate control, the noise level of its source, from source-based
     // operations, and the buffer the picture manager gives it to filter into.
     std::inplace_vector<SourceReference, max_filter_neighbours> filter_neighbours;
+    // Picture decision, on the first picture of a mini-GOP in decode order: the first pictures
+    // of that mini-GOP in display order that depend on `display_order`, the picture before them.
+    // They are the future neighbours of that picture's filter, which sees this one in the
+    // lookahead window before the neighbours themselves arrive there.
+    FollowingSources following;
     int noise_q8 = -1;
     PoolPtr<Picture> filter_buffer;
 

@@ -93,6 +93,8 @@ struct TplStats {
     bool analysed = false;
     // Per block, the cost the later pictures inherit; empty until propagated.
     std::vector<int64_t> inherited;
+    // DEV: scale of the picture's quantizer step in 1/256, by picture class.
+    int step_weight_q8 = 256;
 };
 
 // Whether the sequence runs the model: a lookahead, and pictures that are not all keys.

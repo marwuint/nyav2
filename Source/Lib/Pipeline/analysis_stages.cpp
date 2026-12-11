@@ -1,3 +1,4 @@
+#include "Codec/dev_knobs.hpp"
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
 #include "Codec/temporal_filter.hpp"
@@ -113,6 +114,7 @@ class PictureDecision final : public OrderedStage {
 
   private:
     void release(Emitter& out) {
+        FollowingSources const following = following_sources();
         for (PicturePlan const& plan : plans_) {
             auto const held = std::ranges::find(held_, plan.display_order, [](auto const& p) {
                 return p->display_order;
@@ -134,9 +136,43 @@ class PictureDecision final : public OrderedStage {
                 .temporal_layer = plan.temporal_layer,
             });
             attach_sources(*picture);
+            if (&plan == plans_.data()) {
+                picture->following = following;
+            }
             out.emit(std::move(picture));
         }
         plans_.clear();
+    }
+
+    // The first pictures in display order of the plans about to be released, for the filter of
+    // the picture before them (`PictureControl::following`): those that are neither keys nor
+    // base-layer pictures and that refer to that picture or to one already taken, so that none
+    // is coded, and its source recycled, before that picture is. All are still held here.
+    [[nodiscard]] FollowingSources following_sources() const {
+        FollowingSources following;
+        if (plans_.empty()) {
+            return following;
+        }
+        int64_t const first =
+            std::ranges::min(plans_, {}, &PicturePlan::display_order).display_order;
+        following.after = first - 1;
+        for (int64_t wanted = first; wanted < first + max_filter_neighbours_per_side; ++wanted) {
+            auto const plan = std::ranges::find(plans_, wanted, &PicturePlan::display_order);
+            if (plan == plans_.end() || plan->is_key() || plan->temporal_layer == 0) {
+                break;
+            }
+            bool const depends = std::ranges::any_of(plan->references, [&](int64_t reference) {
+                return reference >= following.after && reference < wanted;
+            });
+            auto const held = std::ranges::find(held_, wanted, [](auto const& p) {
+                return p->display_order;
+            });
+            if (!depends || held == held_.end()) {
+                break;
+            }
+            following.sources.push_back({.display_order = wanted, .picture = held->get()});
+        }
+        return following;
     }
 
     // The nearest references whose sources the window rule of Codec/tpl.hpp lets the
@@ -286,8 +322,12 @@ class InitialRateControl final : public OrderedStage {
                 );
             }
             propagate_tpl(tpl_window_, tpl_workspace_, picture->tpl.inherited);
+            picture->tpl.step_weight_q8 =
+                picture->type == FrameType::Key ? dev_knob("TPL_W_KEY", 256)
+                : picture->temporal_layer == 0  ? dev_knob("TPL_W_BASE", 256)
+                                                : dev_knob("TPL_W_OTHER", 256);
         }
-        if (filter_ && picture->temporal_layer == 0) {
+        if (filter_ && picture->temporal_layer <= dev_knob("TF_LAYERS", 0)) {
             choose_filter_neighbours(*picture);
         }
         // The number of pictures visible behind this one. It depends on the stream alone.
@@ -302,20 +342,38 @@ class InitialRateControl final : public OrderedStage {
         for (int distance = 1; distance <= max_filter_neighbours_per_side; ++distance) {
             for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
                 int64_t const wanted = centre + (side * distance);
-                auto const held = std::ranges::find_if(window_, [&](PicturePtr const& later) {
-                    return later->display_order == wanted;
-                });
                 bool const between = std::ranges::none_of(window_, [&](PicturePtr const& later) {
                     int64_t const offset = (later->display_order - centre) * side;
-                    return later->temporal_layer == 0 && offset > 0 && offset <= distance;
+                    return later->temporal_layer <= dev_knob("TF_LAYERS", 0) && offset > 0
+                           && offset <= distance;
                 });
-                if (held != window_.end() && between) {
-                    picture.filter_neighbours.push_back(
-                        {.display_order = wanted, .picture = held->get()}
-                    );
+                if (PictureControl const* const held = find_source(centre, wanted);
+                    held != nullptr && between) {
+                    picture.filter_neighbours.push_back({.display_order = wanted, .picture = held});
                 }
             }
         }
+    }
+
+    // The held picture shown at `wanted`, or the one a held picture names as following
+    // `centre` (`PictureControl::following`); null for neither.
+    [[nodiscard]] PictureControl const* find_source(int64_t const centre, int64_t const wanted) const {
+        for (PicturePtr const& later : window_) {
+            if (later->display_order == wanted) {
+                return later.get();
+            }
+        }
+        for (PicturePtr const& later : window_) {
+            if (later->following.after != centre) {
+                continue;
+            }
+            for (SourceReference const& source : later->following.sources) {
+                if (source.display_order == wanted) {
+                    return source.picture;
+                }
+            }
+        }
+        return nullptr;
     }
 
     size_t lookahead_;

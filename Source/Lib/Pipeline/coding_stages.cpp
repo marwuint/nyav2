@@ -1,3 +1,5 @@
+#include "Codec/dev_knobs.hpp"
+#include <cstdio>
 #include "Codec/decision_log.hpp"
 #include "Codec/delta_q.hpp"
 #include "Codec/loop_filter.hpp"
@@ -82,6 +84,18 @@ class RateControl final : public ParallelStage {
 
     void finish(PictureControl& picture) const override {
         picture.digest = digest_mix(picture.digest, static_cast<uint64_t>(picture.qindex));
+        if (picture.filter_buffer && dev_knob("TF_DEBUG", 0) != 0) {
+            std::fprintf(stderr, "tf picture %lld qindex %d noise_q8 %d strength %d neighbours", static_cast<long long>(picture.display_order), picture.qindex, picture.noise_q8, filter_strength(picture.noise_q8, picture.qindex, sequence_.bit_depth));
+            for (auto const& n : picture.filter_neighbours) { std::fprintf(stderr, " %lld", static_cast<long long>(n.display_order)); }
+            {
+                ConstPlaneView const a = std::as_const(picture.source).coded_plane(0);
+                ConstPlaneView const b = std::as_const(*picture.filter_buffer).coded_plane(0);
+                double sse = 0; long long changed = 0;
+                for (int y = 0; y < a.height; ++y) { for (int x = 0; x < a.width; ++x) { double const d = double(a.row(y)[size_t(x)]) - double(b.row(y)[size_t(x)]); sse += d * d; changed += d != 0; } }
+                std::fprintf(stderr, " mse8 %.3f changed %.3f", sse / 16.0 / (double(a.width) * a.height), double(changed) / (double(a.width) * a.height));
+            }
+            std::fprintf(stderr, "\n");
+        }
         if (picture.filter_buffer) {
             // Nothing reads the original any more: the analysis of the pictures after this one
             // is done, and no other picture is filtered with it.

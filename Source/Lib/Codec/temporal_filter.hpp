@@ -1,14 +1,17 @@
 #pragma once
 
 #include "Codec/motion_estimation.hpp"
+#include "Codec/tpl.hpp"
 #include "Common/picture.hpp"
 #include "Common/reproducibility.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
+#include "Inter/convolve.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <inplace_vector>
 #include <span>
 
 // Motion-compensated temporal filtering of key and base-layer pictures, after libvpx's and
@@ -43,6 +46,13 @@ class SequenceControl;
 
 inline constexpr int max_filter_neighbours_per_side = 3;
 inline constexpr int max_filter_neighbours = 2 * max_filter_neighbours_per_side;
+// The pictures that follow `after` in display order and are coded with a later mini-GOP, nearest
+// first (see `PictureControl::following`).
+struct FollowingSources {
+    int64_t after = -1;
+    std::inplace_vector<SourceReference, max_filter_neighbours_per_side> sources;
+};
+
 // The filter runs in strips of this many luma rows, which write disjoint samples.
 inline constexpr int filter_strip_side = motion_area_side;
 
@@ -90,6 +100,7 @@ class FilterAccumulator {
 struct FilterScratch {
     SuperblockMotion motion;
     std::array<FilterAccumulator, 3> planes;
+    InterWorkspace inter;
 };
 
 // A source picture beside the filtered one.
@@ -143,7 +154,7 @@ void filter_strip(
     int strip,
     FilterScratch& scratch,
     Picture& out
-) NY_PRE(strength >= 0 && strength <= 6);
+) NY_PRE(strength >= -1 && strength <= 8);
 
 [[nodiscard]] int filter_strip_count(SequenceControl const& sequence);
 

@@ -1,5 +1,6 @@
 #include "Codec/temporal_filter.hpp"
 
+#include "Codec/dev_knobs.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cmath>
 #include <cstdlib>
 #include <inplace_vector>
 #include <optional>
@@ -27,7 +29,6 @@ constexpr int sub_block_side = 16;
 constexpr int64_t low_error = 10000;
 constexpr int64_t high_error = 20000;
 // The weight of the picture's own samples: 16 times the best block weight.
-constexpr uint32_t centre_weight = 32;
 
 [[nodiscard]] size_t raster(int const row, int const col, int const width) {
     return (static_cast<size_t>(row) * static_cast<size_t>(width)) + static_cast<size_t>(col);
@@ -88,6 +89,7 @@ constexpr uint32_t centre_weight = 32;
 } // namespace
 
 void FilterAccumulator::start(ConstPlaneView const own, KernelTable const& kernels) {
+    static uint32_t const centre_weight = static_cast<uint32_t>(dev_knob("TF_SELF", 32));
     kernels_ = &kernels;
     width_ = own.width;
     height_ = own.height;
@@ -177,6 +179,28 @@ int filter_strength(int const noise_q8, int const qindex, BitDepth const depth) 
     // libaom's q (av1_convert_qindex_to_q), which is twice AVM's: AV2's table is 8 times AV1's
     // and AVM divides it by 64 at 8 bits, and by 4 more for every 2 bits beyond.
     int const q = ac_quant(qindex, 0, 0, depth) >> (5 + bit_count(depth) - 8);
+    static int const knob_k = dev_knob("TF_K", 0);
+    if (knob_k > 0) {
+        static int const knob_floor = dev_knob("TF_FLOOR_Q4", 0);
+        static int const knob_qrule = dev_knob("TF_QRULE", 1);
+        static int const knob_qref = dev_knob("TF_QREF", 16);
+        if (noise_q8 < 0) {
+            return -1;
+        }
+        double const sigma = noise_q8 / 256.0;
+        double threshold = (knob_k / 4.0 * 2.0 * sigma * sigma) + (knob_floor / 4.0);
+        if (knob_qrule == 1) {
+            double const ratio = static_cast<double>(q) / knob_qref;
+            threshold *= std::clamp(ratio * ratio, 1.0 / 16.0, 1.0);
+        } else if (knob_qrule == 0 && q < 16) {
+            threshold *= std::pow(2.0, -((16 - q) / 2));
+        }
+        if (threshold <= 0.0) {
+            return -1;
+        }
+        long const rounded = std::lround(std::log2(3.0 * threshold / 16.0));
+        return rounded < 0 ? -1 : static_cast<int>(std::min(rounded, 8L));
+    }
     if (q < 16) {
         strength -= (16 - q) / 2;
     }
@@ -205,6 +229,28 @@ void filter_strip(
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture.source_pyramid.planes(search_plane(centre, 0));
     MotionEstimationPlan const plan = filter_motion_plan(picture.source_pyramid.levels());
+    MotionSearchKernels const search_kernels = motion_kernels(kernels);
+    ConvolveKernels const convolve = convolve_kernels(kernels, &scratch.inter);
+    int const knob_subpel = dev_knob("TF_SUBPEL", 3);
+    int64_t const knob_low = dev_knob("TF_LOW", static_cast<int>(low_error));
+    int64_t const knob_high = dev_knob("TF_HIGH", static_cast<int>(high_error));
+    int const knob_side = picture.temporal_layer == 0
+                              ? dev_knob("TF_SIDE", max_filter_neighbours_per_side)
+                              : dev_knob("TF_SIDE_L1", 1);
+    int const knob_near = dev_knob("TF_NEAR", 0);
+    int const knob_abs = dev_knob("TF_STRENGTH_ABS", -1);
+    int const used_strength = strength < 0 ? -1 :
+        std::clamp((knob_abs >= 0 ? knob_abs : strength) + dev_knob("TF_STRENGTH_ADD", 0), 0, 8);
+    int const knob_gate = dev_knob("TF_GATE", 0);
+    InterpFilter const knob_filter = dev_knob("TF_SHARP", 0) != 0 ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    // The kernel's zero-weight window MSE at 8 bits, times 256: 16 * 2^s / 3.
+    int64_t const zero_error = used_strength < 0 ? 0 : (int64_t{16 * 256} << used_strength) / 3;
+    int64_t const gate_low = knob_gate > 0 ? zero_error * knob_gate / 4 : knob_low;
+    int64_t const gate_high = knob_gate > 0 ? 2 * gate_low : knob_high;
+    MvPrecision const precision = knob_subpel >= 3   ? MvPrecision::EighthPel
+                                  : knob_subpel == 2 ? MvPrecision::QuarterPel
+                                  : knob_subpel == 1 ? MvPrecision::HalfPel
+                                                     : MvPrecision::OnePel;
 
     ConstPlaneView const luma = centre.coded_plane(0);
     SuperblockMotion& motion = scratch.motion;
@@ -219,7 +265,7 @@ void filter_strip(
             .width = std::min(motion_area_side, luma.width - left),
             .height = height,
         };
-        motion.estimate(area, luma, source_planes, references, plan, motion_kernels(kernels));
+        motion.estimate(area, luma, source_planes, references, plan, search_kernels);
         for (int p = 0; p < planes; ++p) {
             int const ss_x = p == 0 ? 0 : chroma.x;
             int const ss_y = p == 0 ? 0 : chroma.y;
@@ -239,54 +285,70 @@ void filter_strip(
                 int const block_height = std::min(sub_block_side, area.y + area.height - y);
                 ConstPlaneView const own = luma.subview(x, y, width, block_height);
                 for (MotionReference const& reference : references) {
+                    auto const distance = std::abs(
+                        picture.filter_neighbours[static_cast<size_t>(reference.ref)].display_order
+                        - picture.display_order
+                    );
+                    if (distance > knob_side || used_strength < 0) {
+                        continue;
+                    }
                     std::optional<MotionEstimate> const found =
                         motion.find(reference.ref, x, y, width, block_height);
                     if (!found) {
                         continue;
                     }
-                    FullpelMv const mv = found->match.mv;
-                    ConstPlaneView const moved = reference.plane.padded.subview(
-                        reference.plane.border_x + x + mv.col,
-                        reference.plane.border_y + y + mv.row,
-                        width,
-                        block_height
+                    std::array<Mv, 1> const starts{to_mv(found->match.mv)};
+                    SubpelMatch const fine = subpel_search(
+                        {.source = own, .x = x, .y = y},
+                        reference.plane,
+                        {
+                            .starts = starts,
+                            .pattern = square_pattern,
+                            .precision = precision,
+                            .max_moves = 1,
+                            .metric = SubpelMetric::Sse,
+                        },
+                        sequence.bit_depth,
+                        [](Mv) -> MotionCost { return 0; },
+                        search_kernels
                     );
                     // The thresholds scale with the block's area.
-                    int64_t const error = (kernels.sse(own, moved) >> (2 * shift)) * 256
-                                          / (int64_t{width} * block_height);
-                    int const weight = block_weight(error);
+                    int64_t const error =
+                        (static_cast<int64_t>(fine.distortion) >> (2 * shift)) * 256
+                        / (int64_t{width} * block_height);
+                    int weight = error < gate_low ? 2 : (error < gate_high ? 1 : 0);
+                    if (knob_near == 1 && distance > 1) {
+                        weight = std::min(weight, 1);
+                    } else if (knob_near == 2 && distance > 2) {
+                        weight = std::min(weight, 1);
+                    }
                     if (weight == 0) {
                         continue;
                     }
-                    sums[0].add(own, moved, x - area.x, y - area.y, weight, strength + (2 * shift));
                     PictureControl const& neighbour =
                         *picture.filter_neighbours[static_cast<size_t>(reference.ref)].picture;
-                    for (int p = 1; p < planes; ++p) {
-                        int const cx = x >> chroma.x;
-                        int const cy = y >> chroma.y;
-                        int const cw = width >> chroma.x;
-                        int const ch = block_height >> chroma.y;
-                        PlaneView const prediction(predicted.data(), sub_block_side, cw, ch);
+                    for (int p = 0; p < planes; ++p) {
+                        PlaneSubsampling const sub = p == 0 ? PlaneSubsampling{} : chroma;
+                        int const px = x >> sub.x;
+                        int const py = y >> sub.y;
+                        int const pw = width >> sub.x;
+                        int const ph = block_height >> sub.y;
+                        PlaneView const prediction(predicted.data(), sub_block_side, pw, ph);
                         predict_inter(
                             neighbour.source.coded_plane(p),
-                            inter_position(
-                                cx,
-                                cy,
-                                {.row = mv.row * 8, .col = mv.col * 8},
-                                MvUnit::EighthLuma,
-                                chroma
-                            ),
-                            InterpFilter::EightTap,
+                            inter_position(px, py, fine.mv, MvUnit::EighthLuma, sub),
+                            knob_filter,
                             prediction,
-                            sequence.bit_depth
+                            sequence.bit_depth,
+                            convolve
                         );
                         sums[static_cast<size_t>(p)].add(
-                            centre.coded_plane(p).subview(cx, cy, cw, ch),
+                            centre.coded_plane(p).subview(px, py, pw, ph),
                             prediction,
-                            cx - (area.x >> chroma.x),
-                            cy - (area.y >> chroma.y),
+                            px - (area.x >> sub.x),
+                            py - (area.y >> sub.y),
                             weight,
-                            strength + (2 * shift)
+                            used_strength + (2 * shift)
                         );
                     }
                 }
