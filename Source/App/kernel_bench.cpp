@@ -301,6 +301,9 @@ Timing measure(int repeats, int64_t iterations, Call call) {
         samples.push_back(elapsed.count() / static_cast<double>(iterations));
         checksum = sum;
     }
+    if (samples.empty()) {
+        return {};
+    }
     std::ranges::sort(samples);
     return {
         .median = samples[samples.size() / 2],

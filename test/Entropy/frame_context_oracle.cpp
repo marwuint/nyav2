@@ -1405,7 +1405,7 @@ void check_tile_average(Avm& avm) {
             std::memcpy(avm_tiles.back().get(), &tile, sizeof(FrameContext));
         }
         avm.init(100, false);
-        std::memcpy(avm.fc.get(), avm_tiles.front().get(), sizeof(FrameContext));
+        std::memcpy(avm.fc.get(), tiles.data(), sizeof(FrameContext));
         av2_shift_cdf_symbols(avm.fc.get(), static_cast<unsigned>(log2));
         for (size_t i = 1; i < count; ++i) {
             av2_cumulative_avg_cdf_symbols(
