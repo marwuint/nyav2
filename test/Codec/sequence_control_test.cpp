@@ -446,7 +446,7 @@ void tuning_replaces_single_table_values() {
         CHECK(tuned->rate_control.offsets.key == offsets.key);
         CHECK(tuned->rate_control.offsets.layers == offsets.layers);
         nyav2::LambdaTable lambda = measured->lambda;
-        CHECK(lambda == nyav2::lambda_table(measured->structure));
+        CHECK(lambda == nyav2::LambdaTable{});
         lambda.mode[2] = 200;
         lambda.motion[0] = 64;
         lambda.trellis_luma[6] = 140;

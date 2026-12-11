@@ -87,7 +87,10 @@ inline constexpr size_t picture_class_count = 1 + static_cast<size_t>(max_hierar
 template<typename T>
 using PerPictureClass = std::array<T, picture_class_count>;
 
-// The lambda factors of a stream, one row per kind.
+// The lambda factors of a stream, one row per kind. The values here are the measured ones:
+// ticket 95 found no class of pictures at which another factor gains, in random access, low
+// delay or all-intra coding (see "Lambda factors" in Docs/architecture.md), so every structure
+// takes this table.
 struct LambdaTable {
     using Row = PerPictureClass<int16_t>;
     Row mode{128, 128, 128, 128, 128, 128, 128};
@@ -97,11 +100,6 @@ struct LambdaTable {
 
     friend constexpr bool operator==(LambdaTable const&, LambdaTable const&) = default;
 };
-
-// The factors of a prediction structure, from the measured table in `rd_cost.cpp`.
-[[nodiscard]] LambdaTable lambda_table(StructureConfig const& structure) NY_PRE(
-    is_valid(structure)
-);
 
 // The factors of one picture: a key's, or those of an inter picture's temporal layer.
 [[nodiscard]] constexpr LambdaFactors lambda_factors(

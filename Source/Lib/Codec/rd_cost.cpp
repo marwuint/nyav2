@@ -42,10 +42,6 @@ int64_t rd_multiplier(int qindex, BitDepth depth) {
     return rdmult > 0 ? rdmult : 1;
 }
 
-LambdaTable lambda_table(StructureConfig const& /*structure*/) {
-    return {};
-}
-
 int64_t satd_multiplier_q8(int64_t rdmult) {
     // lambda in SSE units per bit is rdmult / 2048 (see rd_cost); sqrt of that, times 256,
     // is sqrt(rdmult * 32).

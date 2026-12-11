@@ -373,7 +373,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         .lookahead = planned ? mini_gop_size(seq.structure) : 0,
         .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
     };
-    seq.lambda = tuned_lambda(lambda_table(seq.structure), config.tuning);
+    seq.lambda = tuned_lambda({}, config.tuning);
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
     // Every hardware thread, SMT siblings included. A second thread on each core shortened a
