@@ -27,6 +27,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .dequantize_block = dequantize_block,
     .scale_coefficients = scale_coefficients,
     .tcq_search = tcq_search,
+    .tcq_quantize_block = tcq_quantize_block,
     .coeff_error = coeff_error,
     .scan_end_scaled = scan_end_scaled,
     .round_plain_levels = round_plain_levels,
