@@ -54,13 +54,30 @@ def format_files(write: bool) -> int:
     return run([exe, "-i", *files] if write else [exe, "--dry-run", "-Werror", *files])
 
 
+# Object and dependency file names. clang-tidy writes neither, and a cache keyed on the command
+# would see them differ between a built checkout and a fresh worktree.
+OUTPUT_FLAGS = ("-MQ", "-MF", "-o")
+
+
+def drop_outputs(args: list[str]) -> list[str]:
+    kept: list[str] = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in OUTPUT_FLAGS:
+            skip = True
+        elif a != "-MD":
+            kept.append(a)
+    return kept
+
+
 def tidy_database() -> pathlib.Path:
     """Write the compile database without the flags clang does not know; return its directory."""
     db = json.loads((BUILD / "compile_commands.json").read_text(encoding="utf-8"))
     for entry in db:
-        entry["command"] = " ".join(
-            a for a in entry["command"].split() if not a.startswith(GCC_ONLY)
-        )
+        args = [a for a in entry["command"].split() if not a.startswith(GCC_ONLY)]
+        entry["command"] = " ".join(drop_outputs(args))
     out = BUILD / "tidy"
     out.mkdir(exist_ok=True)
     (out / "compile_commands.json").write_text(json.dumps(db, indent=1), encoding="utf-8")
@@ -95,11 +112,29 @@ def tidy() -> int:
         print("clang-tidy not found", file=sys.stderr)
         return 1
     out = tidy_database()
+    cache = None if os.environ.get("CTCACHE_DISABLE") else shutil.which("clang-tidy-cache")
     base = [exe, "-p", str(out), "--quiet", "--extra-arg=-Wno-unknown-warning-option"]
+    env = None
+    # The cache preprocesses with the database's relative paths (`-I../Source`), so it runs in the build directory.
+    if cache is not None:
+        # Local mode, persistent between runs; the output is stored so a hit prints what a run would.
+        base = [cache, *base]
+        # The cache hashes absolute paths (arguments, `# 1 "/path"` line markers in the
+        # preprocessed source), and every agent worktree has its own root. Stripping the checkout
+        # and build roots makes the key the same in all of them, so they share one cache.
+        roots = {re.escape(str(p)) for p in (ROOT, ROOT.resolve(), BUILD, BUILD.resolve())}
+        env = {
+            "CTCACHE_LOCAL": "1",
+            "CTCACHE_SAVE_OUTPUT": "1",
+            "CTCACHE_DIR": str(pathlib.Path.home() / ".cache" / "ctcache"),
+            "CTCACHE_STRIP": os.pathsep.join(sorted(roots, key=len, reverse=True)),
+            "CTCACHE_STRIP_SRC": "1",
+            **os.environ,
+        }
 
     def one(name: str) -> tuple[int, str]:
         done = subprocess.run(
-            [*base, name], capture_output=True, text=True, check=False
+            [*base, name], capture_output=True, text=True, check=False, env=env, cwd=BUILD
         )
         return done.returncode, done.stdout + done.stderr
 
