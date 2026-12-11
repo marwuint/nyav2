@@ -1441,10 +1441,13 @@ void the_search_picks_cfl_where_chroma_follows_luma() {
 // With chroma a parabola of luma and CfL on, the search codes MHCCP, and the stream is smaller
 // than with CfL alone. IST stays off so that only the chroma decisions differ: with it on, the
 // luma of the two encodes trades rate for distortion differently and the bytes no longer
-// compare (608 and 649 bytes with IST off, 625 and 633 with it on).
+// compare (608 and 649 bytes with IST off, 625 and 633 with it on). The trellis keeps its full
+// options for the same reason: with the fast options that the block search's level gives chroma,
+// the cost still falls by 3.8% but the bytes are 629 and 649.
 void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     EncoderConfig config = all_intra(128, 64);
     config.decisions.log = true;
+    config.decisions.quantizer = QuantizerChoice::Trellis;
     config.intra_tools.ist = nyav2::ToolSwitch::Off;
     config.intra_tools.cfl = nyav2::ToolSwitch::On;
     config.intra_tools.mhccp = nyav2::ToolSwitch::Off;

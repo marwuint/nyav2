@@ -412,11 +412,13 @@ void a_cross_fade_takes_both_references() {
 
 // The rates of inter superblocks: what the search estimated, what the final pass committed and
 // what the tile writer wrote, as mode_decision_test checks them for intra pictures, on a
-// moving texture in random access. The estimate of an inter picture is allowed 12% where the
-// key is allowed 3.9% (3.2% measured at presets 4 and 8, the key's quantizer index 32 below
+// moving texture in random access. The estimate of an inter picture is allowed 14% where the
+// key is allowed 3.9% (3.4% measured at presets 4 and 8, the key's quantizer index 32 below
 // `--qp`): the coefficient tables hold each CDF fixed through a transform
 // block, the committed rate adapts it symbol by symbol, and the large transform blocks of
-// inter blocks adapt the most (9.3% measured at preset 8, 4% of it inside a block). A
+// inter blocks adapt the most (12.4% measured at preset 8 with the block search of its
+// quantizer level, 7.4% of it inside a block; 12.0% with the trellis's fast options and 9.5%
+// with its full ones). A
 // superblock's committed rate may exceed what was written by 48 bits where intra ones are
 // allowed 8: it counts every syntax element on a fresh range coder, which costs a fraction of
 // a bit each, and a superblock of a fast preset has many small skipped blocks (38 bits measured
@@ -472,7 +474,7 @@ void the_inter_rates_agree_with_the_writer() {
             CHECK(!picture.superblocks.empty());
             CHECK(outliers == 0);
             CHECK(within(written, committed, committed, 4, 0));
-            CHECK(within(estimated, committed, committed, picture.display_order == 0 ? 10 : 31, 0));
+            CHECK(within(estimated, committed, committed, picture.display_order == 0 ? 10 : 36, 0));
         }
     }
 }
