@@ -316,7 +316,8 @@ void tpl_superblock_priors(
     priors.clear();
     TplStats const& stats = picture.tpl;
     std::optional<int> const picture_retained = tpl_retained_q16(stats);
-    if (!picture_retained || !sequence.lookahead_tools.tpl_superblocks) {
+    if (!picture_retained || !sequence.lookahead_tools.tpl_superblocks
+        || picture.temporal_layer != 0) {
         return;
     }
     priors.resize(static_cast<size_t>(sequence.superblock_count()));
@@ -347,8 +348,9 @@ void tpl_superblock_priors(
             SuperblockCell& cell =
                 priors[static_cast<size_t>(sequence.superblock_index(sb_row, sb_col))];
             if (delta_q) {
-                int const target =
-                    qindex_of_step(step * floor_sqrt(ratio), picture.qindex, sequence.bit_depth);
+                // The fourth root of the ratio, in 1/256.
+                int64_t const scale = floor_sqrt(floor_sqrt(ratio) << 8);
+                int const target = qindex_of_step(step * scale, picture.qindex, sequence.bit_depth);
                 cell.qindex_offset = rounded_delta_q(target - picture.qindex);
             } else {
                 // libaom keeps the scaled lambda within half and one and a half times its own.
