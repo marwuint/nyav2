@@ -20,6 +20,28 @@ PictureFeatures features(int preset, PictureTraits traits) {
     return nyav2::derive_picture_features(Preset{preset}, traits, all_tools);
 }
 
+void multiple_reference_lines_follow_the_best_direction() {
+    nyav2::PresetPolicy const policy;
+    nyav2::DecisionPicture picture;
+    picture.speed = features(8, key);
+    nyav2::MrlFeatures request;
+    request.block.picture = &picture;
+    request.block.rect.size = nyav2::BlockSize::Block16x16;
+    request.luma.mode = nyav2::PredictionMode::V;
+    auto const lines = policy.mrl_lines(request);
+    CHECK(lines.items.size() == 3);
+    CHECK(lines.exact_count == 1);
+    request.luma.angle_delta = 1;
+    CHECK(policy.mrl_lines(request).items.empty());
+    request.block.above_joint_mode = nyav2::joint_index(request.luma);
+    CHECK(policy.mrl_lines(request).items.size() == 3);
+    request.block.rect.size = nyav2::BlockSize::Block4x8;
+    CHECK(policy.mrl_lines(request).items.empty());
+    picture.speed = features(4, key);
+    CHECK(policy.mrl_lines(request).exact_count == nyav2::all_candidates);
+    CHECK(policy.mrl_lines(request).items.size() == 3);
+}
+
 // A faster preset never searches more than a slower one.
 void ladder_is_monotonic() {
     for (PictureTraits const traits : {key, base, leaf}) {
@@ -235,6 +257,7 @@ void overrides_replace_levels() {
 int main() {
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
+    multiple_reference_lines_follow_the_best_direction();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();

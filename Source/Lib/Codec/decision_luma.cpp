@@ -460,7 +460,42 @@ void SuperblockSearch::search_mrl(
         mrl_note.cost(0, best.cost);
     }
     LumaMode const base = best.luma;
-    for (uint8_t const line : std::span(lines).subspan(1)) {
+    // Rank against the already coded line too. A win for line 0 needs no more transforms.
+    size_t const exact = stage_size(answer.exact_count, lines.size());
+    if (exact < lines.size()) {
+        restore_checkpoint(saved);
+        TxBlockPlace const whole{
+            .plane = 0,
+            .size = max_rect_tx_size(block.size),
+            .x = block.mi_col * 4,
+            .y = block.mi_row * 4,
+        };
+        std::array<RdCost, mrl_line_count> scores{};
+        for (uint8_t const line : lines) {
+            LumaMode luma = base;
+            luma.mrl_index = line;
+            Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+            static_cast<void>(predict(block, whole, luma.mode, luma.angle_delta, false, line));
+            scores[line] = satd_cost(
+                satd_multiplier_,
+                rate,
+                satd(tx_width(whole.size), tx_height(whole.size))
+            );
+            mrl_note.prediction_cost(line, scores[line]);
+        }
+        for (size_t i = 0; i < exact; ++i) {
+            auto const remaining = std::span(lines).subspan(i);
+            auto const winner = std::ranges::min_element(remaining, {}, [&](uint8_t line) {
+                return scores[line];
+            });
+            std::swap(lines[i], *winner);
+        }
+        lines.resize(exact);
+    }
+    for (uint8_t const line : lines) {
+        if (line == 0) {
+            continue;
+        }
         LumaMode const luma{.mode = base.mode, .angle_delta = base.angle_delta, .mrl_index = line};
         restore_checkpoint(saved);
         Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));

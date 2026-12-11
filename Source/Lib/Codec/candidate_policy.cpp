@@ -829,11 +829,25 @@ ChromaModeCandidates PresetPolicy::chroma_modes(ChromaModeFeatures const& featur
 }
 
 MrlCandidates PresetPolicy::mrl_lines(MrlFeatures const& features) const {
-    // Line 1 from level 1, lines 2 and 3 from level 2.
     int const level = features.block.picture->speed.intra_mrl_level;
-    int const lines = level >= 2 ? mrl_line_count : level + 1;
+    if (level == 0) {
+        return {};
+    }
     MrlCandidates out;
-    for (int line = 1; line < lines; ++line) {
+    if (level == 1) {
+        // Limit the extra predictions to medium blocks and angles likely to be signalled
+        // cheaply: the base directions and the modes predicted by the two neighbours.
+        BlockSize const size = features.block.rect.size;
+        int const joint = joint_index(features.luma);
+        if (std::min(block_width(size), block_height(size)) < 8
+            || std::max(block_width(size), block_height(size)) > 32
+            || (features.luma.angle_delta != 0 && joint != features.block.left_joint_mode
+                && joint != features.block.above_joint_mode)) {
+            return {};
+        }
+        out.exact_count = 1;
+    }
+    for (int line = 1; line < mrl_line_count; ++line) {
         out.items.push_back(static_cast<uint8_t>(line));
     }
     return out;

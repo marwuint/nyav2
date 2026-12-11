@@ -258,7 +258,8 @@ def intra_tool_cases(first: int) -> list[Case]:
         for size in SIZES for depth in (8, 10)
     ]
     matrix += [
-        Case((202, 118), 10, FILTER_QP, mrls, clip=clip, origin=origin),
+        Case((202, 118), 10, FILTER_QP, [*mrls, "--preset", "8", "--speed-feature", "intra_mrl_level=1",
+             "--decision-log", "{log}"], clip=clip, origin=origin, chooses=CHOOSES_MRL),
         Case((202, 118), 10, QPS[0], [*mrls, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
              chooses=CHOOSES_FAR_MRL),
         Case((72, 40), 8, QPS[0], [*FULL, "--mrls", "1", *one], clip=clip,

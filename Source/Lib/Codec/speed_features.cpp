@@ -43,7 +43,7 @@ constexpr Ladder<uint8_t> chroma_level_ladder{         2,   2,   2,   2,   2,   
 constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   4,   3,   3,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> cfl_ladder{                  3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> cfl_exact_ladder{          255, 255,   8,   6,   4,   4,   3,   3,   2,   2,   2,   1,   1,   1};
-constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
 // Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
@@ -88,8 +88,9 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 5> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 6> settable{
     {
+        {"intra_mrl_level", &PictureFeatures::intra_mrl_level},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"subpel_search_level", &PictureFeatures::subpel_search_level},
         {"tx_type_level", &PictureFeatures::tx_type_level},

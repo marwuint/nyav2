@@ -137,7 +137,7 @@ struct PictureFeatures {
     // of the co-located luma sample; 2 all three directions.
     uint8_t intra_mhccp_level = 1;
     // Reference lines for the best directional luma mode, where the sequence turns MRLS on: 0
-    // line 0 only; 1 also line 1; 2 lines 1 to 3.
+    // line 0 only; 1 best by SATD on likely directions of 8..32 blocks; 2 all lines.
     uint8_t intra_mrl_level = 1;
     // Secondary transforms of intra luma blocks, where the sequence turns IST on: 0 none; 1 the
     // three kernels of the most probable set; 2 of the three most probable sets; 3 of every set.
