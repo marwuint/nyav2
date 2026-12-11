@@ -596,8 +596,9 @@ constexpr std::array decision_options{
                 return true;
             },
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
-                "intra or inter pictures only; repeatable. Features: partition_none_stop, "
-                "tx_type_level, tx_type_net_inter, tx_type_net_intra",
+                "intra or inter pictures only; repeatable. Features: inter_frame_filter, "
+                "partition_none_stop, primary_ref_search, tx_type_level, tx_type_net_inter, "
+                "tx_type_net_intra",
     },
     DecisionOption{
         .name = "--decision-map-in",
