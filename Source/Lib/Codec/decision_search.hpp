@@ -1007,21 +1007,26 @@ class SuperblockSearch {
     );
 
     // The plain-transform stage: codes each mode of `list.order` with one DCT_DCT transform of
-    // the largest size, from the block's checkpoint, and keeps the `refine` cheapest. Leaves the
-    // checkpoint's state.
+    // the largest size, from the block's checkpoint, and keeps the answer's `refine_count`
+    // cheapest of those within its `refine_margin` of the best (`inter_cost` counting as one).
+    // Leaves the checkpoint's state.
     void plain_stage(
         PartitionBlock const& block,
         BlockFeatures const& features,
         LumaShortlist& list,
-        size_t refine,
+        LumaModeCandidates const& answer,
+        RdCost inter_cost,
         DecisionNote& note
     );
 
     // Searches the luma modes of a block; leaves its luma coded with the best. The result is
-    // infeasible, and the luma as it was, when no mode costs less than `bound`.
+    // infeasible, and the luma as it was, when no mode costs less than `bound`, or when the
+    // policy's `refine_margin` leaves none against `inter_cost`, the best inter candidate's exact
+    // cost (infeasible when unknown).
     LumaChoice search_luma(
         PartitionBlock const& block,
         BlockFeatures const& features,
+        RdCost inter_cost,
         RdCost bound
     );
 
@@ -1108,14 +1113,17 @@ class SuperblockSearch {
         bool has_coefficients = true;
     };
 
-    // Searches the modes of a block; leaves it coded with the best.
+    // Searches the modes of a block; leaves it coded with the best. In an inter picture with
+    // `intra_after_inter` the inter candidates come first.
     RdCost search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
 
     // Searches the intra modes of a block (luma, then chroma next to the chosen luma); leaves
-    // it coded with the best, or infeasible from `bound` on.
+    // it coded with the best, or infeasible from `bound` on. `inter_cost`: the best inter
+    // candidate's exact cost when the inter search ran first, infeasible otherwise.
     RdCost search_intra(
         PartitionBlock const& block,
         BlockFeatures const& features,
+        RdCost inter_cost,
         RdCost bound,
         LeafOutcome& out
     );
@@ -1292,14 +1300,15 @@ class SuperblockSearch {
     );
 
     // Keeps the `keep` candidates of least prediction cost (luma SATD and the mode info rate
-    // of the residual form), in that order; all of them, unranked, when there are no more.
-    void rank_inter_candidates(PartitionBlock const& block, size_t keep);
+    // of the residual form) within `margin` of the least, in that order; all of them, unranked,
+    // when there are no more and no margin.
+    void rank_inter_candidates(PartitionBlock const& block, size_t keep, uint8_t margin);
 
-    // The inter candidates of a block after its intra decision: the policy's references, their
-    // NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by prediction cost; the
-    // best of them coded skipped and with the residual. Each below min(`bound`, `best`)
-    // replaces `best` and `out` and is kept on the best stack (see `keep_best`). Expects the
-    // leaf's checkpoint on top of the saved stack.
+    // The inter candidates of a block before or after its intra decision: the policy's
+    // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by
+    // prediction cost; the best of them coded skipped and with the residual. Each below
+    // min(`bound`, `best`) replaces `best` and `out` and is kept on the best stack (see
+    // `keep_best`). Expects the leaf's checkpoint on top of the saved stack.
     void search_inter(
         PartitionBlock const& block,
         BlockFeatures const& features,

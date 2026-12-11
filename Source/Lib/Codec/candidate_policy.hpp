@@ -2,6 +2,7 @@
 
 #include "Codec/block_geometry.hpp"
 #include "Codec/mode_info.hpp"
+#include "Codec/rd_cost.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/mv.hpp"
@@ -46,8 +47,13 @@
 //   chroma mode  each coded block, after its luma decision
 //   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
 //                chroma from luma predictions to rank and how many of them to code
-//   inter ref    each coded block of an inter picture, after its intra decision: the
-//                references to predict from and how many candidates the search evaluates
+//   inter ref    each coded block of an inter picture, before or after its intra decision
+//                (`intra_after_inter`): the references to predict from and how many
+//                candidates the search evaluates
+//
+// In an inter picture whose search tries the inter candidates first (`intra_after_inter`), the
+// best inter cost competes with the luma modes in the plain-transform stage (`refine_margin`):
+// the intra search may end there, since the block's inter candidates are legal.
 //
 // A policy is called from several superblocks at once, so its methods are `const` and keep no
 // state between calls.
@@ -58,6 +64,24 @@ struct DecisionMap;
 
 // The `exact_count` that lets every candidate reach the exact stage.
 inline constexpr uint8_t all_candidates = 255;
+
+// The `exact_margin` or `refine_margin` that prunes nothing.
+inline constexpr uint8_t no_margin = 255;
+
+// Whether a candidate of stage cost `cost` survives a stage whose best cost is `best`, under
+// `margin`: it may cost at most `margin` percent more than the best.
+[[nodiscard]] constexpr bool within_margin(RdCost cost, RdCost best, uint8_t margin) {
+    if (margin == no_margin) {
+        return true;
+    }
+    if (cost <= best) {
+        return true;
+    }
+    // cost <= best * (1 + margin / 100), without the product that overflows near
+    // `infeasible_cost`: floor(best * margin / 100) split at the hundreds.
+    int64_t const allowed = ((best / 100) * margin) + (((best % 100) * margin) / 100);
+    return cost - best <= allowed;
+}
 
 // What the search may skip once a candidate is known.
 enum class EarlyExit : uint8_t {
@@ -73,12 +97,22 @@ enum class EarlyExit : uint8_t {
 // partitions and types. Every transform type is quantized by plain rounding first; the best
 // `refine_count` of those are quantized again by the trellis when the search runs one. The other
 // kinds ignore `refine_count`. A count of 0 counts as 1.
+//
+// The margins prune by cost on top of the counts (SVT-AV1's mode decision candidate and class
+// thresholds): an inter candidate whose prediction cost exceeds the best's by more than
+// `exact_margin` percent does not reach the exact stage, and a luma mode whose plain-transform
+// cost exceeds the best of that stage by more than `refine_margin` percent is not refined. The
+// best inter candidate's exact cost counts as one of the plain-transform costs where the search
+// knows it (`intra_after_inter`), so every luma mode may drop out. The inter reference decision
+// reads `exact_margin`, the luma mode decision `refine_margin`.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;
     uint8_t exact_count = all_candidates;
     uint8_t refine_count = all_candidates;
     EarlyExit early_exit = EarlyExit::None;
+    uint8_t exact_margin = no_margin;
+    uint8_t refine_margin = no_margin;
 
     friend constexpr bool operator==(Candidates const&, Candidates const&) = default;
 };

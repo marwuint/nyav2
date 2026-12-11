@@ -102,6 +102,21 @@ struct PictureFeatures {
     // Secondary transforms of intra luma blocks, where the sequence turns IST on: 0 none; 1 the
     // three kernels of the most probable set; 2 of the three most probable sets; 3 of every set.
     uint8_t intra_ist_level = 1;
+    // Intra blocks of inter pictures (SVT-AV1's intra levels by picture type and its mode
+    // decision class and candidate thresholds). The intra levels above take their own ladders
+    // in inter pictures.
+    // 1: the search tries a block's inter candidates before its intra modes, so the intra search
+    // is bounded by the best inter cost, which also competes in its plain-transform stage.
+    uint8_t intra_after_inter = 0;
+    // Luma modes: 0 every mode the levels above allow; 1 DC, SMOOTH, V and H; 2 DC only.
+    uint8_t intra_mode_reduction = 0;
+    // The margin, in percent above the best plain-transform cost (the best inter cost among
+    // them with `intra_after_inter`), beyond which a luma mode is not refined
+    // (`Candidates::refine_margin`); 255 for none.
+    uint8_t intra_refine_margin = 255;
+    // The margin, in percent above the least prediction cost, beyond which an inter candidate
+    // does not reach the exact stage (`Candidates::exact_margin`); 255 for none.
+    uint8_t inter_exact_margin = 255;
     // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.
