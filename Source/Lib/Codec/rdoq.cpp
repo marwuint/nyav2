@@ -280,8 +280,10 @@ constexpr int64_t lattice_unit = int64_t{1} << rounding_bits;
 
 // Up to four candidate levels of one coefficient, zero first.
 struct Candidates {
-    std::array<int32_t, 4> level{};
-    std::array<int64_t, 4> delta{}; // distortion part of the cost relative to level 0
+    // Entries from `count` up are never read: not zeroed, a candidate list is built per
+    // coefficient and quantizer in the trellis input's hot loop.
+    std::array<int32_t, 4> level;
+    std::array<int64_t, 4> delta; // distortion part of the cost relative to level 0
     int count = 0;
 
     void add(int32_t const level_value, int64_t const delta_value) {

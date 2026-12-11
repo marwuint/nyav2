@@ -15,10 +15,12 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/level_contexts.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/rounding.hpp"
 #include "Quant/tcq_search.hpp"
 #include "Transform/secondary.hpp"
 
@@ -1057,6 +1059,124 @@ struct Bench {
                }));
     }
 
+    // The plain rounding passes of the quantizers (Quant/rounding.hpp) for one transform of
+    // `count` coefficients: scaled values that lie where a moderate quantizer's do (most below
+    // one level, a few far above), a random scan and the uniform dead-zone offset.
+    void rounding(int count, int64_t iterations) const {
+        auto const n = static_cast<size_t>(count);
+        constexpr size_t total = size_t{8} * 1024;
+        std::mt19937 rng(23); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        std::vector<int64_t> scaled(total);
+        std::ranges::generate(scaled, [&] {
+            int64_t const v = static_cast<int64_t>(rng() % 100'000);
+            return (rng() % 4) == 0 ? v * 20 : v / 100;
+        });
+        std::vector<int16_t> iscan(total);
+        for (size_t i = 0; i < total; ++i) {
+            iscan[i] = static_cast<int16_t>(i % n);
+        }
+        std::vector<int32_t> level0(total);
+        std::vector<int32_t> level1(total);
+        std::vector<uint8_t> quantizer(total);
+        std::ranges::generate(quantizer, [&] {
+            return static_cast<uint8_t>(rng() & 1);
+        });
+        nyav2::RoundingOffsets const offsets{.per_position = {}, .uniform = 85};
+        auto const block = [n](int64_t i) {
+            return (static_cast<size_t>(i) % 8) * n;
+        };
+        report(
+            std::format("scan_end_scaled_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                return static_cast<uint64_t>(kernels.scan_end_scaled(
+                    std::span{scaled}.subspan(at, n),
+                    std::span{iscan}.subspan(at, n),
+                    256 - 85
+                ));
+            })
+        );
+        report(
+            std::format("round_plain_levels_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                std::span<int32_t> const out = std::span{level0}.subspan(at, n);
+                kernels.round_plain_levels(
+                    std::span{data.transformed}.subspan(at, n),
+                    std::span{scaled}.subspan(at, n),
+                    offsets,
+                    out
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(out[n / 2]));
+            })
+        );
+        report(
+            std::format("round_tcq_levels_{}", count),
+            measure(repeats, iterations, [&](int64_t i) {
+                size_t const at = block(i);
+                kernels.round_tcq_levels(
+                    std::span{scaled}.subspan(at, n),
+                    offsets,
+                    std::span{level0}.subspan(at, n),
+                    std::span{level1}.subspan(at, n)
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(level1[at + (n / 2)]));
+            })
+        );
+        report(std::format("tcq_indices_{}", count), measure(repeats, iterations, [&](int64_t i) {
+                   size_t const at = block(i);
+                   std::span<int32_t> const out = std::span{level1}.subspan(at, n);
+                   kernels.tcq_indices(
+                       std::span{data.levels}.subspan(at, n),
+                       std::span{quantizer}.subspan(at, n),
+                       out
+                   );
+                   return static_cast<uint64_t>(static_cast<uint32_t>(out[n / 2]));
+               }));
+    }
+
+    // The contexts of a block's levels (Entropy/level_contexts.hpp) for a luma TCQ block of
+    // `width` x `width` (a power of two, 4 to 32) whose first `eob` scan positions hold the
+    // coefficients, as a moderate quantizer leaves them.
+    void contexts(int width, int eob, int64_t iterations) const {
+        int bwl = 0;
+        while ((1 << bwl) < width) {
+            ++bwl;
+        }
+        nyav2::LevelContextBlock const block{
+            .bwl = bwl,
+            .height = width,
+            .plane = 0,
+            .tcq = true,
+            .rows = std::min(width, eob),
+            .cols = std::min(width, eob),
+        };
+        size_t const extent = nyav2::level_context_extent(block);
+        std::mt19937 rng(31); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        std::vector<int32_t> coeff(static_cast<size_t>(width * width));
+        // The coefficients near the top left corner, as the scan puts the first `eob`.
+        for (int row = 0; row < block.rows; ++row) {
+            for (int col = 0; col < block.cols; ++col) {
+                if (row + col < eob / 2 + 2 && rng() % 3 != 0) {
+                    int32_t const level = static_cast<int32_t>(1 + (rng() % 4));
+                    coeff[static_cast<size_t>((row * width) + col)] =
+                        (rng() & 1) != 0 ? -level : level;
+                }
+            }
+        }
+        std::vector<uint8_t> levels(extent);
+        std::vector<uint8_t> base(extent);
+        std::vector<uint8_t> range(extent);
+        report(
+            std::format("level_contexts_{}x{}_eob{}", width, width, eob),
+            measure(repeats, iterations, [&](int64_t) {
+                std::ranges::fill(levels, uint8_t{0});
+                kernels.level_contexts(coeff, block, levels, base, range);
+                return static_cast<uint64_t>(base[extent / 4]) + range[extent / 4];
+            })
+        );
+    }
+
     // The TCQ search over the first `count` scan positions of a 32x32 luma transform, on
     // synthetic coefficients: levels that fall off along the scan, both quantizers' points
     // around each and zero, and a start (a last coefficient) at every non-zero position.
@@ -1520,6 +1640,17 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
     bench.block_match(base * scale / 64);
     for (int const count : {16, 64, 256, 1024}) {
         bench.quant(count, std::max<int64_t>((base * scale * 4) / count, 1000));
+    }
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.rounding(count, std::max<int64_t>((base * scale * 4) / count, 1000));
+    }
+    for (auto const [width, eob] :
+         {std::pair{4, 16},
+          std::pair{8, 20},
+          std::pair{8, 64},
+          std::pair{16, 60},
+          std::pair{32, 120}}) {
+        bench.contexts(width, eob, std::max<int64_t>(base * scale / 16, 1000));
     }
     for (int const count : {16, 64, 256, 1024}) {
         bench.trellis(count, std::max<int64_t>((base * scale / 32) / count, 100));
