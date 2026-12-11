@@ -303,15 +303,19 @@ void a_still_picture_is_skipped() {
 }
 
 // The texture stays, but in the second picture a flat 32x32 patch appears where the first
-// had texture: nothing in the reference predicts it, so the blocks inside it are intra.
-void an_appearing_patch_is_coded_intra() {
+// had texture: nothing in the reference predicts it, so the blocks inside it are intra, also at
+// a preset that searches intra blocks of inter pictures only after the inter candidates and
+// with DC_PRED alone.
+void an_appearing_patch_is_coded_intra(int preset) {
     constexpr int width = 128;
     constexpr int height = 128;
     auto const in_patch = [](int x, int y) {
         return x >= 48 && x < 80 && y >= 48 && y < 80;
     };
+    EncoderConfig config = low_delay(width, height);
+    config.preset = preset;
     std::vector<PictureDecisions> const pictures =
-        encode(low_delay(width, height), 2, [&](int frame, int plane, int x, int y) {
+        encode(config, 2, [&](int frame, int plane, int x, int y) {
             int const scale = plane == 0 ? 1 : 2;
             if (frame == 1 && in_patch(x * scale, y * scale)) {
                 return 700 + (plane * 40);
@@ -343,7 +347,8 @@ void an_appearing_patch_is_coded_intra() {
         }
     }
     std::println(
-        "patch: {} of {} samples inside intra, {} of {} outside inter",
+        "preset {} patch: {} of {} samples inside intra, {} of {} outside inter",
+        preset,
         intra,
         patch,
         outside_inter,
@@ -479,7 +484,8 @@ int main() {
     large_motions_are_found();
     motion_into_the_border_is_taken();
     a_still_picture_is_skipped();
-    an_appearing_patch_is_coded_intra();
+    an_appearing_patch_is_coded_intra(8);
+    an_appearing_patch_is_coded_intra(13);
     a_cross_fade_takes_both_references();
     the_inter_rates_agree_with_the_writer();
     return check_result();

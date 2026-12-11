@@ -111,6 +111,8 @@ struct DecisionAnswer {
     uint8_t exact_count = all_candidates;
     uint8_t refine_count = all_candidates;
     EarlyExit early_exit = EarlyExit::None;
+    uint8_t exact_margin = no_margin;
+    uint8_t refine_margin = no_margin;
 
     friend bool operator==(DecisionAnswer const&, DecisionAnswer const&) = default;
 };
@@ -196,7 +198,7 @@ struct DecisionMap {
     friend bool operator==(DecisionMap const&, DecisionMap const&) = default;
 };
 
-// One picture's map, as a file of maps holds it: "SVTDMAP1", then per picture its display
+// One picture's map, as a file of maps holds it: "SVTDMAP2", then per picture its display
 // order and its map, every integer little-endian (see decision_map.cpp for the layout).
 struct PictureMap {
     int64_t display_order = 0;

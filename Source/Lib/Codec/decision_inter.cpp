@@ -887,9 +887,13 @@ void SuperblockSearch::search_compounds(
     }
 }
 
-void SuperblockSearch::rank_inter_candidates(PartitionBlock const& block, size_t keep) {
+void SuperblockSearch::rank_inter_candidates(
+    PartitionBlock const& block,
+    size_t keep,
+    uint8_t margin
+) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
-    if (keep >= candidates.size()) {
+    if (keep >= candidates.size() && margin == no_margin) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -901,7 +905,13 @@ void SuperblockSearch::rank_inter_candidates(PartitionBlock const& block, size_t
         candidate.score = satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
     }
     std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
-    candidates.resize(keep);
+    RdCost const best = candidates.front().score;
+    size_t kept = 1;
+    while (kept < std::min(keep, candidates.size())
+           && within_margin(candidates[kept].score, best, margin)) {
+        ++kept;
+    }
+    candidates.resize(kept);
 }
 
 void SuperblockSearch::search_inter(
@@ -973,7 +983,11 @@ void SuperblockSearch::search_inter(
     }
 
     // The prediction-cost stage: luma SATD and the mode info rate of the residual form.
-    rank_inter_candidates(block, stage_size(answer.exact_count, buffers_.inter_candidates.size()));
+    rank_inter_candidates(
+        block,
+        stage_size(answer.exact_count, buffers_.inter_candidates.size()),
+        answer.exact_margin
+    );
 
     // The exact stage: each candidate skipped, then with its residual coded (skip mode only
     // skipped).
