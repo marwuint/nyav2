@@ -723,6 +723,9 @@ int main() {
         every_filter_inside_tiles(),
         12
     );
+    EncoderConfig aq = small();
+    aq.lookahead_tools.aq = true;
+    identical_for_every_thread_count("variance delta q", aq, 9);
     identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30, source_noise);
     identical_for_every_thread_count(
         "the lookahead's tools in low delay",

@@ -1,3 +1,4 @@
+#include "Codec/adaptive_quantization.hpp"
 #include "Codec/first_pass.hpp"
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
@@ -20,9 +21,6 @@
 namespace nyav2 {
 
 namespace {
-
-constexpr int probe_size = 8;
-constexpr int probe_step = 16;
 
 // Receives pictures in input order and fills the coded area of each source picture beyond its
 // visible area. Later this stage owns everything that changes with the input stream: the

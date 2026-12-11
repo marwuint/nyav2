@@ -189,7 +189,19 @@ def cases() -> list[Case]:
     matrix += inter_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
+    matrix += quantizer_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    return matrix
+
+
+def quantizer_cases(first: int) -> list[Case]:
+    """Quantizer controls on and off, with the index of the first case for comparisons."""
+    matrix: list[Case] = []
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--tile-columns", "2"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--aq", "1"], differs_from=plain))
     return matrix
 
 

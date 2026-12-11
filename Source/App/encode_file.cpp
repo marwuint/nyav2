@@ -444,6 +444,15 @@ constexpr std::array structure_options{
         .help = "code each superblock's quantizer offset with delta q (default 1)",
     },
     StructureOption{
+        .name = "--aq",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.lookahead_tools.aq);
+            },
+        .help = "adapt delta q to local luma variance (default 0)",
+    },
+    StructureOption{
         .name = "--tpl",
         .value = "<0|1>",
         .parse =

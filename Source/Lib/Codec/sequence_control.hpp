@@ -175,6 +175,8 @@ struct LookaheadConfig {
     // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
     // delta q. Without it the offsets are ignored.
     bool delta_q = true;
+    // Spend more bits in smooth superblocks, at the same mean quantizer index.
+    bool aq = false;
     // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead: it codes the
     // pictures later pictures depend on finer than the layer table does.
     bool tpl = true;

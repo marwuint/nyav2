@@ -1,3 +1,4 @@
+#include "Codec/adaptive_quantization.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/delta_q.hpp"
 #include "Codec/loop_filter.hpp"
@@ -99,6 +100,7 @@ class RateControl final : public ParallelStage {
             }
         }
         tpl_superblock_priors(sequence_, picture, picture.superblock_priors);
+        adaptive_quantization(sequence_, picture);
         for (SuperblockCell const& cell : picture.superblock_priors) {
             picture.digest = digest_mix(
                 picture.digest,
