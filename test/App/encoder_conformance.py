@@ -187,6 +187,7 @@ def cases() -> list[Case]:
     )
     matrix += decision_cases(len(matrix))
     matrix += inter_cases(len(matrix))
+    matrix += inter_tool_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
@@ -507,6 +508,31 @@ def inter_cases(first: int) -> list[Case]:
         # their reference pair changes (the mode info must store the pair the stream codes).
         Case((384, 256), 10, 145, [*ra, "--hierarchical-levels", "3", "--preset", "8"], frames=9,
              clip="old_town_cross_1080p50-48f-10b.y4m", origin=(1280, 824)),
+    ]
+
+
+# Street content whose blocks choose compounds, for the inter tools.
+STREET = ("old_town_cross_1080p50-48f-10b.y4m", (1280, 824))
+
+
+def inter_tool_cases(first: int) -> list[Case]:
+    """Streams with an inter tool forced on by its speed feature, each against the stream
+    without it; `first` is the index of the first."""
+    ra = ["--pred-structure", "ra", "--hierarchical-levels", "3", "--preset", "8"]
+    ld = ["--pred-structure", "ld", "--hierarchical-levels", "2", "--preset", "8"]
+    clip, origin = STREET
+    size = (384, 256)
+
+    def forced(structure: list[str], feature: str, plain: int, frames: int) -> Case:
+        return Case(size, 10, 145, [*structure, "--speed-feature", feature], frames=frames, clip=clip,
+                    origin=origin, differs_from=plain)
+
+    return [
+        Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
+        Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
+        # Joint refinement of compound vectors, at its widest level.
+        forced(ra, "inter_joint_search=3", first, 9),
+        forced(ld, "inter_joint_search=3", first + 1, 7),
     ]
 
 

@@ -65,6 +65,7 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_mode_reduction >= slow.intra_mode_reduction);
             CHECK(fast.intra_refine_margin <= slow.intra_refine_margin);
             CHECK(fast.inter_exact_margin <= slow.inter_exact_margin);
+            CHECK(fast.inter_joint_search <= slow.inter_joint_search);
         }
     }
 }
@@ -172,6 +173,32 @@ void subpel_levels_name_a_refinement() {
     for (size_t level = 0; level < expected.size(); ++level) {
         PictureFeatures const speed{.subpel_search_level = static_cast<uint8_t>(level)};
         CHECK(nyav2::subpel_refinement(speed) == expected[level]);
+    }
+}
+
+void joint_search_levels_name_a_plan() {
+    struct Expected {
+        uint8_t rounds;
+        bool near;
+    };
+
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.rounds = 0, .near = false},
+            {.rounds = 1, .near = false},
+            {.rounds = 1, .near = true},
+            {.rounds = 2, .near = true},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_joint_search = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.joint_rounds == expected[level].rounds);
+        CHECK(plan.joint_near == expected[level].near);
+    }
+    // Intra pictures search no vectors.
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_joint_search == 0);
     }
 }
 
@@ -301,6 +328,7 @@ int main() {
     the_exact_stage_keeps_within_budgets();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
+    joint_search_levels_name_a_plan();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();

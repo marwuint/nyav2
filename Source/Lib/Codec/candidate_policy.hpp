@@ -504,6 +504,13 @@ struct InterToolPlan {
         all_candidates,
     };
 
+    // Joint refinement of the vectors of a compound: the times each vector of NEW_NEWMV is
+    // searched again against the other's prediction (0: the pair takes each reference's own
+    // NEWMV vector), and whether the new vector of NEW_NEARMV and NEAR_NEWMV is searched
+    // against the near vector's prediction.
+    uint8_t joint_rounds = 0;
+    bool joint_near = false;
+
     [[nodiscard]] constexpr size_t budget(InterTool tool) const {
         return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];
     }

@@ -419,6 +419,7 @@ struct ModeDecisionScratch::Buffers {
         // Every reference, every pair and the skip mode pair.
         inter_predictions.resize(refs_per_frame + max_compound_pairs + 1);
         list_predictions.resize(list_slots * list_slot_samples);
+        joint_target.resize(list_slot_samples);
         inter_candidates.reserve(512);
     }
 
@@ -570,6 +571,9 @@ struct ModeDecisionScratch::Buffers {
     static constexpr size_t list_slot_samples = size_t{64} * 64;
     std::inplace_vector<ListKey, list_slots> list_keys;
     std::vector<InterPred> list_predictions;
+    // The source a compound's vector is searched against in joint refinement
+    // (`search_joint_mv`), a block of at most 64x64 samples.
+    std::vector<Sample> joint_target;
 };
 
 namespace decision {
@@ -1540,6 +1544,46 @@ class SuperblockSearch {
         std::span<FullpelMv const> centres
     );
 
+    // Where a vector search starts and how far it steps: the whole-sample starts of the
+    // pattern search and its steps, a sub-sample start besides the pattern's result, and the
+    // weight of the vector's rate against the SAD (2 where the SAD counts the error twice).
+    struct VectorSearch {
+        std::span<FullpelMv const> starts;
+        std::span<int const> steps;
+        Mv subpel_start{};
+        int rate_scale = 1;
+    };
+
+    // The vector of reference `ref` that predicts `target` best, coded around `pred`: a
+    // full-sample pattern search, then a sub-sample search to the frame's precision.
+    [[nodiscard]] Mv search_vector(
+        SearchBlock const& target,
+        int ref,
+        Mv pred,
+        VectorSearch const& search
+    );
+
+    // The vector of reference `ref` near `start`, coded around `pred`, whose prediction
+    // averaged with `other` (the other reference's luma list prediction) predicts the block
+    // best.
+    [[nodiscard]] Mv search_joint_mv(
+        PartitionBlock const& block,
+        int ref,
+        Mv start,
+        Mv pred,
+        ConstInterPredView other
+    );
+
+    // The two vectors of a compound, each searched in turn against the other's prediction,
+    // `rounds` times or until neither moves; `mvs` are the starts, `preds` the predictors.
+    [[nodiscard]] std::array<Mv, 2> search_joint_pair(
+        PartitionBlock const& block,
+        std::array<int8_t, 2> refs,
+        std::array<Mv, 2> mvs,
+        std::array<Mv, 2> const& preds,
+        int rounds
+    );
+
     // Adds `choice`, made with the prediction in slot `prediction`, to the block's candidates
     // in the form the syntax codes, unless that is there already.
     void add_inter_candidate(InterChoice const& choice, size_t prediction);
@@ -1554,10 +1598,12 @@ class SuperblockSearch {
     // from the first `predictors` entries of each reference's stack, and with each
     // reference's refined NEWMV vector in `new_mvs`, NEW_NEWMV, NEAR_NEWMV and NEW_NEARMV.
     void add_compound_candidates(
+        PartitionBlock const& block,
         std::array<int8_t, 2> refs,
         size_t slot,
         int predictors,
-        std::array<Mv, 2> const& new_mvs
+        std::array<Mv, 2> const& new_mvs,
+        InterToolPlan const& plan
     );
 
     // The pairs of the block's references the policy has the search try, in the frame's
@@ -1567,7 +1613,8 @@ class SuperblockSearch {
         InterFeatures const& features,
         std::span<int const> chosen,
         int predictors,
-        std::span<Mv const> new_mvs
+        std::span<Mv const> new_mvs,
+        InterToolPlan const& plan
     );
 
     // Keeps the `keep` candidates of least prediction cost (luma SATD and the mode info rate

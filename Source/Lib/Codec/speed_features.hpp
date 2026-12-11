@@ -200,6 +200,11 @@ struct PictureFeatures {
     // Pairs of the ranked references the inter search tries as compounds (the plain average);
     // 0 turns reference_select off.
     uint8_t inter_compound_count = 2;
+    // Joint refinement of a compound's vectors (`inter_tool_plan`): each vector searched again
+    // against the other's prediction. 0 none: the pair takes each reference's NEWMV vector;
+    // 1 NEW_NEWMV, each vector once; 2 NEW_NEARMV and NEAR_NEWMV as well, the new vector
+    // against the near one's prediction; 3 NEW_NEWMV twice.
+    uint8_t inter_joint_search = 0;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
     // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the

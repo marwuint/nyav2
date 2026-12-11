@@ -677,24 +677,16 @@ Rate SuperblockSearch::mv_difference_estimate(Mv const diff, MvPrecision const p
     return rate;
 }
 
-Mv SuperblockSearch::search_new_mv(
-    PartitionBlock const& block,
-    int ref,
-    Mv pred,
-    std::span<FullpelMv const> centres
+Mv SuperblockSearch::search_vector(
+    SearchBlock const& target,
+    int const ref,
+    Mv const pred,
+    VectorSearch const& search
 ) {
-    ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
-    PlaneRect const area =
-        plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
-    SearchBlock const target{
-        .source = source.subview(area.x, area.y, area.width, area.height),
-        .x = area.x,
-        .y = area.y,
-    };
     SearchPlane const plane =
         search_plane(picture_.references[static_cast<size_t>(ref)]->reconstruction(), 0);
     MvPrecision const precision = inter_->tools.frame_precision;
-    int64_t const multiplier = satd_multiplier_;
+    int64_t const multiplier = satd_multiplier_ * search.rate_scale;
     // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD.
     auto const mv_cost = [&](Mv const mv) -> MotionCost {
         Mv const diff = mv_difference(mv, pred, precision, false);
@@ -704,25 +696,13 @@ Mv SuperblockSearch::search_new_mv(
         return static_cast<MotionCost>(((int64_t{rate.value} * multiplier) >> rate_shift) >> 8);
     };
     MotionSearchKernels const kernels = motion_kernels(*sequence_.kernels);
-    std::inplace_vector<FullpelMv, max_motion_centres + 1> starts{fullpel(pred)};
-    for (FullpelMv const centre : centres) {
-        if (std::ranges::find(starts, centre) == starts.end()) {
-            starts.push_back(centre);
-        }
-    }
-    constexpr std::array<int, 5> steps{16, 8, 4, 2, 1};
-    int const radius = std::max<int>(1, picture_.features.motion_search_radius);
-    size_t first = 0;
-    while (first + 1 < steps.size() && steps[first] > radius) {
-        ++first;
-    }
     FullpelMatch const coarse = pattern_search(
         target,
         plane,
         {
-            .starts = starts,
+            .starts = search.starts,
             .pattern = diamond_pattern,
-            .steps = std::span{steps}.subspan(first),
+            .steps = search.steps,
             .max_moves = 4,
         },
         mv_cost,
@@ -732,8 +712,8 @@ Mv SuperblockSearch::search_new_mv(
         return to_mv(coarse.mv);
     }
     std::inplace_vector<Mv, 2> subpel_starts{to_mv(coarse.mv)};
-    if (pred != to_mv(coarse.mv)) {
-        subpel_starts.push_back(pred);
+    if (search.subpel_start != to_mv(coarse.mv)) {
+        subpel_starts.push_back(search.subpel_start);
     }
     SubpelRefinement const refinement = subpel_refinement(picture_.features);
     SubpelMatch const fine = subpel_search(
@@ -751,6 +731,102 @@ Mv SuperblockSearch::search_new_mv(
         kernels
     );
     return fine.mv;
+}
+
+Mv SuperblockSearch::search_new_mv(
+    PartitionBlock const& block,
+    int ref,
+    Mv pred,
+    std::span<FullpelMv const> centres
+) {
+    ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
+    PlaneRect const area =
+        plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
+    SearchBlock const target{
+        .source = source.subview(area.x, area.y, area.width, area.height),
+        .x = area.x,
+        .y = area.y,
+    };
+    std::inplace_vector<FullpelMv, max_motion_centres + 1> starts{fullpel(pred)};
+    for (FullpelMv const centre : centres) {
+        if (std::ranges::find(starts, centre) == starts.end()) {
+            starts.push_back(centre);
+        }
+    }
+    constexpr std::array<int, 5> steps{16, 8, 4, 2, 1};
+    int const radius = std::max<int>(1, picture_.features.motion_search_radius);
+    size_t first = 0;
+    while (first + 1 < steps.size() && steps[first] > radius) {
+        ++first;
+    }
+    return search_vector(
+        target,
+        ref,
+        pred,
+        {.starts = starts, .steps = std::span{steps}.subspan(first), .subpel_start = pred}
+    );
+}
+
+Mv SuperblockSearch::search_joint_mv(
+    PartitionBlock const& block,
+    int const ref,
+    Mv const start,
+    Mv const pred,
+    ConstInterPredView const other
+) {
+    PlaneRect const area =
+        plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
+    // The other reference's prediction as samples: its average with itself.
+    PlaneView const
+        rounded(buffers_.inter_prediction[0].data(), other.width, other.width, other.height);
+    sequence_.kernels->compound_average(other, other, cwp_equal, rounded, sequence_.bit_depth);
+    // The source this reference would have to predict for the average of the two to equal the
+    // source: 2 * source - other (VVenC's bi-prediction refinement). Clipping it to the sample
+    // range changes the SAD of every prediction by the same amount, so not the best vector.
+    ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
+    int const max = max_sample(sequence_.bit_depth);
+    PlaneView const wanted(buffers_.joint_target.data(), area.width, area.width, area.height);
+    for (int y = 0; y < area.height; ++y) {
+        std::span<Sample const> const src =
+            source.row(area.y + y).subspan(static_cast<size_t>(area.x));
+        std::span<Sample const> const fixed = std::as_const(rounded).row(y);
+        std::span<Sample> const out = wanted.row(y);
+        for (size_t x = 0; x < out.size(); ++x) {
+            out[x] = static_cast<Sample>(std::clamp((2 * int{src[x]}) - int{fixed[x]}, 0, max));
+        }
+    }
+    SearchBlock const target{.source = wanted, .x = area.x, .y = area.y};
+    std::array<FullpelMv, 1> const starts{fullpel(start)};
+    constexpr std::array<int, 2> steps{2, 1};
+    // The SAD against the wanted source is twice the error of the average.
+    return search_vector(
+        target,
+        ref,
+        pred,
+        {.starts = starts, .steps = steps, .subpel_start = start, .rate_scale = 2}
+    );
+}
+
+std::array<Mv, 2> SuperblockSearch::search_joint_pair(
+    PartitionBlock const& block,
+    std::array<int8_t, 2> const refs,
+    std::array<Mv, 2> mvs,
+    std::array<Mv, 2> const& preds,
+    int const rounds
+) {
+    for (int round = 0; round < rounds; ++round) {
+        std::array<Mv, 2> const before = mvs;
+        for (size_t list = 0; list < 2; ++list) {
+            size_t const fixed = 1 - list;
+            ConstInterPredView const other =
+                luma_list_prediction(block, refs[fixed], mvs[fixed], InterpFilter::EightTap, fixed);
+            mvs[list] = search_joint_mv(block, refs[list], mvs[list], preds[list], other);
+        }
+        if (mvs == before) {
+            break;
+        }
+    }
+    return mvs;
 }
 
 InterFeatures SuperblockSearch::reference_features(
@@ -853,10 +929,12 @@ Mv SuperblockSearch::add_reference_candidates(
 }
 
 void SuperblockSearch::add_compound_candidates(
+    PartitionBlock const& block,
     std::array<int8_t, 2> const refs,
     size_t const slot,
     int const predictors,
-    std::array<Mv, 2> const& new_mvs
+    std::array<Mv, 2> const& new_mvs,
+    InterToolPlan const& plan
 ) {
     ReferencePrediction const& prediction = buffers_.inter_predictions[slot];
     int const limit = std::min(predictors, max_compound_predictors);
@@ -883,12 +961,47 @@ void SuperblockSearch::add_compound_candidates(
             add(PredictionMode::NearNearMv, i, j, {});
         }
     }
+    // The NEW vectors: each reference's own search result, or with joint refinement the
+    // vectors searched again for the pair around its first predictors (the other entries
+    // take them too).
+    std::array<Mv, 2> new_new = new_mvs;
+    std::array<Mv, 2> new_near = new_mvs;
+    std::array<Mv, 2> near_new = new_mvs;
+    bool const fits =
+        static_cast<size_t>(block_width(block.size)) * static_cast<size_t>(block_height(block.size))
+        <= ModeDecisionScratch::Buffers::list_slot_samples;
+    if (plan.joint_rounds > 0 && fits) {
+        auto const& first = prediction.stack.candidates[0];
+        new_new = search_joint_pair(block, refs, new_mvs, first.mv, plan.joint_rounds);
+        if (plan.joint_near) {
+            new_near[0] = search_joint_mv(
+                block,
+                refs[0],
+                new_mvs[0],
+                first.mv[0],
+                luma_list_prediction(block, refs[1], first.mv[1], InterpFilter::EightTap, 1)
+            );
+            near_new[1] = search_joint_mv(
+                block,
+                refs[1],
+                new_mvs[1],
+                prediction.list_mvs[1][0],
+                luma_list_prediction(
+                    block,
+                    refs[0],
+                    prediction.list_mvs[0][0],
+                    InterpFilter::EightTap,
+                    0
+                )
+            );
+        }
+    }
     for (int drl = 0; drl < stack_drls; ++drl) {
-        add(PredictionMode::NewNewMv, drl, 0, new_mvs);
-        add(PredictionMode::NewNearMv, drl, 0, new_mvs);
+        add(PredictionMode::NewNewMv, drl, 0, new_new);
+        add(PredictionMode::NewNearMv, drl, 0, drl == 0 ? new_near : new_mvs);
     }
     for (int drl = 0; drl < std::min(first_drls, second_drls); ++drl) {
-        add(PredictionMode::NearNewMv, drl, drl, new_mvs);
+        add(PredictionMode::NearNewMv, drl, drl, drl == 0 ? near_new : new_mvs);
     }
 }
 
@@ -897,7 +1010,8 @@ void SuperblockSearch::search_compounds(
     InterFeatures const& features,
     std::span<int const> const chosen,
     int const predictors,
-    std::span<Mv const> const new_mvs
+    std::span<Mv const> const new_mvs,
+    InterToolPlan const& plan
 ) {
     CompoundFeatures compound{.block = features.block, .references = {}};
     for (int const ref : chosen) {
@@ -936,10 +1050,12 @@ void SuperblockSearch::search_compounds(
             false
         );
         add_compound_candidates(
+            block,
             pair_refs,
             slot,
             std::min(predictors, compound_predictors),
-            {new_mvs[pair.first], new_mvs[pair.second]}
+            {new_mvs[pair.first], new_mvs[pair.second]},
+            plan
         );
     }
 }
@@ -1003,6 +1119,7 @@ void SuperblockSearch::search_inter(
     }
     int const predictors = std::max(1, static_cast<int>(std::min<uint8_t>(answer.refine_count, 8)));
 
+    InterToolPlan const plan = inter_tool_plan(picture_.features);
     buffers_.inter_candidates.clear();
     buffers_.list_keys.clear();
     std::array<Mv, refs_per_frame> new_mvs{};
@@ -1018,7 +1135,7 @@ void SuperblockSearch::search_inter(
     // Compounds and skip mode, on blocks of 8x8 and more (the syntax also allows thin ones).
     bool const two_lists = std::min(block_width(block.size), block_height(block.size)) >= 8;
     if (two_lists && inter_->tools.reference_select && chosen.size() >= 2) {
-        search_compounds(block, inter_features, chosen, predictors, new_mvs);
+        search_compounds(block, inter_features, chosen, predictors, new_mvs, plan);
     }
     if (two_lists && inter_->tools.skip_mode_present) {
         std::array<int8_t, 2> const pair = skip_mode_pair(block);
@@ -1051,7 +1168,7 @@ void SuperblockSearch::search_inter(
         block,
         stage_size(answer.exact_count, buffers_.inter_candidates.size()),
         answer.exact_margin,
-        inter_tool_plan(picture_.features)
+        plan
     );
 
     // The exact stage: each candidate skipped, then with its residual coded (skip mode only

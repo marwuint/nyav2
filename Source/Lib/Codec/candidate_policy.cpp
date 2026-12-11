@@ -991,8 +991,12 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
     }
 }
 
-InterToolPlan inter_tool_plan(PictureFeatures const& /*speed*/) {
-    return {};
+InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
+    InterToolPlan plan;
+    plan.joint_rounds =
+        speed.inter_joint_search >= 3 ? 2 : std::min<uint8_t>(speed.inter_joint_search, 1);
+    plan.joint_near = speed.inter_joint_search >= 2;
+    return plan;
 }
 
 MotionCentres PresetPolicy::motion_centres(MotionFeatures const& features) const {

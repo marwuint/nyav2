@@ -274,6 +274,14 @@ EncoderConfig decision_models(bool coarse) {
     return with_features(on, coarse);
 }
 
+// The inter tools at their widest levels, at a preset that tries compounds.
+EncoderConfig inter_tools() {
+    constexpr std::array<char const*, 1> on{"inter_joint_search=3"};
+    EncoderConfig config = with_features(on, false);
+    config.preset = 8;
+    return config;
+}
+
 // Each model changes what the search codes: a rule that never reached its model would leave
 // the stream of the fixed rules.
 void the_decision_models_reach_the_search() {
@@ -717,6 +725,8 @@ int main() {
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
     the_decision_models_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);
+    identical_for_every_thread_count("inter tools", inter_tools(), 12);
+    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     identical_for_every_thread_count(
         "every in-loop filter inside tiles",
