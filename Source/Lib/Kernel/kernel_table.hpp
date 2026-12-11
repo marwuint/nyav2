@@ -4,6 +4,7 @@
 #include "Dsp/block_match.hpp"
 #include "Dsp/distortion.hpp"
 #include "Dsp/residual.hpp"
+#include "Entropy/level_contexts.hpp"
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
 #include "Filter/deblock_kernels.hpp"
@@ -123,6 +124,15 @@ struct KernelTable {
         std::span<Coeff const> levels,
         std::span<uint8_t const> quantizer,
         std::span<Coeff> out
+    );
+    // The coefficient contexts of a whole block (Entropy/level_contexts.hpp), for the rate of
+    // its levels.
+    void (*level_contexts)(
+        std::span<int32_t const> coeff,
+        LevelContextBlock const& block,
+        std::span<uint8_t> levels,
+        std::span<uint8_t> base,
+        std::span<uint8_t> br
     );
 
     // Intra: indexed by `IntraPredictor`.

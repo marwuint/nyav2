@@ -4,6 +4,7 @@
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/intra_variants.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Kernel/level_contexts_variants.hpp"
 #include "Kernel/quant_variants.hpp"
 #include "Kernel/refinement_variants.hpp"
 #include "Kernel/rounding_variants.hpp"
@@ -373,10 +374,7 @@ constexpr std::array entries{
     ),
     entry<&KernelTable::tcq_search>("tcq_search", nyav2::test::check_tcq_search),
     entry<&KernelTable::coeff_error>("coeff_error", nyav2::test::check_coeff_error),
-    entry<&KernelTable::scan_end_scaled>(
-        "scan_end_scaled",
-        nyav2::test::check_scan_end_scaled
-    ),
+    entry<&KernelTable::scan_end_scaled>("scan_end_scaled", nyav2::test::check_scan_end_scaled),
     entry<&KernelTable::round_plain_levels>(
         "round_plain_levels",
         nyav2::test::check_round_plain_levels
@@ -386,6 +384,7 @@ constexpr std::array entries{
         nyav2::test::check_round_tcq_levels
     ),
     entry<&KernelTable::tcq_indices>("tcq_indices", nyav2::test::check_tcq_indices),
+    entry<&KernelTable::level_contexts>("level_contexts", nyav2::test::check_level_contexts),
     entry<&KernelTable::predict_intra>("predict_intra", nyav2::test::check_predict_intra),
     entry<&KernelTable::predict_directional_z1_idif>(
         "predict_directional_z1_idif",

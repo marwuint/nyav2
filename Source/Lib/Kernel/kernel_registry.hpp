@@ -32,6 +32,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .round_plain_levels = round_plain_levels,
     .round_tcq_levels = round_tcq_levels,
     .tcq_indices = tcq_indices,
+    .level_contexts = level_contexts,
     .predict_intra = scalar_intra_predictors,
     .predict_directional_z1_idif = predict_directional_z1_idif,
     .predict_directional_z2_idif = predict_directional_z2_idif,

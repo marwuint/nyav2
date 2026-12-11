@@ -58,6 +58,7 @@ constexpr KernelTable avx2_table = [] {
     table.round_plain_levels = avx2::round_plain_levels;
     table.round_tcq_levels = avx2::round_tcq_levels;
     table.tcq_indices = avx2::tcq_indices;
+    table.level_contexts = avx2::level_contexts;
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;

@@ -71,7 +71,8 @@ int scan_end_scaled(
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         __m256i const reaches = _mm256_cmpgt_epi64(yy_loadu_256(scaled.data() + i), below);
-        __m256i const next = _mm256_add_epi64(_mm256_cvtepu16_epi64(xx_loadl_64(iscan.data() + i)), one);
+        __m256i const next =
+            _mm256_add_epi64(_mm256_cvtepu16_epi64(xx_loadl_64(iscan.data() + i)), one);
         best = _mm256_max_epu32(best, _mm256_and_si256(next, reaches));
     }
     __m128i m = _mm_max_epu32(_mm256_castsi256_si128(best), _mm256_extracti128_si256(best, 1));
@@ -96,8 +97,10 @@ void round_plain_levels(
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
         auto const level = [&](size_t const at) {
-            __m256i const sum =
-                _mm256_add_epi64(yy_loadu_256(scaled.data() + at), rounding_offsets_4(rounding, at));
+            __m256i const sum = _mm256_add_epi64(
+                yy_loadu_256(scaled.data() + at),
+                rounding_offsets_4(rounding, at)
+            );
             return rounding_min_epi64(_mm256_srli_epi64(sum, rounding_bits), top);
         };
         __m256i const magnitude = rounding_narrow(level(i), level(i + 4));
@@ -113,7 +116,8 @@ void round_plain_levels(
         // The scalar kernel's tail: the same arithmetic, one coefficient at a time.
         for (; i < n; ++i) {
             int64_t const sum = scaled[i] + rounding.at(static_cast<int>(i));
-            auto const level = static_cast<int32_t>(std::min<int64_t>(sum >> rounding_bits, rounding_max_level));
+            auto const level =
+                static_cast<int32_t>(std::min<int64_t>(sum >> rounding_bits, rounding_max_level));
             out[i] = coeff[i] < 0 ? -level : level;
         }
     }
@@ -131,17 +135,21 @@ void round_tcq_levels(
     __m256i const unit = _mm256_set1_epi64x(int64_t{1} << rounding_bits);
     __m256i const one = _mm256_set1_epi64x(1);
     __m256i const unit_less_one = _mm256_set1_epi64x((int64_t{1} << rounding_bits) - 1);
+
     // Both quantizers' levels of positions i to i + 3, as 64-bit lanes.
     struct Pair {
         __m256i zero;
         __m256i one;
     };
+
     auto const levels = [&](size_t const at) {
         __m256i const s = yy_loadu_256(scaled.data() + at);
         __m256i const offset = rounding_offsets_4(rounding, at);
         __m256i const twice = _mm256_add_epi64(offset, offset);
-        __m256i const l0 =
-            rounding_min_epi64(_mm256_srli_epi64(_mm256_add_epi64(s, twice), rounding_bits + 1), top0);
+        __m256i const l0 = rounding_min_epi64(
+            _mm256_srli_epi64(_mm256_add_epi64(s, twice), rounding_bits + 1),
+            top0
+        );
         // Above one lattice step: quantizer 0 of the scaled value less one step, plus one.
         __m256i const shifted = _mm256_sub_epi64(s, unit);
         __m256i const upper = rounding_min_epi64(
@@ -167,13 +175,17 @@ void round_tcq_levels(
     for (; i < n; ++i) {
         int64_t const s = scaled[i];
         int64_t const offset = rounding.at(static_cast<int>(i));
-        level0[i] = static_cast<int32_t>(std::min<int64_t>((s + (2 * offset)) >> (rounding_bits + 1), rounding_max_tcq_level_0));
-        level1[i] = s < (int64_t{1} << rounding_bits)
-                        ? static_cast<int32_t>(s >= (int64_t{1} << rounding_bits) - offset)
-                        : static_cast<int32_t>(std::min<int64_t>(
-                              ((s - (int64_t{1} << rounding_bits) + (2 * offset)) >> (rounding_bits + 1)) + 1,
-                              rounding_max_tcq_level_1
-                          ));
+        level0[i] = static_cast<int32_t>(
+            std::min<int64_t>((s + (2 * offset)) >> (rounding_bits + 1), rounding_max_tcq_level_0)
+        );
+        level1[i] =
+            s < (int64_t{1} << rounding_bits)
+                ? static_cast<int32_t>(s >= (int64_t{1} << rounding_bits) - offset)
+                : static_cast<int32_t>(std::min<int64_t>(
+                      ((s - (int64_t{1} << rounding_bits) + (2 * offset)) >> (rounding_bits + 1))
+                          + 1,
+                      rounding_max_tcq_level_1
+                  ));
     }
 }
 

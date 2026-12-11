@@ -503,7 +503,8 @@ int dequantize_levels(
             }
         }
         std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
-        block.kernels->tcq_indices(levels, std::span{quantizer}.first(levels.size()), signed_indices);
+        block.kernels
+            ->tcq_indices(levels, std::span{quantizer}.first(levels.size()), signed_indices);
         indices = signed_indices;
     }
     block.kernels->dequantize_block(
@@ -552,7 +553,15 @@ Evaluated evaluate(
         return e;
     }
     e.distortion = sums.error << scale;
-    e.rate = coeff_rate(ctx, with_levels(block, levels), {.first = 0, .end = e.eob});
+    // The vector contexts pass pays from about this many coded coefficients up (measured by the
+    // kernel bench); a shorter block keeps the scalar contexts.
+    constexpr int level_contexts_min_eob = 12;
+    e.rate = coeff_rate(
+        ctx,
+        with_levels(block, levels),
+        {.first = 0, .end = e.eob},
+        e.eob >= level_contexts_min_eob ? block.kernels->level_contexts : nullptr
+    );
     e.cost = rd_cost(block.rdmult, e.rate.total(), e.distortion);
     return e;
 }
@@ -630,13 +639,12 @@ int plain_rounding(
     }
     kernels.round_plain_levels(block.coeff, facts.scaled, block.rounding, levels);
     // A level is non-zero where the scaled value reaches `256 - offset`.
-    int const eob =
-        uniform ? kernels.scan_end_scaled(
-                      facts.scaled,
-                      ctx.scan.iscan,
-                      lattice_unit - block.rounding.uniform
-                  )
-                : end_of_block(levels, scan);
+    int const eob = uniform ? kernels.scan_end_scaled(
+                                  facts.scaled,
+                                  ctx.scan.iscan,
+                                  lattice_unit - block.rounding.uniform
+                              )
+                            : end_of_block(levels, scan);
     if (eob > 1 && parity_hiding_on(block.syntax)) {
         int num_nz = 0;
         int parity = 0;

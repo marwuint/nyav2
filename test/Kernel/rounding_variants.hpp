@@ -76,7 +76,11 @@ struct RoundingCase {
     uint8_t uniform;
 };
 
-[[nodiscard]] inline RoundingCase rounding_case(int const length, int const trial, std::mt19937& rng) {
+[[nodiscard]] inline RoundingCase rounding_case(
+    int const length,
+    int const trial,
+    std::mt19937& rng
+) {
     std::uniform_int_distribution<int> byte(0, 255);
     return {
         .length = length,
@@ -162,7 +166,8 @@ inline void check_round_plain_levels(KernelTable const& table, std::mt19937& rng
                 scaled[i] = rounding_scaled(rng, offset);
             }
             RoundingOffsets const rounding{
-                .per_position = std::span<uint8_t const>(offsets.view().data, c.per_position ? n : 0),
+                .per_position =
+                    std::span<uint8_t const>(offsets.view().data, c.per_position ? n : 0),
                 .uniform = c.uniform,
             };
             std::span<Coeff const> const signs(coeff.view().data, n);
@@ -205,7 +210,8 @@ inline void check_round_tcq_levels(KernelTable const& table, std::mt19937& rng) 
                 scaled[i] = rounding_scaled(rng, offset);
             }
             RoundingOffsets const rounding{
-                .per_position = std::span<uint8_t const>(offsets.view().data, c.per_position ? n : 0),
+                .per_position =
+                    std::span<uint8_t const>(offsets.view().data, c.per_position ? n : 0),
                 .uniform = c.uniform,
             };
             std::span<int64_t const> const values(scaled.view().data, n);

@@ -68,24 +68,16 @@ inline constexpr int64_t rounding_max_scaled = int64_t{1} << 52;
 // Plain rounding without TCQ: `out[i]` is `min((scaled[i] + offset) >> 8, 2^20 - 1)` with the
 // sign of `coeff[i]` (the nearest level, or the upper of the two around the coefficient when
 // it is at least `256 - offset` 256ths of the way).
-void round_plain_levels(
-    std::span<Coeff const> coeff,
-    std::span<int64_t const> scaled,
-    RoundingOffsets const& rounding,
-    std::span<Coeff> out
-) NY_PRE(scaled.size() == coeff.size() && out.size() == coeff.size())
-    NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
+void round_plain_levels(std::span<Coeff const> coeff, std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<Coeff> out) NY_PRE(
+    scaled.size() == coeff.size() && out.size() == coeff.size()
+) NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
 
 // Plain rounding with TCQ: the unsigned level of each coefficient in quantizer 0 (even half
 // steps) and in quantizer 1 (zero and the odd ones), the nearer reconstruction under the
 // rounding offset of the position (`round_tcq` of Codec/rdoq.cpp).
-void round_tcq_levels(
-    std::span<int64_t const> scaled,
-    RoundingOffsets const& rounding,
-    std::span<int32_t> level0,
-    std::span<int32_t> level1
-) NY_PRE(level0.size() == scaled.size() && level1.size() == scaled.size())
-    NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
+void round_tcq_levels(std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<int32_t> level0, std::span<int32_t> level1) NY_PRE(
+    level0.size() == scaled.size() && level1.size() == scaled.size()
+) NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
 
 // The signed TCQ index of each level of a block: 0 for level 0, else `2 * level - quantizer`
 // with the sign of the level (spec 7.14.4). `quantizer` is 0 or 1 where `levels` is not 0 and
@@ -104,21 +96,13 @@ namespace avx2 {
     int64_t threshold
 ) NY_PRE(scaled.size() == iscan.size() && threshold >= 0);
 
-void round_plain_levels(
-    std::span<Coeff const> coeff,
-    std::span<int64_t const> scaled,
-    RoundingOffsets const& rounding,
-    std::span<Coeff> out
-) NY_PRE(scaled.size() == coeff.size() && out.size() == coeff.size())
-    NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
+void round_plain_levels(std::span<Coeff const> coeff, std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<Coeff> out) NY_PRE(
+    scaled.size() == coeff.size() && out.size() == coeff.size()
+) NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
 
-void round_tcq_levels(
-    std::span<int64_t const> scaled,
-    RoundingOffsets const& rounding,
-    std::span<int32_t> level0,
-    std::span<int32_t> level1
-) NY_PRE(level0.size() == scaled.size() && level1.size() == scaled.size())
-    NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
+void round_tcq_levels(std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<int32_t> level0, std::span<int32_t> level1) NY_PRE(
+    level0.size() == scaled.size() && level1.size() == scaled.size()
+) NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
 
 void tcq_indices(
     std::span<Coeff const> levels,
@@ -136,21 +120,13 @@ namespace avx512 {
     int64_t threshold
 ) NY_PRE(scaled.size() == iscan.size() && threshold >= 0);
 
-void round_plain_levels(
-    std::span<Coeff const> coeff,
-    std::span<int64_t const> scaled,
-    RoundingOffsets const& rounding,
-    std::span<Coeff> out
-) NY_PRE(scaled.size() == coeff.size() && out.size() == coeff.size())
-    NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
+void round_plain_levels(std::span<Coeff const> coeff, std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<Coeff> out) NY_PRE(
+    scaled.size() == coeff.size() && out.size() == coeff.size()
+) NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
 
-void round_tcq_levels(
-    std::span<int64_t const> scaled,
-    RoundingOffsets const& rounding,
-    std::span<int32_t> level0,
-    std::span<int32_t> level1
-) NY_PRE(level0.size() == scaled.size() && level1.size() == scaled.size())
-    NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
+void round_tcq_levels(std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<int32_t> level0, std::span<int32_t> level1) NY_PRE(
+    level0.size() == scaled.size() && level1.size() == scaled.size()
+) NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
 
 void tcq_indices(
     std::span<Coeff const> levels,

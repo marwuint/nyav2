@@ -56,8 +56,10 @@ int scan_end_scaled(
         __mmask8 const live = rounding_live(n, i);
         __m512i const value = _mm512_maskz_loadu_epi64(live, scaled.data() + i);
         __mmask8 const reaches = _mm512_mask_cmpge_epi64_mask(live, value, limit);
-        __m512i const next =
-            _mm512_add_epi64(_mm512_cvtepu16_epi64(_mm_maskz_loadu_epi16(live, iscan.data() + i)), one);
+        __m512i const next = _mm512_add_epi64(
+            _mm512_cvtepu16_epi64(_mm_maskz_loadu_epi16(live, iscan.data() + i)),
+            one
+        );
         best = _mm512_mask_max_epu64(best, reaches, best, next);
     }
     return static_cast<int>(_mm512_reduce_max_epu64(best));
@@ -112,18 +114,22 @@ void round_tcq_levels(
     __m512i const unit = _mm512_set1_epi64(int64_t{1} << rounding_bits);
     __m512i const one = _mm512_set1_epi64(1);
     __m512i const unit_less_one = _mm512_set1_epi64((int64_t{1} << rounding_bits) - 1);
+
     struct Pair {
         __m256i zero;
         __m256i one;
     };
+
     // Both quantizers' levels of positions at to at + 7, as 32-bit lanes.
     auto const levels = [&](size_t const at) {
         __mmask8 const live = rounding_live(n, at);
         __m512i const s = _mm512_maskz_loadu_epi64(live, scaled.data() + at);
         __m512i const offset = rounding_offsets_8(rounding, at, live);
         __m512i const twice = _mm512_add_epi64(offset, offset);
-        __m512i const l0 =
-            _mm512_min_epi64(_mm512_srli_epi64(_mm512_add_epi64(s, twice), rounding_bits + 1), top0);
+        __m512i const l0 = _mm512_min_epi64(
+            _mm512_srli_epi64(_mm512_add_epi64(s, twice), rounding_bits + 1),
+            top0
+        );
         // Above one lattice step: quantizer 0 of the scaled value less one step, plus one.
         __m512i const upper = _mm512_min_epi64(
             _mm512_add_epi64(
@@ -145,7 +151,8 @@ void round_tcq_levels(
     for (size_t i = 0; i < n; i += 16) {
         auto const live = lanes_mask_32(n - i < 16 ? n - i : 16);
         Pair const a = levels(i);
-        Pair const b = i + 8 < n ? levels(i + 8) : Pair{_mm256_setzero_si256(), _mm256_setzero_si256()};
+        Pair const b =
+            i + 8 < n ? levels(i + 8) : Pair{_mm256_setzero_si256(), _mm256_setzero_si256()};
         _mm512_mask_storeu_epi32(
             level0.data() + i,
             live,
