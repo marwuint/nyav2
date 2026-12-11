@@ -3,6 +3,7 @@
 
     python3 tools/nn_export.py export DESC.json WEIGHTS.npz CALIBRATION.npz OUT_PREFIX
     python3 tools/nn_export.py avm-intra-mlp [--avm-enc DIR] [--clip Y4M] [--write]
+    python3 tools/nn_export.py avm-models [--avm-enc DIR] [--recorded FILE.svnt] [--write]
     python3 tools/nn_export.py vectors [OUT.svnt]
 
 `export` reads a float model (a JSON layer list and NumPy arrays, no framework), runs it on
@@ -11,7 +12,9 @@ description: OUT_PREFIX.int.nynn, the quantised model the reproducible integer r
 and OUT_PREFIX.float.nynn, the same layers in float. `avm-intra-mlp` ports AVM's intra mode
 MLP (avm-enc/av2/encoder/intra_mode_mlp_weights.h), reports how often the two models agree
 with AVM's float inference, and with --write updates the library's embedded model and the test
-vectors. `vectors` writes random models of every layer kind with inputs and the expected
+vectors. `avm-models` ports the other AVM models the encoder can feed (the transform type
+networks and the partition MLPs, see Source/Lib/Nn/avm_models.hpp), calibrated on the inputs
+`nyav2-model-score --features-out` recorded from real encodes. `vectors` writes random models of every layer kind with inputs and the expected
 outputs of the integer and float references below; test/Nn/nn_runtime_test.cpp must match
 the integer outputs bit for bit.
 
@@ -46,6 +49,7 @@ Calibration .npz: "features" [N, F] integers, "patch" [N, C, H, W] samples, "bit
 """
 import argparse
 import json
+import os
 import pathlib
 import re
 import struct
@@ -55,6 +59,9 @@ import time
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# The avm-enc checkout: beside this repository, or where AVM_ENC_DIR says (a git worktree lives
+# elsewhere).
+AVM_ENC = os.environ.get("AVM_ENC_DIR", str(ROOT.parent / "av2-ref/avm-enc"))
 
 MODEL_MAGIC = b"SVNN"
 MODEL_VERSION = 1
@@ -892,6 +899,212 @@ def command_avm_intra_mlp(args) -> int:
 
 
 # ---------------------------------------------------------------------------------------------
+# The other AVM models the encoder can feed: the transform type networks
+# (av2/encoder/tx_prune_model_weights.h, prune_tx_2D of tx_search.c) and the partition MLPs
+# (partition_mlp_{kf,inter}_weights.h, partition_mlp.c). The order is that of `AvmModel` in
+# Source/Lib/Nn/avm_models.hpp, after the intra mode MLP.
+
+LEARNED_ONE = 1 << 16  # Codec/learned_features.hpp: a fraction of 1, and the scale of a logarithm.
+AVM_TX_SIZES = ("4x4", "8x8", "16x16", "4x8", "8x4", "8x16", "16x8", "4x16", "16x4")
+
+
+def dense_stack(tensors: list, activation_last: str = "none") -> tuple[list, dict]:
+    """Layers and weights of a stack of dense layers given as [(w [out][in], b), ...]."""
+    layers, weights = [], {}
+    for i, (w, b) in enumerate(tensors):
+        weights[f"w{i}"] = np.ascontiguousarray(w, dtype=np.float32)
+        weights[f"b{i}"] = np.asarray(b, dtype=np.float32)
+        last = i == len(tensors) - 1
+        layers.append(
+            {
+                "type": "dense",
+                "units": int(w.shape[0]),
+                "weights": f"w{i}",
+                "bias": f"b{i}",
+                "activation": activation_last if last else "relu",
+            }
+        )
+    return layers, weights
+
+
+def avm_model_list(avm_enc: pathlib.Path) -> list:
+    """Every model `avm-models` exports: name, description, weights, AVM's output rounding and
+    the largest legal value of each feature."""
+    encoder = avm_enc / "av2/encoder"
+    models = []
+
+    _, arrays = read_avm_arrays(encoder / "tx_prune_model_weights.h")
+    fraction = {"kind": "value", "scale": 1.0 / LEARNED_ONE, "offset": 0.0}
+    for size in AVM_TX_SIZES:
+        # 16x16 has one network for both directions.
+        for direction in ("",) if size == "16x16" else ("_hor", "_ver"):
+            stem = f"{size}{direction}"
+            tensors = []
+            for layer in (0, 1):
+                b = arrays[f"av2_tx_type_nn_bias_{stem}_layer{layer}"]
+                w = arrays[f"av2_tx_type_nn_weights_{stem}_layer{layer}"].reshape(b.size, -1)
+                tensors.append((w, b))
+            inputs = tensors[0][0].shape[1]
+            layers, weights = dense_stack(tensors)
+            models.append(
+                {
+                    "name": f"avm_tx_type_{stem}",
+                    "desc": {
+                        "feature_set": f"avm_tx_type_{inputs}_v1",
+                        "features": [fraction] * inputs,
+                        "outputs": 4,
+                        "layers": layers,
+                    },
+                    "weights": weights,
+                    # av2_nn_predict(..., reduce_prec = 1) rounds its outputs to 1/512.
+                    "round_512": True,
+                    "largest": [LEARNED_ONE] * inputs,
+                }
+            )
+
+    log = 1.0 / LEARNED_ONE
+    partition_features = [fraction] * 32 + [
+        {"kind": "value", "scale": log / 12.0, "offset": 0.0},  # ln(1 + variance) / 12
+        {"kind": "value", "scale": 1.0 / 18.0, "offset": 0.0},  # BLOCK_SIZE / 18
+        {"kind": "value", "scale": 1.0 / 255.0, "offset": 0.0},  # qindex / 255
+        {"kind": "value", "scale": log / 30.0, "offset": 0.0},  # ln(1 + cost of NONE) / 30
+        {"kind": "value", "scale": 0.1, "offset": 0.0},  # (above partition + 1) / 10
+        {"kind": "value", "scale": 0.1, "offset": 0.0},  # (left partition + 1) / 10
+    ]
+    for prefix, name in (("kf", "key"), ("inter", "inter")):
+        _, arrays = read_avm_arrays(encoder / f"partition_mlp_{prefix}_weights.h")
+        tensors = []
+        for layer in (0, 1, 2):
+            b = arrays[f"{prefix}_b{layer}"]
+            tensors.append((arrays[f"{prefix}_w{layer}"].reshape(b.size, -1), b))
+        layers, weights = dense_stack(tensors)
+        models.append(
+            {
+                "name": f"avm_partition_mlp_{name}",
+                "desc": {
+                    "feature_set": "avm_partition_mlp_v1",
+                    "features": partition_features,
+                    "outputs": 4,
+                    "layers": layers,
+                },
+                "weights": weights,
+                "round_512": False,
+                "largest": [LEARNED_ONE] * 32 + [20 * LEARNED_ONE, 18, 255, 44 * LEARNED_ONE, 10, 10],
+            }
+        )
+    return models
+
+
+def avm_nn_predict(model: dict, features) -> np.ndarray:
+    """AVM's av2_nn_predict_c (and partition_mlp.c's forward pass) in float32 on integer
+    features: val = bias, then += weight * input for each input in order, ReLU on the hidden
+    layers, and for an NN_CONFIG model the outputs rounded to 1/512 as
+    av2_nn_output_prec_reduce does (the cast truncates toward zero)."""
+    desc = model["desc"]
+    scale = np.array([f["scale"] for f in desc["features"]], dtype=np.float64)
+    x = (np.asarray(features, dtype=np.float64) * scale).astype(np.float32)
+    for layer in desc["layers"]:
+        w = model["weights"][layer["weights"]]
+        s = np.broadcast_to(model["weights"][layer["bias"]], (x.shape[0], w.shape[0])).copy()
+        for j in range(w.shape[1]):
+            s += w[:, j][None, :] * x[:, j : j + 1]
+        x = np.maximum(s, np.float32(0)) if layer["activation"] == "relu" else s
+    if model["round_512"]:
+        x = np.trunc(x * np.float32(512) + np.float32(0.5)).astype(np.float32) * np.float32(1.0 / 512)
+    return x
+
+
+def synthetic_inputs(rng, model: dict, count: int) -> np.ndarray:
+    """Inputs for a model nothing was recorded for: fractions that sum to 1 where the model
+    takes shares, uniform values elsewhere. Good enough to build with, not to calibrate on."""
+    largest = np.array(model["largest"], dtype=np.float64)
+    x = rng.uniform(0.0, 1.0, (count, largest.size)) * largest
+    shares = largest == LEARNED_ONE
+    if shares.any():
+        raw = rng.dirichlet(np.ones(int(shares.sum())) * 0.5, count) * LEARNED_ONE
+        x[:, shares] = raw
+    return np.round(x).astype(np.int64)
+
+
+def command_avm_models(args) -> int:
+    models = avm_model_list(pathlib.Path(args.avm_enc))
+    recorded = {}
+    if args.recorded:
+        for path in args.recorded:
+            _, records = read_tensor_file(pathlib.Path(path))
+            for _, tensors in records:
+                for name, value in tensors.items():
+                    recorded.setdefault(name, []).append(value.astype(np.int64))
+    rng = np.random.default_rng(20261211)
+    report = {}
+    vector_records = []
+    for index, model in enumerate(models):
+        name, desc = model["name"], model["desc"]
+        if name in recorded:
+            inputs = np.concatenate(recorded[name])
+            inputs = inputs[rng.permutation(len(inputs))]
+            source = "recorded"
+        else:
+            inputs = synthetic_inputs(rng, model, 4000)
+            source = "synthetic"
+        # Half calibrates the activation ranges, the other half measures and tests.
+        half = max(1, len(inputs) // 2)
+        calibrate, held_out = inputs[:half], inputs[half:] if len(inputs) > 1 else inputs
+        depth = np.full(len(calibrate), 10)
+        int_bytes = integer_model_bytes(
+            desc, model["weights"], {"features": calibrate, "patch": None, "bit_depth": depth}, args.weight_bits
+        )
+        int_model = parse_model(int_bytes)
+        held_out = held_out[: args.count]
+        depth = np.full(len(held_out), 10)
+        avm = avm_nn_predict(model, held_out)
+        q = run_integer(int_model, held_out, None, depth)
+        real = q.astype(np.float64) / 2.0 ** int_model["frac_bits"]
+        report[name] = {
+            "inputs": source,
+            "calibrated on": int(len(calibrate)),
+            "measured on": int(len(held_out)),
+            "bytes": len(int_bytes),
+            "output_frac_bits": int(int_model["frac_bits"]),
+            "largest |AVM logit|": round(float(np.max(np.abs(avm))), 3),
+            "mean |error|": round(float(np.mean(np.abs(real - avm))), 5),
+            "largest |error|": round(float(np.max(np.abs(real - avm))), 5),
+            "saturated outputs": int(np.sum(np.abs(q) >= ACT_MAX)),
+            "top-1 agrees": round(float(np.mean(topk(q, 1)[:, 0] == topk(avm, 1)[:, 0])), 4),
+        }
+        if args.write:
+            (ROOT / f"Source/Lib/Nn/models/{name}.nynn").parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / f"Source/Lib/Nn/models/{name}.nynn").write_bytes(int_bytes)
+            rows = held_out[:62]
+            low = np.zeros((1, rows.shape[1]), dtype=np.int64)
+            high = np.array(model["largest"], dtype=np.int64)[None, :]
+            rows = np.concatenate([rows, low, high])
+            depth = np.full(len(rows), 10)
+            vector_records.append(
+                (
+                    index,
+                    {
+                        "name": np.frombuffer(name.encode("ascii"), dtype=np.uint8),
+                        "features": rows.astype(np.int32),
+                        "int_scores": run_integer(int_model, rows, None, depth),
+                        "avm_scores": avm_nn_predict(model, rows),
+                        # 1 for a recorded input, 0 for a synthetic one or an extreme, which
+                        # only test exactness.
+                        "realistic": np.concatenate(
+                            [np.full(len(rows) - 2, 1 if source == "recorded" else 0), np.zeros(2)]
+                        ).astype(np.uint8),
+                    },
+                )
+            )
+    print(json.dumps(report, indent=2))
+    if args.write:
+        path = ROOT / "test/Nn/vectors/avm_models.svnt"
+        write_tensor_file(path, "nn_export.py avm-models", vector_records)
+        print(f"wrote {len(models)} models to Source/Lib/Nn/models and {path.relative_to(ROOT)}")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------
 # Random models of every layer kind, for the C++ tests.
 
 
@@ -1076,19 +1289,28 @@ def main() -> int:
     p.add_argument("out")
     p.add_argument("--weight-bits", type=int, default=16)
     p = sub.add_parser("avm-intra-mlp", help="port AVM's intra mode MLP and report agreement")
-    p.add_argument("--avm-enc", default=str(ROOT.parent / "av2-ref/avm-enc"))
+    p.add_argument("--avm-enc", default=AVM_ENC)
     p.add_argument("--clip", action="append", default=[], help="10-bit y4m to take blocks from")
     p.add_argument("--count", type=int, default=4000)
     p.add_argument("--weight-bits", type=int, default=16)
     p.add_argument("--write", action="store_true", help="update the embedded model and test vectors")
+    p = sub.add_parser("avm-models", help="port AVM's transform type networks and partition MLPs")
+    p.add_argument("--avm-enc", default=AVM_ENC)
+    p.add_argument("--recorded", action="append", help="inputs recorded by nyav2-model-score --features-out")
+    p.add_argument("--count", type=int, default=20000, help="held-out inputs to measure on")
+    p.add_argument("--weight-bits", type=int, default=16)
+    p.add_argument("--write", action="store_true", help="update the embedded models and the test vectors")
     p = sub.add_parser("vectors", help="random models of every layer kind for the C++ test")
     p.add_argument("out", nargs="?", default=str(ROOT / "test/Nn/vectors/random_models.svnt"))
     p.add_argument("--count", type=int, default=24)
     args = parser.parse_args()
     start = time.time()
-    status = {"export": command_export, "avm-intra-mlp": command_avm_intra_mlp, "vectors": command_vectors}[
-        args.command
-    ](args)
+    status = {
+        "export": command_export,
+        "avm-intra-mlp": command_avm_intra_mlp,
+        "avm-models": command_avm_models,
+        "vectors": command_vectors,
+    }[args.command](args)
     print(f"done in {time.time() - start:.1f} s", file=sys.stderr)
     return status
 

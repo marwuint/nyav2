@@ -55,6 +55,7 @@ add_project_arguments(cxx.get_supported_arguments(cpp_flags), language: 'cpp')
 
 subdir('Source/Lib')
 subdir('Source/App')
+subdir('tools')
 subdir('test')
 
 python = find_program('python3')
