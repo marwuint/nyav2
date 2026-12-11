@@ -40,6 +40,34 @@ namespace {
     return ((best_cost >> 7) * answer.refine_count) / samples;
 }
 
+// The partitions the search tries: the legal ones of the policy's answer, each once, or the
+// first legal partition when the answer leaves none.
+[[nodiscard]] std::inplace_vector<PartitionType, partition_candidate_capacity> searched_partitions(
+    PartitionCandidates const& answer,
+    PartitionSet legal
+) {
+    std::inplace_vector<PartitionType, partition_candidate_capacity> out;
+    for (PartitionType const p : answer.items) {
+        if (legal.contains(p) && std::ranges::find(out, p) == out.end()) {
+            out.push_back(p);
+        }
+    }
+    for (size_t p = 0; out.empty() && p < partition_type_count; ++p) {
+        if (legal.contains(static_cast<PartitionType>(p))) {
+            out.push_back(static_cast<PartitionType>(p));
+        }
+    }
+    return out;
+}
+
+// The answer of a search that the policy stopped after PARTITION_NONE: it ends there, so that
+// a replay of the recorded answer stops there too.
+[[nodiscard]] PartitionCandidates ended_at_none(PartitionCandidates answer) {
+    auto const none = std::ranges::find(answer.items, PartitionType::None);
+    answer.items.erase(none == answer.items.end() ? none : none + 1, answer.items.end());
+    return answer;
+}
+
 } // namespace
 
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
@@ -318,40 +346,30 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         return node->partition == PartitionType::Invalid ? infeasible_cost : apply(block);
     }
     PartitionSet const legal = legal_partitions(block);
-    std::inplace_vector<PartitionType, partition_candidate_capacity> candidates;
     PartitionCandidates answer;
     DecisionKey const partition_key = key(DecisionKind::Partition, block);
     bool const decides = legal.size() > 1;
-    BlockFeatures features;
+    // Where the recorded answers hold this block's.
+    size_t answer_slot = 0;
+    PartitionFeatures features;
     if (decides) {
-        features = block_features(block);
-        answer = policy_.partitions({
-            .block = features,
+        features = {
+            .block = block_features(block),
             .legal = legal,
             .depth = depth,
             .rect_depth = rect_depth,
             .rdmult = rdmult_,
             .motion = area_motion(block),
-        });
+        };
+        answer = policy_.partitions(features);
+        answer_slot = answers_ != nullptr ? answers_->size() : 0;
         record(partition_key, to_answer(answer));
-        for (PartitionType const p : answer.items) {
-            if (legal.contains(p) && std::ranges::find(candidates, p) == candidates.end()) {
-                candidates.push_back(p);
-            }
-        }
     }
-    if (candidates.empty()) {
-        for (size_t p = 0; p < partition_type_count; ++p) {
-            if (legal.contains(static_cast<PartitionType>(p))) {
-                candidates.push_back(static_cast<PartitionType>(p));
-                break;
-            }
-        }
-    }
+    auto const candidates = searched_partitions(answer, legal);
     DecisionNote partition_note = note(partition_key, decides);
     bool const logging = decides && log_ != nullptr;
     if (logging) {
-        LoggedFeatures logged_features = logged(features);
+        LoggedFeatures logged_features = logged(features.block);
         logged_features.legal = partition_bits(legal);
         logged_features.depth = static_cast<uint8_t>(depth);
         logged_features.rect_depth = static_cast<uint8_t>(rect_depth);
@@ -368,6 +386,8 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     RdCost best_cost = infeasible_cost;
     bool first = true;
     bool saved = false;
+    // The policy ended the search after PARTITION_NONE (`stop_after_none`).
+    bool stopped = false;
     RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
     // Returns whether the search of the block ends here.
     auto const evaluate = [&](PartitionType partition) {
@@ -392,8 +412,18 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
             best = {.partition = partition, .leaf = leaf.leaf};
             keep_best(saved, block, 0, planes_);
         }
-        return partition == PartitionType::None && total < infeasible_cost && !leaf.has_coefficients
-               && total <= exit_cost;
+        if (partition != PartitionType::None || total >= infeasible_cost) {
+            return false;
+        }
+        if (!leaf.has_coefficients && total <= exit_cost) {
+            return true;
+        }
+        stopped = decides
+                  && policy_.stop_after_none(
+                      features,
+                      {.cost = total, .has_coefficients = leaf.has_coefficients}
+                  );
+        return stopped;
     };
     for (PartitionType const partition : candidates) {
         if (evaluate(partition)) {
@@ -407,6 +437,9 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
             && std::ranges::find(candidates, fallback) == candidates.end()) {
             static_cast<void>(evaluate(fallback));
         }
+    }
+    if (stopped && answers_ != nullptr) {
+        (*answers_)[answer_slot].answer = to_answer(ended_at_none(answer));
     }
     if (logging && best_cost < infeasible_cost) {
         partition_note.chosen(static_cast<uint8_t>(best.partition));

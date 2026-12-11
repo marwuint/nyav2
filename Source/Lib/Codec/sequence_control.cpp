@@ -2,6 +2,7 @@
 
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/learned_models.hpp"
 #include "Codec/temporal_filter.hpp"
 
 #include <algorithm>
@@ -170,6 +171,25 @@ constexpr int picture_border = 288;
     );
 }
 
+// The intra tools of the sequence: the caller's choice where it made one, else the preset's.
+[[nodiscard]] IntraToolSet resolved_intra_tools(
+    EncoderConfig const& config,
+    IntraToolSet const& preset
+) {
+    auto const resolve = [](ToolSwitch choice, bool by_preset) {
+        return choice == ToolSwitch::Preset ? by_preset : choice == ToolSwitch::On;
+    };
+    return {
+        // Chroma from luma needs chroma.
+        .cfl = config.format != ChromaFormat::Yuv400 && resolve(config.intra_tools.cfl, preset.cfl),
+        // The multi-hypothesis reference is checked against AVM in 4:2:0 only.
+        .mhccp = config.format == ChromaFormat::Yuv420
+                 && resolve(config.intra_tools.mhccp, preset.mhccp),
+        .mrls = resolve(config.intra_tools.mrls, preset.mrls),
+        .ist = resolve(config.intra_tools.ist, preset.ist),
+    };
+}
+
 } // namespace
 
 std::string_view config_error_message(ConfigError error) {
@@ -211,6 +231,8 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::Decisions:
         return "full search per mille must be between 0 and 1000, and the map fallback must be "
                "full or preset";
+    case ConfigError::DecisionModels:
+        return "an embedded decision model does not load";
     case ConfigError::OutOfMemory:
         break;
     }
@@ -235,18 +257,13 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.filters = config.filters;
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
-    auto const resolve = [](ToolSwitch choice, bool preset) {
-        return choice == ToolSwitch::Preset ? preset : choice == ToolSwitch::On;
-    };
-    // Chroma from luma needs chroma.
-    seq.intra_tools.cfl = config.format != ChromaFormat::Yuv400
-                          && resolve(config.intra_tools.cfl, features.intra_tools.cfl);
-    // The multi-hypothesis reference is checked against AVM in 4:2:0 only.
-    seq.intra_tools.mhccp = config.format == ChromaFormat::Yuv420
-                            && resolve(config.intra_tools.mhccp, features.intra_tools.mhccp);
-    seq.intra_tools.mrls = resolve(config.intra_tools.mrls, features.intra_tools.mrls);
-    seq.intra_tools.ist = resolve(config.intra_tools.ist, features.intra_tools.ist);
+    seq.intra_tools = resolved_intra_tools(config, features.intra_tools);
     seq.policy = make_policy(config.decisions);
+    auto models = LearnedModels::load();
+    if (!models) {
+        return std::unexpected(ConfigError::DecisionModels);
+    }
+    seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
     seq.decisions = config.decisions;
 
     // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128

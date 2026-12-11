@@ -313,6 +313,19 @@ PartitionCandidates MapPolicy::partitions(PartitionFeatures const& features) con
     return out;
 }
 
+bool MapPolicy::stop_after_none(
+    PartitionFeatures const& features,
+    PartitionNoneResult const& none
+) const {
+    // A recorded answer ends where the recorded search stopped.
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr
+        && map->find(block_key(DecisionKind::Partition, features.block.rect)) != nullptr) {
+        return false;
+    }
+    return fallback_->stop_after_none(features, none);
+}
+
 LumaModeCandidates MapPolicy::luma_modes(LumaModeFeatures const& features) const {
     DecisionMap const* const map = usable_map(features.block.picture);
     if (map == nullptr) {

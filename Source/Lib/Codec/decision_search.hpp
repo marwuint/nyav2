@@ -6,6 +6,7 @@
 #include "Codec/delta_q.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
+#include "Codec/learned_models.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
@@ -493,6 +494,8 @@ struct ModeDecisionScratch::Buffers {
     // Per 64x64 area of the superblock in raster order, motion estimation's best match for each
     // aligned square in it (`motion_square_slot`).
     std::vector<SquareMotion> area_motion;
+    // What the policy's decision models work in (`DecisionPicture::learned`).
+    LearnedScratch learned;
     // The inter search of one block: what each reference and pair it tries reads of motion
     // vector prediction (`SuperblockSearch::prediction_slots` of them), and its candidates.
     std::vector<ReferencePrediction> inter_predictions;

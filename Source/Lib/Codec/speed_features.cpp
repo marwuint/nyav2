@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <utility>
 
 namespace nyav2 {
 
@@ -33,6 +35,8 @@ constexpr Ladder<uint8_t> depth_prediction_ladder{     0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   4,   4};
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   1};
+constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
@@ -57,6 +61,8 @@ constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255,
 constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_type_net_inter_ladder{    0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_type_net_intra_ladder{    0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> tx_type_trellis_ladder{    255, 255, 255,   4,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> quantizer_ladder{            3,   3,   3,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
@@ -82,7 +88,61 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
     return static_cast<uint8_t>(std::max<int>(level - drop, floor));
 }
 
+// The fields an override may name. A line here makes a feature reachable by option.
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 4> settable{
+    {
+        {"partition_none_stop", &PictureFeatures::partition_none_stop},
+        {"tx_type_level", &PictureFeatures::tx_type_level},
+        {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
+        {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra},
+    },
+};
+
 } // namespace
+
+std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
+    size_t const equals = text.find('=');
+    if (equals == std::string_view::npos) {
+        return std::nullopt;
+    }
+    std::string_view name = text.substr(0, equals);
+    std::string_view const level = text.substr(equals + 1);
+    FeatureOverride out;
+    if (size_t const at = name.find('@'); at != std::string_view::npos) {
+        std::string_view const pictures = name.substr(at + 1);
+        if (pictures == "intra") {
+            out.pictures = FeaturePictures::Intra;
+        } else if (pictures == "inter") {
+            out.pictures = FeaturePictures::Inter;
+        } else {
+            return std::nullopt;
+        }
+        name = name.substr(0, at);
+    }
+    auto const* const field = std::ranges::find(settable, name, [](auto const& entry) {
+        return entry.first;
+    });
+    auto const [end, error] = std::from_chars(level.data(), level.data() + level.size(), out.level);
+    if (field == settable.end() || error != std::errc{} || end != level.data() + level.size()) {
+        return std::nullopt;
+    }
+    out.field = field->second;
+    return out;
+}
+
+void apply_feature_overrides(
+    std::span<FeatureOverride const> overrides,
+    PictureTraits traits,
+    PictureFeatures& features
+) {
+    for (FeatureOverride const& set : overrides) {
+        bool const applies = set.pictures == FeaturePictures::All
+                             || (set.pictures == FeaturePictures::Intra) == traits.is_intra;
+        if (applies) {
+            features.*set.field = set.level;
+        }
+    }
+}
 
 SequenceFeatures derive_sequence_features(Preset preset) {
     auto const p = static_cast<size_t>(preset.value);
@@ -119,6 +179,7 @@ PictureFeatures derive_picture_features(
         .partition_depth_window = depth_window_ladder[p],
         .partition_none_skip = none_skip_ladder[p],
         .partition_rect_motion = rect_motion_ladder[p],
+        .partition_none_stop = none_stop_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],
@@ -132,6 +193,8 @@ PictureFeatures derive_picture_features(
         .intra_ist_level = ist_ladder[p],
         .tx_partition_level = tx_partition_ladder[p],
         .tx_type_level = tx_type_ladder[p],
+        .tx_type_net_inter = tx_type_net_inter_ladder[p],
+        .tx_type_net_intra = tx_type_net_intra_ladder[p],
         .tx_type_early_exit = tx_type_exit_ladder[p],
         .tx_type_trellis_count = tx_type_trellis_ladder[p],
         .quantizer_level = quantizer_ladder[p],
@@ -167,6 +230,7 @@ PictureFeatures derive_picture_features(
         features.intra_mode_reduction = intra_mode_reduction_ladder[p];
         features.intra_refine_margin = intra_refine_margin_ladder[p];
         features.inter_exact_margin = inter_exact_margin_ladder[p];
+        features.partition_none_stop = inter_pic_none_stop_ladder[p];
     }
     if (traits.is_intra) {
         features.motion_search_level = 0;

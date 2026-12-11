@@ -17,6 +17,7 @@
 #include "Entropy/tx_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Intra/sample_sums.hpp"
+#include "Nn/nn_kernels.hpp"
 
 #include <array>
 #include <cstddef>
@@ -37,7 +38,8 @@
 //
 // Decision points, in the order the search meets them in one block:
 //   superblock   once per superblock: the lambda scale of its blocks
-//   partition    each block of the partition tree
+//   partition    each block of the partition tree, and again once PARTITION_NONE is coded:
+//                whether the block's other partitions are still worth trying
 //   luma mode    each block mode decision codes (PARTITION_NONE)
 //   mrl          each block whose best luma mode is directional, where the sequence turns
 //                MRLS on: the reference lines to code it with besides line 0
@@ -62,6 +64,8 @@
 namespace nyav2 {
 
 struct DecisionMap;
+class LearnedModels;
+struct LearnedScratch;
 
 // The `exact_count` that lets every candidate reach the exact stage.
 inline constexpr uint8_t all_candidates = 255;
@@ -219,11 +223,23 @@ struct SuperblockPrior {
     friend constexpr bool operator==(SuperblockPrior, SuperblockPrior) = default;
 };
 
+// What a policy runs the decision models with (Codec/learned_models.hpp): the models, the
+// inference kernels of the encoder's CPU level, and the scratch of the thread that asks.
+struct LearnedRuntime {
+    LearnedModels const* models = nullptr;
+    NnKernels kernels = nn_kernels_scalar;
+    LearnedScratch* scratch = nullptr;
+};
+
 // What every decision of one picture shares.
 struct DecisionPicture {
     PictureFeatures speed;
     // The picture's decision map, null when it has none.
     DecisionMap const* map = nullptr;
+    // Null models where the caller has none: a rule that needs a model then answers as its
+    // feature at level 0 does.
+    LearnedRuntime learned{};
+    bool inter_picture = false;
     int qindex = 0;
     BitDepth bit_depth = BitDepth::Eight;
     ChromaFormat format = ChromaFormat::Yuv420;
@@ -318,6 +334,13 @@ struct PartitionFeatures {
     // 64x64 area holding the block and for each aligned square in it (`motion_square_slot`).
     // Empty otherwise.
     std::span<SquareMotion const> motion;
+};
+
+// PARTITION_NONE of a block as the search coded it.
+struct PartitionNoneResult {
+    // Its cost with the partition symbol (`rd_cost`).
+    RdCost cost = 0;
+    bool has_coefficients = false;
 };
 
 struct LumaModeFeatures {
@@ -460,6 +483,12 @@ class CandidatePolicy {
     [[nodiscard]] virtual PartitionCandidates partitions(
         PartitionFeatures const& features
     ) const = 0;
+    // Asked once PARTITION_NONE of a block is coded, with the features `partitions` was asked
+    // with: true ends the search of the block there, whatever candidates are left.
+    [[nodiscard]] virtual bool stop_after_none(
+        PartitionFeatures const& features,
+        PartitionNoneResult const& none
+    ) const = 0;
     [[nodiscard]] virtual LumaModeCandidates luma_modes(LumaModeFeatures const& features) const = 0;
     [[nodiscard]] virtual ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
@@ -492,6 +521,14 @@ class FullPolicy final : public CandidatePolicy {
 
     [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override;
     [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override;
+
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& /*features*/,
+        PartitionNoneResult const& /*none*/
+    ) const override {
+        return false;
+    }
+
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
@@ -512,7 +549,8 @@ class FullPolicy final : public CandidatePolicy {
     ) const override;
 };
 
-// The preset's heuristics: every rule reads one field of `DecisionPicture::speed`.
+// The preset's heuristics: every rule reads one field of `DecisionPicture::speed`. The rules
+// that ask a decision model run integer inference, which gives one answer at every CPU level.
 class PresetPolicy final : public CandidatePolicy {
   public:
     [[nodiscard]] Reproducibility reproducibility() const override {
@@ -521,6 +559,10 @@ class PresetPolicy final : public CandidatePolicy {
 
     [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override;
     [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override;
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& features,
+        PartitionNoneResult const& none
+    ) const override;
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features

@@ -125,6 +125,54 @@ struct NeighbourMode {
     };
 }
 
+// The longest side of a block the transform type networks cover.
+constexpr size_t max_net_side = 16;
+
+// What `tx_type_net_inputs` sums over a residual block. A row is summed in 32 bits and the
+// columns over at most 16 rows: residuals of 12-bit samples do not overflow either.
+struct ResidualSums {
+    std::array<int32_t, max_net_side> column_sum{};
+    std::array<uint32_t, max_net_side> column_energy{};
+    std::array<int32_t, max_net_side> row_sum{};
+    std::array<uint32_t, max_net_side> row_energy{};
+    // The products of each sample with the one to its left, and with the one above it.
+    int64_t across = 0;
+    int64_t down = 0;
+};
+
+// The width is a constant so that the loops over a row have a fixed length.
+template<int Width>
+void add_rows(ConstResidualView residual, ResidualSums& sums) {
+    for (int y = 0; y < residual.height; ++y) {
+        Residual const* const row = residual.data + (y * residual.stride);
+        int32_t sum = 0;
+        uint32_t energy = 0;
+        for (int x = 0; x < Width; ++x) {
+            int32_t const value = row[x];
+            auto const square = static_cast<uint32_t>(value * value);
+            sums.column_sum[static_cast<size_t>(x)] += value;
+            sums.column_energy[static_cast<size_t>(x)] += square;
+            sum += value;
+            energy += square;
+        }
+        sums.row_sum[static_cast<size_t>(y)] = sum;
+        sums.row_energy[static_cast<size_t>(y)] = energy;
+        int32_t across = 0;
+        for (int x = 1; x < Width; ++x) {
+            across += int32_t{row[x]} * row[x - 1];
+        }
+        sums.across += across;
+        if (y > 0) {
+            Residual const* const above = row - residual.stride;
+            int32_t down = 0;
+            for (int x = 0; x < Width; ++x) {
+                down += int32_t{row[x]} * above[x];
+            }
+            sums.down += down;
+        }
+    }
+}
+
 } // namespace
 
 void orientation_histogram(ConstPlaneView luma, std::span<int32_t, orientation_bins> bins) {
@@ -159,48 +207,60 @@ void orientation_histogram(ConstPlaneView luma, std::span<int32_t, orientation_b
 TxTypeNetInputs tx_type_net_inputs(ConstResidualView residual) {
     int const width = residual.width;
     int const height = residual.height;
+    ResidualSums block;
+    switch (width) {
+    case 4:
+        add_rows<4>(residual, block);
+        break;
+    case 8:
+        add_rows<8>(residual, block);
+        break;
+    default:
+        add_rows<16>(residual, block);
+        break;
+    }
+    int64_t sum = 0;
+    uint64_t total = 0;
+    for (size_t x = 0; x < max_net_side; ++x) {
+        sum += block.column_sum[x];
+        total += block.column_energy[x];
+    }
+    auto const energy = static_cast<int64_t>(total);
+    auto const last_column = static_cast<size_t>(width - 1);
+    auto const last_row = static_cast<size_t>(height - 1);
+    // Each sample but those of the first column or row has a neighbour before it, and each but
+    // those of the last is one.
+    NeighbourSums const across{
+        .x = sum - block.column_sum[0],
+        .y = sum - block.column_sum[last_column],
+        .xx = energy - int64_t{block.column_energy[0]},
+        .yy = energy - int64_t{block.column_energy[last_column]},
+        .xy = block.across,
+        .count = int64_t{height} * (width - 1),
+    };
+    NeighbourSums const down{
+        .x = sum - block.row_sum[0],
+        .y = sum - block.row_sum[last_row],
+        .xx = energy - int64_t{block.row_energy[0]},
+        .yy = energy - int64_t{block.row_energy[last_row]},
+        .xy = block.down,
+        .count = int64_t{height - 1} * width,
+    };
     // A 16-sample side is taken in pairs, so that each side has at most 8 energy sums.
     unsigned const shift_x = width > 8 ? 1 : 0;
     unsigned const shift_y = height > 8 ? 1 : 0;
     std::array<uint64_t, tx_type_net_max_inputs> columns{};
     std::array<uint64_t, tx_type_net_max_inputs> rows{};
-    NeighbourSums across;
-    NeighbourSums down;
-    for (int y = 0; y < height; ++y) {
-        Residual const* const row = residual.data + (y * residual.stride);
-        for (int x = 0; x < width; ++x) {
-            int64_t const value = row[x];
-            auto const energy = static_cast<uint64_t>(value * value);
-            columns[static_cast<unsigned>(x) >> shift_x] += energy;
-            rows[static_cast<unsigned>(y) >> shift_y] += energy;
-            if (x > 0) {
-                int64_t const left = row[x - 1];
-                across.x += value;
-                across.y += left;
-                across.xx += value * value;
-                across.yy += left * left;
-                across.xy += value * left;
-            }
-            if (y > 0) {
-                int64_t const above = row[x - residual.stride];
-                down.x += value;
-                down.y += above;
-                down.xx += value * value;
-                down.yy += above * above;
-                down.xy += value * above;
-            }
-        }
+    for (size_t x = 0; x <= last_column; ++x) {
+        columns[x >> shift_x] += block.column_energy[x];
     }
-    across.count = int64_t{height} * (width - 1);
-    down.count = int64_t{height - 1} * width;
+    for (size_t y = 0; y <= last_row; ++y) {
+        rows[y >> shift_y] += block.row_energy[y];
+    }
 
     TxTypeNetInputs out;
     out.horizontal_count = width >> shift_x;
     out.vertical_count = height >> shift_y;
-    uint64_t total = 0;
-    for (uint64_t const column : columns) {
-        total += column;
-    }
     auto const shares =
         [&](std::span<uint64_t const> sums, int count, std::span<int32_t> inputs, int32_t last) {
             auto const n = static_cast<size_t>(count);

@@ -28,6 +28,8 @@
 
 namespace nyav2 {
 
+class LearnedModels;
+
 class CandidatePolicy;
 class DecisionMapSource;
 class DecisionSink;
@@ -133,6 +135,9 @@ struct DecisionConfig {
     PolicyKind map_fallback = PolicyKind::Preset;
     // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.
     CandidatePolicy const* custom_policy = nullptr;
+    // Levels of speed features set by hand in place of the preset's, applied in order.
+    // NOLINTNEXTLINE(readability-redundant-member-init): designated initialisers may omit it.
+    std::inplace_vector<FeatureOverride, max_feature_overrides> feature_overrides{};
     // The maps of the `map` policy, owned by the caller, and the reproducibility class of
     // whatever filled them. Without maps the `map` policy is its fallback.
     DecisionMapSource const* maps = nullptr;
@@ -255,6 +260,7 @@ enum class ConfigError : uint8_t {
     TileCount,
     LoopFilter,
     Decisions,
+    DecisionModels,
     OutOfMemory,
 };
 
@@ -286,7 +292,9 @@ class SequenceControl {
 
     // Feature levels for one picture. The preset itself is not readable from here.
     [[nodiscard]] PictureFeatures picture_features(PictureTraits traits) const {
-        return derive_picture_features(preset_, traits, intra_tools);
+        PictureFeatures features = derive_picture_features(preset_, traits, intra_tools);
+        apply_feature_overrides(decisions.feature_overrides, traits, features);
+        return features;
     }
 
     [[nodiscard]] int superblock_count() const {
@@ -337,8 +345,10 @@ class SequenceControl {
     // The intra tools the sequence header turns on.
     IntraToolSet intra_tools{};
 
-    // Mode decision: the policy every superblock asks, and the configuration it came from.
+    // Mode decision: the policy every superblock asks, the decision models a policy may run,
+    // and the configuration it came from.
     std::shared_ptr<CandidatePolicy const> policy;
+    std::shared_ptr<LearnedModels const> learned_models;
     DecisionConfig decisions{};
 
     // Whether the stream is a function of the input and the configuration on every machine:

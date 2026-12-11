@@ -244,6 +244,10 @@ class MapPolicy final : public CandidatePolicy {
     [[nodiscard]] Reproducibility reproducibility() const override;
     [[nodiscard]] SuperblockPrior superblock(SuperblockFeatures const& features) const override;
     [[nodiscard]] PartitionCandidates partitions(PartitionFeatures const& features) const override;
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& features,
+        PartitionNoneResult const& none
+    ) const override;
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features

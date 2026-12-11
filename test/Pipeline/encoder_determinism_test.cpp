@@ -1,8 +1,11 @@
+#include "Codec/speed_features.hpp"
 #include "Codec/temporal_filter.hpp"
+#include "Kernel/cpu_features.hpp"
 #include "Pipeline/encoder.hpp"
 #include "check.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -155,6 +158,24 @@ void identical_for_every_thread_count(
     );
 }
 
+// The stream does not depend on the instruction set the kernels use. A level the CPU does not
+// run gives the best one it does.
+void identical_for_every_cpu_level(char const* name, EncoderConfig config, int count) {
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    config.max_cpu_level = nyav2::CpuLevel::Scalar;
+    std::vector<Packet> const reference = encode(config, 1, {.picture_count = count});
+    check_stream(reference, count);
+    for (nyav2::CpuLevel const level : {nyav2::CpuLevel::Avx2, nyav2::CpuLevel::Avx512}) {
+        config.max_cpu_level = level;
+        std::vector<Packet> const packets = encode(config, hardware, {.picture_count = count});
+        bool const equal = std::ranges::equal(reference, packets, same);
+        CHECK(equal);
+        if (!equal) {
+            std::println(stderr, "{}: a CPU level differs from scalar", name);
+        }
+    }
+}
+
 // Noise of the sources of the runs that filter: enough for the filter to take them.
 constexpr int source_noise = 8;
 
@@ -218,6 +239,78 @@ EncoderConfig every_filter_inside_tiles() {
         nyav2::CcsoMode::Off,
     };
     return config;
+}
+
+// A configuration with speed features set by hand. `coarse` is a preset and a quantizer at
+// which the partition model stops blocks of the test's sawtooth pictures; at the default ones
+// it never leads there, and the transform type networks have inter residuals to score.
+EncoderConfig with_features(std::span<char const* const> features, bool coarse) {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 3;
+    config.lookahead = 0;
+    config.intra_period = 9;
+    if (coarse) {
+        config.preset = 10;
+        config.qp = 220;
+    }
+    for (char const* const feature : features) {
+        config.decisions.feature_overrides.push_back(
+            checked_value(nyav2::parse_feature_override(feature))
+        );
+    }
+    return config;
+}
+
+// The decision models at work in key and in inter pictures: the transform type networks choose
+// the second transform type, and the partition model ends a block's search after
+// PARTITION_NONE wherever it leads.
+EncoderConfig decision_models(bool coarse) {
+    constexpr std::array<char const*, 4> on{
+        "tx_type_level=1",
+        "tx_type_net_inter=1",
+        "tx_type_net_intra=1",
+        "partition_none_stop=1",
+    };
+    return with_features(on, coarse);
+}
+
+// Each model changes what the search codes: a rule that never reached its model would leave
+// the stream of the fixed rules.
+void the_decision_models_reach_the_search() {
+    constexpr int count = 10;
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+
+    struct Case {
+        char const* feature;
+        bool coarse;
+    };
+
+    for (Case const c : {
+             Case{.feature = "tx_type_net_inter=1", .coarse = false},
+             Case{.feature = "tx_type_net_intra=1", .coarse = false},
+             Case{.feature = "partition_none_stop@intra=1", .coarse = true},
+             Case{.feature = "partition_none_stop@inter=1", .coarse = true},
+         }) {
+        // A later override replaces an earlier one, so the case turns one rule back on.
+        constexpr std::array<char const*, 4> off{
+            "tx_type_level=1",
+            "tx_type_net_inter=0",
+            "tx_type_net_intra=0",
+            "partition_none_stop=0",
+        };
+        std::vector<char const*> one(off.begin(), off.end());
+        one.push_back(c.feature);
+        std::vector<Packet> const fixed =
+            encode(with_features(off, c.coarse), hardware, {.picture_count = count});
+        std::vector<Packet> const packets =
+            encode(with_features(one, c.coarse), hardware, {.picture_count = count});
+        check_stream(packets, count);
+        bool const changed = !std::ranges::equal(fixed, packets, same);
+        CHECK(changed);
+        if (!changed) {
+            std::println(stderr, "{} leaves the stream as it was", c.feature);
+        }
+    }
 }
 
 EncoderConfig low_delay() {
@@ -618,6 +711,12 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
+    identical_for_every_thread_count("decision models", decision_models(false), 20);
+    identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
+    identical_for_every_cpu_level("decision models", decision_models(false), 20);
+    identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
+    the_decision_models_reach_the_search();
+    identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     identical_for_every_thread_count(
         "every in-loop filter inside tiles",

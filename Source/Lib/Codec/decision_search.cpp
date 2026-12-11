@@ -96,9 +96,17 @@ SuperblockSearch::SuperblockSearch(
     , report_exact_(sequence.decisions.sink != nullptr) {
     // The scratch buffers hold a superblock of at most `max_sb_mi`.
     NY_ASSERT(sequence.superblock_size_mi <= max_sb_mi);
+    buffers.learned.fit(sequence.learned_models->scratch_size());
     decision_picture_ = {
         .speed = picture.features,
         .map = picture.decision_map,
+        .learned =
+            {
+                .models = sequence.learned_models.get(),
+                .kernels = nn_kernels(*sequence.kernels),
+                .scratch = &buffers.learned,
+            },
+        .inter_picture = !picture.is_intra(),
         .qindex = quantizer_.qindex,
         .bit_depth = sequence.bit_depth,
         .format = sequence.format,

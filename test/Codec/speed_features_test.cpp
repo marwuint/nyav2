@@ -65,6 +65,23 @@ void ladder_is_monotonic() {
     }
 }
 
+// The decision models prune from preset 4 up, and the stop after PARTITION_NONE in intra
+// pictures only: the slow presets keep the whole search.
+void model_rules_spare_the_slow_presets() {
+    for (PictureTraits const traits : {key, base, leaf}) {
+        for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+            PictureFeatures const set = features(preset, traits);
+            if (preset < 4) {
+                CHECK(set.tx_type_net_inter == 0);
+                CHECK(set.tx_type_net_intra == 0);
+            }
+            if (preset < 4 || !traits.is_intra) {
+                CHECK(set.partition_none_stop == 0);
+            }
+        }
+    }
+}
+
 void sequence_features_are_valid() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
         nyav2::SequenceFeatures const features =
@@ -136,10 +153,69 @@ void sequence_tools_gate_the_levels() {
     }
 }
 
+// A level set by hand replaces the preset's in the pictures it names, and text that names no
+// settable feature or no level is not an override.
+void overrides_replace_levels() {
+    using nyav2::FeatureOverride;
+    using nyav2::FeaturePictures;
+    using nyav2::parse_feature_override;
+    CHECK(
+        parse_feature_override("tx_type_level=1")
+        == (FeatureOverride{.field = &PictureFeatures::tx_type_level, .level = 1})
+    );
+    CHECK(
+        parse_feature_override("partition_none_stop@inter=9")
+        == (FeatureOverride{
+            .field = &PictureFeatures::partition_none_stop,
+            .level = 9,
+            .pictures = FeaturePictures::Inter,
+        })
+    );
+    CHECK(
+        checked_value(parse_feature_override("tx_type_net_intra@intra=255")).pictures
+        == FeaturePictures::Intra
+    );
+    for (char const* const text : {
+             "",
+             "tx_type_level",
+             "tx_type_level=",
+             "tx_type_level=256",
+             "tx_type_level=-1",
+             "tx_type_level=1x",
+             "tx_type_level@leaf=1",
+             "no_such_feature=1",
+             "=1",
+         }) {
+        CHECK(!parse_feature_override(text));
+    }
+    std::array const overrides{
+        checked_value(parse_feature_override("tx_type_level=3")),
+        checked_value(parse_feature_override("tx_type_net_inter@inter=2")),
+        checked_value(parse_feature_override("partition_none_stop@intra=1")),
+        checked_value(parse_feature_override("partition_none_stop@intra=4")),
+    };
+    for (PictureTraits const traits : {key, base, leaf}) {
+        PictureFeatures const preset = features(8, traits);
+        PictureFeatures set = preset;
+        nyav2::apply_feature_overrides(overrides, traits, set);
+        CHECK(set.tx_type_level == 3);
+        CHECK(set.tx_type_net_inter == (traits.is_intra ? preset.tx_type_net_inter : 2));
+        // The later override of a feature wins.
+        CHECK(set.partition_none_stop == (traits.is_intra ? 4 : preset.partition_none_stop));
+        // Nothing else moves.
+        set.tx_type_level = preset.tx_type_level;
+        set.tx_type_net_inter = preset.tx_type_net_inter;
+        set.partition_none_stop = preset.partition_none_stop;
+        CHECK(set == preset);
+    }
+}
+
 } // namespace
 
 int main() {
+    overrides_replace_levels();
     ladder_is_monotonic();
+    model_rules_spare_the_slow_presets();
     sequence_features_are_valid();
     traits_change_the_levels();
     intra_rules_of_inter_pictures();

@@ -283,6 +283,13 @@ class ProbePolicy final : public CandidatePolicy {
         return full_.partitions(features);
     }
 
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& /*features*/,
+        nyav2::PartitionNoneResult const& /*none*/
+    ) const override {
+        return false;
+    }
+
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override {
         LumaModeCandidates out;
         if (in_probe(features.block.rect)) {
@@ -719,6 +726,13 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         return out;
     }
 
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& /*features*/,
+        nyav2::PartitionNoneResult const& /*none*/
+    ) const override {
+        return false;
+    }
+
     [[nodiscard]] LumaModeCandidates
     luma_modes(LumaModeFeatures const& /*features*/) const override {
         LumaModeCandidates out;
@@ -893,21 +907,43 @@ void the_trellis_never_costs_more_than_rounding() {
 
 // The preset's answers, recorded and replayed through the map policy, code the same stream at
 // any thread count, and the replay never asks the fallback (a full fallback would change it).
+// The second configuration has the decision models on, at a quantizer where the partition
+// model ends searches after PARTITION_NONE: a recorded answer ends where the search stopped.
 void a_recorded_map_replays_the_same_stream() {
-    EncoderConfig config = all_intra(202, 118);
-    config.preset = 6;
-    config.decisions.record = true;
-    Run const recorded = encode(config, 3);
-    StoredDecisionMaps const maps(recorded_maps(recorded));
-    for (int const threads : {1, 3}) {
-        for (PolicyKind const fallback : {PolicyKind::Preset, PolicyKind::Full}) {
-            EncoderConfig replay = all_intra(202, 118);
-            replay.preset = 6;
-            replay.thread_count = threads;
-            replay.decisions.policy = PolicyKind::Map;
-            replay.decisions.map_fallback = fallback;
-            replay.decisions.maps = &maps;
-            CHECK(same_stream(encode(replay, 3), recorded));
+    for (bool const models : {false, true}) {
+        auto const configured = [&](bool stop) {
+            EncoderConfig config = all_intra(202, 118);
+            config.preset = 6;
+            if (models) {
+                config.qp = 220;
+                for (char const* const feature : {
+                         "tx_type_net_intra=1",
+                         stop ? "partition_none_stop=1" : "partition_none_stop=0",
+                     }) {
+                    config.decisions.feature_overrides.push_back(
+                        checked_value(nyav2::parse_feature_override(feature))
+                    );
+                }
+            }
+            return config;
+        };
+        EncoderConfig config = configured(true);
+        config.decisions.record = true;
+        Run const recorded = encode(config, 3);
+        if (models) {
+            // The stop took part in the recorded search.
+            CHECK(!same_stream(encode(configured(false), 3), recorded));
+        }
+        StoredDecisionMaps const maps(recorded_maps(recorded));
+        for (int const threads : {1, 3}) {
+            for (PolicyKind const fallback : {PolicyKind::Preset, PolicyKind::Full}) {
+                EncoderConfig replay = configured(true);
+                replay.thread_count = threads;
+                replay.decisions.policy = PolicyKind::Map;
+                replay.decisions.map_fallback = fallback;
+                replay.decisions.maps = &maps;
+                CHECK(same_stream(encode(replay, 3), recorded));
+            }
         }
     }
 }
@@ -977,6 +1013,13 @@ class GarbagePolicy final : public CandidatePolicy {
         return answer<PartitionCandidates>(features.block.rect, 1, 0, [](uint64_t h) {
             return static_cast<PartitionType>(h % 16);
         });
+    }
+
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& features,
+        nyav2::PartitionNoneResult const& none
+    ) const override {
+        return (features.block.rect.mi_row + features.block.rect.mi_col + none.cost) / 4 % 2 != 0;
     }
 
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override {
