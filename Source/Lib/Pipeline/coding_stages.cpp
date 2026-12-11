@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <utility>
@@ -350,11 +351,19 @@ class EntropyCoding final : public ParallelStage {
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
         write_tile(sequence_, picture, row);
+        auto const tile = static_cast<size_t>(row);
+        std::span const alternatives{picture.frame.primary_alternatives};
+        for (size_t i = 0; i < alternatives.size(); ++i) {
+            picture.coding->tile_trial_bytes[tile][i] = static_cast<uint32_t>(
+                tile_bytes(sequence_, picture, row, alternatives[i].cdf_sources)
+            );
+        }
     }
 
     // The picture is coded: it gives back the coding state, lets go of its references, and
     // then publishes its saved CDFs, which tells the picture manager it is finished.
     void finish(PictureControl& picture) const override {
+        choose_primary_reference(picture);
         write_temporal_unit(sequence_, picture);
         for (uint8_t const byte : picture.temporal_unit) {
             picture.digest = digest_mix(picture.digest, byte);
@@ -370,6 +379,42 @@ class EntropyCoding final : public ParallelStage {
     }
 
   private:
+    // The primary reference by comparison (AVM encoder.c, the primary_ref_frame loop): where
+    // the tiles take fewer bytes from an alternative's CDFs than from the derived reference's,
+    // the frame signals the best alternative and its tiles are coded again from those CDFs,
+    // which also become the ones it saves. A tie keeps the earlier candidate. From level 3 of
+    // `primary_ref_search` the best alternative is signalled whatever the derived one takes.
+    void choose_primary_reference(PictureControl& picture) const {
+        std::span const alternatives{picture.frame.primary_alternatives};
+        CodingState const& coding = *picture.coding;
+        size_t least = std::numeric_limits<size_t>::max();
+        if (picture.features.primary_ref_search < 3) {
+            least = 0;
+            for (std::vector<uint8_t> const& tile : coding.tiles) {
+                least += tile.size();
+            }
+        }
+        PrimaryAlternative const* best = nullptr;
+        for (size_t i = 0; i < alternatives.size(); ++i) {
+            size_t bytes = 0;
+            for (auto const& trials : coding.tile_trial_bytes) {
+                bytes += trials[i];
+            }
+            if (bytes < least) {
+                least = bytes;
+                best = &alternatives[i];
+            }
+        }
+        if (best == nullptr) {
+            return;
+        }
+        signal_primary_reference(picture, *best);
+        load_frame_cdfs(sequence_, picture);
+        for (int tile = 0; std::cmp_less(tile, coding.tiles.size()); ++tile) {
+            write_tile(sequence_, picture, tile);
+        }
+    }
+
     SequenceControl const& sequence_;
     Pipeline& pipeline_;
 };

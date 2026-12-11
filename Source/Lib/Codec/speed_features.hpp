@@ -223,6 +223,13 @@ struct PictureFeatures {
     // every fourth 64x64 area of every fourth row at 4, every second of every second row at 5
     // and every area at 6.
     uint8_t inter_frame_filter = 0;
+    // primary_ref_frame of an inter frame, the reference whose saved CDFs it starts from: 0 the
+    // one the decoder derives; from 1 the one whose CDFs code the frame's tiles in the fewest
+    // bytes, among the derived one and the decoder's second choice at 1, and among every
+    // inter reference at 2. Each candidate costs one more pass of the tile writer. 3 signals
+    // the best of the other inter references even where the derived one is cheaper: it loses
+    // bytes, and exists so that tests reach the signalled header.
+    uint8_t primary_ref_search = 0;
     uint8_t cdef_level = 1;
     uint8_t ccso_level = 1;
     uint8_t restoration_level = 1;

@@ -276,10 +276,12 @@ EncoderConfig decision_models(bool coarse) {
 
 // The tools the decoder derives and the frame header's choices, all on: the bank of recent
 // vectors follows the decode order across the superblock wavefront, chroma takes the derived
-// transform types, and each inter frame compares the interpolation filters on its references.
+// transform types, each inter frame compares the interpolation filters on its references, and
+// each signals another primary reference than the derived one, whose CDFs it waits for.
 EncoderConfig derived_tools_and_frame_choices() {
-    constexpr std::array<char const*, 1> on{
+    constexpr std::array<char const*, 2> on{
         "inter_frame_filter=6",
+        "primary_ref_search=3",
     };
     EncoderConfig config = with_features(on, false);
     config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;

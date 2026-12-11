@@ -4,6 +4,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
+#include "Codec/reference_manager.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -57,8 +58,17 @@ class TileWriter {
         }
     }
 
-    [[nodiscard]] std::vector<uint8_t> run() {
-        *fc_ = *picture_.coding->initial_cdfs;
+    // The tile's data, coded from the picture's initial CDFs. A trial codes it from the CDF
+    // sources `trial` instead and leaves the picture as it is.
+    [[nodiscard]] std::vector<uint8_t> run(
+        std::optional<std::span<uint8_t const>> trial = std::nullopt
+    ) {
+        trial_ = trial.has_value();
+        if (trial) {
+            load_cdfs(*fc_, picture_, *trial);
+        } else {
+            *fc_ = *picture_.coding->initial_cdfs;
+        }
         // clear_above_context
         std::ranges::fill(above_sizes_, cleared_partition_context);
         for (std::vector<uint8_t>& contexts : above_contexts_) {
@@ -78,7 +88,7 @@ class TileWriter {
         }
         // The tiles the frame's saved CDFs come from (save_frame_cdfs).
         std::vector<FrameContext>& saved = picture_.coding->tile_cdfs;
-        if (tile_index_ < saved.size()) {
+        if (!trial_ && tile_index_ < saved.size()) {
             saved[tile_index_] = *fc_;
         }
         return encoder_.finish();
@@ -324,7 +334,9 @@ class TileWriter {
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
         NY_ASSERT(tx_types_.empty() && inter_modes_.empty());
-        superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
+        if (!trial_) {
+            superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
+        }
     }
 
     // IntraJointModes at (mi_row, mi_col), DC_PRED outside the tile (spec get_joint_mode).
@@ -606,6 +618,8 @@ class TileWriter {
     std::span<TxChoice const> tx_types_;
     // TxTypes at the top left of the block being written.
     TxType first_luma_type_ = TxType::DctDct;
+    // Whether the run is a trial, which writes nothing in the picture.
+    bool trial_ = false;
     std::span<InterModeSyntax const> inter_modes_;
 };
 
@@ -614,6 +628,15 @@ class TileWriter {
 void write_tile(SequenceControl const& sequence, PictureControl& picture, int tile_index) {
     picture.coding->tiles[static_cast<size_t>(tile_index)] =
         TileWriter(sequence, picture, tile_index).run();
+}
+
+size_t tile_bytes(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    int tile_index,
+    std::span<uint8_t const> cdf_sources
+) {
+    return TileWriter(sequence, picture, tile_index).run(cdf_sources).size();
 }
 
 } // namespace nyav2

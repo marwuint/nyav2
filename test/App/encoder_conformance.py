@@ -57,7 +57,8 @@ The tools the decoder derives get cases last: the bank of recent vectors in rand
 low delay, in tiles, at presets that read two entries of a vector stack and in the full search;
 and chroma transform types in key frames and inter frames, at presets that search
 few, the networks' and every luma type. The choices a frame header signals follow: each
-interpolation filter for every inter frame, and the filter chosen by comparison.
+interpolation filter for every inter frame and the filter chosen by comparison, then a signalled
+primary reference with each way of saving CDFs.
 
 All the other cases code every picture as a key frame (--keyint 1).
 
@@ -428,7 +429,8 @@ def rate_cases(first: int) -> list[Case]:
 STREET = "old_town_cross_1080p50-48f-10b.y4m"
 # Every tool of derived_tool_cases and frame_choice_cases off, whatever the preset says. A case
 # that turns one on gives its option after these, and the last one given counts.
-TOOLS_OFF = ["--ref-mv-bank", "0", "--chroma-tx-types", "0", "--speed-feature", "inter_frame_filter=0"]
+TOOLS_OFF = ["--ref-mv-bank", "0", "--chroma-tx-types", "0", "--speed-feature", "inter_frame_filter=0",
+             "--speed-feature", "primary_ref_search=0"]
 
 
 def derived_tool_cases(first: int) -> list[Case]:
@@ -494,6 +496,9 @@ def frame_choice_cases(street_off: int) -> list[Case]:
     def filt(level: int) -> list[str]:
         return ["--speed-feature", f"inter_frame_filter={level}"]
 
+    def primary(level: int) -> list[str]:
+        return ["--speed-feature", f"primary_ref_search={level}"]
+
     return [
         # interpolation_filter. Levels 1 to 3 name EIGHTTAP_SMOOTH, EIGHTTAP_SHARP and BILINEAR
         # for every inter frame, which must change the stream; 4 to 6 compare the first three
@@ -510,6 +515,24 @@ def frame_choice_cases(street_off: int) -> list[Case]:
              frames=5, clip=clip, origin=origin),
         Case(small, 8, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *filt(5)], frames=5,
              clip=clip, origin=origin),
+        # primary_ref_frame. Level 3 signals another inter reference than the decoder derives in
+        # every frame that has one, which must change the stream: with the saved CDFs of one
+        # tile, of the averaged tiles and of two frames blended, where the signalled reference
+        # also changes the one blended with it. Levels 1 and 2 signal one only where its CDFs
+        # code the frame in fewer bytes.
+        Case((384, 256), 10, 145, [*street, *primary(3)], frames=9, clip=STREET, origin=(1280, 824),
+             differs_from=street_off),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128",
+                                "--cdf-averaging", "frames", *primary(3)], frames=17, clip=clip, origin=origin),
+        Case(small, 10, FILTER_QP, [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "frames",
+                                    *primary(3)], frames=9, clip=clip, origin=origin),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", *tiles, "--cdf-averaging", "tiles", *primary(3)],
+             frames=9, clip=STREET, origin=(1280, 824)),
+        Case(odd, 8, QPS[0], [*ra, "--hierarchical-levels", "3", "--cdf-averaging", "off", *primary(3)], frames=9,
+             pan=(4, 2)),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "frames", *primary(2)],
+             frames=9, clip=clip, origin=origin),
+        Case(odd, 10, FILTER_QP, [*ld, "--hierarchical-levels", "2", *primary(1)], frames=7, pan=(12, 6)),
     ]
 
 

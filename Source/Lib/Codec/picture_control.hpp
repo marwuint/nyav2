@@ -164,6 +164,17 @@ struct InterFrameChoice {
     bool skip_mode_present = false;
     // Whether the frame projects the references' saved motion (use_ref_frame_mvs).
     bool use_ref_frame_mvs = false;
+    // primary_ref_frame: primary_ref_choose for the reference the decoder derives, or the
+    // reference entropy coding found cheaper (`PrimaryAlternative`).
+    uint8_t primary_ref_frame = primary_ref_choose;
+};
+
+// A reference an inter frame may signal as primary_ref_frame in place of the derived one, with
+// what set_primary_ref_frame_and_ctx then gives: the secondary reference and the CDF sources.
+struct PrimaryAlternative {
+    uint8_t ref = 0;
+    uint8_t secondary = primary_ref_none;
+    std::inplace_vector<uint8_t, 2> cdf_sources;
 };
 
 // What the picture manager sets up for a picture's frame header, in decode order: the decoder
@@ -179,6 +190,9 @@ struct FrameSetup {
     // frame_and_ctx), as indexes of `PictureControl::references`: none (the default CDFs), the
     // primary reference, or the primary reference and the one blended with it.
     std::inplace_vector<uint8_t, 2> cdf_sources;
+    // The primary references entropy coding compares with the derived one (the speed feature
+    // `primary_ref_search`); none when the frame takes the derived one.
+    std::inplace_vector<PrimaryAlternative, refs_per_frame> primary_alternatives;
 };
 
 // Per-superblock results that later stages of the same picture read.
@@ -246,6 +260,8 @@ struct CodingState {
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
+    // Per tile, the bytes it takes from the CDFs of each of the frame's primary alternatives.
+    std::vector<std::array<uint32_t, refs_per_frame>> tile_trial_bytes;
     // The CDFs every tile starts from (set_primary_ref_frame_and_ctx and init_coeff_cdfs), and
     // the final CDFs of the tiles the frame's saved CDFs come from: the first tile (the
     // context_update_tile_id the encoder signals) or the first 1 << numLog2 tiles to average.

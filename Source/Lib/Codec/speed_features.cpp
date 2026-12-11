@@ -77,6 +77,7 @@ constexpr Ladder<uint8_t> inter_compound_ladder{     10,  10,   8,   6,   4,   3
 constexpr Ladder<uint8_t> inter_skip_mode_ladder{      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_frame_filter_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> primary_ref_search_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
 constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
 constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
@@ -92,10 +93,11 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 5> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 6> settable{
     {
         {"inter_frame_filter", &PictureFeatures::inter_frame_filter},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
+        {"primary_ref_search", &PictureFeatures::primary_ref_search},
         {"tx_type_level", &PictureFeatures::tx_type_level},
         {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
         {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra},
@@ -217,6 +219,7 @@ PictureFeatures derive_picture_features(
         .inter_ref_frame_mvs = inter_ref_frame_mvs_ladder[p],
         .inter_mv_precision = inter_precision_ladder[p],
         .inter_frame_filter = inter_frame_filter_ladder[p],
+        .primary_ref_search = primary_ref_search_ladder[p],
         .cdef_level = cdef_ladder[p],
         .ccso_level = ccso_ladder[p],
         .restoration_level = restoration_ladder[p],
@@ -249,6 +252,7 @@ PictureFeatures derive_picture_features(
         features.inter_skip_mode = 0;
         features.inter_ref_frame_mvs = 0;
         features.inter_frame_filter = 0;
+        features.primary_ref_search = 0;
         // The first blocks of an intra split predict its cost poorly: abandoning on them makes
         // the search code large blocks at many more bits (a third more at QP 60).
         features.partition_child_exit = 0;

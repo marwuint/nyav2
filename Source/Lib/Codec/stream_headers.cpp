@@ -227,7 +227,7 @@ FrameHeader make_frame_header(
     frame.implicit_output = plan.implicit_output;
     frame.refresh_frame_flags = refresh;
     InterFrameParams& inter = frame.inter.emplace();
-    inter.primary_ref_frame = primary_ref_choose;
+    inter.primary_ref_frame = choice.primary_ref_frame;
     inter.ref_frame_idx.emplace(plan.reference_slots.begin(), plan.reference_slots.end());
     inter.use_ref_frame_mvs = choice.use_ref_frame_mvs;
     inter.opfl_refine = header.inter.opfl_refine;
