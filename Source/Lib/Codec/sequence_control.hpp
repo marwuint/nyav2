@@ -172,6 +172,7 @@ struct IntraToolConfig {
 struct InterToolConfig {
     ToolSwitch cwp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
+    ToolSwitch switchable_filter = ToolSwitch::Preset;
     ToolSwitch mvd_sign_derive = ToolSwitch::Preset;
     ToolSwitch adaptive_mvd = ToolSwitch::Preset;
     ToolSwitch jmvd = ToolSwitch::Preset;

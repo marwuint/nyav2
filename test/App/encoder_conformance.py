@@ -678,7 +678,6 @@ def inter_cases(first: int) -> list[Case]:
 
 
 # Street content whose blocks choose compounds, for the inter tools.
-STREET = ("old_town_cross_1080p50-48f-10b.y4m", (1280, 824))
 
 
 def inter_tool_cases(first: int) -> list[Case]:
@@ -686,7 +685,7 @@ def inter_tool_cases(first: int) -> list[Case]:
     without it; `first` is the index of the first."""
     ra = ["--pred-structure", "ra", "--hierarchical-levels", "3", "--preset", "8"]
     ld = ["--pred-structure", "ld", "--hierarchical-levels", "2", "--preset", "8"]
-    clip, origin = STREET
+    clip, origin = STREET, (1280, 824)
     size = (384, 256)
 
     def forced(structure: list[str], feature: str, plain: int, frames: int) -> Case:
@@ -725,6 +724,9 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=9, pan=(12, 6)),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--switchable-filter", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--switchable-filter", "1",
+                                   "--speed-feature", "inter_frame_filter=6"], frames=5),
         Case(size, 10, 145, [*ra, "--jmvd", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case(size, 10, 145, [*ra, "--adaptive-mvd", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case(size, 10, 145, [*ra, "--jmvd", "1", "--adaptive-mvd", "1", "--flex-mvres", "1",

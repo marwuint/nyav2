@@ -205,8 +205,6 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
             [[assume(at != nullptr)]]; // for -Wnull-dereference when contracts are off
             size_t const cell = grid(row, col);
             return inter_neighbour(
-                at->ref_frame,
-                at->is_inter,
                 context_.has(cell, CellFlag::SkipMode),
                 context_.has(cell, CellFlag::Skip),
                 context_.has(cell, CellFlag::MaskedCompound),
@@ -259,7 +257,7 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
             mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, choice.use_amvd);
         }
     }
-    mode.interp_filter = block_filter(choice.skip_mode);
+    mode.interp_filter = choice.filter;
     mode.new_mv_context = prediction.new_mv_context;
     if (codes_cwp(inter_->tools, choice)) {
         auto const& weights = cwp_weights(inter_->tools, choice);
@@ -279,6 +277,9 @@ InterChoice SuperblockSearch::codable_choice(
     ReferencePrediction const& prediction
 ) const {
     choice.precision = std::min(choice.precision, inter_->tools.frame_precision);
+    if (choice.skip_mode || inter_->tools.interpolation_filter) {
+        choice.filter = block_filter(choice.skip_mode);
+    }
     if (choice.use_amvd || choice.mode == PredictionMode::JointNewMv
         || (inter_->tools.enable_mvd_sign_derive && choice.precision < MvPrecision::QuarterPel)) {
         settle_differences(choice, prediction);
@@ -452,7 +453,7 @@ void SuperblockSearch::predict_inter_block(
     InterChoice const& choice,
     int planes
 ) {
-    InterpFilter const filter = block_filter(choice.skip_mode);
+    InterpFilter const filter = choice.filter;
     bool const compound = is_compound(choice);
     ConstMaskView mask;
     if (choice.wedge >= 0) {
@@ -788,7 +789,7 @@ Mv SuperblockSearch::search_vector(
             .pattern = square_pattern,
             .precision = precision,
             .max_moves = refinement.max_moves,
-            .filter = block_filter(false),
+            .filter = picture_.frame.inter.interpolation_filter,
             .shape = refinement.shape,
         },
         sequence_.bit_depth,
@@ -1334,7 +1335,8 @@ void SuperblockSearch::rank_inter_candidates(
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !differences && !precision && !weights && !wedges && !joint) {
+        && inter_->tools.interpolation_filter && !differences && !precision && !weights && !wedges
+        && !joint) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1372,6 +1374,9 @@ void SuperblockSearch::rank_inter_candidates(
         }
     );
     candidates.resize(kept);
+    if (!inter_->tools.interpolation_filter) {
+        choose_block_filters(block);
+    }
 }
 
 void SuperblockSearch::search_inter(
@@ -1517,6 +1522,7 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);
         record.precision = leaf.inter.precision;
         record.use_amvd = leaf.inter.use_amvd;
+        record.filter = leaf.inter.filter;
     }
     return record;
 }

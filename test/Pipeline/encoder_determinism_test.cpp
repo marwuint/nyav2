@@ -285,6 +285,7 @@ EncoderConfig inter_tools() {
     config.preset = 8;
     config.inter_tools.cwp = nyav2::ToolSwitch::On;
     config.inter_tools.wedge = nyav2::ToolSwitch::On;
+    config.inter_tools.switchable_filter = nyav2::ToolSwitch::On;
     config.inter_tools.mvd_sign_derive = nyav2::ToolSwitch::On;
     config.inter_tools.adaptive_mvd = nyav2::ToolSwitch::On;
     config.inter_tools.jmvd = nyav2::ToolSwitch::On;

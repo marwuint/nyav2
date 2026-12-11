@@ -228,9 +228,10 @@ FrameHeader make_frame_header(
     inter.use_ref_frame_mvs = choice.use_ref_frame_mvs;
     inter.opfl_refine = header.inter.opfl_refine;
     inter.mv_precision = choice.mv_precision;
-    // The values of the frame's filters are the block's (Common/inter_mode.hpp).
     inter.interpolation_filter =
-        static_cast<InterpolationFilter>(picture.frame.inter.interpolation_filter);
+        picture.features.switchable_filter
+            ? InterpolationFilter::Switchable
+            : static_cast<InterpolationFilter>(picture.frame.inter.interpolation_filter);
     inter.motion_modes = header.inter.enabled_motion_modes;
     inter.reference_select = choice.reference_select;
     inter.skip_mode_present = choice.skip_mode_present;

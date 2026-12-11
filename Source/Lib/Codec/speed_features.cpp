@@ -231,6 +231,7 @@ PictureFeatures derive_picture_features(
         .inter_joint_search = inter_joint_search_ladder[p],
         .inter_cwp_level = inter_cwp_ladder[p],
         .inter_wedge_level = inter_wedge_ladder[p],
+        .switchable_filter = !traits.is_intra && inter_tools.switchable_filter,
         .adaptive_mvd = !traits.is_intra && inter_tools.adaptive_mvd,
         .jmvd = !traits.is_intra && inter_tools.jmvd,
         .flex_mvres = !traits.is_intra && inter_tools.flex_mvres,

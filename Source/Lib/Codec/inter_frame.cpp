@@ -67,9 +67,11 @@ InterFrame make_inter_frame(
     tools.frame_precision = params.mv_precision;
     tools.per_block_precision = seq.enable_flex_mvres;
     tools.max_drl_bits = params.max_drl_bits;
-    // The encoder never signals a switchable filter.
-    NY_ASSERT(params.interpolation_filter != InterpolationFilter::Switchable);
-    tools.interpolation_filter = picture.frame.inter.interpolation_filter;
+    if (params.interpolation_filter == InterpolationFilter::Switchable) {
+        tools.interpolation_filter.reset();
+    } else {
+        tools.interpolation_filter = picture.frame.inter.interpolation_filter;
+    }
 
     MvPredFrame& prediction = out.prediction;
     prediction.mi_rows = sequence.mi_rows;
@@ -142,8 +144,6 @@ InterFrame make_inter_frame(
 }
 
 InterNeighbour inter_neighbour(
-    std::array<RefFrame, 2> const ref_frame,
-    bool const is_inter,
     bool const skip_mode,
     bool const skip,
     bool const masked_compound,
@@ -151,6 +151,8 @@ InterNeighbour inter_neighbour(
     MvRefBlock const& motion,
     InterpFilter const frame_filter
 ) {
+    auto const& ref_frame = motion.ref_frame;
+    bool const is_inter = motion.is_inter;
     auto const number = [](RefFrame const ref) {
         return ref == RefFrame::None ? no_ref_frame : static_cast<int>(ref);
     };
@@ -161,7 +163,7 @@ InterNeighbour inter_neighbour(
         .skip = skip,
         .use_amvd = is_inter && motion.use_amvd,
         .comp_group_idx = masked_compound ? 1 : 0,
-        .interp_filter = skip_mode ? InterpFilter::EightTapSharp : frame_filter,
+        .interp_filter = is_inter ? motion.filter : frame_filter,
         .motion_mode = MotionMode::Simple,
         .use_most_probable_precision = is_inter && motion.precision == frame_precision,
         .precision = is_inter ? motion.precision : frame_precision,

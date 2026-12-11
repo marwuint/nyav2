@@ -383,11 +383,6 @@ class TileWriter {
                     picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
                 NY_ASSERT(info != nullptr);
                 return inter_neighbour(
-                    {
-                        static_cast<RefFrame>(info->ref_frame[0]),
-                        static_cast<RefFrame>(info->ref_frame[1]),
-                    },
-                    info->is_inter,
                     info->skip_mode,
                     info->skip,
                     info->wedge != no_wedge,

@@ -198,6 +198,7 @@ constexpr int picture_border = 288;
     return {
         .cwp = resolve(config.inter_tools.cwp, preset.cwp),
         .wedge = resolve(config.inter_tools.wedge, preset.wedge),
+        .switchable_filter = resolve(config.inter_tools.switchable_filter, preset.switchable_filter),
         .mvd_sign_derive = resolve(config.inter_tools.mvd_sign_derive, preset.mvd_sign_derive),
         .adaptive_mvd = resolve(config.inter_tools.adaptive_mvd, preset.adaptive_mvd),
         .jmvd = resolve(config.inter_tools.jmvd, preset.jmvd),

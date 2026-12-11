@@ -524,6 +524,13 @@ constexpr std::array tool_options{
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
     ToolOption{
+        .name = "--switchable-filter",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.switchable_filter;
+        },
+        .help = "choose the interpolation filter per block",
+    },
+    ToolOption{
         .name = "--mvd-sign-derive",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.mvd_sign_derive;

@@ -58,8 +58,6 @@ namespace nyav2 {
 // (5.20.4.1): its references, its flags, for an intra block FrameMvPrecision, and the filter
 // of a frame that signals one (`frame_filter`), which a skip mode block replaces.
 [[nodiscard]] InterNeighbour inter_neighbour(
-    std::array<RefFrame, 2> ref_frame,
-    bool is_inter,
     bool skip_mode,
     bool skip,
     bool masked_compound,
