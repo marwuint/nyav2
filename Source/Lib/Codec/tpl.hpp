@@ -38,10 +38,16 @@
 // the picture that no later picture inherits (libaom's r0):
 // - its quantizer: the step of the top layer's quantizer index times sqrt(r), in place of the
 //   layer table of Codec/rate_control.cpp;
-// - per superblock, with delta q, the quantizer index whose step is the picture's times
-//   sqrt(r_sb / r), in steps of 4 within +-32 (libaom's objective delta q mode);
-// - per superblock, without delta q, a lambda scaled by r_sb / r (libaom's
+// - per superblock of a key or base-layer picture, with delta q, the quantizer index whose
+//   step is the picture's times the fourth root of r_sb / r, in steps of 4 within +-32;
+// - per superblock of such a picture, without delta q, a lambda scaled by r_sb / r (libaom's
 //   av1_get_cb_rdmult).
+// The superblock priors are for the lowest layer alone, as SVT-AV1 signals its delta q there
+// alone at five layers, and the fourth root is the one SVT-AV1 and libaom take for the
+// superblocks of an inter picture that are inherited less than the picture (libaom's
+// objective delta q mode takes the square root otherwise). On every layer with the square
+// root the priors cost 11% in SSIMULACRA2 and 16% in XPSNR for 1% lost in PSNR-Y; in this
+// form they cost 1% in each for 0.6% gained in PSNR-Y, and stay off (ticket 87).
 
 namespace nyav2 {
 
@@ -93,8 +99,6 @@ struct TplStats {
     bool analysed = false;
     // Per block, the cost the later pictures inherit; empty until propagated.
     std::vector<int64_t> inherited;
-    // DEV: scale of the picture's quantizer step in 1/256, by picture class.
-    int step_weight_q8 = 256;
 };
 
 // Whether the sequence runs the model: a lookahead, and pictures that are not all keys.
@@ -149,9 +153,10 @@ void propagate_tpl(
 inline constexpr int tpl_delta_q_step = 4;
 inline constexpr int tpl_max_delta_q = 32;
 
-// Writes into `priors` the superblock priors of a propagated picture coded at `picture.qindex`:
-// offsets with delta q, lambda scales without. Leaves `priors` empty when the picture has no
-// propagation or the sequence sets only picture quantizers.
+// Writes into `priors` the superblock priors of a propagated key or base-layer picture coded at
+// `picture.qindex`: offsets with delta q, lambda scales without. Leaves `priors` empty when the
+// picture is of a higher layer or has no propagation, or the sequence sets only picture
+// quantizers.
 void tpl_superblock_priors(
     SequenceControl const& sequence,
     PictureControl const& picture,

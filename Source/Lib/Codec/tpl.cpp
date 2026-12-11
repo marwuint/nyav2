@@ -1,6 +1,5 @@
 #include "Codec/tpl.hpp"
 
-#include "Codec/dev_knobs.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -291,8 +290,7 @@ void propagate_tpl(
     }
 }
 
-namespace {
-std::optional<int> raw_retained_q16(TplStats const& stats) {
+std::optional<int> tpl_retained_q16(TplStats const& stats) {
     if (stats.inherited.empty()) {
         return std::nullopt;
     }
@@ -303,16 +301,6 @@ std::optional<int> raw_retained_q16(TplStats const& stats) {
         dependent += stats.blocks[i].intra_cost + stats.inherited[i];
     }
     return retained_q16(intra, dependent);
-}
-} // namespace
-
-std::optional<int> tpl_retained_q16(TplStats const& stats) {
-    std::optional<int> const raw = raw_retained_q16(stats);
-    if (!raw) {
-        return raw;
-    }
-    int64_t const w = stats.step_weight_q8;
-    return static_cast<int>(std::clamp<int64_t>((int64_t{*raw} * w * w) >> 16, 1, 65536));
 }
 
 int tpl_picture_offset(int const retained, int const leaf_qindex, BitDepth const depth) {
@@ -327,22 +315,14 @@ void tpl_superblock_priors(
 ) {
     priors.clear();
     TplStats const& stats = picture.tpl;
-    std::optional<int> const picture_retained = raw_retained_q16(stats);
-    if (!picture_retained || !sequence.lookahead_tools.tpl_superblocks) {
-        return;
-    }
-    int const layer = picture.temporal_layer;
-    int const q_layers = dev_knob("TPLSB_Q_LAYERS", 0);
-    int const l_layers = dev_knob("TPLSB_L_LAYERS", 2);
-    int const fine_root = dev_knob("TPLSB_FINE_ROOT", picture.type == FrameType::Key ? 2 : 4);
-    int const coarse_root = dev_knob("TPLSB_COARSE_ROOT", 2);
-    int const max_dq = dev_knob("TPLSB_MAX", tpl_max_delta_q);
-    if (layer > std::max(q_layers, l_layers)) {
+    std::optional<int> const picture_retained = tpl_retained_q16(stats);
+    if (!picture_retained || !sequence.lookahead_tools.tpl_superblocks
+        || picture.temporal_layer != 0) {
         return;
     }
     priors.resize(static_cast<size_t>(sequence.superblock_count()));
     int const sb_blocks = (sequence.superblock_size_mi * 4) / tpl_block_side;
-    bool const delta_q = sequence.lookahead_tools.delta_q && layer <= q_layers;
+    bool const delta_q = sequence.lookahead_tools.delta_q;
     int64_t const step = ac_quant(picture.qindex, 0, 0, sequence.bit_depth);
     for (int sb_row = 0; sb_row < sequence.sb_rows; ++sb_row) {
         for (int sb_col = 0; sb_col < sequence.sb_cols; ++sb_col) {
@@ -368,20 +348,10 @@ void tpl_superblock_priors(
             SuperblockCell& cell =
                 priors[static_cast<size_t>(sequence.superblock_index(sb_row, sb_col))];
             if (delta_q) {
-                // ratio < 1: the superblock is inherited more than the picture, coded finer.
-                int const root = ratio < 65536 ? fine_root : coarse_root;
-                int64_t scale = floor_sqrt(ratio); // q8
-                if (root == 4) {
-                    scale = floor_sqrt(scale << 8);
-                } else if (root == 1) {
-                    scale = ratio >> 8;
-                }
-                int const target =
-                    qindex_of_step(step * scale, picture.qindex, sequence.bit_depth);
-                cell.qindex_offset =
-                    rounded_delta_q(std::clamp(target - picture.qindex, -max_dq, max_dq));
-            } else if (layer > l_layers) {
-                cell.lambda_scale_q4 = 16;
+                // The fourth root of the ratio, in 1/256.
+                int64_t const scale = floor_sqrt(floor_sqrt(ratio) << 8);
+                int const target = qindex_of_step(step * scale, picture.qindex, sequence.bit_depth);
+                cell.qindex_offset = rounded_delta_q(target - picture.qindex);
             } else {
                 // libaom keeps the scaled lambda within half and one and a half times its own.
                 cell.lambda_scale_q4 =

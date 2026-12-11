@@ -172,14 +172,15 @@ struct LookaheadConfig {
     // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead: it codes the
     // pictures later pictures depend on finer than the layer table does.
     bool tpl = true;
-    // With `tpl`, also spread each picture's quantizer across its superblocks: delta q offsets,
-    // or lambda scales without `delta_q`. Off by default: it gains in PSNR-Y and loses up to 20%
-    // in XPSNR (ticket 68).
+    // With `tpl`, also spread the quantizer of each key and base-layer picture across its
+    // superblocks: delta q offsets, or lambda scales without `delta_q`. Off by default: on top
+    // of the temporal filter it gains 0.4% in PSNR-Y and loses 1.3% in SSIMULACRA2 and 0.5% in
+    // XPSNR (ticket 87).
     bool tpl_superblocks = false;
-    // Filter key and base-layer pictures (Codec/temporal_filter.hpp) when there is a lookahead,
-    // with `prefilter` in place of the encoder's filter when it is set. Owned by the caller.
-    // Off by default: it gains in PSNR-Y on video and loses in XPSNR (ticket 68).
-    bool temporal_filter = false;
+    // Filter key, base-layer and layer 1 pictures (Codec/temporal_filter.hpp) when there is a
+    // lookahead, with `prefilter` in place of the encoder's filter when it is set. Owned by the
+    // caller.
+    bool temporal_filter = true;
     TemporalPrefilter const* prefilter = nullptr;
 };
 

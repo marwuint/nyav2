@@ -1,6 +1,5 @@
 #include "Codec/rate_control.hpp"
 
-#include "Codec/dev_knobs.hpp"
 #include "Codec/tpl.hpp"
 
 #include <algorithm>
@@ -68,9 +67,6 @@ QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& in
     // up to 32 indices coarser, which gained in PSNR-Y and lost in SSIM and XPSNR (ticket 68).
     int const leaf = std::clamp(config.qp + depth_offset, lowest, highest);
     int const modelled = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth);
-    if (dev_knob("RC_NOFLOOR", 0) != 0) {
-        return {.qindex = std::clamp(modelled, lowest, highest)};
-    }
     return {.qindex = std::min(table, modelled)};
 }
 

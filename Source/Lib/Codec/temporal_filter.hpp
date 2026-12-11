@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Bitstream/frame_type.hpp"
 #include "Codec/motion_estimation.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/picture.hpp"
@@ -14,29 +15,42 @@
 #include <inplace_vector>
 #include <span>
 
-// Motion-compensated temporal filtering of key and base-layer pictures, after libvpx's and
-// libaom's ARNR filter (temporal_filter.c) and SVT-AV1's: before such a picture is coded, its
-// source is replaced by a weighted average of itself and its neighbours' sources, each moved
-// onto it by motion estimation. The noise that the average removes would otherwise cost bits in
-// the picture and in every picture that predicts from it.
+// Motion-compensated temporal filtering of key, base-layer and layer 1 pictures, after
+// libvpx's and libaom's ARNR filter (temporal_filter.c) and SVT-AV1's (temporal_filtering.c):
+// before such a picture is coded, its source is replaced by a weighted average of itself and
+// its neighbours' sources, each moved onto it by motion estimation. What the average removes
+// (noise, and detail that does not survive from one picture to the next) would otherwise cost
+// bits in the picture and in every picture that predicts from it.
 //
 // For each 16x16 luma block and each neighbour, the motion estimation of
-// Codec/motion_estimation.hpp on the source pyramids gives a full-sample vector, and the SSE of
-// the moved block gives the block a weight of 2, 1 or 0. Each sample of the moved block then
-// adds a weight of (16 - min(16, (3 * SSE of the 3x3 window / its size) >> strength)) times
-// the block's weight; the picture's own samples weigh 32. Chroma follows the luma vector. All of
-// it is integer.
+// Codec/motion_estimation.hpp on the source pyramids gives a full-sample vector, one step of
+// the codec's sub-sample search (Inter/motion_search.hpp) refines it to an eighth of a sample,
+// and the codec's sharp interpolation filter builds the moved block, as SVT-AV1's and libaom's
+// filters do: with full-sample vectors the average blurs whatever moves by a fraction of a
+// sample. The SSE of the moved block gives the block a weight of 2, 1 or 0. Each sample of the
+// moved block then adds a weight of (16 - min(16, (3 * SSE of the 3x3 window / its size) >>
+// strength)) times the block's weight; the picture's own samples weigh 32. Chroma follows the
+// luma vector. All of it is integer.
 //
 // The picture is coded once, filtered, and shown so; no overlay frame codes the original after
 // it. Every picture of the structure is shown and none is coded twice, and an overlay would cost
 // a frame per mini-GOP to restore noise the metrics barely see, which is why SVT-AV1 leaves its
 // overlays off by default too.
 //
-// Neighbours. Up to three on each side in display order, the nearest first, and only pictures
-// the InitialRateControl stage holds behind the filtered one in decode order: they stay alive
-// until it is coded, and they are not base-layer pictures, so no other filter writes them. With
-// a lookahead of one mini-GOP a base-layer picture therefore has its past neighbours only, and
-// a key its future ones.
+// Neighbours (`filter_reach`). A key takes the six pictures after it, a base-layer picture two
+// on each side and, in structures of four layers and more, a layer 1 picture one on each side,
+// the nearest first, never past another filtered picture. A neighbour is a picture that is coded
+// after the filtered one and is not filtered itself, so its source is alive and unchanged while the
+// filter reads it:
+// - the pictures the InitialRateControl stage holds behind the filtered one in decode order, and
+// - for a base-layer picture, the first pictures of the next mini-GOP, which the picture
+//   decision hands over (`FollowingSources`): they depend on the base-layer picture, directly
+//   or through one another, so none is coded before it.
+// Without the second kind a base-layer picture was filtered from its past alone.
+//
+// A source without noise is not filtered (`filter_noise_floor_q8`): where no noise separates
+// two pictures, every difference between them is content, and the filter can only cost. On a
+// clean rendered clip it lost 4 to 23% in PSNR-Y, more with every step of strength (ticket 87).
 
 namespace nyav2 {
 
@@ -44,14 +58,44 @@ struct KernelTable;
 struct PictureControl;
 class SequenceControl;
 
-inline constexpr int max_filter_neighbours_per_side = 3;
-inline constexpr int max_filter_neighbours = 2 * max_filter_neighbours_per_side;
+inline constexpr int filter_key_reach = 6;
+inline constexpr int filter_base_reach = 2;
+inline constexpr int filter_layer1_reach = 1;
+// A key has no neighbours before it and the others have fewer than three on each side, and six
+// neighbours of weight 32 beside the picture's own 32 keep a sample's weights below 256
+// (Filter/temporal_kernels.hpp).
+inline constexpr int max_filter_neighbours = 6;
+
+// Layer 1 is filtered in structures of this many temporal layers and more. In a shorter one
+// the layer 1 pictures are among the nearest neighbours of the base-layer pictures, and a
+// filtered picture is nobody's neighbour.
+inline constexpr int filter_layer1_min_levels = 4;
+
+// The neighbours on each side a picture of this type and temporal layer is filtered with, in a
+// structure of `levels` temporal layers; 0 for a picture that is not filtered.
+[[nodiscard]] constexpr int filter_reach(
+    FrameType const type,
+    int const temporal_layer,
+    int const levels
+) {
+    if (type == FrameType::Key) {
+        return filter_key_reach;
+    }
+    if (temporal_layer == 0) {
+        return filter_base_reach;
+    }
+    return temporal_layer == 1 && levels >= filter_layer1_min_levels ? filter_layer1_reach : 0;
+}
+
 // The pictures that follow `after` in display order and are coded with a later mini-GOP, nearest
 // first (see `PictureControl::following`).
 struct FollowingSources {
     int64_t after = -1;
-    std::inplace_vector<SourceReference, max_filter_neighbours_per_side> sources;
+    std::inplace_vector<SourceReference, filter_base_reach> sources;
 };
+
+// The noise level below which a source is not filtered, in 1/256 of an 8-bit sample.
+inline constexpr int filter_noise_floor_q8 = 32;
 
 // The filter runs in strips of this many luma rows, which write disjoint samples.
 inline constexpr int filter_strip_side = motion_area_side;
@@ -95,12 +139,12 @@ class FilterAccumulator {
     KernelTable const* kernels_ = nullptr;
 };
 
-// What one worker of the filter reuses from strip to strip: 72 KB of sums and the motion
-// search's scratch.
+// What one worker of the filter reuses from strip to strip: 72 KB of sums, the motion search's
+// scratch and the interpolation's.
 struct FilterScratch {
     SuperblockMotion motion;
     std::array<FilterAccumulator, 3> planes;
-    InterWorkspace inter;
+    InterWorkspace inter{};
 };
 
 // A source picture beside the filtered one.
@@ -142,7 +186,9 @@ class TemporalPrefilter {
 [[nodiscard]] int estimate_noise_q8(ConstPlaneView luma, BitDepth depth);
 
 // The filter strength, 0 to 6: libaom's ARNR default of 5, lower for little noise and higher for
-// much, and lower at fine quantizers.
+// much, and lower at fine quantizers, where the picture is coded closely enough for the
+// filter's own error to show. libaom takes half of what its q lacks to 16 there; a third is
+// what a sweep of fixed strengths found best (ticket 87).
 [[nodiscard]] int filter_strength(int noise_q8, int qindex, BitDepth depth);
 
 // Filters strip `strip` of `picture`'s source with its `filter_neighbours` into `out`, the
@@ -154,7 +200,7 @@ void filter_strip(
     int strip,
     FilterScratch& scratch,
     Picture& out
-) NY_PRE(strength >= -1 && strength <= 8);
+) NY_PRE(strength >= 0 && strength <= 6);
 
 [[nodiscard]] int filter_strip_count(SequenceControl const& sequence);
 

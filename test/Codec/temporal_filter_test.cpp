@@ -5,8 +5,10 @@
 #include "Common/picture.hpp"
 #include "check.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <span>
 #include <utility>
 #include <vector>
@@ -15,8 +17,9 @@
 // NOLINTBEGIN(bugprone-signed-bitwise)
 
 // What the temporal filter promises: neighbours that show the picture again, moved or not,
-// leave it as it is; neighbours with their own noise average it away; and the noise estimate
-// tells a clean picture from a noisy one.
+// leave it as it is; neighbours with their own noise average it away, also when they are moved
+// by a fraction of a sample; the noise estimate tells a clean picture from a noisy one; and a
+// picture's type and layer give the neighbours it takes.
 namespace {
 
 using namespace nyav2;
@@ -180,6 +183,109 @@ void neighbours_with_their_own_noise_average_it_away() {
     }
 }
 
+// A smooth pattern at position (x, y), in 10-bit samples, plus `noise` in [-noise, noise] that
+// differs with `seed`. Smooth, so that it has a value between samples.
+Sample wave(double x, double y, int noise, uint32_t seed, int column, int row) {
+    constexpr double pi = std::numbers::pi;
+    double const value = 512.0 + (180.0 * std::sin(2.0 * pi * x / 13.0))
+                         + (120.0 * std::sin(2.0 * pi * ((x / 29.0) + (y / 17.0))));
+    auto const u = static_cast<uint32_t>(column);
+    auto const v = static_cast<uint32_t>(row);
+    uint32_t const n = mix((u * 0x27D4EB2FU) ^ (v * 0x165667B1U) ^ (seed * 0x9E3779B9U));
+    int const jitter =
+        noise > 0 ? static_cast<int>(n % static_cast<uint32_t>((2 * noise) + 1)) - noise : 0;
+    return static_cast<Sample>(std::lround(value) + jitter);
+}
+
+// A picture showing the wave moved by (dx, dy) luma samples, which need not be whole, with its
+// pyramid.
+PictureControl make_wave(
+    SequenceControl const& sequence,
+    double dx,
+    double dy,
+    int noise,
+    uint32_t seed,
+    int64_t display_order
+) {
+    auto source =
+        Picture::create(sequence.width, sequence.height, sequence.format, sequence.border);
+    CHECK(source.has_value());
+    for (int p = 0; p < source->plane_count(); ++p) {
+        PlaneView const plane = source->coded_plane(p);
+        double const scale = p == 0 ? 1.0 : 2.0;
+        for (int y = 0; y < plane.height; ++y) {
+            for (int x = 0; x < plane.width; ++x) {
+                plane.row(y)[static_cast<size_t>(x)] = wave(
+                    (x * scale) - dx,
+                    (y * scale) - dy,
+                    noise,
+                    seed + static_cast<uint32_t>(p),
+                    x,
+                    y
+                );
+            }
+        }
+    }
+    PictureControl picture(sequence, std::move(*source), 0);
+    picture.display_order = display_order;
+    extend_borders(picture.source);
+    picture.source_pyramid.build(
+        std::as_const(picture.source).coded_plane(0),
+        motion_kernels(*sequence.kernels)
+    );
+    return picture;
+}
+
+// Neighbours moved by three quarters of a sample a picture: no whole vector lays them on the
+// picture, and an average of them at whole vectors would blur it. The filter moves them by
+// fractions, so their noise still averages away and the pattern stays.
+void neighbours_moved_by_a_fraction_of_a_sample_average_noise_away() {
+    auto const sequence = sequence_of(width, height);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    constexpr int noise = 12;
+    PictureControl const clean = make_wave(*sequence, 0.0, 0.0, 0, 0, 3);
+    PictureControl centre = make_wave(*sequence, 0.0, 0.0, noise, 1, 3);
+    std::vector<PictureControl> around;
+    around.reserve(4);
+    uint32_t seed = 2;
+    for (int const distance : {-2, -1, 1, 2}) {
+        around.push_back(
+            make_wave(*sequence, 0.75 * distance, 0.25 * distance, noise, seed, 3 + distance)
+        );
+        seed += 7;
+    }
+    for (PictureControl const& neighbour : around) {
+        centre.filter_neighbours.push_back(
+            {.display_order = neighbour.display_order, .picture = &neighbour}
+        );
+    }
+    Picture const out = filtered(*sequence, centre, 5);
+    int64_t const before =
+        sse(std::as_const(clean.source).coded_plane(0),
+            std::as_const(centre.source).coded_plane(0),
+            24);
+    int64_t const after = sse(std::as_const(clean.source).coded_plane(0), out.coded_plane(0), 24);
+    CHECK(after * 2 < before);
+}
+
+void the_reach_follows_the_picture() {
+    for (int levels = 1; levels <= 6; ++levels) {
+        // A key has only pictures after it; six of them fill the filter's weights.
+        CHECK(filter_reach(FrameType::Key, 0, levels) == 6);
+        CHECK(filter_reach(FrameType::Inter, 0, levels) == 2);
+        // In a short structure layer 1 pictures are the base-layer pictures' neighbours.
+        CHECK(filter_reach(FrameType::Inter, 1, levels) == (levels >= 4 ? 1 : 0));
+        for (int layer = 2; layer < 6; ++layer) {
+            CHECK(filter_reach(FrameType::Inter, layer, levels) == 0);
+        }
+        CHECK(filter_reach(FrameType::Key, 0, levels) <= max_filter_neighbours);
+        CHECK(2 * filter_reach(FrameType::Inter, 0, levels) <= max_filter_neighbours);
+    }
+}
+
 void the_noise_estimate_tells_clean_from_noisy() {
     auto const sequence = sequence_of(width, height);
     CHECK(sequence.has_value());
@@ -238,6 +344,8 @@ void the_noise_estimate_tells_clean_from_noisy() {
 int main() {
     neighbours_that_show_the_picture_again_leave_it();
     neighbours_with_their_own_noise_average_it_away();
+    neighbours_moved_by_a_fraction_of_a_sample_average_noise_away();
+    the_reach_follows_the_picture();
     the_noise_estimate_tells_clean_from_noisy();
     return check_result();
 }

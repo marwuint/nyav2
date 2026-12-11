@@ -1,4 +1,3 @@
-#include "Codec/dev_knobs.hpp"
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
 #include "Codec/temporal_filter.hpp"
@@ -145,9 +144,9 @@ class PictureDecision final : public OrderedStage {
     }
 
     // The first pictures in display order of the plans about to be released, for the filter of
-    // the picture before them (`PictureControl::following`): those that are neither keys nor
-    // base-layer pictures and that refer to that picture or to one already taken, so that none
-    // is coded, and its source recycled, before that picture is. All are still held here.
+    // the picture before them (`PictureControl::following`): those that are not filtered
+    // themselves and that refer to that picture or to one already taken, so that none is coded,
+    // and its source recycled, before that picture is. All are still held here.
     [[nodiscard]] FollowingSources following_sources() const {
         FollowingSources following;
         if (plans_.empty()) {
@@ -156,9 +155,14 @@ class PictureDecision final : public OrderedStage {
         int64_t const first =
             std::ranges::min(plans_, {}, &PicturePlan::display_order).display_order;
         following.after = first - 1;
-        for (int64_t wanted = first; wanted < first + max_filter_neighbours_per_side; ++wanted) {
+        for (int64_t wanted = first; wanted < first + filter_base_reach; ++wanted) {
             auto const plan = std::ranges::find(plans_, wanted, &PicturePlan::display_order);
-            if (plan == plans_.end() || plan->is_key() || plan->temporal_layer == 0) {
+            if (plan == plans_.end()
+                || filter_reach(
+                       plan->is_key() ? FrameType::Key : FrameType::Inter,
+                       plan->temporal_layer,
+                       sequence_.structure.levels
+                   ) > 0) {
                 break;
             }
             bool const depends = std::ranges::any_of(plan->references, [&](int64_t reference) {
@@ -280,6 +284,7 @@ class InitialRateControl final : public OrderedStage {
   public:
     explicit InitialRateControl(SequenceControl const& sequence)
         : lookahead_(static_cast<size_t>(sequence.lookahead))
+        , levels_(sequence.structure.levels)
         , tpl_(tpl_enabled(sequence))
         , filter_(temporal_filter_enabled(sequence)) {
         // Every container here reaches its largest size with the first full window.
@@ -322,12 +327,8 @@ class InitialRateControl final : public OrderedStage {
                 );
             }
             propagate_tpl(tpl_window_, tpl_workspace_, picture->tpl.inherited);
-            picture->tpl.step_weight_q8 =
-                picture->type == FrameType::Key ? dev_knob("TPL_W_KEY", 256)
-                : picture->temporal_layer == 0  ? dev_knob("TPL_W_BASE", 256)
-                                                : dev_knob("TPL_W_OTHER", 256);
         }
-        if (filter_ && picture->temporal_layer <= dev_knob("TF_LAYERS", 0)) {
+        if (filter_) {
             choose_filter_neighbours(*picture);
         }
         // The number of pictures visible behind this one. It depends on the stream alone.
@@ -335,20 +336,25 @@ class InitialRateControl final : public OrderedStage {
         out.emit(std::move(picture));
     }
 
-    // The held pictures within `max_filter_neighbours_per_side` of `picture` on each side in
-    // display order, nearest first, short of the next base-layer picture each way.
+    // The neighbours of `picture`'s filter: the pictures within its reach (`filter_reach`) on
+    // each side in display order, nearest first, that are held here or follow it in the next
+    // mini-GOP, short of the next filtered picture each way. The key of an open GOP has
+    // pictures on both sides and takes the nearest of them that the filter's weights hold.
     void choose_filter_neighbours(PictureControl& picture) const {
         int64_t const centre = picture.display_order;
-        for (int distance = 1; distance <= max_filter_neighbours_per_side; ++distance) {
+        int const reach = filter_reach(picture.type, picture.temporal_layer, levels_);
+        for (int distance = 1; distance <= reach; ++distance) {
             for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
                 int64_t const wanted = centre + (side * distance);
-                bool const between = std::ranges::none_of(window_, [&](PicturePtr const& later) {
-                    int64_t const offset = (later->display_order - centre) * side;
-                    return later->temporal_layer <= dev_knob("TF_LAYERS", 0) && offset > 0
-                           && offset <= distance;
-                });
-                if (PictureControl const* const held = find_source(centre, wanted);
-                    held != nullptr && between) {
+                bool const filtered_between =
+                    std::ranges::any_of(window_, [&](PicturePtr const& later) {
+                        int64_t const offset = (later->display_order - centre) * side;
+                        return filter_reach(later->type, later->temporal_layer, levels_) > 0
+                               && offset > 0 && offset <= distance;
+                    });
+                PictureControl const* const held = find_source(centre, wanted);
+                if (held != nullptr && !filtered_between
+                    && picture.filter_neighbours.size() < max_filter_neighbours) {
                     picture.filter_neighbours.push_back({.display_order = wanted, .picture = held});
                 }
             }
@@ -357,7 +363,10 @@ class InitialRateControl final : public OrderedStage {
 
     // The held picture shown at `wanted`, or the one a held picture names as following
     // `centre` (`PictureControl::following`); null for neither.
-    [[nodiscard]] PictureControl const* find_source(int64_t const centre, int64_t const wanted) const {
+    [[nodiscard]] PictureControl const* find_source(
+        int64_t const centre,
+        int64_t const wanted
+    ) const {
         for (PicturePtr const& later : window_) {
             if (later->display_order == wanted) {
                 return later.get();
@@ -377,6 +386,7 @@ class InitialRateControl final : public OrderedStage {
     }
 
     size_t lookahead_;
+    int levels_;
     bool tpl_;
     bool filter_;
     // At most `lookahead_` pictures; one more while one is released.
@@ -402,6 +412,12 @@ class SourceBasedOperations final : public ParallelStage {
             );
             picture.digest =
                 digest_mix(picture.digest, static_cast<uint64_t>(picture.noise_q8) + 1);
+            // The encoder's filter leaves a source without noise alone; a caller's filter
+            // decides for itself.
+            if (sequence_.lookahead_tools.prefilter == nullptr && picture.noise_q8 >= 0
+                && picture.noise_q8 < filter_noise_floor_q8) {
+                picture.filter_neighbours.clear();
+            }
         }
     }
 
