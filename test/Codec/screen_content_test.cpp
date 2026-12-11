@@ -1,0 +1,52 @@
+#include "Codec/screen_content.hpp"
+#include "check.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace {
+
+using namespace nyav2;
+
+void check_detector(BitDepth depth) {
+    constexpr int width = 128;
+    constexpr int height = 64;
+    std::array<Sample, area(width, height)> samples{};
+    PlaneView const plane(samples.data(), width, width, height);
+    CHECK(!detect_screen_content(plane, depth));
+    auto fill = [&](auto value) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                plane.row(y)[static_cast<size_t>(x)] =
+                    static_cast<Sample>(value(x, y) * (depth == BitDepth::Ten ? 4 : 1));
+            }
+        }
+    };
+    fill([](int x, int y) {
+        return ((x * 41) + (y * 17)) % 256;
+    });
+    CHECK(!detect_screen_content(plane, depth));
+    fill([](int x, int y) {
+        return ((x + y) % 13) < 3 ? 230 : 16;
+    });
+    CHECK(detect_screen_content(plane, depth));
+    // Repeated glyphs with antialiased edges and more than four colours.
+    fill([](int x, int y) {
+        return x % 16 < 3 ? (100 + (y % 16)) : 16;
+    });
+    CHECK(detect_screen_content(plane, depth));
+    fill([](int x, int y) {
+        return 16 + ((x + y) % 3);
+    });
+    CHECK(!detect_screen_content(plane, depth));
+    CHECK(!detect_screen_content(plane.subview(0, 0, 8, 8), depth));
+}
+
+} // namespace
+
+int main() {
+    check_detector(nyav2::BitDepth::Eight);
+    check_detector(nyav2::BitDepth::Ten);
+    return check_result();
+}

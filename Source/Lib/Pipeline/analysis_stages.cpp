@@ -81,6 +81,10 @@ class PictureAnalysis final : public ParallelStage {
         for (uint32_t const activity : picture.sb_activity) {
             picture.digest = digest_mix(picture.digest, activity);
         }
+        picture.screen_content =
+            sequence_.screen_content == ScreenContent::Force
+            || (sequence_.screen_content == ScreenContent::Auto
+                && detect_screen_content(picture.source.plane(0), sequence_.bit_depth));
         extend_borders(picture.source);
         picture.source_pyramid.build(
             std::as_const(picture.source).coded_plane(0),

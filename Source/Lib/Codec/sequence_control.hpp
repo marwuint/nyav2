@@ -4,6 +4,7 @@
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/scene_detection.hpp"
+#include "Codec/screen_content.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -226,6 +227,7 @@ struct EncoderConfig {
     // How a frame's entropy state derives from its references' and its tiles' (the sequence
     // header's enable_avg_cdf and avg_cdf_type).
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
+    ScreenContent screen_content = ScreenContent::Off;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
     LookaheadConfig lookahead_tools{};
@@ -358,6 +360,7 @@ class SequenceControl {
     // Prediction structure, entropy state across frames and rate control.
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
+    ScreenContent screen_content = ScreenContent::Off;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};

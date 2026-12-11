@@ -435,6 +435,21 @@ constexpr std::array structure_options{
                 "average of the tiles (default)",
     },
     StructureOption{
+        .name = "--screen-content",
+        .value = "<off|auto|force>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, ScreenContent>>({
+                    {"off", ScreenContent::Off},
+                    {"auto", ScreenContent::Auto},
+                    {"force", ScreenContent::Force},
+                });
+                return parse_name(text, names, config.screen_content);
+            },
+        .help = "screen tools (default off), auto detects per picture in sequences starting "
+                "with screen content, force enables every picture",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =

@@ -101,6 +101,7 @@ class TileWriter {
         PictureControl const& picture
     ) {
         IntraFrameTools tools = intra_frame_tools(sequence, picture.is_intra());
+        tools.allow_screen_content_tools = picture.screen_content;
         tools.delta_q_present = picture.delta_q_res.has_value();
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;

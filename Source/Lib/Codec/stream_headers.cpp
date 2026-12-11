@@ -63,7 +63,7 @@ namespace {
 
 } // namespace
 
-SequenceHeader make_sequence_header(SequenceControl const& sequence) {
+SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen_sequence) {
     SequenceHeader header;
     header.profile = profile_of(sequence.format);
     header.chroma_format = sequence.format;
@@ -90,7 +90,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .enable_ibp = true,
     };
     header.screen_content = {
-        .screen_content_tools = SeqForce::Off,
+        .screen_content_tools = screen_sequence ? SeqForce::PerFrame : SeqForce::Off,
         .integer_mv = SeqForce::PerFrame,
     };
     TransformQuantEntropyTools& tools = header.transform_quant_entropy;
@@ -203,6 +203,7 @@ FrameHeader make_frame_header(
     InterFrameChoice const& choice = picture.frame.inter;
     FrameHeader frame =
         make_key_frame_header(sequence, header, picture.qindex, plan.display_order, filters);
+    frame.allow_screen_content_tools = picture.screen_content;
     frame.order_hint = picture.frame.order_hint;
     frame.delta_q_res = picture.delta_q_res;
     uint32_t const refresh =
@@ -267,7 +268,7 @@ void write_frame_temporal_unit(
 }
 
 void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture) {
-    SequenceHeader const header = make_sequence_header(sequence);
+    SequenceHeader const header = make_sequence_header(sequence, picture.frame.screen_sequence);
     write_frame_temporal_unit(
         picture.temporal_unit,
         header,

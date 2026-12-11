@@ -114,6 +114,7 @@ SuperblockSearch::SuperblockSearch(
         .mi_cols = sequence.mi_cols,
     };
     tools_ = intra_frame_tools(sequence, picture.is_intra());
+    tools_.allow_screen_content_tools = picture.screen_content;
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();

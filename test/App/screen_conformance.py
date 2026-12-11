@@ -1,0 +1,63 @@
+"""Check screen content tools without a dependency on external source clips."""
+
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from encoder_conformance import conformance, encode, judge  # noqa: E402
+
+
+def pattern(clip: Path, depth: int) -> conformance.FrameFormat:
+    width, height = 202, 118
+    tag = "420p10" if depth == 10 else "420"
+    with clip.open("wb") as out:
+        out.write(f"YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C{tag}\n".encode())
+        for frame in range(3):
+            out.write(b"FRAME\n")
+            samples = [
+                (18, 83, 184, 230)[((x + frame) // 5 + y // 7) % 4]
+                for y in range(height) for x in range(width)
+            ] + [128] * (width * height // 2)
+            out.write(bytes(samples) if depth == 8 else struct.pack(f"<{len(samples)}H", *(4 * v for v in samples)))
+    return conformance.FrameFormat(width, height, depth)
+
+
+def check(encoder: Path, avm: Path, dav2d: Path) -> None:
+    decoders = {
+        "avmdec": conformance.find_tool("avmdec", None, avm),
+        "dav2d": conformance.find_tool("dav2d", str(dav2d), avm),
+    }
+    with tempfile.TemporaryDirectory() as temp:
+        scratch = Path(temp)
+        for depth in (8, 10):
+            clip = scratch / "screen.y4m"
+            fmt = pattern(clip, depth)
+            expected = None
+            for mode, threads in (("force", 1), ("auto", 4), ("off", 1)):
+                stream = scratch / f"{mode}.ivf"
+                recon = scratch / f"{mode}.yuv"
+                encode(encoder, clip, stream, recon, 125, threads, [
+                    "--screen-content", mode, "--preset", "8", "--sb-size", "64",
+                    "--tile-rows", "2", "--tile-columns", "2",
+                ])
+                result = stream.read_bytes(), recon.read_bytes()
+                if mode == "force":
+                    expected = result
+                    errors = judge(stream, recon, fmt, decoders, scratch)
+                    if errors:
+                        raise AssertionError(errors)
+                elif mode == "auto" and result != expected:
+                    raise AssertionError("detected screen differs from forced screen")
+                elif mode == "off" and result[0] == expected[0]:
+                    raise AssertionError("screen tools did not change the stream")
+
+
+if __name__ == "__main__":
+    try:
+        check(*(Path(arg) for arg in sys.argv[1:]))
+    except conformance.Skip as error:
+        print(error)
+        sys.exit(conformance.SKIP)

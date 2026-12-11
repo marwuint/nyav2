@@ -169,6 +169,7 @@ struct InterFrameChoice {
 // frame the references the decoder derives (7.7, 7.8). The header itself follows from these,
 // the plan, the quantizer and the in-loop filters (`make_frame_header`).
 struct FrameSetup {
+    bool screen_sequence = false;
     FrameHeaderContext context;
     uint32_t order_hint = 0;
     InterFrameChoice inter;
@@ -318,6 +319,7 @@ struct PictureControl {
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
     PictureFeatures features;
+    bool screen_content = false;
 
     // Picture manager: the quantizer (later frame headers read it, so it is chosen in decode
     // order), the frame header setup, the entries of the references in reference order, this

@@ -19,6 +19,7 @@ module_tests = [
   'rate_model_test',
   'reference_manager_test',
   'scene_detection_test',
+  'screen_content_test',
   'sequence_control_test',
   'speed_features_test',
   'stream_headers_test',
