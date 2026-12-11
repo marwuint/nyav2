@@ -63,6 +63,8 @@ enum class KeyRequest : uint8_t {
     // own. The picture is a closed key, or, within `min_key_interval` of the last key, an
     // ordinary picture of the mini-GOP the cut starts.
     SceneCut,
+    // Code the picture immediately and keep the last reference across it.
+    Flash,
 };
 
 enum class PictureKind : uint8_t {
@@ -140,7 +142,8 @@ class StructurePlanner {
     StructureConfig config_;
     int64_t next_decode_order_ = 0;
     int64_t last_key_ = -1;
-    // The last base or key picture: the left end of the next mini-GOP.
+    // Display position just before the next mini-GOP. After a flash the reference
+    // at its left end is older than this position.
     int64_t anchor_ = -1;
     // Pictures after `anchor_` waiting for their mini-GOP.
     std::vector<int64_t> pending_;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <ranges>
 #include <utility>
 
 namespace nyav2 {
@@ -69,6 +70,20 @@ void StructurePlanner::push(
     std::vector<PicturePlan>& out,
     FirstPassPicture const* analysis
 ) {
+    if (request == KeyRequest::Flash && last_key_ >= 0 && config_.key_interval != 1) {
+        // A periodic key due here moves to the next picture. Finish the preceding
+        // hierarchy so the flash can be output immediately without a refresh.
+        finish(out);
+        PicturePlan flash = new_plan(display_order, PictureKind::Inter);
+        flash.temporal_layer = static_cast<uint8_t>(config_.levels - 1);
+        flash.is_reference = false;
+        for (auto const reference : std::views::reverse(kept_)) {
+            flash.references.push_back(reference);
+        }
+        emit(flash, out);
+        anchor_ = display_order;
+        return;
+    }
     bool const cut = request == KeyRequest::SceneCut && last_key_ >= 0;
     bool const cut_key = cut && display_order - last_key_ >= config_.min_key_interval;
     bool const key =
@@ -154,7 +169,7 @@ void StructurePlanner::plan_mini_gop(std::optional<int64_t> right, std::vector<P
     };
 
     std::vector<Interval> stack;
-    stack.push_back({.low = low, .high = high, .depth = 1, .ends = {low, high}});
+    stack.push_back({.low = low, .high = high, .depth = 1, .ends = {kept_.back(), high}});
     while (!stack.empty()) {
         Interval const interval = stack.back();
         stack.pop_back();

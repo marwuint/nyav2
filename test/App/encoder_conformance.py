@@ -160,6 +160,8 @@ class Case:
     # The cut's chroma replaced by a function of its luma, "line" or "curve" (see
     # chroma_from_luma).
     chroma_from_luma: str = ""
+    # Replace one picture with white and repeat its predecessor directly after it.
+    flash: int | None = None
     # Decision kinds of the log, each with values one of which some decision of that kind must
     # choose.
     chooses: tuple[tuple[str, range], ...] = ()
@@ -413,6 +415,8 @@ def rate_cases(first: int) -> list[Case]:
         Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),
         Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
         Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
+        Case(small, 10, QPS[0], [*ra3, "--scene-transitions", "1", "--keyint", "4"],
+             frames=9, pan=(4, 2), flash=4),
         Case(small, 8, QPS[0], ["--hierarchical-levels", "4", "--adaptive-mini-gop", "1"],
              frames=17, pan=(12, 4)),
         Case(odd, 10, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "400", "--mbr", "500", "--buf-sz", "160"],
@@ -719,6 +723,10 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = chroma_from_luma(cut_fmt, cut_frames, case.chroma_from_luma)
         label += f" chroma a {case.chroma_from_luma} of luma"
+    if case.flash is not None:
+        cut_frames[case.flash + 1] = cut_frames[case.flash - 1]
+        pixels = cut_fmt.width * cut_fmt.height
+        cut_frames[case.flash] = b"\xff\x03" * pixels + b"\x00\x02" * (pixels // 2)
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:

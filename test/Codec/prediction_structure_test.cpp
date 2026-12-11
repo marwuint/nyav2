@@ -678,6 +678,39 @@ void motion_shortens_the_hierarchy() {
     CHECK(decoder.finish().size() == 41);
 }
 
+void flashes_never_refresh_a_slot() {
+    for (StructureKind const kind : {StructureKind::RandomAccess, StructureKind::LowDelay}) {
+        for (int levels = 1; levels <= nyav2::max_hierarchical_levels; ++levels) {
+            for (int flash = 1; flash <= 17; ++flash) {
+                StructurePlanner planner({
+                    .kind = kind,
+                    .levels = levels,
+                    .key_interval = 8,
+                    .open_gop = kind == StructureKind::RandomAccess,
+                });
+                std::vector<PicturePlan> plans;
+                for (int i = 0; i < 33; ++i) {
+                    planner.push(i, i == flash ? KeyRequest::Flash : KeyRequest::None, plans);
+                }
+                planner.finish(plans);
+                DecoderModel decoder;
+                for (PicturePlan const& plan : plans) {
+                    CHECK(decoder.decode(plan));
+                    CHECK(!std::ranges::contains(plan.references, flash));
+                    if (plan.display_order == flash) {
+                        CHECK(!plan.is_key());
+                        CHECK(!plan.is_reference);
+                        CHECK(plan.refresh_slot == -1);
+                    }
+                }
+                auto const output = decoder.finish();
+                CHECK(output.size() == 33);
+                CHECK(std::ranges::is_sorted(output));
+            }
+        }
+    }
+}
+
 // A broken plan fails the decoder model: a refresh that overwrites a slot still needed.
 void a_wrong_refresh_is_caught() {
     std::vector<PicturePlan> plans = plan_stream({.levels = 3, .max_references = 2}, 5);
@@ -697,6 +730,7 @@ void a_wrong_refresh_is_caught() {
 int main() {
     every_structure_decodes_in_display_order();
     motion_shortens_the_hierarchy();
+    flashes_never_refresh_a_slot();
     shapes_of_the_structures();
     scene_cuts_decode_in_display_order();
     a_scene_cut_places_a_closed_key();

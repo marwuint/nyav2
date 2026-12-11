@@ -158,6 +158,10 @@ class PictureDecision final : public OrderedStage {
             request = KeyRequest::Forced;
         } else if (picture->scene_cut) {
             request = KeyRequest::SceneCut;
+        } else if (
+            sequence_.scene.enabled && sequence_.scene.transitions && change == SceneChange::Flash
+        ) {
+            request = KeyRequest::Flash;
         }
         int64_t const display_order = picture->display_order;
         held_.push_back(std::move(picture));

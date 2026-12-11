@@ -730,6 +730,15 @@ constexpr std::array rate_options{
         .help = "detect scene cuts and start each scene with a key picture (default 1)",
     },
     RateOption{
+        .name = "--scene-transitions",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.scene.transitions);
+            },
+        .help = "with --scd, track fades and exclude flashes from references (default 0)",
+    },
+    RateOption{
         .name = "--scd-threshold",
         .value = "<0..100>",
         .parse =
