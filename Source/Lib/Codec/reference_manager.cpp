@@ -98,16 +98,7 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         frame.inter.reference_select =
             picture.features.inter_compound_count > 0 && derived.num_total_refs >= 2;
         frame.inter.skip_mode_present = picture.features.inter_skip_mode != 0;
-        if (derived.primary_ref_frame != primary_ref_none
-            && !derived.disable_cross_frame_cdf_init) {
-            frame.cdf_sources.push_back(derived.primary_ref_frame);
-            uint8_t const blend = derived.primary_ref_frame == derived.derived_primary_ref_frame
-                                      ? derived.derived_secondary_ref_frame
-                                      : derived.derived_primary_ref_frame;
-            if (sequence_.cdf_averaging == CdfAveraging::Frames && blend != primary_ref_none) {
-                frame.cdf_sources.push_back(blend);
-            }
-        }
+        frame.cdf_sources = cdf_sources(derived);
     }
 
     for (size_t i = 0; i < plan.references.size(); ++i) {
@@ -115,6 +106,9 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         // The plan named a slot that does not hold the picture.
         NY_ASSERT(static_cast<bool>(held) && held->display_order == plan.references[i]);
         picture.references.emplace_back(held);
+    }
+    if (header.inter) {
+        find_primary_alternatives(picture, header);
     }
     entry->display_order = plan.display_order;
     picture.reference = std::move(entry).share();
@@ -151,9 +145,82 @@ void ReferenceManager::finish() {
     entries_ = {};
 }
 
-void load_frame_cdfs(SequenceControl const& /*sequence*/, PictureControl& picture) {
-    FrameContext& fc = *picture.coding->initial_cdfs;
-    std::inplace_vector<uint8_t, 2> const& sources = picture.frame.cdf_sources;
+std::inplace_vector<uint8_t, 2> ReferenceManager::cdf_sources(
+    DerivedReferences const& derived
+) const {
+    std::inplace_vector<uint8_t, 2> sources;
+    if (derived.primary_ref_frame == primary_ref_none || derived.disable_cross_frame_cdf_init) {
+        return sources;
+    }
+    sources.push_back(derived.primary_ref_frame);
+    uint8_t const blend = derived.primary_ref_frame == derived.derived_primary_ref_frame
+                              ? derived.derived_secondary_ref_frame
+                              : derived.derived_primary_ref_frame;
+    if (sequence_.cdf_averaging == CdfAveraging::Frames && blend != primary_ref_none) {
+        sources.push_back(blend);
+    }
+    return sources;
+}
+
+void ReferenceManager::find_primary_alternatives(
+    PictureControl& picture,
+    FrameHeader header
+) const {
+    FrameSetup& frame = picture.frame;
+    DerivedReferences const& derived = frame.derived;
+    uint8_t const level = picture.features.primary_ref_search;
+    if (level == 0 || frame.cdf_sources.empty() || !header.inter) {
+        return;
+    }
+    InterFrameParams& inter = *header.inter;
+    // dav2d blends nothing for a signalled primary when the decoder derives no second choice
+    // (Docs/avm-spec-divergences.md); then no other inter reference exists to signal anyway.
+    if (sequence_.cdf_averaging == CdfAveraging::Frames
+        && derived.derived_secondary_ref_frame == primary_ref_none) {
+        return;
+    }
+    for (uint8_t ref = 0; ref < derived.num_total_refs; ++ref) {
+        if (ref == derived.primary_ref_frame
+            || (level == 1 && ref != derived.derived_secondary_ref_frame)) {
+            continue;
+        }
+        // AVM searches the inter references (encoder.c, the primary_ref_frame loop). A frame
+        // listed twice is one candidate.
+        std::optional<ReferenceFrame> const& saved =
+            frame.context.slots[static_cast<size_t>(derived.ref_frame_idx[ref])];
+        auto const same_picture = [&](uint8_t const other) {
+            return &*picture.references[other] == &*picture.references[ref];
+        };
+        bool repeated = same_picture(derived.primary_ref_frame);
+        for (uint8_t earlier = 0; earlier < ref; ++earlier) {
+            repeated = repeated || same_picture(earlier);
+        }
+        if (!saved || saved->frame_type != FrameType::Inter
+            || derived.order_hints[ref] == restricted_order_hint || repeated) {
+            continue;
+        }
+        inter.primary_ref_frame = ref;
+        DerivedReferences const signalled = derive_references(header_, frame.context, header);
+        frame.primary_alternatives.push_back({
+            .ref = ref,
+            .secondary = signalled.derived_secondary_ref_frame,
+            .cdf_sources = cdf_sources(signalled),
+        });
+    }
+}
+
+void signal_primary_reference(PictureControl& picture, PrimaryAlternative const& choice) {
+    FrameSetup& frame = picture.frame;
+    frame.inter.primary_ref_frame = choice.ref;
+    // set_primary_ref_frame_and_ctx with signal_primary_ref_frame: the signalled reference is
+    // the derived one from here on.
+    frame.derived.primary_ref_frame = choice.ref;
+    frame.derived.derived_primary_ref_frame = choice.ref;
+    frame.derived.derived_secondary_ref_frame = choice.secondary;
+    frame.cdf_sources = choice.cdf_sources;
+}
+
+void load_cdfs(FrameContext& fc, PictureControl const& picture, std::span<uint8_t const> sources) {
     if (sources.empty()) {
         init_default(fc, picture.qindex, false);
         return;
@@ -162,6 +229,10 @@ void load_frame_cdfs(SequenceControl const& /*sequence*/, PictureControl& pictur
     if (sources.size() > 1) {
         blend_cdfs(fc, picture.references[sources[1]]->saved_cdfs());
     }
+}
+
+void load_frame_cdfs(SequenceControl const& /*sequence*/, PictureControl& picture) {
+    load_cdfs(*picture.coding->initial_cdfs, picture, picture.frame.cdf_sources);
 }
 
 void save_frame_cdfs(SequenceControl const& sequence, PictureControl& picture) {

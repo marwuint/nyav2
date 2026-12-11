@@ -553,6 +553,26 @@ constexpr std::array tool_options{
     },
 };
 
+// A derived tool's switch, as an intra tool's.
+struct DerivedToolOption {
+    std::string_view name;
+    ToolSwitch DerivedToolConfig::* field;
+    std::string_view help;
+};
+
+constexpr std::array derived_tool_options{
+    DerivedToolOption{
+        .name = "--ref-mv-bank",
+        .field = &DerivedToolConfig::ref_mv_bank,
+        .help = "the bank of recent motion vectors in the vector stacks (enable_refmvbank)",
+    },
+    DerivedToolOption{
+        .name = "--chroma-tx-types",
+        .field = &DerivedToolConfig::chroma_tx_types,
+        .help = "chroma transform types the decoder derives (enable_chroma_dctonly off)",
+    },
+};
+
 struct DecisionOption {
     std::string_view name;
     std::string_view value;
@@ -626,8 +646,9 @@ constexpr std::array decision_options{
                 return true;
             },
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
-                "intra or inter pictures only; repeatable. Features: partition_none_stop, "
-                "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
+                "intra or inter pictures only; repeatable. Features: inter_frame_filter, "
+                "partition_none_stop, primary_ref_search, subpel_search_level, tx_type_level, "
+                "tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{
         .name = "--decision-map-in",
@@ -1124,6 +1145,13 @@ std::string usage() {
             option.help
         );
     }
+    for (DerivedToolOption const& option : derived_tool_options) {
+        text += std::format(
+            "  {:<25} {}; 0 off, 1 on, the preset decides without it\n",
+            std::format("{} <0|1>", option.name),
+            option.help
+        );
+    }
     for (DecisionOption const& option : decision_options) {
         text += std::format(
             "  {:<25} {}\n",
@@ -1210,6 +1238,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                     return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
                 }
                 option.field(options.config) = on ? ToolSwitch::On : ToolSwitch::Off;
+                known = true;
+                parsed = true;
+            }
+        }
+        for (DerivedToolOption const& option : derived_tool_options) {
+            if (name == option.name) {
+                bool on = false;
+                if (!parse_switch(value, on)) {
+                    return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
+                }
+                options.config.derived_tools.*option.field = on ? ToolSwitch::On : ToolSwitch::Off;
                 known = true;
                 parsed = true;
             }

@@ -11,6 +11,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <inplace_vector>
+#include <span>
 
 // The decoded picture buffer as a decoder of the stream holds it, kept by the encoder in decode
 // order: the reference slots with the header values each one saved (AV2 spec 7.23) and the
@@ -34,6 +36,17 @@ class ReferenceManager {
     void finish();
 
   private:
+    // The references whose saved CDFs a frame with `derived` starts from
+    // (`FrameSetup::cdf_sources`).
+    [[nodiscard]] std::inplace_vector<uint8_t, 2> cdf_sources(
+        DerivedReferences const& derived
+    ) const;
+
+    // Fills `picture.frame.primary_alternatives` for the picture's `primary_ref_search`: the
+    // inter references other than the derived primary that `header` may signal instead, each
+    // with what the decoder derives from it. The picture's references are set.
+    void find_primary_alternatives(PictureControl& picture, FrameHeader header) const;
+
     SequenceControl const& sequence_;
     SequenceHeader header_;
     // Slot i holds `entries_[i]` with `context_.slots[i]`; both are empty together.
@@ -47,10 +60,17 @@ class ReferenceManager {
     uint32_t key_order_hint_ = 0;
 };
 
-// The CDFs every tile of `picture` starts from (set_primary_ref_frame_and_ctx, init_coeff_cdfs),
-// into `picture.coding->initial_cdfs`: the defaults of its quantizer, or its primary
-// reference's saved CDFs, blended with another reference's (blend_cdfs).
+// The CDFs a tile of `picture` starts from with the CDF sources `sources` (set_primary_ref_
+// frame_and_ctx, init_coeff_cdfs), into `fc`: the defaults of the picture's quantizer, or the
+// first source's saved CDFs, blended with the second's (blend_cdfs).
+void load_cdfs(FrameContext& fc, PictureControl const& picture, std::span<uint8_t const> sources);
+
+// `load_cdfs` with the picture's CDF sources, into `picture.coding->initial_cdfs`.
 void load_frame_cdfs(SequenceControl const& sequence, PictureControl& picture);
+
+// Makes `choice`, one of the picture's primary alternatives, the primary reference its header
+// signals: the frame's choice, what the decoder derives from it, and the CDF sources.
+void signal_primary_reference(PictureControl& picture, PrimaryAlternative const& choice);
 
 // The CDFs `picture` saves for later frames (8.2.4 exit process and 7.5), from the final CDFs of
 // its tiles in `picture.coding->tile_cdfs`, into its entry.

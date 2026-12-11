@@ -50,6 +50,20 @@ struct InterToolSet {
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;
 };
 
+// The tools the sequence header turns on that need no search of their own: the decoder derives
+// what they add from what the stream already codes.
+struct DerivedToolSet {
+    // enable_refmvbank: the bank of the vectors of recently coded blocks, which the vector
+    // stacks read after the spatial and temporal candidates.
+    bool ref_mv_bank = false;
+    // enable_chroma_dctonly off: a chroma transform takes the type the decoder derives, an inter
+    // block's from its first luma transform and an intra block's from its chroma mode. Off,
+    // every chroma transform is DCT_DCT.
+    bool chroma_tx_types = false;
+
+    friend constexpr bool operator==(DerivedToolSet const&, DerivedToolSet const&) = default;
+};
+
 // Choices that hold for the whole sequence.
 struct SequenceFeatures {
     // Temporal layers of the prediction structure; the mini-GOP has 2^(levels-1) pictures.
@@ -64,6 +78,7 @@ struct SequenceFeatures {
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
     IntraToolSet intra_tools{};
     InterToolSet inter_tools{};
+    DerivedToolSet derived_tools{};
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the
@@ -239,6 +254,19 @@ struct PictureFeatures {
     uint8_t inter_ref_frame_mvs = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
+    // interpolation_filter of an inter frame. 0 to 3 are that value: EIGHTTAP, EIGHTTAP_SMOOTH,
+    // EIGHTTAP_SHARP, BILINEAR. From 4 it is the one of EIGHTTAP and EIGHTTAP_SHARP with the
+    // least motion-compensated error on a sample of blocks (`choose_interpolation_filter`):
+    // those of every fourth 64x64 area of every fourth row at 4, every second of every second
+    // row at 5 and every area at 6.
+    uint8_t inter_frame_filter = 0;
+    // primary_ref_frame of an inter frame, the reference whose saved CDFs it starts from: 0 the
+    // one the decoder derives; from 1 the one whose CDFs code the frame's tiles in the fewest
+    // bytes, among the derived one and the decoder's second choice at 1, and among every
+    // inter reference at 2. Each candidate costs one more pass of the tile writer. 3 signals
+    // the best of the other inter references even where the derived one is cheaper: it loses
+    // bytes, and exists so that tests reach the signalled header.
+    uint8_t primary_ref_search = 0;
     uint8_t cdef_level = 1;
     uint8_t ccso_level = 1;
     uint8_t restoration_level = 1;

@@ -138,13 +138,8 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
         false
     );
     return {
-        .stack = find_mv_stack(
-            target,
-            inter_->prediction,
-            motion_grid_,
-            coding_.motion_field,
-            inter_->banks
-        ),
+        .stack =
+            find_mv_stack(target, inter_->prediction, motion_grid_, coding_.motion_field, banks_),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
     };
 }
@@ -158,13 +153,8 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
 ) const {
     MvPredBlock const target = prediction_block(block, refs, skip_mode);
     ReferencePrediction out{
-        .stack = find_mv_stack(
-            target,
-            inter_->prediction,
-            motion_grid_,
-            coding_.motion_field,
-            inter_->banks
-        ),
+        .stack =
+            find_mv_stack(target, inter_->prediction, motion_grid_, coding_.motion_field, banks_),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
         .list_counts = {first.stack.count, second.stack.count},
     };
@@ -221,7 +211,8 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
                 context_.has(cell, CellFlag::Skip),
                 context_.has(cell, CellFlag::MaskedCompound),
                 inter_->tools.frame_precision,
-                *at
+                *at,
+                block_filter(false)
             );
         }
     );
@@ -268,7 +259,7 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
             mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, choice.use_amvd);
         }
     }
-    mode.interp_filter = choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    mode.interp_filter = block_filter(choice.skip_mode);
     mode.new_mv_context = prediction.new_mv_context;
     if (codes_cwp(inter_->tools, choice)) {
         auto const& weights = cwp_weights(inter_->tools, choice);
@@ -461,8 +452,7 @@ void SuperblockSearch::predict_inter_block(
     InterChoice const& choice,
     int planes
 ) {
-    InterpFilter const filter =
-        choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    InterpFilter const filter = block_filter(choice.skip_mode);
     bool const compound = is_compound(choice);
     ConstMaskView mask;
     if (choice.wedge >= 0) {
@@ -614,6 +604,8 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     bool fixed
 ) {
     InterOutcome luma_out;
+    // TxTypes at the block's top left, which its chroma transforms take.
+    TxType first_coded = TxType::DctDct;
     if (fixed) {
         Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
         LumaOutcome const luma = code_luma_blocks(
@@ -625,6 +617,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
             infeasible_cost
         );
         luma_out = {.cost = cost(rate, 0) + luma.cost, .has_coefficients = luma.has_coefficients};
+        first_coded = luma.tx.first_coded;
     } else {
         BestState saved;
         LumaChoice const luma =
@@ -636,6 +629,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
         leaf.tx_partition = luma.partition;
         leaf.luma_tx = luma.tx;
         luma_out = {.cost = luma.cost, .has_coefficients = luma.has_coefficients};
+        first_coded = luma.tx.first_coded;
     }
     if (planes_ == 1) {
         return luma_out;
@@ -647,7 +641,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     ChromaOutcome const chroma = code_chroma_blocks(
         block,
         LumaMode{},
-        UvPredictionMode::Dc,
+        {.luma_type = first_coded},
         fixed ? infeasible_cost : bound - luma_out.cost,
         trellis
     );
@@ -794,6 +788,7 @@ Mv SuperblockSearch::search_vector(
             .pattern = square_pattern,
             .precision = precision,
             .max_moves = refinement.max_moves,
+            .filter = block_filter(false),
             .shape = refinement.shape,
         },
         sequence_.bit_depth,
@@ -889,7 +884,7 @@ std::array<Mv, 2> SuperblockSearch::search_joint_pair(
         for (size_t list = 0; list < 2; ++list) {
             size_t const fixed = 1 - list;
             ConstInterPredView const other =
-                luma_list_prediction(block, refs[fixed], mvs[fixed], InterpFilter::EightTap, fixed);
+                luma_list_prediction(block, refs[fixed], mvs[fixed], block_filter(false), fixed);
             mvs[list] = search_joint_mv(block, refs[list], mvs[list], preds[list], other);
         }
         if (mvs == before) {
@@ -1145,7 +1140,7 @@ bool SuperblockSearch::refine_joint_candidates(
                     block,
                     choice.refs[fixed],
                     choice.mv[fixed],
-                    InterpFilter::EightTap,
+                    block_filter(false),
                     fixed
                 )
             );
@@ -1247,7 +1242,7 @@ void SuperblockSearch::add_wedge_candidates(
                 block,
                 average.choice.refs[list],
                 average.choice.mv[list],
-                InterpFilter::EightTap,
+                block_filter(false),
                 list
             );
             sequence_.kernels

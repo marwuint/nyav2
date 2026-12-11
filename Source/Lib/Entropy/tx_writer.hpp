@@ -166,6 +166,21 @@ enum class TxSet : uint8_t {
     reduced >= 0 && reduced <= 3
 );
 
+// AV2 spec 5.20.7.29, compute_tx_type, for a chroma transform block of `size` in a frame that is
+// not lossless (AVM av2_get_tx_type): DCT_DCT with `chroma_dctonly` (the sequence's
+// enable_chroma_dctonly). Else an inter block's is `luma_type`, TxTypes at the luma position of
+// the chroma block: the primary type of the luma transform block there, DCT_DCT when that block
+// codes no coefficient. An intra block's follows `uv_dir`, its chroma mode after
+// wide_angle_mapping for the transform size (DC_PRED for UV_CFL_PRED). Either is DCT_DCT where
+// the chroma set of the size does not hold it.
+[[nodiscard]] TxType chroma_tx_type(
+    TxSize size,
+    bool is_inter,
+    bool chroma_dctonly,
+    TxType luma_type,
+    PredictionMode uv_dir
+) NY_PRE(is_valid(size)) NY_PRE(is_inter ? is_valid(luma_type) : is_intra_mode(uv_dir));
+
 // What the transform type syntax of a luma transform block depends on.
 struct TxTypeContext {
     TxSize tx_size = TxSize::Tx4x4;

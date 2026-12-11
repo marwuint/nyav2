@@ -484,6 +484,15 @@ PredictionMode intra_dir(LumaMode luma, TxSize size) {
         .mode;
 }
 
+PredictionMode chroma_intra_dir(UvPredictionMode uv, LumaMode luma, TxSize size) {
+    PredictionMode const mode = to_prediction_mode(uv);
+    if (!is_directional_mode(mode)) {
+        return mode;
+    }
+    int const delta = mode == luma.mode ? luma.angle_delta : 0;
+    return intra_direction(mode, delta, 0, tx_width(size), tx_height(size)).mode;
+}
+
 int joint_index(LumaMode luma) {
     return luma_joint_mode(luma.mode, luma.angle_delta);
 }

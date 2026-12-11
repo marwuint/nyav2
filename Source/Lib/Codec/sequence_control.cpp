@@ -171,8 +171,8 @@ constexpr int picture_border = 288;
     );
 }
 
-// The intra tools of the sequence: the caller's choice where it made one, else the preset's.
-[[nodiscard]] bool resolve(ToolSwitch choice, bool by_preset) {
+// A tool of the sequence: the caller's choice where it made one, else the preset's.
+[[nodiscard]] constexpr bool resolve(ToolSwitch choice, bool by_preset) {
     return choice == ToolSwitch::Preset ? by_preset : choice == ToolSwitch::On;
 }
 
@@ -202,6 +202,18 @@ constexpr int picture_border = 288;
         .adaptive_mvd = resolve(config.inter_tools.adaptive_mvd, preset.adaptive_mvd),
         .jmvd = resolve(config.inter_tools.jmvd, preset.jmvd),
         .flex_mvres = resolve(config.inter_tools.flex_mvres, preset.flex_mvres),
+    };
+}
+
+[[nodiscard]] DerivedToolSet resolved_derived_tools(
+    EncoderConfig const& config,
+    DerivedToolSet const& preset
+) {
+    return {
+        .ref_mv_bank = resolve(config.derived_tools.ref_mv_bank, preset.ref_mv_bank),
+        // Chroma types need chroma.
+        .chroma_tx_types = config.format != ChromaFormat::Yuv400
+                           && resolve(config.derived_tools.chroma_tx_types, preset.chroma_tx_types),
     };
 }
 
@@ -274,6 +286,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
     seq.intra_tools = resolved_intra_tools(config, features.intra_tools);
     seq.inter_tools = resolved_inter_tools(config, features.inter_tools);
+    seq.derived_tools = resolved_derived_tools(config, features.derived_tools);
     seq.policy = make_policy(config.decisions);
     auto models = LearnedModels::load();
     if (!models) {

@@ -127,10 +127,18 @@ class PictureManager final : public OrderedStage {
         bool const reconstructions = std::ranges::all_of(picture.references, [](auto const& r) {
             return r->reconstruction_ready();
         });
-        bool const cdfs = std::ranges::all_of(picture.frame.cdf_sources, [&](uint8_t source) {
+        auto const coded = [&](uint8_t source) {
             return picture.references[source]->entropy_ready();
-        });
-        return reconstructions && cdfs;
+        };
+        // The CDFs it starts from, and those entropy coding compares them with.
+        bool const cdfs = std::ranges::all_of(picture.frame.cdf_sources, coded);
+        bool const alternatives = std::ranges::all_of(
+            picture.frame.primary_alternatives,
+            [&](PrimaryAlternative const& alternative) {
+                return std::ranges::all_of(alternative.cdf_sources, coded);
+            }
+        );
+        return reconstructions && cdfs && alternatives;
     }
 
     size_t window_;

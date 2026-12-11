@@ -800,22 +800,12 @@ void Scene::update_banks(BlockInfo const& info) {
     xd.mi = &mi_grid_[unit_index(b.mi_row, b.mi_col)];
     MB_MODE_INFO* const m = xd.mi[0];
     if (f.enable_refmvbank) {
-        if (banks_.ref_mv_hits < max_rmb_sb_hits) {
-            BankBlock const where{
-                .sb_size = setup_.sb_size,
-                .mi_row = b.mi_row,
-                .mi_col = b.mi_col,
-                .size = b.size
-            };
-            if (b.is_inter) {
-                update_ref_mv_bank(banks_, b.ref_frame, b.mv, b.cwp_idx, true, where);
-                ++coverage.bank_updates;
-            } else {
-                update_ref_mv_count(banks_, setup_.sb_size, b.mi_row, b.mi_col, b.size);
-            }
-        } else {
+        if (banks_.ref_mv_hits >= max_rmb_sb_hits) {
             ++coverage.bank_hit_limit;
+        } else if (b.is_inter) {
+            ++coverage.bank_updates;
         }
+        record_block_in_banks(banks_, setup_.sb_size, b);
         if (is_inter_block(m, SHARED_PART)) {
             av2_update_ref_mv_bank(cm_.get(), &xd, 1, m);
         } else {

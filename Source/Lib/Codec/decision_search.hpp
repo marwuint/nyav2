@@ -66,7 +66,8 @@
 // the policy's transform partitions, and for each transform block the policy's transform types,
 // each evaluated exactly: transform, quantize, the rate of the coefficients, reconstruct, SSE.
 // Then chroma: the policy's chroma modes for the chosen luma mode, ranked and evaluated the same
-// way (one transform type: the sequence codes chroma with DCT_DCT only).
+// way (one transform type: DCT_DCT, or with the sequence's chroma types the one the decoder
+// derives from the chroma mode, or for an inter block from its first luma transform).
 //
 // Rates. Every rate is the rate model's (`EstimatedRateModel`, or the real writers' bit count
 // with `ExactRateModel`) with the entropy state the superblock starts from, frozen for the whole
@@ -162,6 +163,10 @@ struct ModeDecisionScratch::Buffers {
         // The blocks whose levels came from the trellis rather than from plain rounding, one
         // bit per block: coding the block again runs only that quantizer.
         uint8_t trellis = 0;
+        // TxTypes at the block's top left, which the chroma transforms of an inter block take
+        // (spec compute_tx_type): the first block's primary type, DCT_DCT when it codes no
+        // coefficient. Set again each time the blocks are coded.
+        TxType first_coded = TxType::DctDct;
     };
 
     // The inter decisions of a block: what inter_block_mode_info codes and the vectors it
@@ -277,9 +282,24 @@ struct ModeDecisionScratch::Buffers {
         // In inter pictures, where the rectangle's motion units and records start.
         size_t units = 0;
         size_t motion = 0;
+        // Whether the checkpoint holds the banks of recent vectors (`StateStack::banks`): a
+        // checkpoint of every plane, in a picture that uses them. A block changes the banks
+        // once, when it is finished, so a checkpoint of some planes never sees them change.
+        bool banks = false;
         int planes_begin = 0;
         int planes_end = 0;
         BlockRect rect;
+    };
+
+    // The banks of recent vectors as a checkpoint keeps them: the vector banks and the hit
+    // counters. The warp banks stay empty, because the encoder codes no warp.
+    struct SavedBanks {
+        decltype(MvBanks::ref_mv) ref_mv;
+        decltype(MvBanks::ref_mv_size) ref_mv_size;
+        decltype(MvBanks::ref_mv_start) ref_mv_start;
+        int ref_mv_hits = 0;
+        int ref_mv_remain_hits = 0;
+        int ref_mv_unit_hits = 0;
     };
 
     // A last in, first out run of values that are written before they are read, so growing
@@ -333,6 +353,7 @@ struct ModeDecisionScratch::Buffers {
         CopyStack<std::byte> context;
         CopyStack<MvRefUnit> units;
         std::vector<SavedMotion> motion;
+        std::vector<SavedBanks> banks;
 
         void clear() {
             checkpoints.clear();
@@ -340,6 +361,7 @@ struct ModeDecisionScratch::Buffers {
             context.resize_down(0);
             units.resize_down(0);
             motion.clear();
+            banks.clear();
         }
     };
 
@@ -422,6 +444,7 @@ struct ModeDecisionScratch::Buffers {
             stack->context.reserve(64 * sizeof(BlockContext));
             stack->units.reserve(size_t{16} * decision::max_sb_mi * decision::max_sb_mi);
             stack->motion.reserve(4096);
+            stack->banks.reserve(256);
         }
         nodes.reserve(4096);
         for (std::vector<Sample>& plane : inter_prediction) {
@@ -1241,15 +1264,23 @@ class SuperblockSearch {
         uint8_t trellis = 0;
     };
 
-    // Codes U then V of the block with `uv`, searching the quantizer of each transform block or
-    // with the `fixed` ones. Returns their cost, infeasible from `bound` on.
+    // What the chroma of a block is coded from: an intra block's mode and its chroma from luma
+    // choice, and for an inter block the type its transform types follow (`LumaTx::first_coded`).
+    struct ChromaCoding {
+        UvPredictionMode uv = UvPredictionMode::Dc;
+        CflChoice cfl{};
+        TxType luma_type = TxType::DctDct;
+    };
+
+    // Codes U then V of the block as `chroma` says, searching the quantizer of each transform
+    // block or with the `fixed` ones, each with the transform type the decoder derives
+    // (`chroma_tx_type`). Returns their cost, infeasible from `bound` on.
     ChromaOutcome code_chroma_blocks(
         PartitionBlock const& block,
         LumaMode luma,
-        UvPredictionMode uv,
+        ChromaCoding chroma,
         RdCost bound,
-        std::optional<uint8_t> fixed = std::nullopt,
-        CflChoice cfl = {}
+        std::optional<uint8_t> fixed = std::nullopt
     );
 
     // ---- Blocks.
@@ -1499,6 +1530,13 @@ class SuperblockSearch {
     // final pass all predict here, so a tool that changes the prediction (a weight, a mask,
     // decoder-side refinement) is applied in this one place.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
+
+    // interp_filter of an inter block (5.20.7.6): EIGHTTAP_SHARP in skip mode, else the
+    // frame's filter.
+    [[nodiscard]] InterpFilter block_filter(bool skip_mode) const {
+        return skip_mode ? InterpFilter::EightTapSharp
+                         : inter_->tools.interpolation_filter.value_or(InterpFilter::EightTap);
+    }
 
     // The part of the block's prediction of `plane` inside the picture.
     [[nodiscard]] ConstPlaneView inter_prediction(PartitionBlock const& block, int plane) const;
@@ -1799,6 +1837,11 @@ class SuperblockSearch {
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
     MvRefGrid motion_grid_;
+    // The banks of recent vectors the vector stacks read: with enable_refmvbank (`bank_on_`)
+    // the superblock row's, which follow the decode order as the reconstruction does (the
+    // checkpoints carry them); else banks nothing writes.
+    MvBanks& banks_;
+    bool bank_on_ = false;
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;

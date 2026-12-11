@@ -98,8 +98,10 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_idtx_intra = false;
     tools.enable_intra_ist = sequence.intra_tools.ist;
     tools.enable_inter_ist = false;
-    // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
-    tools.enable_chroma_dctonly = true;
+    // Without the tool mode decision codes chroma with DCT_DCT only. A monochrome sequence
+    // infers the flag 0.
+    tools.enable_chroma_dctonly =
+        sequence.format != ChromaFormat::Yuv400 && !sequence.derived_tools.chroma_tx_types;
     tools.enable_inter_ddt = false;
     tools.reduced_tx_part_set = false;
     tools.enable_cctx = false;
@@ -122,11 +124,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     };
     header.film_grain_params_present = false;
     // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
-    // translational prediction from one reference or the average of two, with one
-    // interpolation filter per frame, and the tools of the
-    // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
-    // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, the implicit
-    // masks of compounds, optical flow, vector refinement and the bank of recent vectors.
+    // The sequence enables the inter tools the search can use. The bank of recent
+    // vectors has no block syntax. The vector stacks read it.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -138,7 +137,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     };
     inter.enable_six_param_warp_delta = false;
     inter.enable_masked_compound = sequence.inter_tools.wedge;
-    inter.enable_refmvbank = false;
+    inter.enable_refmvbank = sequence.derived_tools.ref_mv_bank;
     inter.tip = TipMode::Disabled;
     inter.enable_tip_hole_fill = false;
     inter.enable_tip_refinemv = false;
@@ -224,12 +223,14 @@ FrameHeader make_frame_header(
     frame.implicit_output = plan.implicit_output;
     frame.refresh_frame_flags = refresh;
     InterFrameParams& inter = frame.inter.emplace();
-    inter.primary_ref_frame = primary_ref_choose;
+    inter.primary_ref_frame = choice.primary_ref_frame;
     inter.ref_frame_idx.emplace(plan.reference_slots.begin(), plan.reference_slots.end());
     inter.use_ref_frame_mvs = choice.use_ref_frame_mvs;
     inter.opfl_refine = header.inter.opfl_refine;
     inter.mv_precision = choice.mv_precision;
-    inter.interpolation_filter = InterpolationFilter::EightTap;
+    // The values of the frame's filters are the block's (Common/inter_mode.hpp).
+    inter.interpolation_filter =
+        static_cast<InterpolationFilter>(picture.frame.inter.interpolation_filter);
     inter.motion_modes = header.inter.enabled_motion_modes;
     inter.reference_select = choice.reference_select;
     inter.skip_mode_present = choice.skip_mode_present;

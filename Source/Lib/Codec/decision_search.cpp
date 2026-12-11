@@ -88,6 +88,8 @@ SuperblockSearch::SuperblockSearch(
     , full_search_(full_search_sampled(sequence.decisions, picture.display_order, sb_index_))
     , policy_(full_search_ ? full_policy : *sequence.policy)
     , rates_(buffers.rates(sequence.decisions.rate_model))
+    , banks_(coding_.decisions
+                 .banks[sequence.derived_tools.ref_mv_bank ? entropy_slot(sb_row, false) / 2 : 0])
     , quantizer_(picture.superblock_quantizers[static_cast<size_t>(sb_index_)])
     , quantizer_level_(quantizer_level(sequence.decisions.quantizer, picture.features))
     , rdoq_options_(trellis_options(quantizer_level_, false))
@@ -117,6 +119,7 @@ SuperblockSearch::SuperblockSearch(
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
+        bank_on_ = inter_->prediction.enable_refmvbank;
     }
     auto const index = static_cast<size_t>(sb_index_);
     if (!picture.decision_log.empty()) {
@@ -148,6 +151,16 @@ void SuperblockSearch::run() {
     if (inter_ != nullptr) {
         estimate_motion();
         gather_area_motion();
+    }
+    if (bank_on_) {
+        // AV2 spec 5.20.2.1 decode_tile: clear_left_context empties the banks at the start of a
+        // superblock row, and reset_refmv_bank seeds them at each superblock from the row above,
+        // which the wavefront has finished.
+        bool const top = sb_row_ == tile_rect_.sb_row_begin;
+        if (sb_col_ == tile_rect_.sb_col_begin) {
+            clear_mv_banks(banks_);
+        }
+        reset_refmv_bank(banks_, motion_grid_, inter_->prediction, root_.mi_row, root_.mi_col, top);
     }
     SuperblockPrior const prior = policy_.superblock(sb_features);
     record(
@@ -498,10 +511,21 @@ void SuperblockSearch::push_state(
         .context = stack.context.size(),
         .units = stack.units.size(),
         .motion = stack.motion.size(),
+        .banks = bank_on_ && planes_begin == 0 && planes_end == planes_,
         .planes_begin = planes_begin,
         .planes_end = planes_end,
         .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
     };
+    if (checkpoint.banks) {
+        stack.banks.push_back({
+            .ref_mv = banks_.ref_mv,
+            .ref_mv_size = banks_.ref_mv_size,
+            .ref_mv_start = banks_.ref_mv_start,
+            .ref_mv_hits = banks_.ref_mv_hits,
+            .ref_mv_remain_hits = banks_.ref_mv_remain_hits,
+            .ref_mv_unit_hits = banks_.ref_mv_unit_hits,
+        });
+    }
     if (inter_ != nullptr) {
         // The motion of the rectangle: its units, and the records of the blocks whose top-left
         // lies in it (a block coded inside the rectangle lies inside it).
@@ -571,6 +595,15 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
             grid.motion_block(stack.motion[i].cell) = stack.motion[i].block;
         }
     }
+    if (checkpoint.banks) {
+        auto const& saved = stack.banks.back();
+        banks_.ref_mv = saved.ref_mv;
+        banks_.ref_mv_size = saved.ref_mv_size;
+        banks_.ref_mv_start = saved.ref_mv_start;
+        banks_.ref_mv_hits = saved.ref_mv_hits;
+        banks_.ref_mv_remain_hits = saved.ref_mv_remain_hits;
+        banks_.ref_mv_unit_hits = saved.ref_mv_unit_hits;
+    }
 }
 
 void SuperblockSearch::pop_state(StateStack& stack) {
@@ -579,6 +612,9 @@ void SuperblockSearch::pop_state(StateStack& stack) {
     stack.context.resize_down(checkpoint.context);
     stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
+    if (checkpoint.banks) {
+        stack.banks.pop_back();
+    }
     stack.checkpoints.pop_back();
 }
 
@@ -854,7 +890,11 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         }
     }
     if (inter_ != nullptr) {
-        coding_.mode_info.record_motion(motion_record(block, leaf));
+        MvRefBlock const motion = motion_record(block, leaf);
+        coding_.mode_info.record_motion(motion);
+        if (bank_on_) {
+            record_block_in_banks(banks_, sequence_.superblock_size, motion);
+        }
     }
 }
 
@@ -944,10 +984,9 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
                  + code_chroma_blocks(
                        block,
                        leaf.luma,
-                       leaf.uv,
+                       {.uv = leaf.uv, .cfl = leaf.cfl},
                        infeasible_cost,
-                       leaf.chroma_trellis,
-                       leaf.cfl
+                       leaf.chroma_trellis
                  )
                        .cost;
     }
