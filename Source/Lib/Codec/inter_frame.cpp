@@ -219,9 +219,11 @@ InterpFilter choose_interpolation_filter(
         std::ranges::fill(costs, MotionCost{0});
     };
 
+    // EIGHTTAP_SMOOTH is no candidate. It wins this comparison on the pictures far from their
+    // reference, where averaging the reference's noise lowers the error, and those are the
+    // pictures the rest refer to: the blur is passed on, which one step of prediction cannot see.
     constexpr std::array filters{
         InterpFilter::EightTap,
-        InterpFilter::EightTapSmooth,
         InterpFilter::EightTapSharp,
     };
     constexpr int block_side = motion_area_side / 2;

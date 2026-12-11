@@ -68,10 +68,10 @@ namespace nyav2 {
 
 // The interpolation filter of an inter picture whose references are reconstructed (AV2 spec
 // 5.18.5.1), by the picture's `inter_frame_filter`: the filter the level names, or the one of
-// EIGHTTAP, EIGHTTAP_SMOOTH and EIGHTTAP_SHARP with the least motion-compensated error. The
-// error is measured on the four 32x32 blocks of a sample of 64x64 areas: motion estimation
-// finds each block's vector in the nearest reference, and a sub-sample search with each filter
-// refines it and gives that filter's SAD. A tie keeps the earlier filter. `motion` is scratch.
+// EIGHTTAP and EIGHTTAP_SHARP with the least motion-compensated error. The error is measured on
+// the four 32x32 blocks of a sample of 64x64 areas: motion estimation finds each block's vector
+// in the nearest reference, and a sub-sample search with each filter refines it and gives that
+// filter's SAD. A tie keeps EIGHTTAP. `motion` is scratch.
 [[nodiscard]] InterpFilter choose_interpolation_filter(
     SequenceControl const& sequence,
     PictureControl const& picture,

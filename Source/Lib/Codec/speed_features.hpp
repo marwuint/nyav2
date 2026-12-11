@@ -223,10 +223,10 @@ struct PictureFeatures {
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
     // interpolation_filter of an inter frame. 0 to 3 are that value: EIGHTTAP, EIGHTTAP_SMOOTH,
-    // EIGHTTAP_SHARP, BILINEAR. From 4 it is the one of the first three with the least
-    // motion-compensated error on a sample of blocks (`choose_interpolation_filter`): those of
-    // every fourth 64x64 area of every fourth row at 4, every second of every second row at 5
-    // and every area at 6.
+    // EIGHTTAP_SHARP, BILINEAR. From 4 it is the one of EIGHTTAP and EIGHTTAP_SHARP with the
+    // least motion-compensated error on a sample of blocks (`choose_interpolation_filter`):
+    // those of every fourth 64x64 area of every fourth row at 4, every second of every second
+    // row at 5 and every area at 6.
     uint8_t inter_frame_filter = 0;
     // primary_ref_frame of an inter frame, the reference whose saved CDFs it starts from: 0 the
     // one the decoder derives; from 1 the one whose CDFs code the frame's tiles in the fewest
