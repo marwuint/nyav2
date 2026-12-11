@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <span>
 
 // Shifts and masks below work on non-negative values: positions, levels, rates and bit counts.
@@ -462,6 +463,11 @@ struct LevelCost {
     return num_nz < ph_thresh || (std::abs(levels[as_index(scan[0])]) & 1) == parity;
 }
 
+// The level map pass of `coeff_rate` pays from about this many coded coefficients up with the
+// vector kernels (measured by the kernel bench: `coeff_rate_map` against `coeff_rate_scan`); a
+// shorter block keeps the walk along the scan.
+constexpr int level_map_min_eob = 6;
+
 // A finished candidate: its exact rate and distortion.
 struct Evaluated {
     int eob = 0;
@@ -471,13 +477,19 @@ struct Evaluated {
     int64_t zero_distortion = 0; // the distortion of all-zero levels
 };
 
+// The quantizer of every raster position of a block, as `dequantize_levels` leaves it.
+using Quantizers = std::array<uint8_t, rdoq_max_coeffs>;
+
 // `rdoq_dequantize` of levels that end at `eob`. With TCQ, `states` (by scan index, as
-// `SearchPath::states`) are the states the levels visit, when the caller has them.
+// `SearchPath::states`) are the states the levels visit, when the caller has them, and
+// `quantizer` receives the quantizer (bit 1 of the state) of each position below `eob` in
+// scan order, which the rate of the levels reads too.
 int dequantize_levels(
     RdoqBlock const& block,
     std::span<Coeff const> levels,
     int const eob,
     std::span<Coeff> dqcoeff,
+    Quantizers& quantizer,
     std::span<uint8_t const> states = {}
 ) {
     CoeffRateContext const& ctx = *block.rate;
@@ -486,7 +498,6 @@ int dequantize_levels(
     // Filled below for the block's positions (and not zeroed by the hardened build).
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<Coeff, rdoq_max_coeffs> tcq_indices;
-    [[gnu::uninitialized]] std::array<uint8_t, rdoq_max_coeffs> quantizer;
     // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     if (ctx.use_tcq) {
         // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1). The quantizer of a
@@ -532,11 +543,15 @@ Evaluated evaluate(
 ) {
     CoeffRateContext const& ctx = *block.rate;
     Evaluated e;
+    // Set by `dequantize_levels` for the positions the rate reads.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] Quantizers quantizer;
     e.eob = dequantize_levels(
         block,
         levels,
         eob >= 0 ? eob : end_of_block(levels, ctx.scan.scan),
         dqcoeff,
+        quantizer,
         states
     );
     NY_ASSERT(e.eob == end_of_block(levels, ctx.scan.scan));
@@ -556,14 +571,13 @@ Evaluated evaluate(
         return e;
     }
     e.distortion = sums.error << scale;
-    // The vector contexts pass pays from about this many coded coefficients up (measured by the
-    // kernel bench); a shorter block keeps the scalar contexts.
-    constexpr int level_contexts_min_eob = 12;
     e.rate = coeff_rate(
         ctx,
         with_levels(block, levels),
         {.first = 0, .end = e.eob},
-        e.eob >= level_contexts_min_eob ? block.kernels->level_contexts : nullptr
+        e.eob >= level_map_min_eob ? block.kernels->level_map_rate : nullptr,
+        ctx.use_tcq ? std::span<uint8_t const>{quantizer}.first(levels.size())
+                    : std::span<uint8_t const>{}
     );
     e.cost = rd_cost(block.rdmult, e.rate.total(), e.distortion);
     return e;
@@ -616,15 +630,30 @@ int plain_rounding(
                 }
             }
         }
-        // Both quantizers' levels: the state only picks one.
+        if (eob == 0) {
+            return 0;
+        }
+        // Both quantizers' levels: the state only picks one. Of the rows the block reaches:
+        // the scan of the 2D class walks the anti-diagonals in turn, so a block that ends on
+        // anti-diagonal d lies in the first d + 1 rows.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
         [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level0;
         [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level1;
         // NOLINTEND(cppcoreguidelines-pro-type-member-init)
-        auto const n = block.coeff.size();
+        size_t n = block.coeff.size();
+        if (ctx.cls == TxClass::Class2d) {
+            int const last_pos = scan[as_index(eob - 1)];
+            int const row = last_pos >> ctx.bwl;
+            int const diagonals = row + (last_pos - (row << ctx.bwl)) + 1;
+            n = std::min(n, as_index(diagonals) << as_index(ctx.bwl));
+        }
+        RoundingOffsets rounding = block.rounding;
+        if (!uniform) {
+            rounding.per_position = rounding.per_position.first(n);
+        }
         kernels.round_tcq_levels(
-            facts.scaled,
-            block.rounding,
+            facts.scaled.first(n),
+            rounding,
             std::span{level0}.first(n),
             std::span{level1}.first(n)
         );
@@ -670,8 +699,6 @@ int plain_rounding(
     return eob;
 }
 
-// The final comparison of the searches: the search's levels (in `out`), plain rounding and the
-// all-zero block, at their exact cost. Leaves the winner in `out`.
 // A search's path: its TCQ states (empty without TCQ), the rate it accumulated and whether it
 // codes anything.
 struct SearchPath {
@@ -681,22 +708,24 @@ struct SearchPath {
     int eob = -1; // the end of block of the levels, -1 when not known
 };
 
+// The final comparison of the searches: the search's levels (in `out`), plain rounding and the
+// all-zero block, at their exact cost. Leaves the winner in `out`. `known_rounding` is the
+// cost `round_levels` returned for the block when the caller has it: rounding is then compared
+// by that cost and neither rounded nor costed again, and when it wins the result is that cost
+// alone (see the header).
 RdoqResult pick_best(
     RdoqBlock const& block,
     Facts const& facts,
     RdoqWorkspace& work,
     QuantOutput const& out,
-    SearchPath const& path
+    SearchPath const& path,
+    std::optional<int64_t> const known_rounding
 ) {
     CoeffRateContext const& ctx = *block.rate;
     auto const n = static_cast<size_t>(ctx.seg_eob);
     NY_ASSERT(out.qcoeff.size() == n); // the search's `zero_distortion` covers the block
     Evaluated const search = evaluate(block, out.qcoeff, out.dqcoeff, path.states, path.eob);
     NY_ASSERT(search.cost != no_cost);
-    std::span<Coeff> const round_q = std::span{work.round_qcoeff}.first(n);
-    std::span<Coeff> const round_dq = std::span{work.round_dqcoeff}.first(n);
-    std::span<uint8_t> const round_states = std::span{work.round_states}.first(n);
-    int const round_eob = plain_rounding(block, facts, round_q, round_states);
 
     Evaluated zero;
     zero.rate.all_zero = {.value = ctx.all_zero[1]};
@@ -704,19 +733,31 @@ RdoqResult pick_best(
     zero.cost = rd_cost(block.rdmult, zero.rate.total(), zero.distortion);
 
     RdoqResult result = to_result(search, RdoqChoice::Search);
-    // Rounding to the search's own levels costs the same, which does not beat it.
-    if (!std::ranges::equal(round_q, out.qcoeff)) {
-        if (Evaluated const rounding = evaluate(
-                block,
-                round_q,
-                round_dq,
-                ctx.use_tcq ? round_states.first(as_index(round_eob)) : std::span<uint8_t>{},
-                round_eob
-            );
-            rounding.cost < result.cost) {
-            result = to_result(rounding, RdoqChoice::Rounding);
-            std::ranges::copy(round_q, out.qcoeff.begin());
-            std::ranges::copy(round_dq, out.dqcoeff.begin());
+    if (known_rounding) {
+        if (*known_rounding < result.cost) {
+            result = RdoqResult{};
+            result.cost = *known_rounding;
+            result.choice = RdoqChoice::Rounding;
+        }
+    } else {
+        std::span<Coeff> const round_q = std::span{work.round_qcoeff}.first(n);
+        std::span<Coeff> const round_dq = std::span{work.round_dqcoeff}.first(n);
+        std::span<uint8_t> const round_states = std::span{work.round_states}.first(n);
+        int const round_eob = plain_rounding(block, facts, round_q, round_states);
+        // Rounding to the search's own levels costs the same, which does not beat it.
+        if (!std::ranges::equal(round_q, out.qcoeff)) {
+            if (Evaluated const rounding = evaluate(
+                    block,
+                    round_q,
+                    round_dq,
+                    ctx.use_tcq ? round_states.first(as_index(round_eob)) : std::span<uint8_t>{},
+                    round_eob
+                );
+                rounding.cost < result.cost) {
+                result = to_result(rounding, RdoqChoice::Rounding);
+                std::ranges::copy(round_q, out.qcoeff.begin());
+                std::ranges::copy(round_dq, out.dqcoeff.begin());
+            }
         }
     }
     if (zero.cost < result.cost) {
@@ -1386,7 +1427,15 @@ int rdoq_dequantize(
     std::span<Coeff const> levels,
     std::span<Coeff> dqcoeff
 ) {
-    return dequantize_levels(block, levels, end_of_block(levels, block.rate->scan.scan), dqcoeff);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] Quantizers quantizer;
+    return dequantize_levels(
+        block,
+        levels,
+        end_of_block(levels, block.rate->scan.scan),
+        dqcoeff,
+        quantizer
+    );
 }
 
 bool rdoq_codable(RdoqBlock const& block, std::span<Coeff const> levels) {
@@ -1398,7 +1447,8 @@ RdoqResult rdoq_quantize(
     RdoqOptions const& options,
     RdoqWorkspace& work,
     QuantOutput const& out,
-    RdoqSink* const sink
+    RdoqSink* const sink,
+    std::optional<int64_t> const rounding
 ) {
     Facts const facts = compute_facts(block, false, work.step, work.scaled);
     int const end = search_end(block, facts, false);
@@ -1411,7 +1461,8 @@ RdoqResult rdoq_quantize(
             facts,
             work,
             out,
-            {.states = {}, .rate = search.rate(), .found = found}
+            {.states = {}, .rate = search.rate(), .found = found},
+            rounding
         );
     }();
     if (sink != nullptr) {
@@ -1515,7 +1566,8 @@ RdoqResult tcq_quantize(
     RdoqOptions const& options,
     RdoqWorkspace& work,
     QuantOutput const& out,
-    RdoqSink* const sink
+    RdoqSink* const sink,
+    std::optional<int64_t> const rounding
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
@@ -1563,7 +1615,8 @@ RdoqResult tcq_quantize(
         facts,
         work,
         out,
-        {.states = states, .rate = found.rate, .found = found.best_state >= 0, .eob = eob}
+        {.states = states, .rate = found.rate, .found = found.best_state >= 0, .eob = eob},
+        rounding
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);
@@ -1575,7 +1628,8 @@ RdoqResult tcq_block_quantize(
     RdoqBlock const& block,
     RdoqWorkspace& work,
     QuantOutput const& out,
-    RdoqSink* const sink
+    RdoqSink* const sink,
+    std::optional<int64_t> const rounding
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
@@ -1615,7 +1669,8 @@ RdoqResult tcq_block_quantize(
             .rate = 0,
             .found = false,
             .eob = eob,
-        }
+        },
+        rounding
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);

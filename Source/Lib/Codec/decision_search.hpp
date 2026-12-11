@@ -461,6 +461,8 @@ struct ModeDecisionScratch::Buffers {
     struct QuantizedTx {
         QuantizedTxKey key;
         RdCost cost = 0;
+        // The rate in `cost`: the coefficients and the transform type syntax.
+        Rate rate;
         int eob = 0;
         uint8_t context = 0;
         // Where the residual and reconstruction start in `quantized_residual` and
@@ -733,11 +735,6 @@ class SuperblockSearch {
 
     [[nodiscard]] Rate tx_size_rate(BlockTxSyntax const& syntax);
 
-    [[nodiscard]] TxBlockRate coefficient_rate(
-        CoeffBlock const& block,
-        std::optional<TxTypeSyntax> const& type
-    );
-
     // The final pass's account of one query: the search's rate, the rate the row's state
     // committed, and the exact model's rate when the rates are reported.
     template<class ExactQuery>
@@ -806,6 +803,9 @@ class SuperblockSearch {
         int eob = 0;
         // Whether the levels came from the trellis.
         bool trellis = false;
+        // The rate in `cost` (the coefficients and the transform type syntax), which the
+        // committed block accounts for without costing the levels again.
+        Rate rate;
     };
 
     // How `finish_tx_block` finds the levels of a type.
@@ -874,20 +874,29 @@ class SuperblockSearch {
     ) const;
 
     // Quantizes `coeffs`, the residual transformed with `syntax.tx_type`, into `qcoeff` and
-    // `dqcoeff` (the decoder's values): plain rounding, or the trellis.
+    // `dqcoeff` (the decoder's values): plain rounding, or the trellis. `rounding` is the cost
+    // plain rounding returned for the same block, for a trellis that follows it: the trellis
+    // then returns only that cost and leaves the buffers unspecified when rounding is the
+    // cheapest (`RdoqChoice::Rounding`, rdoq.hpp).
     RdoqResult quantize(
         TxBlockPlace const& place,
         std::span<Coeff const> coeffs,
         CoeffBlock const& syntax,
         CoeffRateContext const& rate_context,
-        bool trellis
+        bool trellis,
+        std::optional<int64_t> rounding = std::nullopt
     );
 
     // What one quantization of a transform block costs.
     struct TxCandidate {
         RdCost cost = infeasible_cost;
+        // The rate in `cost`: the coefficients and the transform type syntax.
+        Rate rate;
         int eob = 0;
         uint8_t context = 0;
+        // The quantizer's own cost of the levels (`RdoqResult::cost`); none for levels taken
+        // from `Buffers::quantized_tx`.
+        std::optional<int64_t> rounding;
     };
 
     // The transform type syntax of a luma block coded with `coded`; none for chroma.

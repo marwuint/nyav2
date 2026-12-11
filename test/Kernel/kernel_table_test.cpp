@@ -4,7 +4,7 @@
 #include "Kernel/inter_variants.hpp"
 #include "Kernel/intra_variants.hpp"
 #include "Kernel/kernel_table.hpp"
-#include "Kernel/level_contexts_variants.hpp"
+#include "Kernel/level_map_rate_variants.hpp"
 #include "Kernel/nn_variants.hpp"
 #include "Kernel/quant_variants.hpp"
 #include "Kernel/refinement_variants.hpp"
@@ -392,7 +392,7 @@ constexpr std::array entries{
         nyav2::test::check_round_tcq_levels
     ),
     entry<&KernelTable::tcq_indices>("tcq_indices", nyav2::test::check_tcq_indices),
-    entry<&KernelTable::level_contexts>("level_contexts", nyav2::test::check_level_contexts),
+    entry<&KernelTable::level_map_rate>("level_map_rate", nyav2::test::check_level_map_rate),
     entry<&KernelTable::predict_intra>("predict_intra", nyav2::test::check_predict_intra),
     entry<&KernelTable::predict_directional_z1_idif>(
         "predict_directional_z1_idif",

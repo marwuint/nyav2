@@ -13,7 +13,7 @@
 
 #include "Entropy/rate_estimator.hpp"
 #include "Kernel/kernel_table.hpp"
-#include "Quant/level_contexts.hpp"
+#include "Quant/level_map_rate.hpp"
 #include "check.hpp"
 #include "random_cdf.hpp"
 #include "random_syntax.hpp"
@@ -698,9 +698,9 @@ void check_coefficient_stream(int const seed, int const base_qindex, int const b
         // is the same.
         nyav2::CoeffRateContext const context = nyav2::coeff_rate_context(tables, view);
         nyav2::NonZeroRange const range = nyav2::non_zero_range(view.coeffs, context.scan.scan);
-        for (nyav2::LevelContextsFn const kernel : {
-                 nyav2::LevelContextsFn{nyav2::level_contexts},
-                 nyav2::select_kernel_table().level_contexts,
+        for (nyav2::LevelMapRateFn const kernel : {
+                 nyav2::LevelMapRateFn{nyav2::level_map_rate},
+                 nyav2::select_kernel_table().level_map_rate,
              }) {
             CoeffRate const mapped = nyav2::coeff_rate(context, view, range, kernel);
             bool const same = mapped.eob == fast.eob && mapped.levels == fast.levels
@@ -735,6 +735,41 @@ void check_coefficient_stream(int const seed, int const base_qindex, int const b
     CHECK(mismatches == 0);
     check_coefficient_coverage(cov);
     h.finish("coefficients");
+}
+
+// The range of the coefficients that are not zero, read in raster order with both directions
+// of the scan, is the one a walk of the scan finds: every size and type, from the empty block
+// to a full one.
+void check_non_zero_range(uint32_t const seed) {
+    std::mt19937 rng(seed);
+    std::array<int32_t, 1024> coeffs{};
+    for (size_t size_index = 0; size_index < nyav2::tx_size_count; ++size_index) {
+        auto const size = static_cast<TxSize>(size_index);
+        auto const count = static_cast<size_t>(nyav2::txb_width(size))
+                           * static_cast<size_t>(nyav2::txb_height(size));
+        std::span<int32_t> const block = std::span{coeffs}.first(count);
+        for (size_t type_index = 0; type_index < nyav2::tx_type_count; ++type_index) {
+            nyav2::ScanOrder const scan =
+                nyav2::scan_order(size, static_cast<TxType>(type_index));
+            for (int trial = 0; trial < 40; ++trial) {
+                // None, one, a few, or about one in `sparsity`.
+                std::ranges::fill(block, 0);
+                int const sparsity = 1 + below(rng, 64);
+                for (size_t i = 0; i < count; ++i) {
+                    if (trial >= 4 && below(rng, sparsity) == 0) {
+                        block[i] = below(rng, 2) == 0 ? -1 - below(rng, 9) : 1 + below(rng, 9);
+                    }
+                }
+                for (int placed = 0; placed < trial && trial < 4; ++placed) {
+                    block[static_cast<size_t>(below(rng, static_cast<int>(count)))] = 1 << 20;
+                }
+                nyav2::NonZeroRange const want = nyav2::non_zero_range(block, scan.scan);
+                nyav2::NonZeroRange const got = nyav2::non_zero_range(block, scan);
+                CHECK(got.first == want.first);
+                CHECK(got.end == want.end);
+            }
+        }
+    }
 }
 
 // The trellis pieces add up to the block rate: a block costed position by position with
@@ -1098,6 +1133,7 @@ int main(int const argc, char const* const* const argv) {
     }
     check_prob_rate_table();
     check_symbol_rates(1);
+    check_non_zero_range(5);
     check_trellis_pieces(7);
     check_coefficient_stream(1, 60, 20000);
     check_coefficient_stream(2, 200, 20000);

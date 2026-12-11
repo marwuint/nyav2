@@ -22,7 +22,7 @@
 #include "Entropy/txb_context.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
-#include "Quant/level_contexts.hpp"
+#include "Quant/level_map_rate.hpp"
 #include "Quant/rounding.hpp"
 #include "Quant/tcq_block_search.hpp"
 #include "Quant/tcq_search.hpp"
@@ -1163,48 +1163,93 @@ struct Bench {
                }));
     }
 
-    // The contexts of a block's levels (Entropy/level_contexts.hpp) for a luma TCQ block of
-    // `width` x `width` (a power of two, 4 to 32) whose first `eob` scan positions hold the
-    // coefficients, as a moderate quantizer leaves them.
-    void contexts(int width, int eob, int64_t iterations) const {
-        int const bwl = std::countr_zero(static_cast<unsigned>(width));
-        nyav2::LevelContextBlock const block{
-            .bwl = bwl,
-            .height = width,
+    // The exact rate of the levels of a 32x32 luma TCQ block whose first `count` scan positions
+    // hold them, half of them zero and the others falling from six at the start of the scan to
+    // one at its end, as a moderate quantizer leaves them. `level_map_rate` is the kernel
+    // alone (Entropy/level_map_rate.hpp), `coeff_rate_map` the whole rate with it and
+    // `coeff_rate_scan` the rate by the walk along the scan, which is the same code at every
+    // CPU level and is what a short block takes.
+    void level_rates(int count, int64_t iterations) const {
+        auto const fc = std::make_unique<nyav2::FrameContext>();
+        nyav2::init_default(*fc, 120, false);
+        auto const tables = std::make_unique<nyav2::CoeffRateTables>();
+        static_cast<void>(tables->refresh(*fc));
+        std::array<uint8_t, 16> const neighbours{};
+        // A fixed seed: every build must time the same inputs.
+        std::mt19937 rng(41); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        std::vector<nyav2::Coeff> coeff(size_t{32} * 32);
+        nyav2::CoeffBlock const block{
+            .coeffs = coeff,
+            .tx_size = nyav2::TxSize::Tx32x32,
+            .tx_type = nyav2::TxType::DctDct,
+            .plane = 0,
+            .plane_bsize = nyav2::BlockSize::Block64x64,
+            .neighbours =
+                {.above = std::span{neighbours}.first(8), .left = std::span{neighbours}.first(8)},
+            .flags = {.allow_tcq = true},
+        };
+        nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, block);
+        std::span<int16_t const> const scan = ctx.scan.scan;
+        for (int c = 0; c < count; ++c) {
+            int const top = std::max(1, 6 - ((6 * c) / count));
+            int level =
+                rng() % 2 != 0 ? 1 + static_cast<int>(rng() % static_cast<unsigned>(top)) : 0;
+            if (c == count - 1) {
+                level = 1;
+            }
+            coeff[static_cast<size_t>(scan[static_cast<size_t>(c)])] =
+                rng() % 2 != 0 ? -level : level;
+        }
+        // The quantizer of each position: bit 1 of the decoder's state before it.
+        std::vector<uint8_t> quantizer(coeff.size());
+        int state = 0;
+        for (int c = count - 1; c >= 0; --c) {
+            auto const pos = static_cast<size_t>(scan[static_cast<size_t>(c)]);
+            quantizer[pos] = static_cast<uint8_t>((state / 2) % 2);
+            state = nyav2::next_tcq_state(state, std::abs(coeff[pos]));
+        }
+        int const last_pos = scan[static_cast<size_t>(count - 1)];
+        int const diagonals = (last_pos / 32) + (last_pos % 32) + 1;
+        int const rows = std::min(32, diagonals);
+        auto const& base = tables->base[static_cast<size_t>(ctx.txs_ctx)];
+        auto const& base_lf = tables->base_lf[static_cast<size_t>(ctx.txs_ctx)];
+        nyav2::LevelMapArgs const args{
+            .coeff = coeff,
+            .scan = ctx.scan,
+            .quantizer = quantizer,
+            .base = {base[0][0].data(), base.size() * 2 * nyav2::level_map_symbols},
+            .br = {tables->br[0].data(), tables->br.size() * nyav2::level_map_symbols},
+            .base_lf = {base_lf[0][0].data(), base_lf.size() * 2 * nyav2::level_map_lf_symbols},
+            .br_lf = {tables->br_lf[0].data(), tables->br_lf.size() * nyav2::level_map_symbols},
+            .bwl = ctx.bwl,
+            .height = ctx.height,
             .plane = 0,
             .tcq = true,
-            .rows = std::min(width, eob),
-            .cols = std::min(width, eob),
+            .rows = rows,
+            .cols = rows,
+            .last = count - 1,
         };
-        size_t const extent = nyav2::level_context_extent(block);
-        std::mt19937 rng(31); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-        std::vector<int32_t> coeff(static_cast<size_t>(width * width));
-        // The coefficients near the top left corner, as the scan puts the first `eob`.
-        for (int row = 0; row < block.rows; ++row) {
-            for (int col = 0; col < block.cols; ++col) {
-                if (row + col < (eob / 2) + 2 && rng() % 3 != 0) {
-                    auto const level = static_cast<int32_t>(1 + (rng() % 4));
-                    coeff
-                        [(static_cast<size_t>(row) * static_cast<size_t>(width))
-                         + static_cast<size_t>(col)] = rng() % 2 != 0 ? -level : level;
-                }
-            }
-        }
-        // A position of the region outside the low-frequency one, where the contexts are set.
-        auto const probe = static_cast<size_t>(
-            nyav2::padded_idx(((block.rows - 1) * width) + block.cols - 1, bwl)
-        );
-        std::vector<uint8_t> levels(extent);
-        std::vector<uint8_t> base(extent);
-        std::vector<uint8_t> range(extent);
-        report(
-            std::format("level_contexts_{}x{}_eob{}", width, width, eob),
-            measure(repeats, iterations, [&](int64_t) {
-                std::ranges::fill(levels, uint8_t{0});
-                kernels.level_contexts(coeff, block, levels, base, range);
-                return static_cast<uint64_t>(base[probe]) + range[probe];
-            })
-        );
+        std::vector<uint8_t> levels(nyav2::level_map_extent(ctx.bwl, rows));
+        std::array<uint32_t, 32> escapes{};
+        report(std::format("level_map_rate_{}", count), measure(repeats, iterations, [&](int64_t) {
+                   std::ranges::fill(levels, uint8_t{0});
+                   nyav2::LevelMapRate const rate = kernels.level_map_rate(args, levels, escapes);
+                   return static_cast<uint64_t>(rate.rate) + static_cast<uint64_t>(rate.nonzero)
+                          + escapes[0];
+               }));
+        nyav2::NonZeroRange const range{.first = 0, .end = count};
+        report(std::format("coeff_rate_map_{}", count), measure(repeats, iterations, [&](int64_t) {
+                   return static_cast<uint64_t>(
+                       nyav2::coeff_rate(ctx, block, range, kernels.level_map_rate, quantizer)
+                           .total()
+                           .value
+                   );
+               }));
+        report(std::format("coeff_rate_scan_{}", count), measure(repeats, iterations, [&](int64_t) {
+                   return static_cast<uint64_t>(
+                       nyav2::coeff_rate(ctx, block, range).total().value
+                   );
+               }));
     }
 
     // The inference kernels of the decision models: a dense layer's dot product of `length`
@@ -1798,15 +1843,8 @@ void quant_cases(Bench const& bench, int64_t const scaled) {
     for (int const count : {16, 64, 256, 1024}) {
         bench.rounding(count, std::max<int64_t>((scaled * 4) / count, 1000));
     }
-    constexpr std::array contexts_cases{
-        std::pair{4, 16},
-        std::pair{8, 20},
-        std::pair{8, 64},
-        std::pair{16, 60},
-        std::pair{32, 120},
-    };
-    for (auto const [width, eob] : contexts_cases) {
-        bench.contexts(width, eob, std::max<int64_t>(scaled / 16, 1000));
+    for (int const count : {3, 6, 9, 12, 24, 64, 256, 1024}) {
+        bench.level_rates(count, std::max<int64_t>((scaled / 4) / count, 1000));
     }
     for (int const count : {16, 64, 256, 1024}) {
         bench.trellis(count, std::max<int64_t>((scaled / 32) / count, 100));

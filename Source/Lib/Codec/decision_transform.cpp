@@ -244,7 +244,8 @@ RdoqResult SuperblockSearch::quantize(
     std::span<Coeff const> coeffs,
     CoeffBlock const& syntax,
     CoeffRateContext const& rate_context,
-    bool trellis
+    bool trellis,
+    std::optional<int64_t> const rounding
 ) {
     size_t const coded = coeffs.size();
     RdoqBlock const block{
@@ -271,11 +272,11 @@ RdoqResult SuperblockSearch::quantize(
     }
     if (rate_context.use_tcq) {
         if (quantizer_level_ == 1) {
-            return tcq_block_quantize(block, *buffers_.rdoq, out);
+            return tcq_block_quantize(block, *buffers_.rdoq, out, nullptr, rounding);
         }
-        return tcq_quantize(block, tcq_options_, *buffers_.rdoq, out);
+        return tcq_quantize(block, tcq_options_, *buffers_.rdoq, out, nullptr, rounding);
     }
-    return rdoq_quantize(block, rdoq_options_, *buffers_.rdoq, out);
+    return rdoq_quantize(block, rdoq_options_, *buffers_.rdoq, out, nullptr, rounding);
 }
 
 std::optional<TxTypeSyntax> SuperblockSearch::tx_type_syntax(
@@ -319,8 +320,10 @@ SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
             : rates_.coefficients(syntax, type_syntax);
     return {
         .cost = cost(rate.rate, reconstruct(place, coded, eob, type_context.intra_mode)),
+        .rate = rate.rate,
         .eob = eob,
         .context = rate.context,
+        .rounding = levels.cost,
     };
 }
 
@@ -476,7 +479,13 @@ SuperblockSearch::TxCandidate SuperblockSearch::take_quantized(
         tx_samples(place.size),
         buffers_.reconstruction.begin()
     );
-    return {.cost = known.cost, .eob = known.eob, .context = known.context};
+    return {
+        .cost = known.cost,
+        .rate = known.rate,
+        .eob = known.eob,
+        .context = known.context,
+        .rounding = std::nullopt,
+    };
 }
 
 void SuperblockSearch::keep_quantized(
@@ -505,6 +514,7 @@ void SuperblockSearch::keep_quantized(
     entries.push_back({
         .key = key,
         .cost = best.cost,
+        .rate = best.rate,
         .eob = best.eob,
         .context = context,
         .samples = static_cast<uint32_t>(residual.size()),
@@ -570,7 +580,15 @@ void SuperblockSearch::commit_tx_rate(
     CoeffBlock syntax = coeff_block(block, place, best.choice.type, search, neighbours);
     syntax.coeffs = std::span{buffers_.best_qcoeff}.first(coded_coefficients(place.size));
     syntax.tx_type = coded.type;
-    static_cast<void>(coefficient_rate(syntax, tx_type_syntax(place, type_context, coded)));
+    std::optional<TxTypeSyntax> const type = tx_type_syntax(place, type_context, coded);
+    // The estimate of these levels is the rate the search costed them at: the same tables and
+    // contexts, so the block is not costed again. The exact model follows the running context.
+    bool const known = sequence_.decisions.rate_model == RateModelKind::Estimated;
+    NY_ASSERT(!known || best.rate.value == rates_.coefficients(syntax, type).rate.value);
+    Rate const estimate = known ? best.rate : rates_.coefficients(syntax, type).rate;
+    account(estimate, buffers_.counter.coefficients(running(), syntax, type).rate, [&] {
+        return buffers_.exact.coefficients(syntax, type).rate;
+    });
 }
 
 std::span<Coeff const> SuperblockSearch::choice_coefficients(
@@ -597,6 +615,19 @@ std::span<Coeff const> SuperblockSearch::choice_coefficients(
     return coeffs;
 }
 
+namespace {
+
+// A transform the first pass of `finish_tx_block` could code: its cost, and the quantizer's own
+// cost of the levels when the first pass rounded them there, which the trellis compares against
+// instead of rounding the block again.
+struct Rounded {
+    RdCost cost = infeasible_cost;
+    TxChoice choice;
+    std::optional<int64_t> rounding;
+};
+
+} // namespace
+
 SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     PartitionBlock const& block,
     TxBlockPlace const& place,
@@ -612,23 +643,21 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     bool tried_dct = false;
     // The primary types whose slot of `type_coeffs` holds this block's transform, one bit each.
     uint32_t transformed = 0;
-    // The cost of each transform the first pass could code, in the order tried.
-    std::inplace_vector<std::pair<RdCost, TxChoice>, tx_choice_capacity> rounded;
-    // Whether `best` came from `Buffers::quantized_tx` (luma blocks the search quantized, found
-    // again when quantized the same way), so is kept there already.
+    // The transforms the first pass could code, in the order tried.
+    std::inplace_vector<Rounded, tx_choice_capacity> rounded;
+    // Whether `best` came from `Buffers::quantized_tx`, so is kept there already.
     bool best_known = false;
-    // Quantizes `choice` (with the trellis or by rounding; `again` on the second pass), costs
-    // the levels and keeps them when cheapest. Empty when there is nothing new to cost: the
-    // levels code nothing and the empty block was tried already (it costs the same whatever
-    // the transform), or the trellis run again kept the rounded levels. An infeasible cost
+    // Quantizes `choice` (with the trellis or by rounding; `again` is its entry of `rounded` on
+    // the second pass), costs the levels and keeps them when cheapest. Empty when there is nothing
+    // new to cost: the levels code nothing and the empty block was tried already (it costs the same
+    // whatever the transform), or the trellis run again kept the rounded levels. An infeasible cost
     // when the syntax cannot carry them.
     auto const try_levels = [&](TxChoice const choice,
                                 bool const trellis,
-                                bool const again) -> std::optional<TxCandidate> {
-        // The second pass needs to know whether the trellis kept the rounded levels, which
-        // the kept blocks do not say.
+                                Rounded const* const again) -> std::optional<TxCandidate> {
+        // Not on the second pass: the kept blocks do not say whether the trellis kept the rounding.
         QuantizedTx const* const known =
-            place.plane == 0 && !again
+            place.plane == 0 && again == nullptr
                 ? find_quantized(block, place, choice, trellis, type_context, neighbours)
                 : nullptr;
         TxCandidate candidate;
@@ -643,11 +672,12 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
                 choice_coefficients(place, choice, type_context.intra_mode, transformed, secondary);
             CoeffBlock const syntax = coeff_block(block, place, choice.type, search, neighbours);
             CoeffRateContext const rate_context = coeff_rate_context(*buffers_.tables, syntax);
-            RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis);
+            std::optional<int64_t> const cost = again != nullptr ? again->rounding : std::nullopt;
+            RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis, cost);
             if (secondary) {
                 clear_secondary(place, *secondary);
             }
-            if ((again && levels.choice == RdoqChoice::Rounding)
+            if ((again != nullptr && levels.choice == RdoqChoice::Rounding)
                 || (levels.eob == 0 && tried_empty)) {
                 return std::nullopt;
             }
@@ -663,6 +693,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
                 .choice = choice,
                 .eob = candidate.eob,
                 .trellis = trellis,
+                .rate = candidate.rate,
             };
             best_context = candidate.context;
             best_known = known != nullptr;
@@ -675,7 +706,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     bool const first_trellis = search.quantizer == TxQuantizer::Trellis;
     auto const first_pass = [&](TxChoice const choice) {
         tried_dct = tried_dct || choice == TxChoice{};
-        std::optional<TxCandidate> const candidate = try_levels(choice, first_trellis, false);
+        std::optional<TxCandidate> const candidate = try_levels(choice, first_trellis, nullptr);
         if (!candidate) {
             return false;
         }
@@ -683,7 +714,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         if (candidate->cost >= infeasible_cost) {
             return false;
         }
-        rounded.push_back({candidate->cost, choice});
+        rounded.emplace_back(candidate->cost, choice, candidate->rounding);
         return search.early_exit == EarlyExit::OnZeroResidual && candidate->eob == 0;
     };
     for (TxChoice const choice : search.types) {
@@ -699,13 +730,13 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     // The trellis runs on empty roundings too: skipping them (as svt-av1 does) saves 2% of the
     // time at preset 8 and costs 0.5% BD-rate, 1.8% on one clip (ticket 63).
     if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
-        std::ranges::stable_sort(rounded, {}, &std::pair<RdCost, TxChoice>::first);
+        std::ranges::stable_sort(rounded, {}, &Rounded::cost);
         size_t const survivors = stage_size(search.trellis_count, rounded.size());
         for (size_t i = 0; i < survivors; ++i) {
-            auto const [rounded_cost, choice] = rounded[i];
-            std::optional<TxCandidate> const candidate = try_levels(choice, true, true);
-            if (candidate && candidate->cost < rounded_cost) {
-                note_tx_cost(search.note, search.ist_note, choice, candidate->cost);
+            Rounded const& first = rounded[i];
+            std::optional<TxCandidate> const candidate = try_levels(first.choice, true, &first);
+            if (candidate && candidate->cost < first.cost) {
+                note_tx_cost(search.note, search.ist_note, first.choice, candidate->cost);
             }
         }
     }

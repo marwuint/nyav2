@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -129,122 +130,203 @@ static_assert([] {
     return true;
 }());
 
-// `reverse_scan_rate` for the 2D class, from the contexts of the whole level map (see
-// Entropy/level_contexts.hpp). Every neighbour a context reads comes later in the scan (the
-// decoder reads the levels in reverse), so the finished map holds what the progressive map of
-// `reverse_scan_rate` holds at each coefficient: both give the same contexts. The coefficients
-// the kernel does not cover (the last one, the low-frequency region and a hidden DC) take the
-// scalar contexts from the same map.
+// The rate rows the level map kernel looks up, for the block's plane and size.
+struct MapRows {
+    std::span<uint16_t const> base;
+    std::span<uint16_t const> br;
+    std::span<uint16_t const> base_lf;
+    std::span<uint16_t const> br_lf;
+};
+
+// A table of rate rows as one run of rates.
+template<class Rows>
+[[nodiscard]] std::span<uint16_t const> flat_rows(Rows const& rows) {
+    static_assert(sizeof(Rows) % sizeof(uint16_t) == 0 && alignof(Rows) == alignof(uint16_t));
+    // The rows are nested arrays of `uint16_t` and nothing else.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    return {reinterpret_cast<uint16_t const*>(&rows), sizeof(Rows) / sizeof(uint16_t)};
+}
+
+[[nodiscard]] MapRows map_rows(CoeffRateContext const& ctx) {
+    CoeffRateTables const& t = *ctx.tables;
+    if (ctx.plane == 0) {
+        auto const txs = static_cast<size_t>(ctx.txs_ctx);
+        return {
+            .base = flat_rows(t.base[txs]),
+            .br = flat_rows(t.br),
+            .base_lf = flat_rows(t.base_lf[txs]),
+            .br_lf = flat_rows(t.br_lf),
+        };
+    }
+    return {.base = flat_rows(t.base_uv), .br = flat_rows(t.br_uv), .base_lf = {}, .br_lf = {}};
+}
+
+// The rate of a block's escapes, from the rows of escaped positions the level map kernel
+// wrote (`mapped` is what it returned). The predictor of an escape is the running average of
+// those coded before it, so they are visited in reverse scan order: few positions have one,
+// and a bit set by scan index puts them in order without a sort.
+[[nodiscard]] int32_t escape_rates(
+    CoeffRateContext const& ctx,
+    CoeffBlock const& block,
+    int const eob,
+    HiddenParity const hidden,
+    std::span<uint32_t const> const escape_rows,
+    LevelMapRate const& mapped
+) {
+    std::span<int16_t const> const scan = ctx.scan.scan;
+    int32_t sum = 0;
+    int hr_level_avg = 0;
+    if (mapped.escapes != 0) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+        [[gnu::uninitialized]] std::array<uint64_t, level_map_max_coeffs / 64> by_scan;
+        auto const words = static_cast<size_t>((eob + 63) >> 6);
+        std::ranges::fill(std::span{by_scan}.first(words), uint64_t{0});
+        for (size_t row = 0; row < escape_rows.size(); ++row) {
+            for (uint32_t columns = escape_rows[row]; columns != 0; columns &= columns - 1) {
+                auto const pos = (row << static_cast<size_t>(ctx.bwl))
+                                 + static_cast<size_t>(std::countr_zero(columns));
+                auto const c = static_cast<size_t>(ctx.scan.iscan[pos]);
+                by_scan[c >> 6] |= uint64_t{1} << (c & 63);
+            }
+        }
+        // A hidden first coefficient has its own escape, below.
+        if (hidden.is_hidden) {
+            by_scan[0] &= ~uint64_t{1};
+        }
+        for (size_t word = words; word-- > 0;) {
+            for (uint64_t bits = by_scan[word]; bits != 0;) {
+                int const bit = std::bit_width(bits) - 1;
+                bits &= ~(uint64_t{1} << static_cast<unsigned>(bit));
+                int const pos = scan[(word << 6) + static_cast<size_t>(bit)];
+                int const row = pos >> ctx.bwl;
+                bool const lf = lf_limits(row, pos - (row << ctx.bwl), ctx.cls, ctx.plane);
+                SplitLevel const split = split_level(
+                    std::abs(block.coeffs[static_cast<size_t>(pos)]),
+                    coeff_max_level(lf, ctx.plane),
+                    ctx.use_tcq
+                );
+                NY_ASSERT(split.escape >= 0);
+                sum += escape_rate(split.escape, hr_level_avg).value;
+                hr_level_avg = (split.escape + hr_level_avg) >> 1;
+            }
+        }
+    }
+    if (hidden.is_hidden) {
+        int const half = std::abs(block.coeffs[static_cast<size_t>(scan[0])]) >> 1;
+        if (half >= num_base_levels + 1) {
+            sum += escape_rate(half - (num_base_levels + 1), hr_level_avg >> 1).value;
+        }
+    }
+    return sum;
+}
+
+// `reverse_scan_rate` for the 2D class, from the whole level map (Entropy/level_map_rate.hpp).
+// Every neighbour a context reads comes later in the scan (the decoder reads the levels in
+// reverse), so the finished map holds what the progressive map of `reverse_scan_rate` holds at
+// each coefficient: both give the same contexts. The kernel adds the rates of the positions
+// whose rate is a look-up. What is left is added here: the last coefficient, a first
+// coefficient that hides its parity and the first of a chroma block, which have contexts of
+// their own, the signs, and the escapes, whose predictor runs along the scan.
 void reverse_scan_rate_by_map(
     CoeffRateContext const& ctx,
     CoeffBlock const& block,
     int const eob,
-    LevelContextsFn const level_contexts,
+    LevelMapRateFn const level_map_rate,
+    std::span<uint8_t const> known_quantizer,
     CoeffRate& out
 ) {
     CoeffRateTables const& t = *ctx.tables;
     std::span<int16_t const> const scan = ctx.scan.scan;
     HiddenParity const hidden = hidden_parity(block, scan, eob);
-    // Only the block's extent is cleared and read; the contexts are written for the positions
-    // the walk below reads.
-    [[gnu::uninitialized]] LevelsBuffer map_buffer;
-    [[gnu::uninitialized]] LevelsBuffer base_buffer;
-    [[gnu::uninitialized]] LevelsBuffer range_buffer;
-    size_t const extent = right_padded_extent(ctx.bwl, ctx.height);
-    std::span<uint8_t> const levels(map_buffer.data(), extent);
-    std::ranges::fill(levels, uint8_t{0});
-    std::span<uint8_t> const bases(base_buffer.data(), extent);
-    std::span<uint8_t> const ranges(range_buffer.data(), extent);
     int const width = 1 << ctx.bwl;
-    // A coefficient on anti-diagonal d has scan index of at least d.
-    level_contexts(
-        block.coeffs,
+    int const last = eob - 1;
+    int const last_pos = scan[static_cast<size_t>(last)];
+    // The scan walks the anti-diagonals in turn, so the block ends on its last one.
+    int const diagonals = (last_pos >> ctx.bwl) + (last_pos & (width - 1)) + 1;
+    int const rows = std::min(ctx.height, diagonals);
+    // Written before they are read: the map is cleared over the rows the contexts read, the
+    // quantizers are set for the block's coefficients and the kernel writes a row of escapes
+    // for each row of the region.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] LevelsBuffer map_buffer;
+    [[gnu::uninitialized]] std::array<uint8_t, level_map_max_coeffs> quantizer_buffer;
+    [[gnu::uninitialized]] std::array<uint32_t, 32> escape_rows;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+    std::span<uint8_t> const levels(map_buffer.data(), level_map_extent(ctx.bwl, rows));
+    std::ranges::fill(levels, uint8_t{0});
+    auto const count = static_cast<size_t>(ctx.seg_eob);
+    if (ctx.use_tcq && known_quantizer.empty()) {
+        int state = 0;
+        for (int c = last; c >= 0; --c) {
+            auto const pos = static_cast<size_t>(scan[static_cast<size_t>(c)]);
+            quantizer_buffer[pos] = static_cast<uint8_t>((state >> 1) & 1);
+            state = tcq_state_after(state, block.coeffs[pos]);
+        }
+        known_quantizer = std::span{quantizer_buffer}.first(count);
+    }
+    MapRows const map = map_rows(ctx);
+    LevelMapRate const mapped = level_map_rate(
         {
+            .coeff = block.coeffs,
+            .scan = ctx.scan,
+            .quantizer = ctx.use_tcq ? known_quantizer : std::span<uint8_t const>{},
+            .base = map.base,
+            .br = map.br,
+            .base_lf = map.base_lf,
+            .br_lf = map.br_lf,
             .bwl = ctx.bwl,
             .height = ctx.height,
             .plane = ctx.plane,
             .tcq = ctx.use_tcq,
-            .rows = std::min(ctx.height, eob),
-            .cols = std::min(width, eob),
+            .rows = rows,
+            .cols = std::min(width, diagonals),
+            .last = last,
+            .first = hidden.is_hidden ? 1 : 0,
         },
         levels,
-        bases,
-        ranges
+        escape_rows
     );
-    bool const luma = ctx.plane == 0;
-    // The low-frequency region of the 2D class: the first `lf_diagonals` anti-diagonals.
-    int const lf_diagonals = luma ? 4 : 1;
-    auto const txs = static_cast<size_t>(ctx.txs_ctx);
-    int tcq_state = 0;
-    int hr_level_avg = 0;
-    int32_t level_rate = 0;
-    int32_t sign_rate_sum = 0;
-    int32_t escape_rate_sum = 0;
-    for (int c = eob - 1; c >= 0; --c) {
+    auto const quantizer_at = [&](int const pos) {
+        return ctx.use_tcq ? int{known_quantizer[static_cast<size_t>(pos)]} : 0;
+    };
+    int32_t level_rate = mapped.rate;
+    auto const add_level = [&](int const c) {
         int const pos = scan[static_cast<size_t>(c)];
-        int32_t const coeff = block.coeffs[static_cast<size_t>(pos)];
-        int const level = std::abs(coeff);
-        if (hidden.is_hidden && c == 0) {
-            int const ph_ctx = base_ctx_ph(levels, pos, ctx.bwl, ctx.cls);
-            level_rate +=
-                row_rate(t.base_ph[static_cast<size_t>(ph_ctx)], std::min(level >> 1, 3)).value;
-            if (coeff != 0) {
-                sign_rate_sum += sign_rate(ctx, pos, coeff < 0, true).value;
-                int const half = level >> 1;
-                if (half >= num_base_levels + 1) {
-                    escape_rate_sum +=
-                        escape_rate(half - (num_base_levels + 1), hr_level_avg >> 1).value;
-                }
-            }
-            continue;
-        }
-        int const row = pos >> ctx.bwl;
-        int const col = pos - (row << ctx.bwl);
-        SplitLevel split{};
-        if (c != eob - 1 && row + col >= lf_diagonals) {
-            auto const at = static_cast<size_t>(padded_idx(pos, ctx.bwl));
-            int const coded = levels[at];
-            auto const base_ctx = static_cast<size_t>(bases[at]);
-            auto const range_ctx = static_cast<size_t>(ranges[at]);
-            auto const symbol = static_cast<size_t>(std::min(coded, num_base_levels + 1));
-            int32_t rate = 0;
-            if (luma) {
-                rate = t.base[txs][base_ctx][static_cast<size_t>((tcq_state >> 1) & 1)][symbol];
-                if (coded > num_base_levels) {
-                    rate += t.br[range_ctx][static_cast<size_t>(coded - (num_base_levels + 1))];
-                }
-            } else {
-                rate = t.base_uv[base_ctx][symbol];
-                if (coded > num_base_levels) {
-                    rate += t.br_uv[range_ctx][static_cast<size_t>(coded - (num_base_levels + 1))];
-                }
-            }
-            level_rate += rate;
-            split = {.coded = coded, .escape = -1};
-            if (level >= max_base_br_range - static_cast<int>(ctx.use_tcq)) {
-                split = split_level(level, max_base_br_range, ctx.use_tcq);
-            }
-        } else {
-            LevelRates const lr =
-                level_rates(ctx, levels, {.scan_idx = c, .is_last = c == eob - 1}, pos);
-            split = split_level(level, lr.max_level, ctx.use_tcq);
-            level_rate += lr.coded_rate(split.coded, (tcq_state >> 1) & 1).value;
-        }
-        if (ctx.use_tcq) {
-            tcq_state = tcq_state_after(tcq_state, split.coded);
-        }
-        if (coeff == 0) {
-            continue;
-        }
-        sign_rate_sum += sign_rate(ctx, pos, coeff < 0, hidden.is_hidden).value;
-        if (split.escape >= 0) {
-            escape_rate_sum += escape_rate(split.escape, hr_level_avg).value;
-            hr_level_avg = (split.escape + hr_level_avg) >> 1;
-        }
+        LevelRates const lr = level_rates(ctx, levels, {.scan_idx = c, .is_last = c == last}, pos);
+        int const coded = levels[static_cast<size_t>(padded_idx(pos, ctx.bwl))];
+        level_rate += lr.coded_rate(coded, quantizer_at(pos)).value;
+    };
+    if (hidden.is_hidden) {
+        int const level = std::abs(block.coeffs[static_cast<size_t>(scan[0])]);
+        int const ph_ctx = base_ctx_ph(levels, scan[0], ctx.bwl, ctx.cls);
+        level_rate +=
+            row_rate(t.base_ph[static_cast<size_t>(ph_ctx)], std::min(level >> 1, 3)).value;
+    } else if (ctx.plane != 0 && last > 0) {
+        // The low-frequency region of a chroma block.
+        add_level(0);
+    }
+    if (!hidden.is_hidden || last > 0) {
+        add_level(last);
+    }
+    // Every sign but that of the first coefficient is a bit.
+    int32_t const dc = block.coeffs[static_cast<size_t>(scan[0])];
+    int32_t sign_rate_sum = Rate::bits(mapped.nonzero).value;
+    if (dc != 0) {
+        sign_rate_sum +=
+            sign_rate(ctx, scan[0], dc < 0, hidden.is_hidden).value - Rate::bits(1).value;
     }
     out.levels = {.value = level_rate};
     out.signs = {.value = sign_rate_sum};
-    out.escapes = {.value = escape_rate_sum};
+    out.escapes = {
+        .value = escape_rates(
+            ctx,
+            block,
+            eob,
+            hidden,
+            std::span{escape_rows}.first(static_cast<size_t>(rows)),
+            mapped
+        ),
+    };
 }
 
 // Spec 5.20.7.27, forward skip coding branch; mirrors write_levels_fsc.
@@ -510,14 +592,15 @@ Rate eob_rate(CoeffRateContext const& ctx, int const eob) {
 }
 
 CoeffRate coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block) {
-    return coeff_rate(ctx, block, non_zero_range(block.coeffs, ctx.scan.scan));
+    return coeff_rate(ctx, block, non_zero_range(block.coeffs, ctx.scan));
 }
 
 CoeffRate coeff_rate(
     CoeffRateContext const& ctx,
     CoeffBlock const& block,
     NonZeroRange const nz,
-    LevelContextsFn const level_contexts
+    LevelMapRateFn const level_map_rate,
+    std::span<uint8_t const> const quantizer
 ) {
     CoeffRate out;
     if (nz.end == 0) {
@@ -530,8 +613,8 @@ CoeffRate coeff_rate(
         forward_skip_rate(ctx, block, nz.first, out);
     } else {
         out.eob = eob_rate(ctx, nz.end);
-        if (level_contexts != nullptr && ctx.cls == TxClass::Class2d) {
-            reverse_scan_rate_by_map(ctx, block, nz.end, level_contexts, out);
+        if (level_map_rate != nullptr && ctx.cls == TxClass::Class2d) {
+            reverse_scan_rate_by_map(ctx, block, nz.end, level_map_rate, quantizer, out);
         } else {
             reverse_scan_rate(ctx, block, nz.end, out);
         }
