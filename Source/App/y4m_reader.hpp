@@ -34,6 +34,12 @@ class Y4mReader {
         return info_;
     }
 
+    // The frames the file holds from its size, taking each frame header for a bare FRAME tag;
+    // 0 when the size is unknown, as for a pipe.
+    [[nodiscard]] int64_t frame_count() const {
+        return frame_count_;
+    }
+
     // Reads the next frame into the caller's planes. Returns false at a clean end of stream.
     // The planes must match info(): `y` is width x height, `u` and `v` are the chroma
     // sizes. For mono streams `u` and `v` are not touched.
@@ -48,6 +54,7 @@ class Y4mReader {
 
     std::ifstream stream_;
     Y4mInfo info_;
+    int64_t frame_count_ = 0;
 };
 
 } // namespace nyav2

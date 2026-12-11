@@ -4,6 +4,7 @@
 #include "Codec/decision_log.hpp"
 #include "Codec/decision_map.hpp"
 #include "Codec/delta_q.hpp"
+#include "Codec/first_pass.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
 #include "Codec/prediction_structure.hpp"
@@ -97,6 +98,16 @@ class ReferenceEntry {
         return *cdfs_;
     }
 
+    // The size of the coded picture, which the owner sets before it publishes the entropy
+    // state: the rate controller reads it (Codec/rate_control.hpp).
+    void set_coded_bits(int64_t bits) NY_PRE(!entropy_ready()) {
+        coded_bits_ = bits;
+    }
+
+    [[nodiscard]] int64_t coded_bits() const NY_PRE(entropy_ready()) {
+        return coded_bits_;
+    }
+
     void publish_entropy() NY_PRE(!entropy_ready()) {
         entropy_ready_.store(true, std::memory_order_release);
     }
@@ -123,6 +134,7 @@ class ReferenceEntry {
     std::atomic<bool> entropy_ready_ = false;
     PoolPtr<Picture> reconstruction_;
     uint64_t digest_ = 0;
+    int64_t coded_bits_ = 0;
     SavedMotionField motion_field_;
     MotionPyramid pyramid_;
     std::unique_ptr<FrameContext> cdfs_;
@@ -260,6 +272,8 @@ struct PictureControl {
     Picture source;
     int64_t display_order = -1;
     bool force_key = false;
+    // Picture decision: the scene detector's verdict (Codec/scene_detection.hpp).
+    bool scene_cut = false;
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
@@ -281,6 +295,16 @@ struct PictureControl {
     FollowingSources following;
     int noise_q8 = -1;
     PoolPtr<Picture> filter_buffer;
+
+    // The first pass (Codec/first_pass.hpp): picture analysis measures the picture by itself and
+    // picture decision against the picture before it in display order.
+    FirstPassPicture first_pass;
+    // Rate control (Codec/rate_control.hpp). For a picture the controller decides at: the
+    // pictures known when it is released, in decode order from the picture itself, which
+    // picture decision and initial rate control fill. Picture manager: the `--qp` base the
+    // controller chose for the picture, nullopt for the configured one.
+    std::vector<RatePicture> rate_horizon;
+    std::optional<int> base_qp;
 
     // The lookahead's priors for each superblock: a quantizer index offset, which delta q
     // codes, and a lambda scale. Empty for none.

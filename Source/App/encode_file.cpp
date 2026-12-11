@@ -3,6 +3,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/first_pass.hpp"
 #include "Pipeline/encoder.hpp"
 #include "ivf_writer.hpp"
 #include "reconstruction_writer.hpp"
@@ -613,6 +614,142 @@ constexpr std::array decision_options{
     },
 };
 
+// The options of rate control, scene detection and the key pictures.
+struct RateOption {
+    std::string_view name;
+    std::string_view value;
+    bool (*parse)(std::string_view text, EncodeOptions& options);
+    std::string_view help;
+};
+
+// A bitrate in kilobits per second, stored in bits per second.
+[[nodiscard]] bool parse_kbps(std::string_view text, int64_t& bitrate) {
+    int64_t kbps = 0;
+    if (!parse_number(text, kbps) || kbps <= 0 || kbps > 4'000'000) {
+        return false;
+    }
+    bitrate = kbps * 1000;
+    return true;
+}
+
+constexpr std::array rate_options{
+    RateOption{
+        .name = "--rc",
+        .value = "<crf|vbr|cbr>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, RateControlMode>>({
+                    {"crf", RateControlMode::Crf},
+                    {"vbr", RateControlMode::Vbr},
+                    {"cbr", RateControlMode::Cbr},
+                });
+                return parse_name(text, names, options.config.rate_control_mode);
+            },
+        .help = "rate control: constant quality by --qp (default), a target bitrate over the "
+                "stream, or a constant bitrate through a decoder buffer (low delay only)",
+    },
+    RateOption{
+        .name = "--tbr",
+        .value = "<kbps>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_kbps(text, options.target_bitrate);
+            },
+        .help = "target bitrate of --rc vbr and --rc cbr",
+    },
+    RateOption{
+        .name = "--mbr",
+        .value = "<kbps>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_kbps(text, options.max_bitrate);
+            },
+        .help = "maximum bitrate of --rc crf: constant quality, coarser where it would exceed it",
+    },
+    RateOption{
+        .name = "--buf-sz",
+        .value = "<ms>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.buffer.size_ms);
+            },
+        .help = "decoder buffer of --rc cbr, 20 to 10000 ms of the bitrate (default 1000)",
+    },
+    RateOption{
+        .name = "--buf-initial-sz",
+        .value = "<ms>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.buffer.initial_ms);
+            },
+        .help = "level of the buffer when decoding starts (default 600)",
+    },
+    RateOption{
+        .name = "--buf-optimal-sz",
+        .value = "<ms>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.buffer.optimal_ms);
+            },
+        .help = "level of the buffer the controller steers to (default 600)",
+    },
+    RateOption{
+        .name = "--scd",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.scene.enabled);
+            },
+        .help = "detect scene cuts and start each scene with a key picture (default 1)",
+    },
+    RateOption{
+        .name = "--scd-threshold",
+        .value = "<0..100>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.scene.threshold);
+            },
+        .help = "a cut when predicting a picture from the one before costs within this many "
+                "percent of coding it alone (default 20); 0 leaves only the histogram test",
+    },
+    RateOption{
+        .name = "--min-keyint",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.min_key_interval);
+            },
+        .help = "pictures from a key picture to the earliest one a scene cut places (default 0)",
+    },
+    RateOption{
+        .name = "--force-key",
+        .value = "<n,n,...>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.forced_keys.clear();
+                return parse_list(text, ',', [&](std::string_view item) {
+                    int64_t display_order = 0;
+                    if (!parse_number(item, display_order) || display_order < 0) {
+                        return false;
+                    }
+                    options.forced_keys.push_back(display_order);
+                    return true;
+                });
+            },
+        .help = "pictures, counted from 0, to code as key pictures",
+    },
+    RateOption{
+        .name = "--stats",
+        .value = "<path>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.stats_path = text;
+                return !text.empty();
+            },
+        .help = "write the pass statistics of every picture: first pass, plan, quantizer, bits",
+    },
+};
+
 // Writes what mode decision reports: the decision maps of --decision-map-out and the log of
 // --decision-log. The encoder calls it from one thread at a time.
 class DecisionFiles final : public DecisionSink {
@@ -747,6 +884,91 @@ struct DecisionIo {
     return type == FrameType::Key ? "key" : "inter";
 }
 
+void print_packet(Packet const& packet) {
+    std::println(
+        "packet {:5}  picture {:5}  {:5}  layer {}  qindex {:3}  bytes {:8}  digest {:016x}",
+        packet.decode_order,
+        packet.display_order,
+        packet_type_name(packet.type),
+        packet.temporal_layer,
+        packet.qindex,
+        packet.data.size(),
+        packet.digest
+    );
+}
+
+// `--tbr` and `--mbr` settled with `--rc` into the mode and its bitrate.
+[[nodiscard]] std::expected<void, std::string> settle_rate_control(EncodeOptions& options) {
+    bool const targets = options.config.rate_control_mode == RateControlMode::Vbr
+                         || options.config.rate_control_mode == RateControlMode::Cbr;
+    if (targets && options.target_bitrate == 0) {
+        return std::unexpected("--rc vbr and --rc cbr need a target bitrate; give one with --tbr");
+    }
+    if (targets && options.max_bitrate != 0) {
+        return std::unexpected("--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+    }
+    if (!targets && options.target_bitrate != 0) {
+        return std::unexpected("--tbr needs --rc vbr or --rc cbr");
+    }
+    if (targets) {
+        options.config.bitrate = options.target_bitrate;
+    } else if (options.max_bitrate != 0) {
+        options.config.rate_control_mode = RateControlMode::CappedCrf;
+        options.config.bitrate = options.max_bitrate;
+    }
+    return {};
+}
+
+// The pictures the encoder will get: those the file holds (0 when it cannot tell), or fewer
+// on request. A rate target is met over them.
+[[nodiscard]] int64_t picture_count(int64_t in_file, int64_t limit) {
+    if (limit == 0) {
+        return in_file;
+    }
+    return in_file == 0 ? limit : std::min(in_file, limit);
+}
+
+// The file of `--stats`: a record per packet. Without a path it does nothing.
+class PassStatsFile {
+  public:
+    explicit PassStatsFile(std::string const& path)
+        : wanted_(!path.empty()) {
+        if (wanted_) {
+            file_.open(path, std::ios::trunc);
+            file_ << pass_file_header();
+        }
+    }
+
+    void add(Packet const& packet) {
+        if (!wanted_) {
+            return;
+        }
+        file_ << format_pass_record({
+            .display_order = packet.display_order,
+            .decode_order = packet.decode_order,
+            .frame_type = packet.type == FrameType::Key ? 0 : 1,
+            .temporal_layer = packet.temporal_layer,
+            .scene_cut = packet.scene_cut,
+            .qindex = packet.qindex,
+            .bits = 8 * std::ssize(packet.data),
+            .stats = packet.first_pass,
+        });
+    }
+
+    // Whether everything was written. A file that did not open wrote nothing.
+    [[nodiscard]] bool close() {
+        if (!wanted_) {
+            return true;
+        }
+        file_.close();
+        return !file_.fail();
+    }
+
+  private:
+    bool wanted_;
+    std::ofstream file_;
+};
+
 // Hands every reconstruction the encoder has finished to the writer, if there is one.
 [[nodiscard]] std::expected<void, std::string> write_reconstructions(
     Encoder& encoder,
@@ -815,6 +1037,13 @@ std::string usage() {
         );
     }
     for (StructureOption const& option : structure_options) {
+        text += std::format(
+            "  {:<25} {}\n",
+            std::format("{} {}", option.name, option.value),
+            option.help
+        );
+    }
+    for (RateOption const& option : rate_options) {
         text += std::format(
             "  {:<25} {}\n",
             std::format("{} {}", option.name, option.value),
@@ -896,6 +1125,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                 parsed = true;
             }
         }
+        for (RateOption const& option : rate_options) {
+            if (name == option.name) {
+                if (!option.parse(value, options)) {
+                    return std::unexpected(
+                        std::format("{}: '{}' is not of the form {}", name, value, option.value)
+                    );
+                }
+                known = true;
+                parsed = true;
+            }
+        }
         for (ToolOption const& option : tool_options) {
             if (name == option.name) {
                 bool on = false;
@@ -928,6 +1168,9 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
     if (options.input_path.empty()) {
         return std::unexpected("no input file; give one with -i");
     }
+    if (auto const settled = settle_rate_control(options); !settled) {
+        return std::unexpected(settled.error());
+    }
     if (options.config.decisions.policy == PolicyKind::Map && options.decision_map_input.empty()) {
         return std::unexpected("--policy map needs --decision-map-in");
     }
@@ -947,6 +1190,7 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     config.bit_depth = info.bit_depth;
     config.frame_rate_num = info.frame_rate_num;
     config.frame_rate_den = info.frame_rate_den;
+    config.picture_count = picture_count(reader->frame_count(), options.frame_limit);
 
     auto decision_io = open_decision_io(options, config.decisions);
     if (!decision_io) {
@@ -974,6 +1218,7 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         return std::unexpected(std::string(config_error_message(created.error())));
     }
     std::unique_ptr<Encoder> const encoder = std::move(*created);
+    PassStatsFile stats(options.stats_path);
     auto const start = std::chrono::steady_clock::now();
 
     int64_t submitted = 0;
@@ -992,6 +1237,7 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         if (!*more) {
             break;
         }
+        picture->force_key = std::ranges::contains(options.forced_keys, submitted);
         encoder->submit(std::move(picture));
         ++submitted;
         if (auto const done = write_reconstructions(*encoder, writer); !done) {
@@ -1006,16 +1252,9 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     };
     while (auto const packet = encoder->next_packet()) {
         if (options.verbose) {
-            std::println(
-                "packet {:5}  picture {:5}  {:5}  layer {}  qindex {:3}  digest {:016x}",
-                packet->decode_order,
-                packet->display_order,
-                packet_type_name(packet->type),
-                packet->temporal_layer,
-                packet->qindex,
-                packet->digest
-            );
+            print_packet(*packet);
         }
+        stats.add(*packet);
         ++summary.pictures;
         summary.bytes += std::ssize(packet->data);
         summary.stream_digest = packet->digest;
@@ -1030,6 +1269,11 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         if (auto const done = output->close(); !done) {
             return std::unexpected(done.error());
         }
+    }
+    if (!stats.close()) {
+        return std::unexpected(
+            std::format("{}: cannot write the pass statistics", options.stats_path)
+        );
     }
     if (decision_io->files) {
         if (auto const done = decision_io->files->close(); !done) {
