@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <print>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -32,20 +34,36 @@ struct Input {
     int spoiled_picture = -1;
     // Picture marked as a scene cut.
     int forced_key = -1;
+    // Each sample moves by up to this much, differently in every picture: the temporal filter
+    // leaves a source without noise alone.
+    int noise = 0;
     // Picture from which the content is another scene.
     int second_scene = -1;
 };
 
-void fill(nyav2::Picture& picture, int index, bool spoil, bool second_scene = false) {
+// A value in [-noise, noise] that differs with every argument.
+int jitter(int noise, int index, int plane, int x, int y) {
+    auto hash =
+        (static_cast<uint32_t>(index) * 0x9E3779B9U) ^ (static_cast<uint32_t>(plane) * 0x85EBCA6BU)
+        ^ (static_cast<uint32_t>(x) * 0x27D4EB2FU) ^ (static_cast<uint32_t>(y) * 0x165667B1U);
+    hash ^= hash >> 15U;
+    hash *= 0xC2B2AE35U;
+    hash ^= hash >> 13U;
+    return static_cast<int>(hash % static_cast<uint32_t>((2 * noise) + 1)) - noise;
+}
+
+void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second_scene) {
     for (int plane = 0; plane < picture.plane_count(); ++plane) {
         PlaneView const view = picture.plane(plane);
         for (int y = 0; y < view.height; ++y) {
             std::span<Sample> const row = view.row(y);
             for (int x = 0; x < view.width; ++x) {
-                int const value =
+                int const pattern =
                     second_scene
                         ? 600 + ((((x / 5) * 37) + ((y / 3) * 91) + index) % 300) + (plane * 40)
                         : (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
+                int const value =
+                    pattern + 1024 + (noise > 0 ? jitter(noise, index, plane, x, y) : 0);
                 row[static_cast<size_t>(x)] = static_cast<Sample>(value % 1024);
             }
         }
@@ -74,7 +92,7 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
         for (int i = 0; i < input.picture_count; ++i) {
             PicturePtr picture = encoder->acquire_picture();
             bool const second = input.second_scene >= 0 && i >= input.second_scene;
-            fill(picture->source, i, i == input.spoiled_picture, second);
+            fill(picture->source, i, i == input.spoiled_picture, input.noise, second);
             picture->force_key = i == input.forced_key;
             encoder->submit(std::move(picture));
         }
@@ -107,14 +125,21 @@ void check_stream(std::vector<Packet> const& packets, int picture_count) {
     }
 }
 
-void identical_for_every_thread_count(char const* name, EncoderConfig const& config, int count) {
+void identical_for_every_thread_count(
+    char const* name,
+    EncoderConfig const& config,
+    int count,
+    int noise = 0
+) {
     int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
-    std::vector<Packet> const reference = encode(config, 1, {.picture_count = count});
+    std::vector<Packet> const reference =
+        encode(config, 1, {.picture_count = count, .noise = noise});
     check_stream(reference, count);
     for (int const threads : {2, 3, 8, hardware}) {
         // Twice per count: a race shows up as a difference between two runs as well.
         for (int repeat = 0; repeat < 2; ++repeat) {
-            std::vector<Packet> const packets = encode(config, threads, {.picture_count = count});
+            std::vector<Packet> const packets =
+                encode(config, threads, {.picture_count = count, .noise = noise});
             bool const equal = std::ranges::equal(reference, packets, same);
             CHECK(equal);
             if (!equal) {
@@ -129,6 +154,9 @@ void identical_for_every_thread_count(char const* name, EncoderConfig const& con
         reference.empty() ? 0 : reference.back().digest
     );
 }
+
+// Noise of the sources of the runs that filter: enough for the filter to take them.
+constexpr int source_noise = 8;
 
 EncoderConfig small() {
     return {.width = 328, .height = 200, .preset = 13, .superblock_size = 64};
@@ -319,20 +347,24 @@ class TestPrefilter final : public nyav2::TemporalPrefilter {
 
 // The prefilter takes the filter's place: one that changes nothing codes the stream of no
 // filter, one that flattens the picture another; a run is reproducible only with a
-// reproducible prefilter.
+// reproducible prefilter. The encoder's own filter changes a source with noise and leaves one
+// without alone.
 void a_prefilter_replaces_the_filter() {
     EncoderConfig config = hierarchical();
     constexpr int count = 12;
+    Input const noisy{.picture_count = count, .noise = source_noise};
     config.lookahead_tools.temporal_filter = false;
-    std::vector<Packet> const unfiltered = encode(config, 4, {.picture_count = count});
+    std::vector<Packet> const unfiltered = encode(config, 4, noisy);
+    std::vector<Packet> const clean_unfiltered = encode(config, 4, {.picture_count = count});
     config.lookahead_tools.temporal_filter = true;
-    std::vector<Packet> const filtered = encode(config, 4, {.picture_count = count});
+    std::vector<Packet> const filtered = encode(config, 4, noisy);
+    std::vector<Packet> const clean_filtered = encode(config, 4, {.picture_count = count});
     TestPrefilter const copy(false, nyav2::Reproducibility::Reproducible);
     config.lookahead_tools.prefilter = &copy;
-    std::vector<Packet> const copied = encode(config, 4, {.picture_count = count});
+    std::vector<Packet> const copied = encode(config, 4, noisy);
     TestPrefilter const flat(true, nyav2::Reproducibility::Reproducible);
     config.lookahead_tools.prefilter = &flat;
-    std::vector<Packet> const flattened = encode(config, 4, {.picture_count = count});
+    std::vector<Packet> const flattened = encode(config, 4, noisy);
     CHECK(unfiltered.size() == count);
     CHECK(copied.size() == count);
     CHECK(flattened.size() == count);
@@ -342,6 +374,7 @@ void a_prefilter_replaces_the_filter() {
     CHECK(std::ranges::equal(unfiltered, copied, same_data));
     CHECK(!std::ranges::equal(unfiltered, filtered, same_data));
     CHECK(!std::ranges::equal(unfiltered, flattened, same_data));
+    CHECK(std::ranges::equal(clean_unfiltered, clean_filtered, same_data));
 
     auto const reproducible = [&](nyav2::TemporalPrefilter const* prefilter, bool filter) {
         EncoderConfig other = hierarchical();
@@ -357,6 +390,98 @@ void a_prefilter_replaces_the_filter() {
     CHECK(reproducible(&copy, true));
     CHECK(!reproducible(&random, true));
     CHECK(reproducible(&random, false));
+}
+
+// A prefilter that copies its centre and keeps the distances of the neighbours of each picture
+// it was given.
+class RecordingPrefilter final : public nyav2::TemporalPrefilter {
+  public:
+    void filter(
+        nyav2::Picture const& centre,
+        std::span<nyav2::PrefilterNeighbour const> neighbours,
+        nyav2::BitDepth /*depth*/,
+        nyav2::Picture& out
+    ) const override {
+        for (int plane = 0; plane < centre.plane_count(); ++plane) {
+            nyav2::ConstPlaneView const from = centre.coded_plane(plane);
+            PlaneView const to = out.coded_plane(plane);
+            for (int y = 0; y < from.height; ++y) {
+                std::ranges::copy(from.row(y), to.row(y).begin());
+            }
+        }
+        std::vector<int> distances;
+        for (nyav2::PrefilterNeighbour const& neighbour : neighbours) {
+            distances.push_back(neighbour.distance);
+        }
+        std::ranges::sort(distances);
+        std::scoped_lock const lock(mutex_);
+        seen_.push_back(std::move(distances));
+    }
+
+    [[nodiscard]] nyav2::Reproducibility reproducibility() const override {
+        return nyav2::Reproducibility::Reproducible;
+    }
+
+    // The neighbour distances of every filtered picture, sorted.
+    [[nodiscard]] std::vector<std::vector<int>> seen() const {
+        std::scoped_lock const lock(mutex_);
+        std::vector<std::vector<int>> sorted = seen_;
+        std::ranges::sort(sorted);
+        return sorted;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    mutable std::vector<std::vector<int>> seen_;
+};
+
+// Which pictures the filter is given, in mini-GOPs of 8 (base-layer pictures 8 and 16, layer 1
+// pictures 4 and 12) with a lookahead of one mini-GOP: a key the pictures after it up to the
+// next filtered one, a base-layer picture two on each side, the later two from the next
+// mini-GOP, and a layer 1 picture one on each side. Picture 16 is the last and has none after it.
+void the_filter_takes_neighbours_on_both_sides() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 4;
+    config.lookahead = 8;
+    config.lookahead_tools.temporal_filter = true;
+    RecordingPrefilter const recorder;
+    config.lookahead_tools.prefilter = &recorder;
+    std::vector<Packet> const packets = encode(config, 4, {.picture_count = 17});
+    CHECK(packets.size() == 17);
+    std::vector<std::vector<int>> const expected{
+        {-2, -1},
+        {-2, -1, 1, 2},
+        {-1, 1},
+        {-1, 1},
+        {1, 2, 3},
+    };
+    CHECK(recorder.seen() == expected);
+}
+
+// A base-layer picture takes no neighbour from the scene after it: picture 9 starts a scene too
+// close to the key for another, so picture 8 is filtered with the two before it alone.
+void the_filter_stays_inside_a_scene() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 4;
+    config.lookahead = 8;
+    config.min_key_interval = 32;
+    config.lookahead_tools.temporal_filter = true;
+    RecordingPrefilter const recorder;
+    config.lookahead_tools.prefilter = &recorder;
+    std::vector<Packet> const packets = encode(config, 4, {.picture_count = 17, .second_scene = 9});
+    CHECK(packets.size() == 17);
+    for (Packet const& packet : packets) {
+        CHECK(packet.scene_cut == (packet.display_order == 9));
+        CHECK((packet.type == FrameType::Key) == (packet.display_order == 0));
+    }
+    std::vector<std::vector<int>> const expected{
+        {-2, -1},
+        {-2, -1},
+        {-1, 1},
+        {-1, 1},
+        {1, 2, 3},
+    };
+    CHECK(recorder.seen() == expected);
 }
 
 // The hierarchical structure reorders: pictures leave in decode order, not display order.
@@ -478,7 +603,7 @@ void shutdown_is_clean() {
         }
         for (int i = 0; i < 13; ++i) {
             PicturePtr picture = (*created)->acquire_picture();
-            fill(picture->source, i, false);
+            fill(picture->source, i, false, 0, false);
             (*created)->submit(std::move(picture));
         }
     }
@@ -499,17 +624,20 @@ int main() {
         every_filter_inside_tiles(),
         12
     );
-    identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30);
+    identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30, source_noise);
     identical_for_every_thread_count(
         "the lookahead's tools in low delay",
         lookahead_tools_low_delay(),
-        14
+        14,
+        source_noise
     );
     identical_for_every_thread_count("a target bitrate", target_bitrate(), 37);
     identical_for_every_thread_count("capped constant quality", capped_quality(), 29);
     identical_for_every_thread_count("a constant bitrate in low delay", constant_bitrate(), 30);
     output_depends_on_input();
     a_prefilter_replaces_the_filter();
+    the_filter_takes_neighbours_on_both_sides();
+    the_filter_stays_inside_a_scene();
     decode_order_differs_from_display_order();
     a_scene_cut_is_a_key_picture();
     a_detected_scene_starts_with_a_key_picture();

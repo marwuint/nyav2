@@ -27,7 +27,7 @@ constexpr int sub_block_side = 16;
 constexpr int64_t low_error = 10000;
 constexpr int64_t high_error = 20000;
 // The weight of the picture's own samples: 16 times the best block weight.
-constexpr uint32_t centre_weight = 32;
+constexpr uint16_t centre_weight = 32;
 
 [[nodiscard]] size_t raster(int const row, int const col, int const width) {
     return (static_cast<size_t>(row) * static_cast<size_t>(width)) + static_cast<size_t>(col);
@@ -41,12 +41,13 @@ constexpr uint32_t centre_weight = 32;
     return error < high_error ? 1 : 0;
 }
 
-// libaom's noise bands: below 0.75, 1.75 and 4 samples; nothing without an estimate.
+// libaom's noise bands, with the lowest ending at half a sample in place of 0.75, where the
+// pictures of one clip fell on both sides of the edge; nothing without an estimate.
 [[nodiscard]] int noise_adjustment(int const noise_q8) {
     if (noise_q8 < 0) {
         return 0;
     }
-    if (noise_q8 < 192) {
+    if (noise_q8 < 128) {
         return -2;
     }
     if (noise_q8 < 448) {
@@ -85,6 +86,50 @@ constexpr uint32_t centre_weight = 32;
     return references;
 }
 
+// A neighbour's block moved onto a block of the picture: its vector in eighths of a sample and
+// libvpx's block weight.
+struct MovedBlock {
+    Mv mv;
+    int weight = 0;
+};
+
+// One step of the sub-sample search around the full-sample vector `start` of the block, on the
+// error alone: a vector costs the filter nothing.
+[[nodiscard]] MovedBlock refine(
+    SearchBlock const block,
+    FullpelMv const start,
+    SearchPlane const reference,
+    BitDepth const depth,
+    MotionSearchKernels const& kernels
+) {
+    std::array<Mv, 1> const starts{to_mv(start)};
+    SubpelMatch const fine = subpel_search(
+        block,
+        reference,
+        {
+            .starts = starts,
+            .pattern = square_pattern,
+            .precision = MvPrecision::EighthPel,
+            .max_moves = 1,
+            .metric = SubpelMetric::Sse,
+        },
+        depth,
+        [](Mv) -> MotionCost {
+            return 0;
+        },
+        kernels
+    );
+    // The thresholds scale with the block's area.
+    int const shift = bit_count(depth) - 8;
+    return {
+        .mv = fine.mv,
+        .weight = block_weight(
+            (static_cast<int64_t>(fine.distortion) >> (2 * shift)) * 256
+            / (int64_t{block.source.width} * block.source.height)
+        ),
+    };
+}
+
 } // namespace
 
 void FilterAccumulator::start(ConstPlaneView const own, KernelTable const& kernels) {
@@ -94,7 +139,8 @@ void FilterAccumulator::start(ConstPlaneView const own, KernelTable const& kerne
     for (int r = 0; r < height_; ++r) {
         for (int c = 0; c < width_; ++c) {
             count_[raster(r, c, width_)] = centre_weight;
-            total_[raster(r, c, width_)] = centre_weight * own.row(r)[static_cast<size_t>(c)];
+            total_[raster(r, c, width_)] =
+                uint32_t{centre_weight} * own.row(r)[static_cast<size_t>(c)];
         }
     }
 }
@@ -178,7 +224,7 @@ int filter_strength(int const noise_q8, int const qindex, BitDepth const depth) 
     // and AVM divides it by 64 at 8 bits, and by 4 more for every 2 bits beyond.
     int const q = ac_quant(qindex, 0, 0, depth) >> (5 + bit_count(depth) - 8);
     if (q < 16) {
-        strength -= (16 - q) / 2;
+        strength -= (16 - q) / 3;
     }
     return std::clamp(strength, 0, 6);
 }
@@ -205,6 +251,8 @@ void filter_strip(
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture.source_pyramid.planes(search_plane(centre, 0));
     MotionEstimationPlan const plan = filter_motion_plan(picture.source_pyramid.levels());
+    MotionSearchKernels const search_kernels = motion_kernels(kernels);
+    ConvolveKernels const convolve = convolve_kernels(kernels, &scratch.inter);
 
     ConstPlaneView const luma = centre.coded_plane(0);
     SuperblockMotion& motion = scratch.motion;
@@ -219,7 +267,7 @@ void filter_strip(
             .width = std::min(motion_area_side, luma.width - left),
             .height = height,
         };
-        motion.estimate(area, luma, source_planes, references, plan, motion_kernels(kernels));
+        motion.estimate(area, luma, source_planes, references, plan, search_kernels);
         for (int p = 0; p < planes; ++p) {
             int const ss_x = p == 0 ? 0 : chroma.x;
             int const ss_y = p == 0 ? 0 : chroma.y;
@@ -244,48 +292,39 @@ void filter_strip(
                     if (!found) {
                         continue;
                     }
-                    FullpelMv const mv = found->match.mv;
-                    ConstPlaneView const moved = reference.plane.padded.subview(
-                        reference.plane.border_x + x + mv.col,
-                        reference.plane.border_y + y + mv.row,
-                        width,
-                        block_height
+                    MovedBlock const moved = refine(
+                        {.source = own, .x = x, .y = y},
+                        found->match.mv,
+                        reference.plane,
+                        sequence.bit_depth,
+                        search_kernels
                     );
-                    // The thresholds scale with the block's area.
-                    int64_t const error = (kernels.sse(own, moved) >> (2 * shift)) * 256
-                                          / (int64_t{width} * block_height);
-                    int const weight = block_weight(error);
-                    if (weight == 0) {
+                    if (moved.weight == 0) {
                         continue;
                     }
-                    sums[0].add(own, moved, x - area.x, y - area.y, weight, strength + (2 * shift));
                     PictureControl const& neighbour =
                         *picture.filter_neighbours[static_cast<size_t>(reference.ref)].picture;
-                    for (int p = 1; p < planes; ++p) {
-                        int const cx = x >> chroma.x;
-                        int const cy = y >> chroma.y;
-                        int const cw = width >> chroma.x;
-                        int const ch = block_height >> chroma.y;
-                        PlaneView const prediction(predicted.data(), sub_block_side, cw, ch);
+                    for (int p = 0; p < planes; ++p) {
+                        PlaneSubsampling const sub = p == 0 ? PlaneSubsampling{} : chroma;
+                        int const px = x >> sub.x;
+                        int const py = y >> sub.y;
+                        int const pw = width >> sub.x;
+                        int const ph = block_height >> sub.y;
+                        PlaneView const prediction(predicted.data(), sub_block_side, pw, ph);
                         predict_inter(
                             neighbour.source.coded_plane(p),
-                            inter_position(
-                                cx,
-                                cy,
-                                {.row = mv.row * 8, .col = mv.col * 8},
-                                MvUnit::EighthLuma,
-                                chroma
-                            ),
-                            InterpFilter::EightTap,
+                            inter_position(px, py, moved.mv, MvUnit::EighthLuma, sub),
+                            InterpFilter::EightTapSharp,
                             prediction,
-                            sequence.bit_depth
+                            sequence.bit_depth,
+                            convolve
                         );
                         sums[static_cast<size_t>(p)].add(
-                            centre.coded_plane(p).subview(cx, cy, cw, ch),
+                            centre.coded_plane(p).subview(px, py, pw, ph),
                             prediction,
-                            cx - (area.x >> chroma.x),
-                            cy - (area.y >> chroma.y),
-                            weight,
+                            px - (area.x >> sub.x),
+                            py - (area.y >> sub.y),
+                            moved.weight,
                             strength + (2 * shift)
                         );
                     }

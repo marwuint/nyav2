@@ -459,7 +459,8 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.lookahead_tools.tpl_superblocks);
             },
-        .help = "with --tpl 1, also give each superblock its own quantizer or lambda (default 0)",
+        .help = "with --tpl 1, also give each superblock of a key or base-layer picture its own "
+                "quantizer or lambda (default 0)",
     },
     StructureOption{
         .name = "--tf",
@@ -468,7 +469,7 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.lookahead_tools.temporal_filter);
             },
-        .help = "filter key and base-layer pictures with their neighbours (default 0)",
+        .help = "filter key, base-layer and layer 1 pictures with their neighbours (default 1)",
     },
 };
 

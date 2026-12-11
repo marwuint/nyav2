@@ -253,7 +253,8 @@ void the_analysis_finds_motion_between_sources() {
 
 // Of two superblocks, the one the later pictures inherit from is coded finer and the one they
 // do not coarser: by qindex offsets in steps of 4 with delta q, by lambda scales without. When
-// the model sets only picture quantizers, there are no priors.
+// the model sets only picture quantizers, or the picture is above the lowest layer, there are
+// no priors.
 void the_priors_favour_what_is_inherited() {
     struct Mode {
         bool delta_q;
@@ -316,6 +317,11 @@ void the_priors_favour_what_is_inherited() {
         if (mode.delta_q) {
             CHECK(left.qindex_offset < 0);
             CHECK(right.qindex_offset > 0);
+            // The step follows the fourth root of r_sb / r, 0.90 on the left and 1.21 on the
+            // right: a third of a doubling of the step at most, where the square root of the
+            // right's 2.1 would take more than half of one.
+            CHECK(left.qindex_offset == -tpl_delta_q_step);
+            CHECK(right.qindex_offset <= 2 * tpl_delta_q_step);
             CHECK(left.qindex_offset % tpl_delta_q_step == 0);
             CHECK(right.qindex_offset % tpl_delta_q_step == 0);
             CHECK(right.qindex_offset <= tpl_max_delta_q);
@@ -328,6 +334,10 @@ void the_priors_favour_what_is_inherited() {
             CHECK(left.qindex_offset == 0);
             CHECK(right.qindex_offset == 0);
         }
+        // Only the lowest layer has priors.
+        picture.temporal_layer = 1;
+        tpl_superblock_priors(*sequence, picture, priors);
+        CHECK(priors.empty());
     }
 }
 

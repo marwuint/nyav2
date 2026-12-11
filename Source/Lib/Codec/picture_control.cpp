@@ -134,6 +134,7 @@ void PictureControl::recycle() {
     tpl.analysed = false;
     tpl.inherited.clear();
     filter_neighbours.clear();
+    following = {};
     noise_q8 = -1;
     filter_buffer.reset();
     first_pass.clear();
