@@ -365,6 +365,43 @@ Rate SuperblockSearch::inter_mode_info_rate(InterBlockSyntax const& syntax) {
     return estimate;
 }
 
+ConstInterPredView SuperblockSearch::luma_list_prediction(
+    PartitionBlock const& block,
+    int8_t const ref,
+    Mv const mv,
+    InterpFilter const filter,
+    size_t const list
+) {
+    int const width = block_width(block.size);
+    int const height = block_height(block.size);
+    using Scratch = ModeDecisionScratch::Buffers;
+    Scratch::ListKey const wanted{.mv = mv, .ref = ref, .filter = filter};
+    auto& keys = buffers_.list_keys;
+    size_t const samples = static_cast<size_t>(width) * static_cast<size_t>(height);
+    auto const slot = static_cast<size_t>(std::ranges::find(keys, wanted) - keys.begin());
+    bool const known = slot < keys.size();
+    InterPred* data = buffers_.compound_prediction[list].data();
+    if (known) {
+        data = buffers_.list_predictions.data() + (slot * Scratch::list_slot_samples);
+    } else if (keys.size() < Scratch::list_slots && samples <= Scratch::list_slot_samples) {
+        data = buffers_.list_predictions.data() + (keys.size() * Scratch::list_slot_samples);
+        keys.push_back(wanted);
+    }
+    InterPredView const view(data, width, width, height);
+    if (!known) {
+        Picture const& reference = picture_.references[static_cast<uint8_t>(ref)]->reconstruction();
+        predict_inter_compound(
+            reference.coded_plane(0),
+            inter_position(block.mi_col * 4, block.mi_row * 4, mv, MvUnit::EighthLuma, {}),
+            filter,
+            view,
+            sequence_.bit_depth,
+            convolve_kernels(*sequence_.kernels, buffers_.inter.get())
+        );
+    }
+    return view;
+}
+
 void SuperblockSearch::predict_inter_block(
     PartitionBlock const& block,
     InterChoice const& choice,
@@ -372,7 +409,7 @@ void SuperblockSearch::predict_inter_block(
 ) {
     InterpFilter const filter =
         choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
-    size_t const lists = is_compound(choice) ? 2 : 1;
+    bool const compound = is_compound(choice);
     for (int plane = 0; plane < planes; ++plane) {
         int const sx = ss_x(plane);
         int const sy = ss_y(plane);
@@ -381,7 +418,13 @@ void SuperblockSearch::predict_inter_block(
         int const height = block_height(block.size) >> sy;
         PlaneView const
             dst(buffers_.inter_prediction[static_cast<size_t>(plane)].data(), width, width, height);
-        for (size_t list = 0; list < lists; ++list) {
+        std::array<ConstInterPredView, 2> lists{};
+        for (size_t list = 0; list < (compound ? 2U : 1U); ++list) {
+            if (compound && plane == 0) {
+                lists[list] =
+                    luma_list_prediction(block, choice.refs[list], choice.mv[list], filter, list);
+                continue;
+            }
             Picture const& reference =
                 picture_.references[static_cast<uint8_t>(choice.refs[list])]->reconstruction();
             InterPosition const position = inter_position(
@@ -391,7 +434,7 @@ void SuperblockSearch::predict_inter_block(
                 MvUnit::EighthLuma,
                 {.x = sx, .y = sy}
             );
-            if (lists == 1) {
+            if (!compound) {
                 predict_inter(
                     reference.coded_plane(plane),
                     position,
@@ -401,24 +444,22 @@ void SuperblockSearch::predict_inter_block(
                     convolve_kernels(*sequence_.kernels, buffers_.inter.get())
                 );
             } else {
+                InterPredView const
+                    view(buffers_.compound_prediction[list].data(), width, width, height);
                 predict_inter_compound(
                     reference.coded_plane(plane),
                     position,
                     filter,
-                    InterPredView(buffers_.compound_prediction[list].data(), width, width, height),
+                    view,
                     sequence_.bit_depth,
                     convolve_kernels(*sequence_.kernels, buffers_.inter.get())
                 );
+                lists[list] = view;
             }
         }
-        if (lists == 2) {
-            sequence_.kernels->compound_average(
-                ConstInterPredView(buffers_.compound_prediction[0].data(), width, width, height),
-                ConstInterPredView(buffers_.compound_prediction[1].data(), width, width, height),
-                cwp_equal,
-                dst,
-                sequence_.bit_depth
-            );
+        if (compound) {
+            sequence_.kernels
+                ->compound_average(lists[0], lists[1], cwp_equal, dst, sequence_.bit_depth);
         }
     }
 }
@@ -906,7 +947,8 @@ void SuperblockSearch::search_compounds(
 void SuperblockSearch::rank_inter_candidates(
     PartitionBlock const& block,
     size_t keep,
-    uint8_t margin
+    uint8_t margin,
+    InterToolPlan const& plan
 ) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
     if (keep >= candidates.size() && margin == no_margin) {
@@ -921,12 +963,17 @@ void SuperblockSearch::rank_inter_candidates(
         candidate.score = satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
     }
     std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
-    RdCost const best = candidates.front().score;
-    size_t kept = 1;
-    while (kept < std::min(keep, candidates.size())
-           && within_margin(candidates[kept].score, best, margin)) {
-        ++kept;
-    }
+    size_t kept = 0;
+    take_ranked(
+        std::span<InterCandidate const>(candidates),
+        std::min(keep, candidates.size()),
+        margin,
+        plan,
+        [&](size_t const index) {
+            // In place: a kept candidate never lies before the place it moves to.
+            candidates[kept++] = candidates[index];
+        }
+    );
     candidates.resize(kept);
 }
 
@@ -957,6 +1004,7 @@ void SuperblockSearch::search_inter(
     int const predictors = std::max(1, static_cast<int>(std::min<uint8_t>(answer.refine_count, 8)));
 
     buffers_.inter_candidates.clear();
+    buffers_.list_keys.clear();
     std::array<Mv, refs_per_frame> new_mvs{};
     for (int const ref : chosen) {
         auto const at = static_cast<size_t>(ref);
@@ -1002,7 +1050,8 @@ void SuperblockSearch::search_inter(
     rank_inter_candidates(
         block,
         stage_size(answer.exact_count, buffers_.inter_candidates.size()),
-        answer.exact_margin
+        answer.exact_margin,
+        inter_tool_plan(picture_.features)
     );
 
     // The exact stage: each candidate skipped, then with its residual coded (skip mode only
@@ -1050,6 +1099,8 @@ RdCost SuperblockSearch::code_inter_block(
     LeafDecision& leaf,
     ReferencePrediction const& prediction
 ) {
+    // The list cache holds another block's predictions.
+    buffers_.list_keys.clear();
     predict_inter_block(block, leaf.inter, planes_);
     BlockFeatures const no_features{};
     RdCost const total =

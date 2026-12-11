@@ -480,6 +480,72 @@ struct SubpelRefinement {
 
 [[nodiscard]] SubpelRefinement subpel_refinement(PictureFeatures const& speed);
 
+// The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
+// none of the tools below is `Plain`: one reference, or two averaged with equal weights.
+enum class InterTool : uint8_t {
+    Plain,
+    Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
+    Wedge, // COMPOUND_WEDGE
+    Refined, // refine MV or optical flow refinement
+};
+
+inline constexpr size_t inter_tool_count = 4;
+
+// How the inter search of a picture treats the tools beyond the plain candidates
+// (`inter_tool_plan`). The search ranks the candidates of every tool together by prediction
+// cost; `exact_budget` then bounds how many of each tool reach the exact stage, so that the
+// variants of one tool (the weights or the masks on one pair of vectors) cannot crowd out the
+// rest. Plain candidates have no budget of their own.
+struct InterToolPlan {
+    std::array<uint8_t, inter_tool_count> exact_budget{
+        all_candidates,
+        all_candidates,
+        all_candidates,
+        all_candidates,
+    };
+
+    [[nodiscard]] constexpr size_t budget(InterTool tool) const {
+        return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];
+    }
+
+    friend constexpr bool operator==(InterToolPlan const&, InterToolPlan const&) = default;
+};
+
+[[nodiscard]] InterToolPlan inter_tool_plan(PictureFeatures const& speed);
+
+// The candidates the exact stage takes from `sorted`, the candidates in ascending order of
+// prediction cost (`score`) with each one's `tool`: the first `keep` that lie within `margin`
+// of the least and inside their tool's budget. A candidate over its tool's budget is passed over
+// and does not count. Calls `take(index)` for each kept candidate, in order.
+template<typename Candidate, typename Take>
+void take_ranked(
+    std::span<Candidate const> sorted,
+    size_t keep,
+    uint8_t margin,
+    InterToolPlan const& plan,
+    Take take
+) {
+    if (sorted.empty()) {
+        return;
+    }
+    RdCost const best = sorted.front().score;
+    std::array<size_t, inter_tool_count> used{};
+    size_t kept = 0;
+    for (size_t i = 0; i < sorted.size() && kept < keep; ++i) {
+        Candidate const& candidate = sorted[i];
+        if (kept > 0 && !within_margin(candidate.score, best, margin)) {
+            break;
+        }
+        size_t& count = used[static_cast<size_t>(candidate.tool)];
+        if (count >= plan.budget(candidate.tool)) {
+            continue;
+        }
+        ++count;
+        ++kept;
+        take(i);
+    }
+}
+
 class CandidatePolicy {
   public:
     CandidatePolicy() = default;

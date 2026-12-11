@@ -187,11 +187,22 @@ struct ModeDecisionScratch::Buffers {
     };
 
     // An inter candidate of the block being searched, the prediction it was made with (an
-    // index into `inter_predictions`) and its prediction cost.
+    // index into `inter_predictions`), its prediction cost and the tool whose exact-stage
+    // budget it counts against.
     struct InterCandidate {
         InterChoice choice;
         size_t prediction = 0;
         RdCost score = 0;
+        InterTool tool = InterTool::Plain;
+    };
+
+    // One luma list prediction of the block being searched: reference, vector and filter.
+    struct ListKey {
+        Mv mv{};
+        int8_t ref = 0;
+        InterpFilter filter = InterpFilter::EightTap;
+
+        friend constexpr bool operator==(ListKey const&, ListKey const&) = default;
     };
 
     // The decisions of one coded block. An inter block codes no luma or chroma mode (`luma`
@@ -407,6 +418,7 @@ struct ModeDecisionScratch::Buffers {
         }
         // Every reference, every pair and the skip mode pair.
         inter_predictions.resize(refs_per_frame + max_compound_pairs + 1);
+        list_predictions.resize(list_slots * list_slot_samples);
         inter_candidates.reserve(512);
     }
 
@@ -548,6 +560,16 @@ struct ModeDecisionScratch::Buffers {
     // vector prediction (`SuperblockSearch::prediction_slots` of them), and its candidates.
     std::vector<ReferencePrediction> inter_predictions;
     std::vector<InterCandidate> inter_candidates;
+    // The luma list predictions (Preds[ list ], before the two are combined) of the block being
+    // searched, by reference, vector and filter: the compound candidates of a block share
+    // them (NEW_NEWMV, NEW_NEARMV and NEAR_NEWMV of a pair, every pair with the reference, and
+    // every weight and mask on a pair), and the exact stage reads what the ranking predicted.
+    // `list_slots` blocks of at most 64x64 samples, 256 KB a worker; a search with more
+    // predictions than slots predicts the rest again each time (`compound_prediction`).
+    static constexpr size_t list_slots = 16;
+    static constexpr size_t list_slot_samples = size_t{64} * 64;
+    std::inplace_vector<ListKey, list_slots> list_keys;
+    std::vector<InterPred> list_predictions;
 };
 
 namespace decision {
@@ -1432,8 +1454,21 @@ class SuperblockSearch {
 
     [[nodiscard]] Rate inter_mode_info_rate(InterBlockSyntax const& syntax);
 
+    // The luma prediction of the block from reference `ref` at `mv` in the compound form
+    // (Preds[ list ]), from the block's list cache; predicted into a free slot of the cache,
+    // or into `compound_prediction[list]` when none is left.
+    [[nodiscard]] ConstInterPredView luma_list_prediction(
+        PartitionBlock const& block,
+        int8_t ref,
+        Mv mv,
+        InterpFilter filter,
+        size_t list
+    );
+
     // Predicts the first `planes` planes of the whole block with `choice` into
-    // `inter_prediction`.
+    // `inter_prediction`, as the decoder predicts it: the ranking, the exact stage and the
+    // final pass all predict here, so a tool that changes the prediction (a weight, a mask,
+    // decoder-side refinement) is applied in this one place.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
 
     // The part of the block's prediction of `plane` inside the picture.
@@ -1536,9 +1571,14 @@ class SuperblockSearch {
     );
 
     // Keeps the `keep` candidates of least prediction cost (luma SATD and the mode info rate
-    // of the residual form) within `margin` of the least, in that order; all of them, unranked,
-    // when there are no more and no margin.
-    void rank_inter_candidates(PartitionBlock const& block, size_t keep, uint8_t margin);
+    // of the residual form) within `margin` of the least, in that order, and of each tool at
+    // most `plan`'s budget; all of them, unranked, when there are no more and no margin.
+    void rank_inter_candidates(
+        PartitionBlock const& block,
+        size_t keep,
+        uint8_t margin,
+        InterToolPlan const& plan
+    );
 
     // The inter candidates of a block before or after its intra decision: the policy's
     // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by

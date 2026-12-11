@@ -3,6 +3,10 @@
 #include "check.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
 
 namespace {
 
@@ -230,9 +234,71 @@ void overrides_replace_levels() {
     }
 }
 
+// The exact stage takes the cheapest candidates within the count and the margin, and of each
+// tool no more than its budget; a candidate over its budget does not use up the count.
+void the_exact_stage_keeps_within_budgets() {
+    using nyav2::InterTool;
+    using nyav2::InterToolPlan;
+
+    struct Scored {
+        nyav2::RdCost score = 0;
+        InterTool tool = InterTool::Plain;
+    };
+
+    constexpr std::array<Scored, 7> sorted{
+        {
+            {.score = 100, .tool = InterTool::Weighted},
+            {.score = 101, .tool = InterTool::Weighted},
+            {.score = 102, .tool = InterTool::Plain},
+            {.score = 103, .tool = InterTool::Wedge},
+            {.score = 104, .tool = InterTool::Weighted},
+            {.score = 120, .tool = InterTool::Plain},
+            {.score = 200, .tool = InterTool::Plain},
+        },
+    };
+    auto const taken = [&](size_t keep, uint8_t margin, InterToolPlan const& plan) {
+        std::vector<size_t> out;
+        nyav2::take_ranked(std::span<Scored const>(sorted), keep, margin, plan, [&](size_t i) {
+            out.push_back(i);
+        });
+        return out;
+    };
+    using Indices = std::vector<size_t>;
+    // No budget and no margin: the first `keep`, as before the tools.
+    CHECK(taken(3, nyav2::no_margin, {}) == (Indices{0, 1, 2}));
+    CHECK(taken(99, nyav2::no_margin, {}) == (Indices{0, 1, 2, 3, 4, 5, 6}));
+    // One weighted candidate: the second and third are passed over without using the count.
+    InterToolPlan one_weighted;
+    one_weighted.exact_budget[static_cast<size_t>(InterTool::Weighted)] = 1;
+    CHECK(taken(4, nyav2::no_margin, one_weighted) == (Indices{0, 2, 3, 5}));
+    // The margin ends the list at the first candidate beyond it, whatever its tool.
+    CHECK(taken(99, 10, one_weighted) == (Indices{0, 2, 3}));
+    CHECK(taken(99, 0, {}) == (Indices{0}));
+    // A budget of 0 leaves a tool out; plain candidates have no budget.
+    InterToolPlan none;
+    none.exact_budget = {0, 0, 0, 0};
+    CHECK(taken(99, nyav2::no_margin, none) == (Indices{2, 5, 6}));
+    // No preset's plan limits the plain candidates.
+    constexpr std::array<Scored, 3> plain{{{.score = 1}, {.score = 2}, {.score = 3}}};
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        size_t count = 0;
+        nyav2::take_ranked(
+            std::span<Scored const>(plain),
+            3,
+            nyav2::no_margin,
+            nyav2::inter_tool_plan(features(preset, base)),
+            [&](size_t) {
+                ++count;
+            }
+        );
+        CHECK(count == 3);
+    }
+}
+
 } // namespace
 
 int main() {
+    the_exact_stage_keeps_within_budgets();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     ladder_is_monotonic();

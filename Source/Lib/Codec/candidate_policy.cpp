@@ -991,6 +991,10 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
     }
 }
 
+InterToolPlan inter_tool_plan(PictureFeatures const& /*speed*/) {
+    return {};
+}
+
 MotionCentres PresetPolicy::motion_centres(MotionFeatures const& features) const {
     // Motion estimation's vector for the block, the best of its area, and no motion.
     MotionCentres out;
