@@ -477,6 +477,15 @@ constexpr std::array structure_options{
                 "(default off)",
     },
     StructureOption{
+        .name = "--qm",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.decisions.qm);
+            },
+        .help = "use predefined quantization matrices (default 0)",
+    },
+    StructureOption{
         .name = "--tpl",
         .value = "<0|1>",
         .parse =

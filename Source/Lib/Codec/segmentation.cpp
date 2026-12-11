@@ -205,7 +205,9 @@ void choose_aq_segments(SequenceControl const& sequence, PictureControl& picture
     SegmentCosts costs;
     // Two delta_q_res bits against update_map and temporal_update when signalled.
     costs.delta = Rate::bits(2).value;
-    costs.spatial = costs.temporal = Rate::bits(inter ? 2 : 0).value;
+    // With matrices, segmentation also signals pic_qm_num_minus_1.
+    int const flags = (inter ? 2 : 0) + (sequence.decisions.qm ? 2 : 0);
+    costs.spatial = costs.temporal = Rate::bits(flags).value;
     for (auto const& tile : sequence.tiles) {
         measure_segment_tile(sequence, picture, tile, costs);
     }

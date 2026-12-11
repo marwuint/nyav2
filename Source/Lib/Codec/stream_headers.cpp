@@ -1,6 +1,7 @@
 #include "Codec/stream_headers.hpp"
 
 #include "Bitstream/obu.hpp"
+#include "Codec/frame_quantization.hpp"
 #include "Codec/segmentation.hpp"
 
 #include <algorithm>
@@ -182,6 +183,9 @@ FrameHeader make_key_frame_header(
         frame.tile_info.spacing = explicit_tiles(sequence);
     }
     frame.quantization = {.base_q_idx = static_cast<uint16_t>(qindex)};
+    if (sequence.decisions.qm) {
+        frame.qm.emplace().levels[0] = frame_qm_levels(sequence, qindex);
+    }
     CoeffCodingFlags const coefficients =
         intra_coefficient_flags(sequence.decisions.coefficient_tool);
     frame.allow_tcq = coefficients.allow_tcq;

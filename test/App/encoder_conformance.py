@@ -213,6 +213,12 @@ def quantizer_cases(first: int) -> list[Case]:
         matrix.append(Case((202, 118), depth, 125, opts, frames=5))
         matrix.append(Case((202, 118), depth, 125, [*opts, "--aq-segments", "on"], frames=5, differs_from=plain))
     matrix.append(Case((202, 118), 10, 165, ["--aq-segments", "auto", "--sb-size", "64"], frames=5))
+    for depth, tool, quantizer in ((8, "tcq", "block-search"), (10, "tcq", "trellis"),
+                                   (10, "parity-hiding", "fast-trellis"), (8, "none", "rounding")):
+        opts = ["--coefficient-tool", tool, "--quantizer", quantizer, "--aq", "1", "--sb-size", "64"]
+        plain = first + len(matrix)
+        matrix.append(Case((176, 144), depth, 125, opts))
+        matrix.append(Case((176, 144), depth, 125, [*opts, "--qm", "1"], differs_from=plain))
     return matrix
 
 

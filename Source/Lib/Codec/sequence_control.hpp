@@ -131,6 +131,8 @@ struct DecisionConfig {
     // more time; parity hiding gains nothing over no tool.
     CoefficientTool coefficient_tool = CoefficientTool::Tcq;
     QuantizerChoice quantizer = QuantizerChoice::SpeedFeature;
+    // Predefined matrices, selected by the frame's quantizer index.
+    bool qm = false;
     // Answers what a map leaves out. Full or Preset.
     PolicyKind map_fallback = PolicyKind::Preset;
     // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.
