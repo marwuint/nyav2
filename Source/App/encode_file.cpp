@@ -492,6 +492,11 @@ constexpr std::array tool_options{
         .help = "multi-hypothesis chroma from luma, 4:2:0 only (enable_mhccp)",
     },
     ToolOption{
+        .name = "--dip",
+        .field = &IntraToolConfig::dip,
+        .help = "data-driven luma prediction (enable_dip)",
+    },
+    ToolOption{
         .name = "--mrls",
         .field = &IntraToolConfig::mrls,
         .help = "reference lines for directional luma modes (enable_mrls)",
@@ -577,7 +582,8 @@ constexpr std::array decision_options{
             },
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
                 "intra or inter pictures only; repeatable. Features: partition_none_stop, "
-                "intra_mrl_level, subpel_search_level, tx_type_level, tx_type_net_inter, "
+                "intra_dip_level, intra_mrl_level, subpel_search_level, tx_type_level, "
+                "tx_type_net_inter, "
                 "tx_type_net_intra",
     },
     DecisionOption{

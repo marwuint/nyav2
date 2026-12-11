@@ -154,6 +154,7 @@ struct KernelTable {
     IbpBlendFn blend_ibp_z1;
     IbpBlendFn blend_ibp_z3;
     FilterIntraEdgeFn filter_intra_edge;
+    DipMatrixFn dip_matrix;
     // Chroma from luma: the luma downsampling, its average removal and the alpha multiply.
     SubsampleLumaFn subsample_luma;
     SubtractLumaAverageFn subtract_luma_average;
@@ -337,6 +338,7 @@ struct KernelTable {
         .blend_ibp_z1 = table.blend_ibp_z1,
         .blend_ibp_z3 = table.blend_ibp_z3,
         .filter_edge = table.filter_intra_edge,
+        .dip_matrix = table.dip_matrix,
     };
 }
 

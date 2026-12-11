@@ -267,7 +267,8 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
         flags |= flag_if(is_smooth(mode), CellFlag::YSmooth)
                  | flag_if(is_smooth(uv), CellFlag::UvSmooth)
                  | flag_if(uv == UvPredictionMode::Cfl, CellFlag::UvCfl)
-                 | flag_if(info->mrl_index > 0, CellFlag::UsesMrl);
+                 | flag_if(info->mrl_index > 0, CellFlag::UsesMrl)
+                 | flag_if(info->dip != 0, CellFlag::UseDip);
     }
     context_.flags[cell] = static_cast<uint8_t>(flags);
 }
@@ -675,10 +676,17 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
+    // A luma candidate fits in seven bits. The two high bits of the above joint
+    // mode byte hold the use_dip context, including when DC declines DIP.
+    int const candidate = syntax.luma.use_dip
+                              ? luma_joint_mode_count + syntax.luma.dip_mode
+                                    + (syntax.luma.dip_transpose ? dip_mode_count : 0)
+                              : luma_joint_mode(syntax.luma.mode, syntax.luma.angle_delta);
+    int const dip_ctx = tools_.enable_intra_dip ? dip_context(syntax.neighbours) : 0;
     uint64_t const key =
         (uint64_t{1} << 40U) | (static_cast<uint64_t>(to_index(syntax.size)) << 32U)
         | (static_cast<uint64_t>(syntax.is_chroma_ref) << 31U)
-        | (static_cast<uint64_t>(luma_joint_mode(syntax.luma.mode, syntax.luma.angle_delta)) << 24U)
+        | (static_cast<uint64_t>(candidate) << 24U) | (static_cast<uint64_t>(dip_ctx) << 6U)
         | (static_cast<uint64_t>(to_index(syntax.chroma.mode)) << 16U)
         | (static_cast<uint64_t>(syntax.left_joint_mode) << 8U)
         | static_cast<uint64_t>(syntax.above_joint_mode)
@@ -778,7 +786,7 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
     syntax.mi_col = block.mi_col;
     syntax.is_chroma_ref = with_chroma;
     syntax.chroma_size = block.size;
-    syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
+    syntax.luma = luma_mode_syntax(luma);
     syntax.chroma = chroma_mode_syntax(uv, cfl);
     syntax.neighbours = intra_mode_neighbours(
         block.mi_row,
@@ -789,6 +797,7 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
         [&](int row, int col) {
             return IntraNeighbour{
                 .uses_mrl = context_.has(grid(row, col), CellFlag::UsesMrl) ? 1 : 0,
+                .use_dip = context_.has(grid(row, col), CellFlag::UseDip),
             };
         }
     );
@@ -840,6 +849,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         | flag_if(is_smooth(leaf.uv), CellFlag::UvSmooth)
         | flag_if(intra && leaf.uv == UvPredictionMode::Cfl, CellFlag::UvCfl)
         | flag_if(intra && leaf.luma.mrl_index > 0, CellFlag::UsesMrl)
+        | flag_if(intra && leaf.luma.dip != 0, CellFlag::UseDip)
         | flag_if(leaf.skip, CellFlag::Skip)
         | flag_if(leaf.is_inter && leaf.inter.skip_mode, CellFlag::SkipMode)
     );
@@ -880,6 +890,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
         info.mode = static_cast<uint8_t>(leaf.luma.mode);
         info.angle_delta = leaf.luma.angle_delta;
         info.mrl_index = leaf.is_inter ? 0 : leaf.luma.mrl_index;
+        info.dip = leaf.is_inter ? 0 : leaf.luma.dip;
         info.uv_mode = static_cast<uint8_t>(leaf.uv);
         info.cfl = leaf.uv == UvPredictionMode::Cfl ? leaf.cfl : CflChoice{};
         info.tx_partition = static_cast<uint8_t>(leaf.tx_partition);

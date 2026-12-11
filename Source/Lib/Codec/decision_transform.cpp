@@ -58,12 +58,10 @@ IntraBlockContext SuperblockSearch::intra_context(
 int64_t SuperblockSearch::predict(
     PartitionBlock const& block,
     TxBlockPlace const& place,
-    PredictionMode mode,
-    int angle_delta,
-    bool cfl_dc,
-    int mrl_index
+    LumaMode mode,
+    bool cfl_dc
 ) {
-    NY_ASSERT(mrl_index == 0 || place.plane == 0);
+    NY_ASSERT((mode.mrl_index == 0 && mode.dip == 0) || place.plane == 0);
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     PlaneView const prediction(buffers_.prediction.data(), width, width, height);
@@ -100,9 +98,10 @@ int64_t SuperblockSearch::predict(
         place.x,
         place.y,
         {
-            .mode = mode,
-            .angle_delta = angle_delta,
-            .mrl_index = mrl_index,
+            .mode = mode.mode,
+            .angle_delta = mode.angle_delta,
+            .mrl_index = mode.mrl_index,
+            .dip = mode.dip,
             .plane = place.plane,
             .cfl_dc = cfl_dc,
             .enable_ibp = true,

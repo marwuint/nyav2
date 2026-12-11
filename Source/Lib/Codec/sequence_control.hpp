@@ -164,6 +164,7 @@ enum class ToolSwitch : uint8_t {
 struct IntraToolConfig {
     ToolSwitch cfl = ToolSwitch::Preset;
     ToolSwitch mhccp = ToolSwitch::Preset;
+    ToolSwitch dip = ToolSwitch::Preset;
     ToolSwitch mrls = ToolSwitch::Preset;
     ToolSwitch ist = ToolSwitch::Preset;
 };

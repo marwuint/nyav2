@@ -81,7 +81,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .max_pb_aspect_ratio = MaxPbAspectRatio::Eight,
     };
     header.intra = {
-        .enable_dip = false,
+        .enable_dip = sequence.intra_tools.dip,
         .enable_intra_edge_filter = true,
         .enable_mrls = sequence.intra_tools.mrls,
         .enable_cfl_intra = sequence.intra_tools.cfl,

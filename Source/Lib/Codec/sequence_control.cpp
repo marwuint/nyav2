@@ -185,6 +185,7 @@ constexpr int picture_border = 288;
         // The multi-hypothesis reference is checked against AVM in 4:2:0 only.
         .mhccp = config.format == ChromaFormat::Yuv420
                  && resolve(config.intra_tools.mhccp, preset.mhccp),
+        .dip = resolve(config.intra_tools.dip, preset.dip),
         .mrls = resolve(config.intra_tools.mrls, preset.mrls),
         .ist = resolve(config.intra_tools.ist, preset.ist),
     };

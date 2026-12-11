@@ -106,6 +106,7 @@ enum class CellFlag : uint8_t {
     UvSmooth = 1U << 1U, // UVMode is smooth
     UvCfl = 1U << 2U, // UVCfls
     UsesMrl = 1U << 3U, // UsesMrls
+    UseDip = 1U << 6U,
     Skip = 1U << 4U, // Skips
     SkipMode = 1U << 5U, // SkipModes
 };
@@ -853,14 +854,12 @@ class SuperblockSearch {
 
     // Predicts the transform block into the prediction buffer and the residual buffer.
     // Returns the residual's sum of squares. `cfl_dc`: the DC base of chroma from luma;
-    // `mrl_index`: the reference line of a luma block.
+    // chroma passes its mode and delta with the luma-only fields zero.
     int64_t predict(
         PartitionBlock const& block,
         TxBlockPlace const& place,
-        PredictionMode mode,
-        int angle_delta,
-        bool cfl_dc = false,
-        int mrl_index = 0
+        LumaMode mode,
+        bool cfl_dc = false
     );
 
     // Source minus `prediction` of the transform block into the residual buffer. Returns its
@@ -1221,11 +1220,11 @@ class SuperblockSearch {
 
     // The candidates of a luma mode decision the search refines.
     struct LumaShortlist {
-        std::inplace_vector<LumaMode, luma_joint_mode_count> modes;
+        std::inplace_vector<LumaMode, luma_candidate_count> modes;
         // The mode info rate of each mode, with DC chroma and no chroma syntax.
-        std::array<Rate, luma_joint_mode_count> rates{};
+        std::array<Rate, luma_candidate_count> rates{};
         // Indices into `modes`, in the order the search tries them.
-        std::inplace_vector<size_t, luma_joint_mode_count> order;
+        std::inplace_vector<size_t, luma_candidate_count> order;
     };
 
     // The policy's luma modes the syntax can code and their rates, ranked by the
@@ -1234,7 +1233,8 @@ class SuperblockSearch {
         PartitionBlock const& block,
         BlockFeatures const& features,
         LumaModeCandidates const& answer,
-        DecisionNote& note
+        DecisionNote& note,
+        bool allow_dip
     );
 
     // The plain-transform stage: codes each mode of `list.order` with one DCT_DCT transform of

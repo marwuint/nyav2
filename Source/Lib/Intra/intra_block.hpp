@@ -4,6 +4,7 @@
 #include "Common/prediction_mode.hpp"
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
+#include "Intra/dip.hpp"
 #include "Intra/intra_directional.hpp"
 #include "Intra/intra_edge.hpp"
 
@@ -161,6 +162,7 @@ struct IntraPredictionParams {
     // Average with the line 0 prediction (the spec's mrl_sec_index, AVM's multi_line_mrl);
     // only with mrl_index > 0.
     bool mrl_second_line = false;
+    uint8_t dip = 0; // Luma DC only, as in predict_dip.
     int plane = 0;
     // The DC base of chroma from luma (UVMode is UV_CFL_PRED; `mode` is DC_PRED, chroma only):
     // a chroma block wider or taller than 32 averages every second edge sample (spec 7.13.2.11),
@@ -181,7 +183,10 @@ struct IntraPredictionParams {
                         && (params.mrl_index == 0 || (directional && params.plane == 0))
                         && (!params.mrl_second_line || params.mrl_index > 0);
     bool const cfl_ok = !params.cfl_dc || (params.mode == PredictionMode::Dc && params.plane > 0);
-    return is_intra_mode(params.mode) && delta_ok && mrl_ok && cfl_ok && params.plane >= 0
+    bool const dip_ok =
+        params.dip == 0
+        || (params.dip <= dip_choices && params.mode == PredictionMode::Dc && params.plane == 0);
+    return is_intra_mode(params.mode) && dip_ok && delta_ok && mrl_ok && cfl_ok && params.plane >= 0
            && params.plane <= 2;
 }
 
@@ -194,9 +199,10 @@ struct IntraKernels {
     IbpBlendFn blend_ibp_z1 = nyav2::blend_ibp_z1;
     IbpBlendFn blend_ibp_z3 = nyav2::blend_ibp_z3;
     FilterIntraEdgeFn filter_edge = filter_intra_edge;
+    DipMatrixFn dip_matrix = nyav2::dip_matrix;
 };
 
-// AV2 spec 7.13.2.1 to 7.13.2.18 without palette and DIP; for chroma from luma the DC base only
+// AV2 spec 7.13.2.1 to 7.13.2.18 without palette; for chroma from luma the DC base only
 // (7.13.5 adds the luma part, Intra/cfl.hpp). AVM:
 // av2_predict_intra_block after the availability, with av2_build_intra_predictors_high
 // (mrl_index > 0) and av2_build_intra_predictors_high_default (mrl_index 0).

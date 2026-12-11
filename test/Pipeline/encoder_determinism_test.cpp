@@ -708,6 +708,11 @@ void shutdown_is_clean() {
 
 int main() {
     identical_for_every_thread_count("all intra", all_intra(), 24);
+    EncoderConfig intra = all_intra();
+    intra.intra_tools.dip = nyav2::ToolSwitch::On;
+    intra.intra_tools.mrls = nyav2::ToolSwitch::On;
+    identical_for_every_thread_count("DIP and multiple reference lines", intra, 2);
+    identical_for_every_cpu_level("DIP and multiple reference lines", intra, 2);
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);

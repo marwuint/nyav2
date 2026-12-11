@@ -130,6 +130,7 @@ struct BlockModeInfo {
     PredictionMode inter_mode = PredictionMode::Dc;
     // mrl_index; mrl_sec_index is 0.
     uint8_t mrl_index = 0;
+    uint8_t dip = 0; // As in LumaMode.
     // With UV_CFL_PRED.
     CflChoice cfl{};
 };

@@ -34,6 +34,28 @@ inline constexpr std::array<BitDepth, 3> intra_depths{
 
 inline constexpr std::array<int, 5> intra_sides{4, 8, 16, 32, 64};
 
+inline void check_dip_matrix(KernelTable const& table, std::mt19937& rng) {
+    for (Flush const flush : {Flush::End, Flush::Start}) {
+        for (Sample const guard : guard_values<Sample>) {
+            Guarded<Sample> const input(11, 1, 0, flush, guard);
+            Guarded<Sample> const output(64, 1, 0, flush, guard);
+            for (BitDepth const depth : intra_depths) {
+                for (Fill const pattern : every_fill) {
+                    fill(input, pattern, 0, max_sample(depth), rng);
+                    DipFeatures const features(input.cview().data, 11);
+                    for (unsigned mode = 0; mode < dip_matrices; ++mode) {
+                        std::array<Sample, 64> expected{};
+                        dip_matrix(features, expected, mode, depth);
+                        table.dip_matrix(features, DipOutput(output.view().data, 64), mode, depth);
+                        CHECK(std::ranges::equal(expected, output.cview().row(0)));
+                        CHECK(input.intact() && output.intact());
+                    }
+                }
+            }
+        }
+    }
+}
+
 // One reference edge held in a guarded buffer: `lead` samples before index 0 and `length`
 // from it on, no more.
 class GuardedEdge {

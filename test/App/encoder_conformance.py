@@ -293,6 +293,21 @@ def intra_tool_cases(first: int) -> list[Case]:
         Case((202, 118), 8, QPS[0], [*ist, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
              origin=origin, map_from=ist_record, same_stream_as=ist_record),
     ]
+    # DIP decisions follow the 61 joint modes. Check that the search actually picks one,
+    # including a transposed matrix, and that replay preserves the independent choices.
+    dip = ["--dip", "1", "--preset", "8"]
+    dip_record = first + len(matrix)
+    matrix += [
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, *dip, "--decision-log", "{log}",
+             "--decision-map-out", "{map_out}"], clip=clip, origin=origin,
+             chooses=(("luma_mode", range(61, 67)), ("luma_mode", range(67, 73)))),
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, *dip, "--decision-map-in", "{map_in}",
+             "--map-fallback", "full"], clip=clip, origin=origin, map_from=dip_record,
+             same_stream_as=dip_record),
+        Case((176, 144), 8, QPS[0], [*dip, "--speed-feature", "intra_dip_level=2",
+             "--sb-size", "64", "--tile-columns", "2", "--tile-rows", "2", "--mrls", "1",
+             "--decision-log", "{log}"], clip=clip, origin=origin, chooses=(("luma_mode", range(61, 73)),)),
+    ]
     return matrix
 
 
