@@ -24,7 +24,7 @@
 #include "Intra/intra_predictors.hpp"
 #include "Intra/sample_sums.hpp"
 #include "Kernel/cpu_features.hpp"
-#include "Quant/level_contexts.hpp"
+#include "Quant/level_map_rate.hpp"
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantize.hpp"
 #include "Quant/rounding.hpp"
@@ -128,14 +128,11 @@ struct KernelTable {
         std::span<uint8_t const> quantizer,
         std::span<Coeff> out
     );
-    // The coefficient contexts of a whole block (Entropy/level_contexts.hpp), for the rate of
-    // its levels.
-    void (*level_contexts)(
-        std::span<int32_t const> coeff,
-        LevelContextBlock const& block,
+    // The rate of a block's levels from its level map (Entropy/level_map_rate.hpp).
+    LevelMapRate (*level_map_rate)(
+        LevelMapArgs const& args,
         std::span<uint8_t> levels,
-        std::span<uint8_t> base,
-        std::span<uint8_t> br
+        std::span<uint32_t> escapes
     );
 
     // Intra: indexed by `IntraPredictor`.

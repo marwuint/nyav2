@@ -16,6 +16,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 // Rate-distortion optimised quantization: choosing the levels of one transform block by
@@ -43,6 +44,13 @@
 // the rate tables (`coeff_rate`). The searches finish by comparing, at their exact cost, their
 // own result, `round_levels` and the all-zero block, and return the cheapest. So a search never
 // costs more than plain rounding under the same rate model, by construction.
+//
+// A caller that ran `round_levels` on the block before a search passes the cost it returned to
+// the search (`rounding`): the search then compares against that cost instead of rounding and
+// costing the block a second time. When rounding is the cheapest of the three, the search
+// returns `RdoqChoice::Rounding` with that cost and nothing else: no end of block, rate or
+// distortion, and `out` unspecified. The caller has all of those from `round_levels`. A sink
+// logs the levels of `out`, so it is not given with `rounding`.
 //
 // Cost. `rd_cost` (Codec/rd_cost.hpp) is avm-enc's RDCOST: `rate * rdmult / 512` (rounded) plus
 // 128 times the distortion, with the distortion `sum(((coeff - dqcoeff) << log_scale)^2)` at the
@@ -268,9 +276,11 @@ RdoqResult rdoq_quantize(
     RdoqOptions const& options,
     RdoqWorkspace& work,
     QuantOutput const& out,
-    RdoqSink* sink = nullptr
+    RdoqSink* sink = nullptr,
+    std::optional<int64_t> rounding = std::nullopt
 ) NY_PRE(rdoq_block_valid(block) && !block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
-    NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size());
+    NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
+    NY_PRE(sink == nullptr || !rounding);
 
 // The TCQ search (`block.rate->use_tcq`: luma, 2D transform class, no parity hiding).
 //
@@ -299,9 +309,11 @@ RdoqResult tcq_quantize(
     RdoqOptions const& options,
     RdoqWorkspace& work,
     QuantOutput const& out,
-    RdoqSink* sink = nullptr
+    RdoqSink* sink = nullptr,
+    std::optional<int64_t> rounding = std::nullopt
 ) NY_PRE(rdoq_block_valid(block) && block.rate->use_tcq) NY_PRE(rdoq_options_valid(options))
-    NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size());
+    NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
+    NY_PRE(sink == nullptr || !rounding);
 
 // The whole-block search with TCQ (Quant/tcq_block_search.hpp): `tcq_quantize`'s search of
 // every position with two candidates per quantizer and each path's own contexts, on integer
@@ -314,9 +326,9 @@ RdoqResult tcq_quantize(
 // all-zero block at their exact cost, and the replay checks the states it visits. Its scratch
 // is `RdoqWorkspace::tcq_block`, `alt_level` and `states`; it allocates nothing.
 RdoqResult
-tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr) NY_PRE(
+tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, std::optional<int64_t> rounding = std::nullopt) NY_PRE(
     rdoq_block_valid(block) && block.rate->use_tcq
-) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size());
+) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size()) NY_PRE(sink == nullptr || !rounding);
 
 // The decoder's reconstruction of `levels` (raster, coded size) for `block`: spec 7.14.4, with
 // the TCQ state machine when `block.rate->use_tcq`. Returns the end of block.

@@ -871,13 +871,17 @@ class SuperblockSearch {
     ) const;
 
     // Quantizes `coeffs`, the residual transformed with `syntax.tx_type`, into `qcoeff` and
-    // `dqcoeff` (the decoder's values): plain rounding, or the trellis.
+    // `dqcoeff` (the decoder's values): plain rounding, or the trellis. `rounding` is the cost
+    // plain rounding returned for the same block, for a trellis that follows it: the trellis
+    // then returns only that cost and leaves the buffers unspecified when rounding is the
+    // cheapest (`RdoqChoice::Rounding`, rdoq.hpp).
     RdoqResult quantize(
         TxBlockPlace const& place,
         std::span<Coeff const> coeffs,
         CoeffBlock const& syntax,
         CoeffRateContext const& rate_context,
-        bool trellis
+        bool trellis,
+        std::optional<int64_t> rounding = std::nullopt
     );
 
     // What one quantization of a transform block costs.
@@ -885,6 +889,9 @@ class SuperblockSearch {
         RdCost cost = infeasible_cost;
         int eob = 0;
         uint8_t context = 0;
+        // The quantizer's own cost of the levels (`RdoqResult::cost`); none for levels taken
+        // from `Buffers::quantized_tx`.
+        std::optional<int64_t> rounding;
     };
 
     // The transform type syntax of a luma block coded with `coded`; none for chroma.

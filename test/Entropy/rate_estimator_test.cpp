@@ -13,7 +13,7 @@
 
 #include "Entropy/rate_estimator.hpp"
 #include "Kernel/kernel_table.hpp"
-#include "Quant/level_contexts.hpp"
+#include "Quant/level_map_rate.hpp"
 #include "check.hpp"
 #include "random_cdf.hpp"
 #include "random_syntax.hpp"
@@ -698,9 +698,9 @@ void check_coefficient_stream(int const seed, int const base_qindex, int const b
         // is the same.
         nyav2::CoeffRateContext const context = nyav2::coeff_rate_context(tables, view);
         nyav2::NonZeroRange const range = nyav2::non_zero_range(view.coeffs, context.scan.scan);
-        for (nyav2::LevelContextsFn const kernel : {
-                 nyav2::LevelContextsFn{nyav2::level_contexts},
-                 nyav2::select_kernel_table().level_contexts,
+        for (nyav2::LevelMapRateFn const kernel : {
+                 nyav2::LevelMapRateFn{nyav2::level_map_rate},
+                 nyav2::select_kernel_table().level_map_rate,
              }) {
             CoeffRate const mapped = nyav2::coeff_rate(context, view, range, kernel);
             bool const same = mapped.eob == fast.eob && mapped.levels == fast.levels
