@@ -481,29 +481,29 @@ int dequantize_levels(
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::span<Coeff const> indices = levels;
     // Filled below for the block's positions (and not zeroed by the hardened build).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<Coeff, rdoq_max_coeffs> tcq_indices;
+    [[gnu::uninitialized]] std::array<uint8_t, rdoq_max_coeffs> quantizer;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     if (ctx.use_tcq) {
-        // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1).
-        std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
-        std::ranges::fill(signed_indices, 0);
-        auto const store = [&](int const c, int const state) {
-            auto const pos = as_index(scan[as_index(c)]);
-            int32_t const index = tcq_index(std::abs(levels[pos]), (state >> 1) & 1);
-            signed_indices[pos] = levels[pos] < 0 ? -index : index;
-        };
+        // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1). The quantizer of a
+        // position that holds a level is set here; the kernel reads no other.
         if (!states.empty()) {
             for (int c = 0; c < eob; ++c) {
-                store(c, states[as_index(c)]);
+                quantizer[as_index(scan[as_index(c)])] =
+                    static_cast<uint8_t>((states[as_index(c)] >> 1) & 1);
             }
         } else {
             int state = 0;
             for (int c = eob - 1; c >= 0; --c) {
-                store(c, state);
-                int32_t const level = levels[as_index(scan[as_index(c)])];
+                auto const pos = as_index(scan[as_index(c)]);
+                quantizer[pos] = static_cast<uint8_t>((state >> 1) & 1);
+                int32_t const level = levels[pos];
                 state = tcq_step(tcq_transitions(level, level), state);
             }
         }
+        std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
+        block.kernels->tcq_indices(levels, std::span{quantizer}.first(levels.size()), signed_indices);
         indices = signed_indices;
     }
     block.kernels->dequantize_block(
@@ -580,31 +580,47 @@ int plain_rounding(
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
-    std::ranges::fill(levels, 0);
+    KernelTable const& kernels = *block.kernels;
+    bool const uniform = block.rounding.per_position.empty();
     if (ctx.use_tcq) {
+        std::ranges::fill(levels, 0);
         // The block ends at the last coefficient that rounds to a non-zero level in quantizer 0,
         // the quantizer of the first coded state: one whose scaled value reaches the rounding
         // threshold between its points 0 and 2 (`round_tcq`), as every larger one rounds to 2
         // or more.
-        auto const first_step = [&](int const pos) {
-            return 2 * (lattice_unit - block.rounding.at(pos));
-        };
         int eob = 0;
-        for (int c = ctx.seg_eob - 1; c >= 0; --c) {
-            int const pos = scan[as_index(c)];
-            if (facts.scaled[as_index(pos)] >= first_step(pos)) {
-                eob = c + 1;
-                break;
+        if (uniform) {
+            eob = kernels.scan_end_scaled(
+                facts.scaled,
+                ctx.scan.iscan,
+                2 * (lattice_unit - block.rounding.uniform)
+            );
+        } else {
+            for (int c = ctx.seg_eob - 1; c >= 0; --c) {
+                int const pos = scan[as_index(c)];
+                if (facts.scaled[as_index(pos)] >= 2 * (lattice_unit - block.rounding.at(pos))) {
+                    eob = c + 1;
+                    break;
+                }
             }
         }
         // Both quantizers' levels: the state only picks one.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+        [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level0;
+        [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level1;
+        // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+        auto const n = block.coeff.size();
+        kernels.round_tcq_levels(
+            facts.scaled,
+            block.rounding,
+            std::span{level0}.first(n),
+            std::span{level1}.first(n)
+        );
         int state = 0;
         for (int c = eob - 1; c >= 0; --c) {
             int const pos = scan[as_index(c)];
-            int64_t const scaled = facts.scaled[as_index(pos)];
-            int const rounding = block.rounding.at(pos);
-            int32_t const l0 = round_tcq(scaled, 0, rounding);
-            int32_t const l1 = round_tcq(scaled, 1, rounding);
+            int32_t const l0 = level0[as_index(pos)];
+            int32_t const l1 = level1[as_index(pos)];
             int32_t const level = ((state >> 1) & 1) != 0 ? l1 : l0;
             levels[as_index(pos)] = block.coeff[as_index(pos)] < 0 ? -level : level;
             states[as_index(c)] = static_cast<uint8_t>(state);
@@ -612,12 +628,15 @@ int plain_rounding(
         }
         return eob;
     }
-    for (int pos = 0; pos < ctx.seg_eob; ++pos) {
-        ScanCoeff const p(block, pos, false, facts);
-        int32_t const level = round_plain(p.scaled(), block.rounding.at(pos));
-        levels[as_index(pos)] = p.negative() ? -level : level;
-    }
-    int const eob = end_of_block(levels, scan);
+    kernels.round_plain_levels(block.coeff, facts.scaled, block.rounding, levels);
+    // A level is non-zero where the scaled value reaches `256 - offset`.
+    int const eob =
+        uniform ? kernels.scan_end_scaled(
+                      facts.scaled,
+                      ctx.scan.iscan,
+                      lattice_unit - block.rounding.uniform
+                  )
+                : end_of_block(levels, scan);
     if (eob > 1 && parity_hiding_on(block.syntax)) {
         int num_nz = 0;
         int parity = 0;
@@ -933,15 +952,8 @@ struct HidingStatus {
 // A block that cannot end at its DC alone may need a level at scan index 1.
 [[nodiscard]] int search_end(RdoqBlock const& block, Facts const& facts, bool const tcq) {
     CoeffRateContext const& ctx = *block.rate;
-    std::span<int16_t const> const scan = ctx.scan.scan;
     int64_t const threshold = lattice_unit >> (tcq ? 1 : 2);
-    int end = 0;
-    for (int c = ctx.seg_eob - 1; c >= 0; --c) {
-        if (facts.scaled[as_index(scan[as_index(c)])] >= threshold) {
-            end = c + 1;
-            break;
-        }
-    }
+    int end = block.kernels->scan_end_scaled(facts.scaled, ctx.scan.iscan, threshold);
     if (end == 1 && !dc_only_allowed(block.syntax) && ctx.seg_eob > 1) {
         end = 2;
     }

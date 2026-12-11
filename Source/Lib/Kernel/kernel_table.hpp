@@ -26,6 +26,7 @@
 #include "Kernel/cpu_features.hpp"
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantize.hpp"
+#include "Quant/rounding.hpp"
 #include "Quant/tcq_search.hpp"
 #include "Transform/forward_2d.hpp"
 #include "Transform/inverse_2d.hpp"
@@ -99,6 +100,30 @@ struct KernelTable {
         TcqScratch& scratch
     );
     CoeffError (*coeff_error)(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff);
+    // Plain rounding (Quant/rounding.hpp): where a block ends, the rounded levels with and
+    // without TCQ, and the TCQ indices of a block.
+    int (*scan_end_scaled)(
+        std::span<int64_t const> scaled,
+        std::span<int16_t const> iscan,
+        int64_t threshold
+    );
+    void (*round_plain_levels)(
+        std::span<Coeff const> coeff,
+        std::span<int64_t const> scaled,
+        RoundingOffsets const& rounding,
+        std::span<Coeff> out
+    );
+    void (*round_tcq_levels)(
+        std::span<int64_t const> scaled,
+        RoundingOffsets const& rounding,
+        std::span<int32_t> level0,
+        std::span<int32_t> level1
+    );
+    void (*tcq_indices)(
+        std::span<Coeff const> levels,
+        std::span<uint8_t const> quantizer,
+        std::span<Coeff> out
+    );
 
     // Intra: indexed by `IntraPredictor`.
     std::array<IntraPredictFn, intra_predictor_count> predict_intra;
