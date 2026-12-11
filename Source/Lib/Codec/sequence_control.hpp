@@ -15,6 +15,7 @@
 #include "Filter/cdef_frame.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/quantize.hpp"
 
 #include <array>
 #include <cstddef>
@@ -133,6 +134,8 @@ struct DecisionConfig {
     QuantizerChoice quantizer = QuantizerChoice::SpeedFeature;
     // Predefined matrices, selected by the frame's quantizer index.
     bool qm = false;
+    // Signed frame deltas in qindex units. The sequence base deltas stay zero.
+    QuantDeltas offsets{};
     // Answers what a map leaves out. Full or Preset.
     PolicyKind map_fallback = PolicyKind::Preset;
     // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.
@@ -263,6 +266,7 @@ enum class ConfigError : uint8_t {
     FrameRate,
     Preset,
     Qp,
+    QuantizerOffsets,
     IntraPeriod,
     HierarchicalLevels,
     Structure,
@@ -349,6 +353,8 @@ class SequenceControl {
     int sb_rows = 0;
     int sb_cols = 0;
     std::vector<TileRect> tiles;
+    // Only allocated for nonzero frame deltas. One table per superblock qindex.
+    std::vector<QuantizerTables> offset_tables;
 
     // The in-loop filters and their fixed parameters.
     LoopFilterConfig filters{};

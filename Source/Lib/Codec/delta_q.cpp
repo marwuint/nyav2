@@ -122,6 +122,11 @@ void prepare_superblock_quantizers(SequenceControl const& sequence, PictureContr
             .rdmult = scaled_rd_multiplier(entry.rdmult, scale),
             .tables = &entry.tables,
         };
+        // Plane deltas change the steps but leave the picture's luma AC lambda alone.
+        if (!sequence.offset_tables.empty()) {
+            picture.superblock_quantizers[i].tables =
+                &sequence.offset_tables[static_cast<size_t>(qindex)];
+        }
     }
 }
 

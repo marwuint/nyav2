@@ -477,6 +477,41 @@ constexpr std::array structure_options{
                 "(default off)",
     },
     StructureOption{
+        .name = "--chroma-q",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                int value = 0;
+                if (!parse_number(text, value)) {
+                    return false;
+                }
+                auto& d = config.decisions.offsets;
+                d.u_dc = d.u_ac = d.v_dc = d.v_ac = value;
+                return true;
+            },
+        .help = "U and V DC and AC qindex offset, -64 to 63 (default 0)",
+    },
+    StructureOption{
+        .name = "--q-deltas",
+        .value = "<y,ud,ua,vd,va>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                std::array<int, 5> values{};
+                if (!parse_array(text, values, parse_number<int>)) {
+                    return false;
+                }
+                config.decisions.offsets = {
+                    .y_dc = values[0],
+                    .u_dc = values[1],
+                    .u_ac = values[2],
+                    .v_dc = values[3],
+                    .v_ac = values[4],
+                };
+                return true;
+            },
+        .help = "Y DC, U DC, U AC, V DC and V AC qindex offsets, -64 to 63 (default 0)",
+    },
+    StructureOption{
         .name = "--qm",
         .value = "<0|1>",
         .parse =

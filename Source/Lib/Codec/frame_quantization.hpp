@@ -8,6 +8,11 @@ namespace nyav2 {
 
 class SequenceControl;
 
+[[nodiscard]] bool valid_offsets(QuantDeltas const& offsets, ChromaFormat format);
+void build_offset_tables(SequenceControl& sequence);
+void set_offset_flags(TransformQuantEntropyTools& tools, QuantDeltas const& offsets);
+[[nodiscard]] QuantizationParams frame_quantization(int qindex, QuantDeltas const& offsets);
+
 // One matrix set for all segments and superblocks of a frame.
 [[nodiscard]] QmLevels frame_qm_levels(SequenceControl const& sequence, int base_qindex);
 

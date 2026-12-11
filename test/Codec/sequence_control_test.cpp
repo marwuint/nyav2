@@ -153,6 +153,13 @@ void rejects_each_bad_setting() {
     );
     rejects(
         [](EncoderConfig& c) {
+            c.decisions.offsets.u_ac = 64;
+        },
+        ConfigError::QuantizerOffsets,
+        seen
+    );
+    rejects(
+        [](EncoderConfig& c) {
             c.qp = 256;
         },
         ConfigError::Qp,

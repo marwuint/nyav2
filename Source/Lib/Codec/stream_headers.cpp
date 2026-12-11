@@ -99,6 +99,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .integer_mv = SeqForce::PerFrame,
     };
     TransformQuantEntropyTools& tools = header.transform_quant_entropy;
+    set_offset_flags(tools, sequence.decisions.offsets);
     tools.enable_fsc = false;
     tools.enable_idtx_intra = false;
     tools.enable_intra_ist = sequence.intra_tools.ist;
@@ -182,7 +183,7 @@ FrameHeader make_key_frame_header(
     if (sequence.tiles.size() > 1) {
         frame.tile_info.spacing = explicit_tiles(sequence);
     }
-    frame.quantization = {.base_q_idx = static_cast<uint16_t>(qindex)};
+    frame.quantization = frame_quantization(qindex, sequence.decisions.offsets);
     if (sequence.decisions.qm) {
         frame.qm.emplace().levels[0] = frame_qm_levels(sequence, qindex);
     }

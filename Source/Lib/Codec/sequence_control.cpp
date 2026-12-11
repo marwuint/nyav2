@@ -2,6 +2,7 @@
 
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
+#include "Codec/frame_quantization.hpp"
 #include "Codec/learned_models.hpp"
 #include "Codec/temporal_filter.hpp"
 
@@ -111,6 +112,9 @@ constexpr int picture_border = 288;
     if (!is_valid(Preset{config.preset})) {
         return std::unexpected(ConfigError::Preset);
     }
+    if (!valid_offsets(config.decisions.offsets, config.format)) {
+        return std::unexpected(ConfigError::QuantizerOffsets);
+    }
     if (config.qp < 0 || config.qp > max_qp) {
         return std::unexpected(ConfigError::Qp);
     }
@@ -202,6 +206,9 @@ std::string_view config_error_message(ConfigError error) {
         return "frame rate numerator and denominator must not be zero";
     case ConfigError::Preset:
         return "preset must be between 0 and 13";
+    case ConfigError::QuantizerOffsets:
+        return "frame quantizer offsets must be -64 to 63, chroma offsets zero for monochrome and "
+               "base deltas zero";
     case ConfigError::Qp:
         return "qp must be between 0 and 255";
     case ConfigError::IntraPeriod:
@@ -265,6 +272,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     }
     seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
     seq.decisions = config.decisions;
+    build_offset_tables(seq);
 
     // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128
     // ones; the encoder codes every frame of a stream with one size.

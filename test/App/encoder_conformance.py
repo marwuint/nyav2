@@ -219,6 +219,14 @@ def quantizer_cases(first: int) -> list[Case]:
         plain = first + len(matrix)
         matrix.append(Case((176, 144), depth, 125, opts))
         matrix.append(Case((176, 144), depth, 125, [*opts, "--qm", "1"], differs_from=plain))
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--aq", "1"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--chroma-q", "-8"], differs_from=plain))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--q-deltas", "-3,6,9,-5,-12"], differs_from=plain))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--q-deltas", "3,0,-12,7,24",
+                                                  "--qm", "1", "--aq-segments", "on"]))
     return matrix
 
 

@@ -23,9 +23,60 @@ static_assert(matrix_level(151, BitDepth::Ten) == 7 && matrix_level(303, BitDept
 
 } // namespace
 
+// AV2 spec 5.4.8 and 5.18.6.1. The stream carries frame deltas only.
+bool valid_offsets(QuantDeltas const& offsets, ChromaFormat format) {
+    for (int const value : {offsets.y_dc, offsets.u_dc, offsets.u_ac, offsets.v_dc, offsets.v_ac}) {
+        if (value < -64 || value > 63) {
+            return false;
+        }
+    }
+    bool const chroma =
+        offsets.u_dc != 0 || offsets.u_ac != 0 || offsets.v_dc != 0 || offsets.v_ac != 0;
+    return (!chroma || format != ChromaFormat::Yuv400) && offsets.base_y_dc == 0
+           && offsets.base_uv_dc == 0 && offsets.base_uv_ac == 0;
+}
+
+void build_offset_tables(SequenceControl& sequence) {
+    auto const& offsets = sequence.decisions.offsets;
+    if (offsets.y_dc == 0 && offsets.u_dc == 0 && offsets.u_ac == 0 && offsets.v_dc == 0
+        && offsets.v_ac == 0) {
+        return;
+    }
+    int const top = max_qindex(sequence.bit_depth);
+    sequence.offset_tables.reserve(static_cast<size_t>(top) + 1);
+    for (int q = 0; q <= top; ++q) {
+        sequence.offset_tables.push_back(build_quantizer(q, sequence.bit_depth, offsets));
+    }
+}
+
+void set_offset_flags(TransformQuantEntropyTools& tools, QuantDeltas const& offsets) {
+    tools.separate_uv_delta_q = offsets.u_dc != offsets.v_dc || offsets.u_ac != offsets.v_ac;
+    tools.equal_ac_dc_q =
+        offsets.y_dc == 0 && offsets.u_dc == offsets.u_ac && offsets.v_dc == offsets.v_ac;
+    tools.y_dc_delta_q_enabled = offsets.y_dc != 0;
+    tools.uv_dc_delta_q_enabled = !tools.equal_ac_dc_q && (offsets.u_dc != 0 || offsets.v_dc != 0);
+    tools.uv_ac_delta_q_enabled = offsets.u_ac != 0 || offsets.v_ac != 0;
+}
+
+QuantizationParams frame_quantization(int qindex, QuantDeltas const& offsets) {
+    return {
+        .base_q_idx = static_cast<uint16_t>(qindex),
+        .delta_q_y_dc = static_cast<int8_t>(offsets.y_dc),
+        .delta_q_u_dc = static_cast<int8_t>(offsets.u_dc),
+        .delta_q_u_ac = static_cast<int8_t>(offsets.u_ac),
+        .delta_q_v_dc = static_cast<int8_t>(offsets.v_dc),
+        .delta_q_v_ac = static_cast<int8_t>(offsets.v_ac),
+    };
+}
+
 QmLevels frame_qm_levels(SequenceControl const& sequence, int base_qindex) {
     uint8_t const y = matrix_level(base_qindex, sequence.bit_depth);
-    return {.y = y, .u = y, .v = y};
+    auto const& offsets = sequence.decisions.offsets;
+    return {
+        .y = y,
+        .u = matrix_level(base_qindex + offsets.u_ac, sequence.bit_depth),
+        .v = matrix_level(base_qindex + offsets.v_ac, sequence.bit_depth),
+    };
 }
 
 QuantMatrices block_matrices(QmLevels levels, int plane, TxSize size, TxType type) {

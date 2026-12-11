@@ -730,6 +730,8 @@ int main() {
     identical_for_every_thread_count("segment AQ", aq, 9);
     aq.decisions.qm = true;
     identical_for_every_thread_count("matrices with segment AQ", aq, 9);
+    aq.decisions.offsets = {.y_dc = -4, .u_dc = 2, .u_ac = 8, .v_dc = -3, .v_ac = -8};
+    identical_for_every_thread_count("plane offsets with matrices and segment AQ", aq, 9);
     EncoderConfig bounded = lookahead_tools();
     bounded.lookahead_tools.tpl_superblocks = false;
     bounded.lookahead_tools.tpl_bounded = true;
