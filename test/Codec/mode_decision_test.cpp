@@ -931,6 +931,8 @@ void a_recorded_map_replays_the_same_stream() {
             answer.exact_count = static_cast<uint8_t>(next() % 4);
             answer.refine_count = static_cast<uint8_t>(next() % 4);
             answer.early_exit = static_cast<EarlyExit>(next() % 2);
+            answer.exact_margin = static_cast<uint8_t>(next());
+            answer.refine_margin = static_cast<uint8_t>(next());
         }
         map.cells.resize(
             static_cast<size_t>(map.cell_rows()) * static_cast<size_t>(map.cell_cols())
@@ -1181,6 +1183,43 @@ void garbage_answers_still_code_a_stream() {
     }
 }
 
+// ---- Intra blocks of inter pictures.
+
+// A stage keeps what lies within the margin of its best, and everything without one.
+void margins_keep_what_lies_within() {
+    CHECK(nyav2::within_margin(110, 100, 10));
+    CHECK(!nyav2::within_margin(111, 100, 10));
+    CHECK(nyav2::within_margin(100, 100, 0));
+    CHECK(!nyav2::within_margin(101, 100, 0));
+    CHECK(nyav2::within_margin(infeasible_cost, 1, nyav2::no_margin));
+    CHECK(nyav2::within_margin(infeasible_cost - 1, infeasible_cost - 1, 254));
+}
+
+// The preset's luma modes of a block of an inter picture: fewer at each step of the reduction,
+// down to DC_PRED alone, and the picture's refine margin.
+void the_preset_policy_reduces_the_luma_modes() {
+    nyav2::PresetPolicy const policy;
+    nyav2::DecisionPicture picture;
+    picture.speed = nyav2::derive_picture_features(
+        nyav2::Preset{8},
+        {.is_intra = false, .is_reference = true, .temporal_layer = 1},
+        {}
+    );
+    LumaModeFeatures features;
+    features.block.picture = &picture;
+    features.block.rect = {.mi_row = 4, .mi_col = 4, .size = BlockSize::Block16x16};
+    picture.speed.intra_mode_reduction = 0;
+    CHECK(policy.luma_modes(features).items.size() > 4);
+    picture.speed.intra_mode_reduction = 1;
+    CHECK(policy.luma_modes(features).items.size() == 4);
+    picture.speed.intra_mode_reduction = 2;
+    LumaModeCandidates const dc = policy.luma_modes(features);
+    CHECK(dc.items.size() == 1);
+    CHECK(dc.items.front().mode == PredictionMode::Dc);
+    picture.speed.intra_refine_margin = 7;
+    CHECK(policy.luma_modes(features).refine_margin == 7);
+}
+
 // What a file of maps holds reads back as it was; a cut or garbled file is an error.
 void map_files_round_trip() {
     EncoderConfig config = all_intra(202, 118);
@@ -1402,10 +1441,13 @@ void the_search_picks_cfl_where_chroma_follows_luma() {
 // With chroma a parabola of luma and CfL on, the search codes MHCCP, and the stream is smaller
 // than with CfL alone. IST stays off so that only the chroma decisions differ: with it on, the
 // luma of the two encodes trades rate for distortion differently and the bytes no longer
-// compare (608 and 649 bytes with IST off, 625 and 633 with it on).
+// compare (608 and 649 bytes with IST off, 625 and 633 with it on). The trellis keeps its full
+// options for the same reason: with the fast options that the block search's level gives chroma,
+// the cost still falls by 3.8% but the bytes are 629 and 649.
 void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     EncoderConfig config = all_intra(128, 64);
     config.decisions.log = true;
+    config.decisions.quantizer = QuantizerChoice::Trellis;
     config.intra_tools.ist = nyav2::ToolSwitch::Off;
     config.intra_tools.cfl = nyav2::ToolSwitch::On;
     config.intra_tools.mhccp = nyav2::ToolSwitch::Off;
@@ -1460,6 +1502,8 @@ int main() {
     a_recorded_map_replays_the_same_stream();
     garbage_answers_still_code_a_stream();
     map_files_round_trip();
+    margins_keep_what_lies_within();
+    the_preset_policy_reduces_the_luma_modes();
     full_search_samples_the_asked_share();
     the_log_marks_sampled_superblocks();
     the_search_takes_every_kind_of_choice();

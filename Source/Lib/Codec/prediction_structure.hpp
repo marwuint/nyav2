@@ -41,12 +41,25 @@ struct StructureConfig {
     bool open_gop = false;
     // References a picture names at most, 1 to 7.
     int max_references = 4;
+    // Pictures from a key to the earliest key a scene cut may place. 0: a cut always places one.
+    int min_key_interval = 0;
 };
 
 [[nodiscard]] bool is_valid(StructureConfig const& config);
 
 // Pictures the structure holds back at most before it can plan them: a random access mini-GOP.
 [[nodiscard]] int mini_gop_size(StructureConfig const& config) NY_PRE(is_valid(config));
+
+// What the caller asks of a picture, beyond its place in the structure.
+enum class KeyRequest : uint8_t {
+    None,
+    // A key here, placed like a key of the interval: an open key in an open GOP.
+    Forced,
+    // A scene starts here. No mini-GOP reaches across the cut: the pictures before it end their
+    // own. The picture is a closed key, or, within `min_key_interval` of the last key, an
+    // ordinary picture of the mini-GOP the cut starts.
+    SceneCut,
+};
 
 enum class PictureKind : uint8_t {
     // Starts a coded video sequence: every slot holds it afterwards.
@@ -87,9 +100,9 @@ class StructurePlanner {
   public:
     explicit StructurePlanner(StructureConfig const& config) NY_PRE(is_valid(config));
 
-    // The next picture in display order. `force_key` makes it a key (a scene cut); the key
-    // interval counts from it. Appends the pictures that can now be planned to `out`.
-    void push(int64_t display_order, bool force_key, std::vector<PicturePlan>& out);
+    // The next picture in display order. The key interval counts from a key the request
+    // places. Appends the pictures that can now be planned to `out`.
+    void push(int64_t display_order, KeyRequest request, std::vector<PicturePlan>& out);
 
     // No picture follows.
     void finish(std::vector<PicturePlan>& out);
@@ -101,7 +114,7 @@ class StructurePlanner {
         bool awaiting_output = false;
     };
 
-    void plan_key(int64_t display_order, std::vector<PicturePlan>& out);
+    void plan_key(int64_t display_order, bool closed, std::vector<PicturePlan>& out);
     // Codes `pending_` as the mini-GOP after `anchor_`. Without `right` the last pending picture
     // is the new base picture; with it the pictures lead the open key `right`.
     void plan_mini_gop(std::optional<int64_t> right, std::vector<PicturePlan>& out);

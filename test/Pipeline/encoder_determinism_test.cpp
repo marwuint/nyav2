@@ -32,15 +32,20 @@ struct Input {
     int spoiled_picture = -1;
     // Picture marked as a scene cut.
     int forced_key = -1;
+    // Picture from which the content is another scene.
+    int second_scene = -1;
 };
 
-void fill(nyav2::Picture& picture, int index, bool spoil) {
+void fill(nyav2::Picture& picture, int index, bool spoil, bool second_scene = false) {
     for (int plane = 0; plane < picture.plane_count(); ++plane) {
         PlaneView const view = picture.plane(plane);
         for (int y = 0; y < view.height; ++y) {
             std::span<Sample> const row = view.row(y);
             for (int x = 0; x < view.width; ++x) {
-                int const value = (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
+                int const value =
+                    second_scene
+                        ? 600 + ((((x / 5) * 37) + ((y / 3) * 91) + index) % 300) + (plane * 40)
+                        : (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
                 row[static_cast<size_t>(x)] = static_cast<Sample>(value % 1024);
             }
         }
@@ -68,7 +73,8 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
         });
         for (int i = 0; i < input.picture_count; ++i) {
             PicturePtr picture = encoder->acquire_picture();
-            fill(picture->source, i, i == input.spoiled_picture);
+            bool const second = input.second_scene >= 0 && i >= input.second_scene;
+            fill(picture->source, i, i == input.spoiled_picture, second);
             picture->force_key = i == input.forced_key;
             encoder->submit(std::move(picture));
         }
@@ -210,6 +216,34 @@ EncoderConfig lookahead_tools_low_delay() {
     config.prediction_structure = nyav2::StructureKind::LowDelay;
     config.lookahead = 4;
     config.lookahead_tools.delta_q = false;
+    return config;
+}
+
+// A target bitrate over hierarchical mini-GOPs: the controller reads coded sizes, at fixed
+// points of the stream.
+EncoderConfig target_bitrate() {
+    EncoderConfig config = hierarchical();
+    config.rate_control_mode = nyav2::RateControlMode::Vbr;
+    config.bitrate = 400'000;
+    return config;
+}
+
+// Constant quality under a maximum bitrate the content exceeds.
+EncoderConfig capped_quality() {
+    EncoderConfig config = target_bitrate();
+    config.rate_control_mode = nyav2::RateControlMode::CappedCrf;
+    config.qp = 60;
+    return config;
+}
+
+// A constant bitrate through a quarter second of buffer, in low delay with three layers.
+EncoderConfig constant_bitrate() {
+    EncoderConfig config = small();
+    config.hierarchical_levels = 3;
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    config.rate_control_mode = nyav2::RateControlMode::Cbr;
+    config.bitrate = 600'000;
+    config.buffer = {.size_ms = 250, .initial_ms = 150, .optimal_ms = 150};
     return config;
 }
 
@@ -364,6 +398,72 @@ void a_scene_cut_is_a_key_picture() {
     CHECK(std::ranges::equal(packets, many, same));
 }
 
+// A scene the detector finds starts with a key picture, at any thread count, and the pictures
+// before it end their mini-GOP ahead of it. With detection off no picture is named a scene cut
+// and each is coded as the structure says.
+void a_detected_scene_starts_with_a_key_picture() {
+    constexpr int count = 21;
+    constexpr int cut = 11;
+    Input const input{.picture_count = count, .second_scene = cut};
+    std::vector<Packet> const packets = encode(hierarchical(), 1, input);
+    check_stream(packets, count);
+    for (Packet const& packet : packets) {
+        bool const first_of_scene = packet.display_order == cut;
+        CHECK(packet.scene_cut == first_of_scene);
+        CHECK((packet.type == FrameType::Key) == (first_of_scene || packet.display_order == 0));
+    }
+    std::vector<int64_t> display(packets.size());
+    std::ranges::transform(packets, display.begin(), &Packet::display_order);
+    CHECK((display == std::vector<int64_t>{0,  8,  4,  2,  1,  3,  6,  5,  7,  10, 9,
+                                           11, 19, 15, 13, 12, 14, 17, 16, 18, 20}));
+    CHECK(std::ranges::equal(packets, encode(hierarchical(), 8, input), same));
+
+    EncoderConfig undetected = hierarchical();
+    undetected.scene.enabled = false;
+    for (Packet const& packet : encode(undetected, 4, input)) {
+        CHECK(!packet.scene_cut);
+        CHECK((packet.type == FrameType::Key) == (packet.display_order == 0));
+    }
+
+    // Too close to the last key for another: the mini-GOP still ends at the cut.
+    EncoderConfig spaced = hierarchical();
+    spaced.min_key_interval = 16;
+    std::vector<Packet> const inter = encode(spaced, 4, input);
+    std::ranges::transform(inter, display.begin(), &Packet::display_order);
+    CHECK(std::ranges::find(display, 10) < std::ranges::find(display, int64_t{cut}));
+    for (Packet const& packet : inter) {
+        CHECK((packet.type == FrameType::Key) == (packet.display_order == 0));
+    }
+}
+
+// The rate control modes change the quantizer along the stream, and the stream follows the
+// target: twice the bitrate gives a larger stream.
+void a_target_bitrate_moves_the_quantizer() {
+    constexpr int count = 37;
+    auto const bytes = [](std::vector<Packet> const& packets) {
+        size_t total = 0;
+        for (Packet const& packet : packets) {
+            total += packet.data.size();
+        }
+        return total;
+    };
+    for (EncoderConfig config : {target_bitrate(), constant_bitrate()}) {
+        std::vector<Packet> const low = encode(config, 4, {.picture_count = count});
+        config.bitrate *= 2;
+        std::vector<Packet> const high = encode(config, 4, {.picture_count = count});
+        CHECK(bytes(high) > bytes(low));
+    }
+    // A cap coarsens the stream of the same `--qp`, and never refines it.
+    EncoderConfig uncapped = capped_quality();
+    uncapped.rate_control_mode = nyav2::RateControlMode::Crf;
+    std::vector<Packet> const free = encode(uncapped, 4, {.picture_count = count});
+    std::vector<Packet> const capped = encode(capped_quality(), 4, {.picture_count = count});
+    CHECK(bytes(capped) < bytes(free));
+    for (size_t i = 0; i < capped.size() && i < free.size(); ++i) {
+        CHECK(capped[i].qindex >= free[i].qindex);
+    }
+}
+
 void shutdown_is_clean() {
     // No pictures at all.
     CHECK(encode(hierarchical(), 4, {.picture_count = 0}).empty());
@@ -405,10 +505,15 @@ int main() {
         lookahead_tools_low_delay(),
         14
     );
+    identical_for_every_thread_count("a target bitrate", target_bitrate(), 37);
+    identical_for_every_thread_count("capped constant quality", capped_quality(), 29);
+    identical_for_every_thread_count("a constant bitrate in low delay", constant_bitrate(), 30);
     output_depends_on_input();
     a_prefilter_replaces_the_filter();
     decode_order_differs_from_display_order();
     a_scene_cut_is_a_key_picture();
+    a_detected_scene_starts_with_a_key_picture();
+    a_target_bitrate_moves_the_quantizer();
     shutdown_is_clean();
     return check_result();
 }

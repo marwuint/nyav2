@@ -342,9 +342,11 @@ void SuperblockSearch::plain_stage(
     PartitionBlock const& block,
     BlockFeatures const& features,
     LumaShortlist& list,
-    size_t refine,
+    LumaModeCandidates const& answer,
+    RdCost inter_cost,
     DecisionNote& note
 ) {
+    size_t const refine = stage_size(answer.refine_count, list.order.size());
     Rate const plain_size = tx_size_rate(tx_syntax(block.size, TxPartition::None));
     // DCT_DCT everywhere, rounded.
     LumaTx plain;
@@ -366,12 +368,19 @@ void SuperblockSearch::plain_stage(
     std::ranges::stable_sort(list.order, [&](size_t a, size_t b) {
         return costs[a] < costs[b];
     });
-    list.order.resize(refine);
+    RdCost const best = std::min(costs[list.order.front()], inter_cost);
+    size_t kept = 0;
+    while (kept < std::min(refine, list.order.size())
+           && within_margin(costs[list.order[kept]], best, answer.refine_margin)) {
+        ++kept;
+    }
+    list.order.resize(kept);
 }
 
 SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     PartitionBlock const& block,
     BlockFeatures const& features,
+    RdCost inter_cost,
     RdCost bound
 ) {
     DecisionKey const luma_key = key(DecisionKind::LumaMode, block);
@@ -381,8 +390,12 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     LumaShortlist list = luma_shortlist(block, features, answer, luma_note);
     push_checkpoint(block, 0, 1);
     size_t const refine = stage_size(answer.refine_count, list.order.size());
-    if (refine < list.order.size() && (legal_tx_partitions(block.size) & 1U) != 0) {
-        plain_stage(block, features, list, refine, luma_note);
+    // The best inter candidate's exact cost competes in the plain stage when known.
+    bool const margin = answer.refine_margin != no_margin
+                        && (list.order.size() > 1 || inter_cost < infeasible_cost);
+    if ((refine < list.order.size() || margin) && !list.order.empty()
+        && (legal_tx_partitions(block.size) & 1U) != 0) {
+        plain_stage(block, features, list, answer, inter_cost, luma_note);
     }
     LumaChoice best;
     bool first = true;

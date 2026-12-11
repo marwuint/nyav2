@@ -13,7 +13,7 @@ namespace nyav2 {
 
 namespace {
 
-constexpr std::string_view file_magic = "SVTDMAP1";
+constexpr std::string_view file_magic = "SVTDMAP2";
 
 // A map describes the picture when its grid has the picture's size.
 [[nodiscard]] DecisionMap const* usable_map(DecisionPicture const* picture) {
@@ -42,16 +42,26 @@ void copy_hints(DecisionAnswer const& answer, Out& out) {
     out.exact_count = answer.exact_count;
     out.refine_count = answer.refine_count;
     out.early_exit = answer.early_exit;
+    out.exact_margin = answer.exact_margin;
+    out.refine_margin = answer.refine_margin;
 }
 
-template<typename T, typename Candidates>
-[[nodiscard]] DecisionAnswer answer_of(Candidates const& candidates) {
-    DecisionAnswer out{
+// An answer with the hints of `candidates` and no candidates yet.
+template<typename Candidates>
+[[nodiscard]] DecisionAnswer hints_of(Candidates const& candidates) {
+    return {
         .candidates = {},
         .exact_count = candidates.exact_count,
         .refine_count = candidates.refine_count,
         .early_exit = candidates.early_exit,
+        .exact_margin = candidates.exact_margin,
+        .refine_margin = candidates.refine_margin,
     };
+}
+
+template<typename T, typename Candidates>
+[[nodiscard]] DecisionAnswer answer_of(Candidates const& candidates) {
+    DecisionAnswer out = hints_of(candidates);
     for (T const& item : candidates.items) {
         if (out.candidates.size() < std::inplace_vector<unsigned char, 61>::capacity()) {
             out.candidates.push_back(static_cast<uint8_t>(item));
@@ -129,12 +139,7 @@ DecisionAnswer to_answer(PartitionCandidates const& candidates) {
 }
 
 DecisionAnswer to_answer(LumaModeCandidates const& candidates) {
-    DecisionAnswer out{
-        .candidates = {},
-        .exact_count = candidates.exact_count,
-        .refine_count = candidates.refine_count,
-        .early_exit = candidates.early_exit,
-    };
+    DecisionAnswer out = hints_of(candidates);
     for (LumaMode const luma : candidates.items) {
         if (is_valid(luma)) {
             out.candidates.push_back(static_cast<uint8_t>(joint_index(luma)));
@@ -152,12 +157,7 @@ DecisionAnswer to_answer(MrlCandidates const& candidates) {
 }
 
 DecisionAnswer to_answer(CflCandidates const& candidates) {
-    DecisionAnswer out{
-        .candidates = {},
-        .exact_count = candidates.exact_count,
-        .refine_count = candidates.refine_count,
-        .early_exit = candidates.early_exit,
-    };
+    DecisionAnswer out = hints_of(candidates);
     out.candidates.resize((cfl_choice_count + 7) / 8);
     for (CflChoice const choice : candidates.items) {
         if (is_valid(choice)) {
@@ -187,12 +187,7 @@ DecisionAnswer to_answer(TxPartitionCandidates const& candidates) {
 }
 
 DecisionAnswer to_answer(IstCandidates const& candidates) {
-    DecisionAnswer out{
-        .candidates = {},
-        .exact_count = candidates.exact_count,
-        .refine_count = candidates.refine_count,
-        .early_exit = candidates.early_exit,
-    };
+    DecisionAnswer out = hints_of(candidates);
     for (IstChoice const choice : candidates.items) {
         if (is_valid(choice)) {
             out.candidates.push_back(static_cast<uint8_t>(ist_choice_index(choice)));
@@ -228,12 +223,7 @@ DecisionAnswer to_answer(MotionCentres const& centres) {
 }
 
 DecisionAnswer to_answer(CompoundCandidates const& candidates) {
-    DecisionAnswer out{
-        .candidates = {},
-        .exact_count = candidates.exact_count,
-        .refine_count = candidates.refine_count,
-        .early_exit = candidates.early_exit,
-    };
+    DecisionAnswer out = hints_of(candidates);
     for (CompoundPair const pair : candidates.items) {
         out.candidates.push_back(static_cast<uint8_t>((pair.first * refs_per_frame) + pair.second));
     }
@@ -637,6 +627,8 @@ void append_picture_map(std::vector<uint8_t>& out, PictureMap const& picture) {
         put_u8(out, entry.answer.exact_count);
         put_u8(out, entry.answer.refine_count);
         put_u8(out, static_cast<uint8_t>(entry.answer.early_exit));
+        put_u8(out, entry.answer.exact_margin);
+        put_u8(out, entry.answer.refine_margin);
         put_u8(out, static_cast<uint8_t>(entry.answer.candidates.size()));
         for (uint8_t const value : entry.answer.candidates) {
             put_u8(out, value);
@@ -649,7 +641,7 @@ std::expected<std::vector<PictureMap>, std::string> parse_decision_maps(
 ) {
     if (bytes.size() < file_magic.size()
         || !std::ranges::equal(bytes.first(file_magic.size()), file_magic)) {
-        return std::unexpected("not a decision map file (no SVTDMAP1 header)");
+        return std::unexpected("not a decision map file (no SVTDMAP2 header)");
     }
     Reader in(bytes.subspan(file_magic.size()));
     std::vector<PictureMap> pictures;
@@ -719,6 +711,8 @@ std::expected<std::vector<PictureMap>, std::string> parse_decision_maps(
             entry.answer.exact_count = static_cast<uint8_t>(in.get(1));
             entry.answer.refine_count = static_cast<uint8_t>(in.get(1));
             auto const early_exit = in.get(1);
+            entry.answer.exact_margin = static_cast<uint8_t>(in.get(1));
+            entry.answer.refine_margin = static_cast<uint8_t>(in.get(1));
             auto const count = in.get(1);
             if (kind >= decision_kind_count || size >= block_size_count || early_exit > 1
                 || count > luma_joint_mode_count) {

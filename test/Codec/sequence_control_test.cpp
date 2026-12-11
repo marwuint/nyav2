@@ -2,6 +2,7 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -202,11 +203,231 @@ void rejects_each_bad_setting() {
     CHECK(nyav2::config_error_message(ConfigError::OutOfMemory) == "out of memory");
 }
 
+void expects_error(EncoderConfig const& config, ConfigError expected) {
+    auto const sequence = SequenceControl::create(config);
+    CHECK(!sequence.has_value());
+    if (!sequence) {
+        CHECK(sequence.error() == expected);
+    }
+}
+
+// Scene detection and rate control settings out of range are reported as their own errors,
+// with messages of their own.
+void rejects_bad_scene_and_rate_settings() {
+    std::vector<std::string_view> seen;
+    rejects(
+        [](EncoderConfig& c) {
+            c.scene.threshold = 101;
+        },
+        ConfigError::SceneDetection,
+        seen
+    );
+    rejects(
+        [](EncoderConfig& c) {
+            c.rate_control_mode = nyav2::RateControlMode::Vbr;
+        },
+        ConfigError::RateControl,
+        seen
+    );
+
+    // The scene cut threshold is a percentage; the minimum key interval a count of pictures.
+    EncoderConfig config = valid();
+    config.scene.threshold = -1;
+    expects_error(config, ConfigError::SceneDetection);
+    config.scene.threshold = 101;
+    expects_error(config, ConfigError::SceneDetection);
+    config = valid();
+    config.min_key_interval = -1;
+    expects_error(config, ConfigError::SceneDetection);
+    for (int const threshold : {0, 20, 100}) {
+        config = valid();
+        config.scene.threshold = threshold;
+        config.min_key_interval = threshold;
+        CHECK(SequenceControl::create(config).has_value());
+    }
+    config = valid();
+    config.scene.enabled = false;
+    CHECK(SequenceControl::create(config).has_value());
+
+    // A bitrate mode needs a bitrate of 1 kbps to 4 Gbps.
+    for (auto const mode : {
+             nyav2::RateControlMode::Vbr,
+             nyav2::RateControlMode::CappedCrf,
+             nyav2::RateControlMode::Cbr,
+         }) {
+        for (int64_t const bitrate :
+             {int64_t{0}, int64_t{-1}, int64_t{999}, int64_t{4'000'000'001}}) {
+            config = valid();
+            config.rate_control_mode = mode;
+            config.bitrate = bitrate;
+            config.prediction_structure = nyav2::StructureKind::LowDelay;
+            expects_error(config, ConfigError::RateControl);
+        }
+        for (int64_t const bitrate : {int64_t{1000}, int64_t{5'000'000}, int64_t{4'000'000'000}}) {
+            config = valid();
+            config.rate_control_mode = mode;
+            config.bitrate = bitrate;
+            config.prediction_structure = nyav2::StructureKind::LowDelay;
+            CHECK(SequenceControl::create(config).has_value());
+        }
+    }
+
+    // Constant bitrate is low delay only.
+    config = valid();
+    config.rate_control_mode = nyav2::RateControlMode::Cbr;
+    config.bitrate = 2'000'000;
+    expects_error(config, ConfigError::RateControl);
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    CHECK(SequenceControl::create(config).has_value());
+
+    // The decoder buffer of Cbr: 20 to 10000 ms, its levels from 20 ms up to its size.
+    constexpr auto bad_buffers = std::to_array<nyav2::BufferConfig>({
+        {.size_ms = 10001, .initial_ms = 600, .optimal_ms = 600},
+        {.size_ms = 19, .initial_ms = 19, .optimal_ms = 19},
+        {.size_ms = 1000, .initial_ms = 1001, .optimal_ms = 600},
+        {.size_ms = 1000, .initial_ms = 19, .optimal_ms = 600},
+        {.size_ms = 1000, .initial_ms = 600, .optimal_ms = 1001},
+        {.size_ms = 1000, .initial_ms = 600, .optimal_ms = 19},
+    });
+    for (nyav2::BufferConfig const& buffer : bad_buffers) {
+        config = valid();
+        config.rate_control_mode = nyav2::RateControlMode::Cbr;
+        config.prediction_structure = nyav2::StructureKind::LowDelay;
+        config.bitrate = 2'000'000;
+        config.buffer = buffer;
+        expects_error(config, ConfigError::RateControl);
+    }
+    constexpr auto good_buffers = std::to_array<nyav2::BufferConfig>({
+        {.size_ms = 10000, .initial_ms = 10000, .optimal_ms = 20},
+        {.size_ms = 20, .initial_ms = 20, .optimal_ms = 20},
+        {.size_ms = 1000, .initial_ms = 600, .optimal_ms = 600},
+    });
+    for (nyav2::BufferConfig const& buffer : good_buffers) {
+        config = valid();
+        config.rate_control_mode = nyav2::RateControlMode::Cbr;
+        config.prediction_structure = nyav2::StructureKind::LowDelay;
+        config.bitrate = 2'000'000;
+        config.buffer = buffer;
+        CHECK(SequenceControl::create(config).has_value());
+    }
+
+    // The picture count is 0 when unknown, never negative.
+    config = valid();
+    config.picture_count = -1;
+    expects_error(config, ConfigError::RateControl);
+    config.picture_count = 0;
+    CHECK(SequenceControl::create(config).has_value());
+    config.picture_count = 100000;
+    CHECK(SequenceControl::create(config).has_value());
+}
+
+// The sequence hands the rate controller the mode and targets of the configuration, with a
+// lookahead of one mini-GOP for the modes that plan ahead and none for the others.
+void carries_the_rate_control_settings() {
+    struct Case {
+        nyav2::RateControlMode mode;
+        nyav2::StructureKind structure;
+        bool plans_ahead;
+    };
+
+    for (Case const& c : {
+             Case{
+                 .mode = nyav2::RateControlMode::Crf,
+                 .structure = nyav2::StructureKind::RandomAccess,
+                 .plans_ahead = false,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Crf,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = false,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Vbr,
+                 .structure = nyav2::StructureKind::RandomAccess,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Vbr,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::CappedCrf,
+                 .structure = nyav2::StructureKind::RandomAccess,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::CappedCrf,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = true,
+             },
+             Case{
+                 .mode = nyav2::RateControlMode::Cbr,
+                 .structure = nyav2::StructureKind::LowDelay,
+                 .plans_ahead = false,
+             },
+         }) {
+        for (int const levels : {3, 4}) {
+            EncoderConfig config = valid();
+            config.hierarchical_levels = levels;
+            config.prediction_structure = c.structure;
+            config.rate_control_mode = c.mode;
+            config.bitrate = 3'500'000;
+            config.buffer = {.size_ms = 2000, .initial_ms = 1500, .optimal_ms = 1200};
+            config.frame_rate_num = 24000;
+            config.frame_rate_den = 1001;
+            config.picture_count = 240;
+            auto const sequence = SequenceControl::create(config);
+            CHECK(sequence.has_value());
+            if (!sequence) {
+                continue;
+            }
+            nyav2::RateControlConfig const& rate = sequence->rate_control;
+            CHECK(rate.mode == c.mode);
+            CHECK(rate.bitrate == 3'500'000);
+            CHECK(rate.buffer.size_ms == 2000);
+            CHECK(rate.buffer.initial_ms == 1500);
+            CHECK(rate.buffer.optimal_ms == 1200);
+            CHECK(rate.frame_rate_num == 24000);
+            CHECK(rate.frame_rate_den == 1001);
+            CHECK(rate.picture_count == 240);
+            if (c.plans_ahead) {
+                CHECK(rate.lookahead == nyav2::mini_gop_size(sequence->structure));
+                CHECK(
+                    rate.lookahead
+                    == (c.structure == nyav2::StructureKind::LowDelay
+                            ? 1
+                            : static_cast<int>(1U << static_cast<unsigned>(levels - 1)))
+                );
+            } else {
+                CHECK(rate.lookahead == 0);
+            }
+            // The pools hold the pictures the controller waits for.
+            CHECK(
+                std::cmp_greater(
+                    sequence->picture_count,
+                    nyav2::mini_gop_size(sequence->structure) + rate.lookahead
+                )
+            );
+        }
+    }
+    // Constant quality is the default, and takes no bitrate.
+    auto const sequence = SequenceControl::create(valid());
+    CHECK(sequence.has_value());
+    if (sequence) {
+        CHECK(sequence->rate_control.mode == nyav2::RateControlMode::Crf);
+        CHECK(sequence->rate_control.lookahead == 0);
+        CHECK(sequence->rate_control.picture_count == 0);
+    }
+}
+
 } // namespace
 
 int main() {
     derives_the_block_grid();
     pool_sizes_cover_the_structure();
     rejects_each_bad_setting();
+    rejects_bad_scene_and_rate_settings();
+    carries_the_rate_control_settings();
     return check_result();
 }

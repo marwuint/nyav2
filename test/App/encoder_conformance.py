@@ -48,6 +48,11 @@ any offset, clipped at quantizer index 1 and at MaxQ; and with every in-loop fil
 deblocking reads each block's quantizer index. Such a map must change the stream, and with
 --delta-q 0 must not.
 
+Rate control gets a case for each mode: a target bitrate in random access, without a lookahead
+and with one, a cap on the constant quantizer, and a constant bitrate in low delay with a small
+buffer. Each must change the stream the constant quantizer gives. Forced key pictures stand in
+for scene cuts: inside a mini-GOP, two in a row, in an open GOP and in low delay.
+
 All the other cases code every picture as a key frame (--keyint 1).
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
@@ -184,6 +189,7 @@ def cases() -> list[Case]:
     matrix += inter_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
+    matrix += rate_cases(len(matrix))
     return matrix
 
 
@@ -381,6 +387,35 @@ def lookahead_cases(first: int) -> list[Case]:
     ]
 
 
+def rate_cases(first: int) -> list[Case]:
+    """The rate control modes and key pictures in the middle of a stream; `first` is the index
+    of the first. A target bitrate (in kbit/s, at the cut's 25 pictures a second) must change
+    the stream of the same structure at the constant quantizer."""
+    ra3 = ["--pred-structure", "ra", "--hierarchical-levels", "3"]
+    ld2 = ["--pred-structure", "ld", "--hierarchical-levels", "2"]
+    small, odd = (176, 144), (202, 118)
+    ra_crf = first
+    ld_crf = first + 4
+    return [
+        # A target over the stream, without a lookahead and with one that holds two mini-GOPs,
+        # and a cap on the constant quantizer's bitrate.
+        Case(small, 8, QPS[0], [*ra3, "--lookahead", "0"], frames=17, pan=(4, 2)),
+        Case(small, 8, QPS[0], [*ra3, "--lookahead", "0", "--rc", "vbr", "--tbr", "150"], frames=17, pan=(4, 2),
+             differs_from=ra_crf),
+        Case(small, 8, QPS[0], [*ra3, "--lookahead", "0", "--mbr", "300"], frames=17, pan=(4, 2), differs_from=ra_crf),
+        Case(odd, 10, QPS[0], [*ra3, "--lookahead", "16", "--rc", "vbr", "--tbr", "400"], frames=19, pan=(6, 2)),
+        # A constant bitrate in low delay, in a buffer of a fifth of a second.
+        Case(odd, 10, QPS[0], ld2, frames=13, pan=(6, 2)),
+        Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "200", "--buf-sz", "200", "--buf-initial-sz", "100",
+                               "--buf-optimal-sz", "100"], frames=13, pan=(6, 2), differs_from=ld_crf),
+        # Key pictures where a scene cut would place them: inside a mini-GOP, which ends before
+        # the key; two in a row; as an open GOP's key, with leading pictures; and in low delay.
+        Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),
+        Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
+        Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
+    ]
+
+
 def qindex_map(target: Path, frames: int, size: tuple[int, int], spec: tuple[int, int, int], seed: int) -> None:
     """Writes a file of decision maps with only a superblock layer, random quantizer offsets in
     steps of `spec[1]` up to `spec[2]` and no lambda scale, for `frames` pictures of `size`
@@ -391,7 +426,7 @@ def qindex_map(target: Path, frames: int, size: tuple[int, int], spec: tuple[int
     mi_rows, mi_cols = (size[1] + 7) // 8 * 2, (size[0] + 7) // 8 * 2
     sb_mi = sb // 4
     superblocks = -(-mi_rows // sb_mi) * -(-mi_cols // sb_mi)
-    out = bytearray(b"SVTDMAP1")
+    out = bytearray(b"SVTDMAP2")
     for display in range(frames):
         out += display.to_bytes(8, "little")
         out += b"".join(value.to_bytes(4, "little") for value in (mi_rows, mi_cols, sb_mi))
@@ -560,7 +595,7 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
     append_picture_map's in Codec/decision_map.cpp."""
     rng = random.Random(seed)
     data = source.read_bytes()
-    if data[:8] != b"SVTDMAP1":
+    if data[:8] != b"SVTDMAP2":
         raise conformance.HarnessError(f"{source} is not a file of decision maps")
     out = bytearray(data[:8])
     pos = 8
@@ -595,10 +630,12 @@ def garble_map(source: Path, target: Path, seed: int) -> None:
         out += entries.to_bytes(4, "little")
         for _ in range(entries):
             out += take(8)  # kind, size, mi_row, mi_col, sub
-            counts = take(4)  # exact_count, refine_count, early_exit, candidate count
-            take(counts[3])
+            # exact_count, refine_count, early_exit, exact_margin, refine_margin, candidate count
+            counts = take(6)
+            take(counts[5])
             candidates = rng.randrange(9)
-            out += bytes([rng.randrange(4), rng.randrange(4), rng.randrange(2), candidates])
+            out += bytes([rng.randrange(4), rng.randrange(4), rng.randrange(2)])
+            out += bytes([rng.randrange(256), rng.randrange(256), candidates])
             out += noise(candidates)
     target.write_bytes(bytes(out))
 

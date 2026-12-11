@@ -1,3 +1,4 @@
+#include "Codec/candidate_policy.hpp"
 #include "Codec/speed_features.hpp"
 #include "check.hpp"
 
@@ -41,6 +42,14 @@ void ladder_is_monotonic() {
             CHECK(fast.tx_type_level <= slow.tx_type_level);
             // The pruning rules only grow with speed.
             CHECK(fast.partition_early_exit >= slow.partition_early_exit);
+            if (slow.partition_early_exit != 0) {
+                // A higher level asks a cheaper PARTITION_NONE to end the search.
+                CHECK(fast.partition_exit_cost <= slow.partition_exit_cost);
+            }
+            CHECK(fast.partition_depth_prediction >= slow.partition_depth_prediction);
+            CHECK(fast.partition_depth_window >= slow.partition_depth_window);
+            CHECK(fast.partition_none_skip >= slow.partition_none_skip);
+            CHECK(fast.partition_rect_motion >= slow.partition_rect_motion);
             CHECK(fast.intra_gradient_pruning >= slow.intra_gradient_pruning);
             CHECK(fast.tx_type_early_exit >= slow.tx_type_early_exit);
             CHECK(fast.motion_search_level <= slow.motion_search_level);
@@ -48,6 +57,10 @@ void ladder_is_monotonic() {
             CHECK(fast.ccso_level <= slow.ccso_level);
             CHECK(fast.restoration_level <= slow.restoration_level);
             CHECK(fast.gdf_level <= slow.gdf_level);
+            CHECK(fast.intra_after_inter >= slow.intra_after_inter);
+            CHECK(fast.intra_mode_reduction >= slow.intra_mode_reduction);
+            CHECK(fast.intra_refine_margin <= slow.intra_refine_margin);
+            CHECK(fast.inter_exact_margin <= slow.inter_exact_margin);
         }
     }
 }
@@ -82,6 +95,28 @@ void traits_change_the_levels() {
     }
 }
 
+// The intra rules of inter pictures leave intra pictures and the slow presets as they were, and
+// a non-reference picture searches no more intra modes than a reference one.
+void intra_rules_of_inter_pictures() {
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        for (PictureTraits const traits : {key, base, leaf}) {
+            PictureFeatures const f = features(preset, traits);
+            bool const off = traits.is_intra || preset <= 3;
+            if (off) {
+                CHECK(f.intra_after_inter == 0);
+                CHECK(f.intra_mode_reduction == 0);
+                CHECK(f.intra_refine_margin == nyav2::no_margin);
+                CHECK(f.inter_exact_margin == nyav2::no_margin);
+            }
+            CHECK(f.intra_mode_reduction <= 2);
+        }
+        CHECK(
+            features(preset, leaf).intra_mode_reduction
+            >= features(preset, base).intra_mode_reduction
+        );
+    }
+}
+
 // A tool the sequence turns off is off in every picture; one it turns on is searched in every
 // picture.
 void sequence_tools_gate_the_levels() {
@@ -107,6 +142,7 @@ int main() {
     ladder_is_monotonic();
     sequence_features_are_valid();
     traits_change_the_levels();
+    intra_rules_of_inter_pictures();
     sequence_tools_gate_the_levels();
     return check_result();
 }

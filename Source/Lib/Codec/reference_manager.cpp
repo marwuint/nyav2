@@ -67,6 +67,7 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
     picture.qindex = assign_qp(
                          sequence_.rate_control,
                          {
+                             .base_qp = picture.base_qp,
                              .type = picture.type,
                              .temporal_layer = picture.temporal_layer,
                              .bit_depth = sequence_.bit_depth,

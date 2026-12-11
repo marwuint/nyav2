@@ -1,5 +1,7 @@
+#include "Codec/first_pass.hpp"
 #include "Codec/intra_coder.hpp"
 #include "Codec/motion_estimation.hpp"
+#include "Codec/scene_detection.hpp"
 #include "Codec/temporal_filter.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
@@ -7,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -36,8 +40,14 @@ class ResourceCoordination final : public OrderedStage {
     }
 };
 
+// The plane of `picture` that the first pass analyses. The source's pyramid must be built.
+[[nodiscard]] SearchPlane first_pass_plane(PictureControl const& picture) {
+    return first_pass_plane(picture.source_pyramid, search_plane(picture.source, 0));
+}
+
 // Statistics of the source picture, one superblock row per unit; then the source's borders and
-// its luma pyramid, which motion estimation and the lookahead read.
+// its luma pyramid, which motion estimation and the lookahead read, and the first pass's
+// measurement of the picture by itself.
 class PictureAnalysis final : public ParallelStage {
   public:
     explicit PictureAnalysis(SequenceControl const& sequence)
@@ -76,6 +86,12 @@ class PictureAnalysis final : public ParallelStage {
             std::as_const(picture.source).coded_plane(0),
             motion_kernels(*sequence_.kernels)
         );
+        first_pass_intra(
+            first_pass_plane(picture),
+            sequence_.bit_depth,
+            *sequence_.kernels,
+            picture.first_pass
+        );
     }
 
   private:
@@ -84,13 +100,19 @@ class PictureAnalysis final : public ParallelStage {
 
 // Turns display order into decode order with the prediction structure: holds pictures until
 // the structure plans them, then releases each with its plan, frame type and temporal layer.
+//
+// It keeps the latest picture back until the next one arrives. With both in hand it finishes
+// the first pass of the new one, which reads the source of the one before it, and the scene
+// detector judges the earlier one, which takes the picture after it to tell a flash.
 class PictureDecision final : public OrderedStage {
   public:
     explicit PictureDecision(SequenceControl const& sequence)
         : sequence_(sequence)
         , planner_(sequence.structure)
+        , detector_(sequence.scene)
         , lookahead_(tpl_enabled(sequence) ? sequence.lookahead : 0) {
         released_.reserve(static_cast<size_t>(lookahead_) + 1);
+        batch_.reserve(rate_horizon_capacity(sequence));
     }
 
     [[nodiscard]] StageOrder order() const override {
@@ -98,22 +120,81 @@ class PictureDecision final : public OrderedStage {
     }
 
     void process(PicturePtr picture, Emitter& out) override {
-        int64_t const display_order = picture->display_order;
-        bool const force_key = picture->force_key;
-        held_.push_back(std::move(picture));
-        planner_.push(display_order, force_key, plans_);
-        release(out);
+        if (latest_) {
+            first_pass_inter(
+                first_pass_plane(*picture),
+                first_pass_plane(*latest_),
+                *sequence_.kernels,
+                picture->first_pass,
+                motion_
+            );
+            plan(std::move(latest_), picture.get(), out);
+        }
+        latest_ = std::move(picture);
     }
 
     void flush(Emitter& out) override {
+        if (latest_) {
+            plan(std::move(latest_), nullptr, out);
+        }
         planner_.finish(plans_);
         release(out);
         NY_ASSERT(held_.empty());
     }
 
   private:
+    // Hands `picture` to the structure. `next` is the picture after it, null for none.
+    void plan(PicturePtr picture, PictureControl const* next, Emitter& out) {
+        SceneChange const change =
+            detector_.judge(picture->first_pass, next != nullptr ? &next->first_pass : nullptr);
+        picture->scene_cut = sequence_.scene.enabled && change == SceneChange::Cut;
+        FirstPassStats const& stats = picture->first_pass.stats;
+        for (int64_t const value : {stats.intra_cost, stats.inter_cost}) {
+            picture->digest = digest_mix(picture->digest, static_cast<uint64_t>(value));
+        }
+        picture->digest = digest_mix(picture->digest, picture->scene_cut ? 1 : 0);
+        KeyRequest request = KeyRequest::None;
+        if (picture->force_key) {
+            request = KeyRequest::Forced;
+        } else if (picture->scene_cut) {
+            request = KeyRequest::SceneCut;
+        }
+        int64_t const display_order = picture->display_order;
+        held_.push_back(std::move(picture));
+        planner_.push(display_order, request, plans_);
+        release(out);
+    }
+
+    [[nodiscard]] PicturePtr& held(int64_t display_order) {
+        auto const found = std::ranges::find(held_, display_order, [](auto const& p) {
+            return p->display_order;
+        });
+        NY_ASSERT(found != held_.end());
+        return *found;
+    }
+
+    // Whether the rate controller chooses a quantizer base at the picture of `plan`.
+    [[nodiscard]] bool decides_at(PicturePlan const& plan) const {
+        return rate_decision_at(sequence_.rate_control, plan.temporal_layer);
+    }
+
     void release(Emitter& out) {
-        for (PicturePlan const& plan : plans_) {
+        // What the rate controller knows of the pictures planned together.
+        batch_.clear();
+        if (sequence_.rate_control.mode != RateControlMode::Crf) {
+            for (PicturePlan const& plan : plans_) {
+                FirstPassStats const& stats = held(plan.display_order)->first_pass.stats;
+                batch_.push_back({
+                    .decode_order = plan.decode_order,
+                    .type = plan.is_key() ? FrameType::Key : FrameType::Inter,
+                    .temporal_layer = plan.temporal_layer,
+                    .intra_cost = stats.intra_cost,
+                    .inter_cost = stats.inter_cost,
+                });
+            }
+        }
+        for (size_t index = 0; index < plans_.size(); ++index) {
+            PicturePlan const& plan = plans_[index];
             auto const held = std::ranges::find(held_, plan.display_order, [](auto const& p) {
                 return p->display_order;
             });
@@ -134,6 +215,12 @@ class PictureDecision final : public OrderedStage {
                 .temporal_layer = plan.temporal_layer,
             });
             attach_sources(*picture);
+            if (decides_at(plan)) {
+                picture->rate_horizon.assign(
+                    batch_.begin() + static_cast<ptrdiff_t>(index),
+                    batch_.end()
+                );
+            }
             out.emit(std::move(picture));
         }
         plans_.clear();
@@ -177,9 +264,14 @@ class PictureDecision final : public OrderedStage {
 
     SequenceControl const& sequence_;
     StructurePlanner planner_;
+    SceneDetector detector_;
+    // The picture the scene detector has not judged yet, and the first pass's scratch.
+    PicturePtr latest_;
+    std::vector<int8_t> motion_;
     // Pictures the structure has not planned yet, in display order.
     std::vector<PicturePtr> held_;
     std::vector<PicturePlan> plans_;
+    std::vector<RatePicture> batch_;
     // The pictures released within the last `lookahead_` in decode order, oldest first.
     int64_t lookahead_;
     // At most `lookahead_` + 1 entries, so it never grows past its first reservation.
@@ -243,14 +335,17 @@ class MotionEstimation final : public ParallelStage {
 class InitialRateControl final : public OrderedStage {
   public:
     explicit InitialRateControl(SequenceControl const& sequence)
-        : lookahead_(static_cast<size_t>(sequence.lookahead))
+        : lookahead_(
+              static_cast<size_t>(std::max(sequence.lookahead, sequence.rate_control.lookahead))
+          )
+        , analysis_lookahead_(static_cast<size_t>(sequence.lookahead))
         , tpl_(tpl_enabled(sequence))
         , filter_(temporal_filter_enabled(sequence)) {
         // Every container here reaches its largest size with the first full window.
         window_.reserve(lookahead_ + 1);
         if (tpl_) {
-            tpl_window_.reserve(lookahead_ + 1);
-            tpl_workspace_.reserve(lookahead_ * tpl_block_count(sequence));
+            tpl_window_.reserve(analysis_lookahead_ + 1);
+            tpl_workspace_.reserve(analysis_lookahead_ * tpl_block_count(sequence));
         }
     }
 
@@ -280,7 +375,7 @@ class InitialRateControl final : public OrderedStage {
             tpl_window_.push_back(
                 {.display_order = picture->display_order, .stats = &picture->tpl}
             );
-            for (PicturePtr const& later : window_) {
+            for (PicturePtr const& later : analysed()) {
                 tpl_window_.push_back(
                     {.display_order = later->display_order, .stats = &later->tpl}
                 );
@@ -290,9 +385,34 @@ class InitialRateControl final : public OrderedStage {
         if (filter_ && picture->temporal_layer == 0) {
             choose_filter_neighbours(*picture);
         }
+        if (!picture->rate_horizon.empty()) {
+            extend_horizon(picture->rate_horizon);
+        }
         // The number of pictures visible behind this one. It depends on the stream alone.
         picture->digest = digest_mix(picture->digest, window_.size());
         out.emit(std::move(picture));
+    }
+
+    // The held pictures the temporal dependency model and the filter read: those the
+    // sequence's lookahead covers. The rate controller's window may be longer.
+    [[nodiscard]] std::span<PicturePtr const> analysed() const {
+        return std::span(window_).first(std::min(window_.size(), analysis_lookahead_));
+    }
+
+    // Adds the held pictures after those picture decision listed, in decode order.
+    void extend_horizon(std::vector<RatePicture>& horizon) const {
+        for (PicturePtr const& later : window_) {
+            if (later->decode_order > horizon.back().decode_order
+                && horizon.size() < horizon.capacity()) {
+                horizon.push_back({
+                    .decode_order = later->decode_order,
+                    .type = later->type,
+                    .temporal_layer = later->temporal_layer,
+                    .intra_cost = later->first_pass.stats.intra_cost,
+                    .inter_cost = later->first_pass.stats.inter_cost,
+                });
+            }
+        }
     }
 
     // The held pictures within `max_filter_neighbours_per_side` of `picture` on each side in
@@ -302,14 +422,15 @@ class InitialRateControl final : public OrderedStage {
         for (int distance = 1; distance <= max_filter_neighbours_per_side; ++distance) {
             for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
                 int64_t const wanted = centre + (side * distance);
-                auto const held = std::ranges::find_if(window_, [&](PicturePtr const& later) {
+                std::span<PicturePtr const> const window = analysed();
+                auto const held = std::ranges::find_if(window, [&](PicturePtr const& later) {
                     return later->display_order == wanted;
                 });
-                bool const between = std::ranges::none_of(window_, [&](PicturePtr const& later) {
+                bool const between = std::ranges::none_of(window, [&](PicturePtr const& later) {
                     int64_t const offset = (later->display_order - centre) * side;
                     return later->temporal_layer == 0 && offset > 0 && offset <= distance;
                 });
-                if (held != window_.end() && between) {
+                if (held != window.end() && between) {
                     picture.filter_neighbours.push_back(
                         {.display_order = wanted, .picture = held->get()}
                     );
@@ -319,6 +440,7 @@ class InitialRateControl final : public OrderedStage {
     }
 
     size_t lookahead_;
+    size_t analysis_lookahead_;
     bool tpl_;
     bool filter_;
     // At most `lookahead_` pictures; one more while one is released.

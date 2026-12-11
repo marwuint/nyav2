@@ -1,4 +1,6 @@
+#include "Codec/rate_control.hpp"
 #include "Codec/reference_manager.hpp"
+#include "Codec/tpl.hpp"
 #include "Pipeline/stages.hpp"
 
 #include <algorithm>
@@ -24,12 +26,18 @@ namespace {
 // can hold then comes from the slots before the earliest one or from the window itself, which
 // bounds the reference entries and reconstructions in use (see `SequenceControl`), so starting
 // a picture never finds either pool empty.
+//
+// It also runs the rate controller (Codec/rate_control.hpp), in decode order: each picture taken
+// in gets its quantizer base, and each finished picture's size goes back to the controller.
+// Where the controller decides from the sizes of the pictures before, the manager takes the
+// picture in only once all of them are coded, so the decision does not depend on timing.
 class PictureManager final : public OrderedStage {
   public:
     PictureManager(SequenceControl const& sequence, EncoderPools& pools)
         : window_(sequence.decode_window)
         , pools_(pools)
-        , references_(sequence) {}
+        , references_(sequence)
+        , rate_(sequence.rate_control, sequence.bit_depth) {}
 
     [[nodiscard]] StageOrder order() const override {
         return StageOrder::Decode;
@@ -53,9 +61,14 @@ class PictureManager final : public OrderedStage {
     void advance(Emitter& out) {
         // Entropy coding publishes a picture's saved CDFs after it lets go of its references.
         while (!in_flight_.empty() && in_flight_.front()->entropy_ready()) {
+            rate_.finish(in_flight_.front()->coded_bits());
             in_flight_.pop_front();
         }
         while (!arrived_.empty() && in_flight_.size() < window_) {
+            if (!arrived_.front()->rate_horizon.empty() && !in_flight_.empty()) {
+                // The controller decides here, from the sizes of every picture before.
+                break;
+            }
             PicturePtr picture = std::move(arrived_.front());
             arrived_.pop_front();
             PoolPtr<ReferenceEntry> entry = pools_.reference_entries.try_acquire();
@@ -64,6 +77,18 @@ class PictureManager final : public OrderedStage {
             if (!entry) {
                 std::unreachable();
             }
+            picture->base_qp = rate_.start(
+                {
+                    .decode_order = picture->decode_order,
+                    .type = picture->type,
+                    .temporal_layer = picture->temporal_layer,
+                    .intra_cost = picture->first_pass.stats.intra_cost,
+                    .inter_cost = picture->first_pass.stats.inter_cost,
+                    .scene_cut = picture->scene_cut,
+                },
+                picture->rate_horizon,
+                tpl_retained_q16(picture->tpl)
+            );
             references_.start(*picture, std::move(entry));
             in_flight_.emplace_back(picture->reference);
             waiting_.push_back(std::move(picture));
@@ -111,6 +136,7 @@ class PictureManager final : public OrderedStage {
     size_t window_;
     EncoderPools& pools_;
     ReferenceManager references_;
+    RateController rate_;
     bool ended_ = false;
     // In decode order: pictures not taken in yet, the entries of the pictures in flight from the
     // earliest one not finished on, and the pictures taken in that have not started.
