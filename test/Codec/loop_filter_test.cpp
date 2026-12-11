@@ -185,6 +185,31 @@ void neighbouring_units_differ() {
     check_restoration_units(params.restoration_units.planes[0], true);
     check_restoration_units(params.restoration_units.planes[1], false);
     check_restoration_units(params.restoration_units.planes[2], false);
+    // A GDF block spans two superblock rows here. The first block gains from
+    // QC 3 only when both rows count. The other blocks would lose with it.
+    picture.features.gdf_level = 2;
+    picture.rdmult = 2048;
+    nyav2::choose_loop_filters(*sequence, picture);
+    auto& search = picture.coding->filters.gdf_search;
+    CHECK(params.gdf_block_size == 128);
+    CHECK(search.rows.size() == 40);
+    for (auto& costs : search.rows) {
+        costs[3][2] = 100;
+    }
+    search.rows[5][3][2] = -500;
+    search.rows[1][0][0] = -200;
+    search.decide(*sequence, picture);
+    CHECK(params.gdf.has_value());
+    if (params.gdf) {
+        CHECK(params.gdf->per_block);
+        CHECK(params.gdf->pic_qc_idx == 3);
+        CHECK(params.gdf->pic_scale_idx == 2);
+    }
+    CHECK(params.gdf_blocks.front() == 1);
+    CHECK(params.gdf_blocks[1] == 0);
+    nyav2::choose_loop_filters(*sequence, picture);
+    search.decide(*sequence, picture);
+    CHECK(!params.gdf);
     picture.coding.reset();
 }
 

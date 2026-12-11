@@ -41,9 +41,8 @@ enum class CcsoMode : uint8_t {
     Band,
 };
 
-// The in-loop filters, each on or off, and the fixed parameters each one runs with. There is no
-// filter search yet: `Codec/loop_filter` derives every picture's parameters and per-unit
-// choices from these by a fixed rule. A filter that is off is off in the sequence header.
+// Fixed in-loop filter settings. A nonzero CCSO, restoration or GDF search level
+// enables that tool independently and replaces the fixed parameters for that picture.
 struct LoopFilterConfig {
     bool deblocking = true;
     // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.

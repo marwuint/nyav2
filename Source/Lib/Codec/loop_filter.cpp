@@ -495,7 +495,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
 
     // gdf_params (5.18.7.9). gdf_per_block is coded only when the frame holds more than one GDF
     // block; GdfBlks alternate in a checkerboard.
-    if (config.gdf) {
+    if (config.gdf || levels.gdf != 0) {
         GdfTileGrid const grid{
             .col_starts = state.tiles.luma_col_edges,
             .row_starts = state.tiles.luma_row_edges,
@@ -582,6 +582,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
         }
         params.ccso = ccso;
     }
+    prepare_gdf_search(sequence, picture, levels.gdf);
     prepare_restoration_search(picture, levels.restoration);
     prepare_ccso_search(sequence, picture, levels.ccso);
 }
@@ -828,14 +829,11 @@ void restore_superblock_row(SequenceControl const& sequence, PictureControl& pic
     );
 }
 
-// Filters the stripes that end in the superblock row (luma rows [Y0 - 8, Y1 - 8), see
-// `gdf_row_access`) of the reconstruction in place, reading the same rows of CdefFrame and the
-// saved deblocked rows. Rows do not wait for each other.
-void gdf_superblock_row(SequenceControl const& sequence, PictureControl& picture, int sb_row) {
-    LoopFilterState& state = picture.coding->filters;
-    LoopFilterParams const& params = state.params;
+GdfInputs make_gdf_inputs(SequenceControl const& sequence, PictureControl& picture) {
+    auto const& state = picture.coding->filters;
+    auto const& params = state.params;
     if (!params.gdf) {
-        return;
+        std::unreachable();
     }
     GdfParams const& gdf = *params.gdf;
     // FrameDistance of the first two references that are not restricted (refDstIdx, 7.20.5).
@@ -875,7 +873,19 @@ void gdf_superblock_row(SequenceControl const& sequence, PictureControl& picture
         .tiles =
             {.col_starts = state.tiles.luma_col_edges, .row_starts = state.tiles.luma_row_edges},
     };
-    gdf_filter_rows(frame_params, gdf_picture, superblock_samples(sequence), sb_row, 1);
+
+    return {.params = frame_params, .picture = gdf_picture};
+}
+
+// Filters the stripes that end in the superblock row (luma rows [Y0 - 8, Y1 - 8), see
+// `gdf_row_access`) of the reconstruction in place, reading the same rows of CdefFrame and the
+// saved deblocked rows. Rows do not wait for each other.
+void gdf_superblock_row(SequenceControl const& sequence, PictureControl& picture, int sb_row) {
+    if (!picture.coding->filters.params.gdf) {
+        return;
+    }
+    auto const input = make_gdf_inputs(sequence, picture);
+    gdf_filter_rows(input.params, input.picture, superblock_samples(sequence), sb_row, 1);
 }
 
 } // namespace nyav2

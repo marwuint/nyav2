@@ -4,6 +4,7 @@
 #include "Codec/block_geometry.hpp"
 #include "Codec/block_walk.hpp"
 #include "Codec/ccso_search.hpp"
+#include "Codec/gdf_search.hpp"
 #include "Codec/restoration_search.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Common/block_size.hpp"
@@ -107,6 +108,7 @@ struct LoopFilterState {
     LoopFilterTiles tiles;
     LoopFilterFacts facts;
     LoopFilterParams params;
+    GdfSearch gdf_search;
     LoopRestorationSearch restoration_search;
     CcsoSearch ccso_search;
     // CdefFrame, a picture of the sequence's size.

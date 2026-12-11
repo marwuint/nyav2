@@ -114,7 +114,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     header.filter = {
         .disable_loopfilters_across_tiles = filters.independent_tiles,
         .enable_cdef = filters.cdef,
-        .enable_gdf = filters.gdf,
+        .enable_gdf = filters.gdf || intra_filters.gdf != 0 || inter_filters.gdf != 0,
         .gdf_unit_matches_sb_size = false,
         .restoration = (filters.restoration || intra_filters.restoration != 0
                         || inter_filters.restoration != 0)

@@ -190,16 +190,19 @@ def cases() -> list[Case]:
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    # The searches must actually select a filter. Test each against an unfiltered
+    # reconstruction and the full chain on tile boundaries.
     for depth in (8, 10):
         off = len(matrix)
         matrix.append(Case((176, 144), depth, FILTER_QP, NO_FILTER, frames=5))
-        matrix.append(Case((176, 144), depth, FILTER_QP, [*NO_FILTER, "--speed-feature", "ccso_level=3"],
-                           frames=5, unfiltered=off))
-    for depth in (8, 10):
-        off = len(matrix)
-        matrix.append(Case((176, 144), depth, FILTER_QP, NO_FILTER, frames=5))
-        matrix.append(Case((176, 144), depth, FILTER_QP, [*NO_FILTER, "--speed-feature", "restoration_level=3"],
-                           frames=5, unfiltered=off))
+        for feature in ("ccso_level=3", "restoration_level=3", "gdf_level=2"):
+            matrix.append(Case((176, 144), depth, FILTER_QP, [*NO_FILTER, "--speed-feature", feature],
+                               frames=5, unfiltered=off))
+    searches = ["--speed-feature", "ccso_level=2", "--speed-feature", "restoration_level=2",
+                "--speed-feature", "gdf_level=2"]
+    matrix.append(Case((202, 118), 10, FILTER_QP, [*TILINGS[1], *searches], frames=9, pan=(6, 2)))
+    matrix.append(Case((176, 144), 8, FILTER_QP, [*TILINGS[1], *searches, "--independent-tiles", "1"],
+                       frames=5, judges=("avmdec",)))
     return matrix
 
 

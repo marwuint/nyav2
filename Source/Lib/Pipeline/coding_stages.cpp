@@ -466,6 +466,10 @@ void install_coding_stages(StageContext const& context) {
         StageId::LoopRestoration,
         std::make_unique<RowFilter>(sequence, restore_superblock_row)
     );
+    pipeline.set_stage(
+        StageId::GdfSearch,
+        std::make_unique<ParameterSearch<&LoopFilterState::gdf_search>>(sequence)
+    );
     pipeline.set_stage(StageId::Gdf, std::make_unique<Gdf>(context));
     pipeline.set_stage(StageId::EntropyCoding, std::make_unique<EntropyCoding>(context));
     pipeline.set_stage(

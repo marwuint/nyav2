@@ -25,6 +25,7 @@ FilterLevels filter_levels(PictureFeatures const& features, bool reference) {
         return !reference && value == 1 ? 0 : std::min<uint8_t>(value, 3);
     };
     FilterLevels levels;
+    levels.gdf = level(features.gdf_level);
     levels.restoration = level(features.restoration_level);
     levels.ccso = level(features.ccso_level);
     return levels;

@@ -77,7 +77,7 @@ constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   
 constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
 constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> gdf_ladder{                  2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 // Subtracted from the search levels of pictures no other picture refers to, because their
 // quality does not propagate.
 constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
@@ -88,10 +88,11 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 7> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 8> settable{
     {
         {"ccso_level", &PictureFeatures::ccso_level},
         {"restoration_level", &PictureFeatures::restoration_level},
+        {"gdf_level", &PictureFeatures::gdf_level},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"subpel_search_level", &PictureFeatures::subpel_search_level},
         {"tx_type_level", &PictureFeatures::tx_type_level},
