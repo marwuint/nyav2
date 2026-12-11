@@ -32,6 +32,7 @@ namespace {
     case PredictionMode::NearNewMv:
     case PredictionMode::NewNearMv:
     case PredictionMode::NewNewMv:
+    case PredictionMode::JointNewMv:
         return true;
     default:
         return false;
@@ -42,21 +43,6 @@ namespace {
 [[nodiscard]] bool has_second_drl(InterChoice const& choice) {
     return (choice.mode == PredictionMode::NearNearMv || choice.mode == PredictionMode::NearNewMv)
            && !choice.skip_mode;
-}
-
-// Whether list `list` of the mode reads a difference (get_mode gives NEWMV).
-[[nodiscard]] bool new_list(InterChoice const& choice, size_t const list) {
-    switch (choice.mode) {
-    case PredictionMode::NewMv:
-    case PredictionMode::NewNearMv:
-        return list == 0;
-    case PredictionMode::NearNewMv:
-        return list == 1;
-    case PredictionMode::NewNewMv:
-        return true;
-    default:
-        return false;
-    }
 }
 
 // Whether a block of `size` may be a wedge compound with this choice's references and mode
@@ -266,6 +252,8 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     MvPrecision const precision = choice.precision;
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
+    mode.use_amvd = choice.use_amvd;
+    mode.jmvd_scale_mode = choice.jmvd_scale_mode;
     mode.precision = precision;
     bool const second_drl = has_second_drl(choice);
     if (second_drl) {
@@ -274,10 +262,10 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
         mode.ref_mv_idx = {choice.drl[0], 0};
     }
     for (size_t list = 0; list < 2; ++list) {
-        if (new_list(choice, list)) {
+        if (reads_difference(syntax, static_cast<int>(list))) {
             Mv const pred = second_drl ? prediction.list_mvs[list][choice.drl[list]]
                                        : prediction.stack.candidates[choice.drl[0]].mv[list];
-            mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, false);
+            mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, choice.use_amvd);
         }
     }
     mode.interp_filter = choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
@@ -300,7 +288,12 @@ InterChoice SuperblockSearch::codable_choice(
     ReferencePrediction const& prediction
 ) const {
     choice.precision = std::min(choice.precision, inter_->tools.frame_precision);
-    choice = codable_vectors(choice, prediction);
+    if (choice.use_amvd || choice.mode == PredictionMode::JointNewMv
+        || (inter_->tools.enable_mvd_sign_derive && choice.precision < MvPrecision::QuarterPel)) {
+        settle_differences(choice, prediction);
+    } else {
+        choice = codable_vectors(choice, prediction);
+    }
     if (!has_newmv(choice.mode)) {
         choice.precision = inter_->tools.frame_precision;
     }
@@ -1334,6 +1327,7 @@ void SuperblockSearch::rank_inter_candidates(
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
     bool const precision = plan.flex_mvres > 0 && inter_->tools.per_block_precision;
+    bool const differences = plan.jmvd > 0 || plan.adaptive_mvd;
     bool const wedges =
         plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
     // Joint refinement holds its target in a list slot.
@@ -1345,7 +1339,7 @@ void SuperblockSearch::rank_inter_candidates(
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !precision && !weights && !wedges && !joint) {
+        && !differences && !precision && !weights && !wedges && !joint) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1355,8 +1349,11 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((precision || weights || wedges) && !candidates.empty()) {
+    if ((differences || precision || weights || wedges) && !candidates.empty()) {
         size_t const plain = candidates.size();
+        if (differences) {
+            add_difference_candidates(block, plain, plan);
+        }
         if (precision) {
             add_precision_candidates(block, plain, plan);
         }
@@ -1524,6 +1521,7 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.mv = leaf.inter.mv;
         record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);
         record.precision = leaf.inter.precision;
+        record.use_amvd = leaf.inter.use_amvd;
     }
     return record;
 }

@@ -4,6 +4,7 @@ module_tests = [
   'delta_q_test',
   'first_pass_test',
   'inter_decision_test',
+  'mvd_search_test',
   'mv_precision_search_test',
   'intra_coder_test',
   'learned_features_test',

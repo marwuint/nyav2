@@ -126,8 +126,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     // interpolation filter per frame, and the tools of the
     // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
     // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, the implicit
-    // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
-    // differences and the bank of recent vectors.
+    // masks of compounds, optical flow, vector refinement and the bank of recent vectors.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -148,8 +147,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
     inter.enable_refinemv = false;
-    inter.enable_adaptive_mvd = false;
-    inter.enable_mvd_sign_derive = false;
+    inter.enable_adaptive_mvd = sequence.inter_tools.adaptive_mvd;
+    inter.enable_mvd_sign_derive = sequence.inter_tools.mvd_sign_derive;
     inter.enable_flex_mvres = sequence.inter_tools.flex_mvres;
     inter.enable_global_motion = false;
     inter.enable_bru = false;

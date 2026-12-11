@@ -81,6 +81,7 @@ struct MvRefBlock {
     bool tip_16x16 = false; // TipSizes16x16
     uint8_t cwp_idx = cwp_equal; // CwpIdxs
     MvPrecision precision = MvPrecision::EighthPel; // MvPrecisions
+    bool use_amvd = false; // UsesAmvds
     std::array<RefFrame, 2> ref_frame{RefFrame::None, RefFrame::None}; // RefFrames
     std::array<Mv, 2> mv{}; // Mvs
     WarpModel warp{}; // WarpParams[ ][ ][ 0 ]; read only when `is_warp`

@@ -993,6 +993,9 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
 
 InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     InterToolPlan plan;
+    plan.jmvd = speed.jmvd ? 2 : 0;
+    plan.adaptive_mvd = speed.adaptive_mvd;
+    plan.exact_budget[static_cast<size_t>(InterTool::Difference)] = 1;
     plan.flex_mvres = speed.flex_mvres ? 2 : 0;
     plan.exact_budget[static_cast<size_t>(InterTool::Precision)] = 1;
     switch (speed.inter_joint_search) {

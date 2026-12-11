@@ -184,6 +184,8 @@ struct ModeDecisionScratch::Buffers {
         int8_t wedge = -1;
         bool wedge_sign = false;
         MvPrecision precision = MvPrecision::EighthPel; // capped by FrameMvPrecision
+        bool use_amvd = false;
+        uint8_t jmvd_scale_mode = 0;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -1676,6 +1678,12 @@ class SuperblockSearch {
     // of the rows (`wedge_runs`), which gives all 68 wedges and both signs of a pair for about
     // the cost of one prediction.
     void add_wedge_candidates(PartitionBlock const& block, size_t count, InterToolPlan const& plan);
+    void add_difference_candidates(
+        PartitionBlock const& block,
+        size_t count,
+        InterToolPlan const& plan
+    );
+    void settle_differences(InterChoice& choice, ReferencePrediction const& prediction) const;
     void add_precision_candidates(
         PartitionBlock const& block,
         size_t count,

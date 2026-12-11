@@ -524,6 +524,27 @@ constexpr std::array tool_options{
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
     ToolOption{
+        .name = "--mvd-sign-derive",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.mvd_sign_derive;
+        },
+        .help = "derive the final sign for coarse motion vector differences",
+    },
+    ToolOption{
+        .name = "--adaptive-mvd",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.adaptive_mvd;
+        },
+        .help = "adaptive motion vector differences (enable_adaptive_mvd)",
+    },
+    ToolOption{
+        .name = "--jmvd",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.jmvd;
+        },
+        .help = "project one coded difference onto the other compound reference",
+    },
+    ToolOption{
         .name = "--flex-mvres",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.flex_mvres;
