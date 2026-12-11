@@ -215,12 +215,122 @@ template<typename Bits>
 
 } // namespace
 
+bool valid_first_pass(RateControlConfig const& config, BitDepth depth) {
+    auto const records = config.first_pass;
+    if (records.empty()) {
+        return true;
+    }
+    if (config.mode != RateControlMode::Vbr || std::ssize(records) != config.picture_count
+        || records.size() > INT32_MAX || records.front().frame_type != 0
+        || records.front().display_order != 0) {
+        return false;
+    }
+    int64_t display = 0;
+    for (PassRecord const& record : records) {
+        if (record.display_order != display++ || record.qindex <= min_qindex
+            || record.qindex > max_qindex(depth) || record.bits <= 0 || record.bits % 8 != 0
+            || record.temporal_layer < 0 || record.temporal_layer >= max_hierarchical_levels
+            || (record.frame_type != 0 && record.frame_type != 1)
+            || (record.frame_type == 0 && record.temporal_layer != 0)
+            || record.stats.blocks != config.first_pass_blocks || record.stats.inter_cost < 0
+            || record.stats.intra_cost < record.stats.inter_cost) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The first pass measured this picture at its actual quantizer, including layer and TPL
+// offsets. Move only the content along the class slope. A bounded weight keeps even a clip
+// of INT32_MAX pictures representable, including during the search at very fine quantizers.
+int64_t RateController::Estimate::bits(int index, int64_t correction_q16) const {
+    int64_t const slope = class_models[rate_class].slope_q16;
+    int64_t const content = exp2_q16(content_q16 + correction_q16 + (slope * (qindex - index)));
+    return std::min<int64_t>(UINT32_MAX, overhead + content);
+}
+
+// Search the whole clip once for a common quality (x265's analyseABR2Pass). At that quality
+// the sum of a scene's weights gives it its share of the clip, and a mini-GOP's sum gives
+// it its share of the scene. The intermediate scene totals cancel in the ratio below.
+void RateController::allocate_pass() {
+    estimates_.resize(config_.first_pass.size());
+    int64_t const overhead = config_.first_pass_blocks / overhead_blocks;
+    for (PassRecord const& record : config_.first_pass) {
+        int64_t const fixed = std::min(record.bits - 1, overhead);
+        estimates_[static_cast<size_t>(record.display_order)] = {
+            .rate_class =
+                record.frame_type == 0 ? 0 : static_cast<size_t>(1 + record.temporal_layer),
+            .qindex = record.qindex,
+            .content_q16 = log2_q16(static_cast<uint64_t>(record.bits - fixed)),
+            .overhead = fixed,
+        };
+    }
+    auto const weight = [&](Estimate const& estimate, int base) {
+        RatePicture const picture{
+            .type = estimate.rate_class == 0 ? FrameType::Key : FrameType::Inter,
+            .temporal_layer =
+                static_cast<uint8_t>(estimate.rate_class == 0 ? 0 : estimate.rate_class - 1),
+        };
+        return estimate.bits(planned_qindex(base, picture));
+    };
+    int const common = lowest_qp(0, max_base_qp, budget(config_.picture_count), [&](int base) {
+        int64_t sum = 0;
+        for (Estimate const& estimate : estimates_) {
+            sum += weight(estimate, base);
+        }
+        return sum;
+    });
+    for (Estimate& estimate : estimates_) {
+        estimate.weight = weight(estimate, common);
+        remaining_weight_ += estimate.weight;
+    }
+}
+
+// As in SVT-AV1's calculate_total_gf_group_bits, divide the bits left by the complexity
+// left. Revisit the unstarted part of this mini-GOP at each decision, so an error in the
+// size of its anchor need not wait for the next one.
+int RateController::two_pass_qp(
+    std::span<RatePicture const> horizon,
+    std::optional<int> retained_q16
+) const {
+    size_t count = 1;
+    while (count < horizon.size() && horizon[count].temporal_layer > 0
+           && config_.structure.kind != StructureKind::LowDelay) {
+        ++count;
+    }
+    auto const group = horizon.first(count);
+    int64_t weight = 0;
+    for (RatePicture const& picture : group) {
+        weight += estimates_[static_cast<size_t>(picture.display_order)].weight;
+    }
+    int64_t const left = std::max<int64_t>(0, budget(config_.picture_count) - status_.bits);
+    auto const target = static_cast<int64_t>((__int128_t{left} * weight) / remaining_weight_);
+    int const floor = decisions_ > 0 ? std::max(base_qp_ - max_base_drop, 0) : 0;
+    return lowest_qp(floor, max_base_qp, target, [&](int base) {
+        int64_t sum = 0;
+        for (RatePicture const& picture : group) {
+            int const index = picture.decode_order == started_
+                                  ? exact_qindex(base, picture, retained_q16)
+                                  : planned_qindex(base, picture);
+            Estimate const& estimate = estimates_[static_cast<size_t>(picture.display_order)];
+            // With a different hierarchy the first pass can have coded a leaf as a base.
+            sum += class_of(picture) == estimate.rate_class
+                       ? estimate.bits(index, pass_correction_q16_[estimate.rate_class])
+                       : predicted_bits(picture, index);
+        }
+        return sum;
+    });
+}
+
 RateController::RateController(RateControlConfig const& config, BitDepth depth)
     : config_(config)
     , depth_(depth)
     , base_qp_(config.qp) {
     // The picture manager admits a bounded number of pictures at once.
     pending_.reserve(32);
+    if (!config_.first_pass.empty()) {
+        allocate_pass();
+    }
     group_.reserve(size_t{1} << (max_hierarchical_levels - 1));
     if (config_.mode == RateControlMode::Cbr) {
         buffer_size_ = (config_.bitrate * config_.buffer.size_ms) / 1000;
@@ -465,10 +575,18 @@ std::optional<int> RateController::start(
             // What the scene before taught the model is about other content: the new scene
             // starts as a stream does.
             classes_ = {};
+            pass_correction_q16_ = {};
             decisions_ = 0;
         }
-        base_qp_ = config_.mode == RateControlMode::Cbr ? buffered_qp(picture, retained_q16)
-                                                        : planned_qp(horizon, retained_q16);
+        if (config_.mode == RateControlMode::Cbr) {
+            base_qp_ = buffered_qp(picture, retained_q16);
+        } else if (!estimates_.empty() && std::ranges::all_of(horizon, [&](RatePicture const& at) {
+                       return std::cmp_less(at.display_order, estimates_.size());
+                   })) {
+            base_qp_ = two_pass_qp(horizon, retained_q16);
+        } else {
+            base_qp_ = planned_qp(horizon, retained_q16);
+        }
         ++decisions_;
     }
     int const qindex = exact_qindex(base_qp_, picture, retained_q16);
@@ -480,6 +598,13 @@ std::optional<int> RateController::start(
         .tpl_offset = qindex - exact_qindex(base_qp_, picture, std::nullopt),
         .has_tpl = retained_q16.has_value(),
     });
+    if (std::cmp_less(picture.display_order, estimates_.size())) {
+        Estimate const& estimate = estimates_[static_cast<size_t>(picture.display_order)];
+        remaining_weight_ -= estimate.weight;
+        if (estimate.rate_class == class_of(picture)) {
+            pending_.back().pass_prediction = estimate.bits(qindex);
+        }
+    }
     ++started_;
     since_key_ = picture.type == FrameType::Key ? 1 : since_key_ + 1;
     if (picture.temporal_layer == 0) {
@@ -501,6 +626,13 @@ void RateController::finish(int64_t bits) {
     Pending const done = pending_.front();
     pending_.erase(pending_.begin());
     ClassState& state = classes_[done.rate_class];
+    if (done.pass_prediction > 0) {
+        // Learn the cost of switching presets per layer, within this scene.
+        int64_t const error = log2_q16(static_cast<uint64_t>(std::max<int64_t>(bits, 1)))
+                              - log2_q16(static_cast<uint64_t>(done.pass_prediction));
+        int64_t& correction = pass_correction_q16_[done.rate_class];
+        correction = (correction + std::clamp(error, -max_innovation_q16, max_innovation_q16)) / 2;
+    }
     // A picture that is little more than its overhead says only that its content costs less
     // than a share of the overhead. Both sides of the comparison stop at that share, so a
     // picture predicted to cost nothing that costs nothing teaches nothing.

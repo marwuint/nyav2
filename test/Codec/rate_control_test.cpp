@@ -163,6 +163,7 @@ ModelStream model_stream(
             int64_t const wobble = 16 + (plan.display_order * 7 % 5);
             stream.pictures.push_back({
                 .decode_order = plan.decode_order,
+                .display_order = plan.display_order,
                 .type = plan.is_key() ? FrameType::Key : FrameType::Inter,
                 .temporal_layer = plan.temporal_layer,
                 .intra_cost = int64_t{4} * model_blocks * intra * wobble / 18,
@@ -446,6 +447,52 @@ void a_scene_cut_starts_the_model_again() {
     }
 }
 
+// Even when the lookahead sees only the cheap scene, the expensive one changes the first
+// decision. A target equal to the first pass should reproduce its split between scenes.
+void two_pass_divides_by_complexity() {
+    StructureConfig const structure{.levels = 4};
+    constexpr std::array<int64_t, 1> cuts{16};
+    ModelStream stream = model_stream(structure, 33, 300, 60, {}, cuts);
+    for (RatePicture& picture : std::span(stream.pictures).subspan(16)) {
+        picture.intra_cost *= 6;
+        picture.inter_cost *= 6;
+    }
+    RateControlConfig config = model_config(RateControlMode::Crf, structure, 0, 33);
+    Outcome const first = code(config, stream, ModelCoder{});
+    std::vector<PassRecord> records;
+    for (size_t i = 0; i < stream.pictures.size(); ++i) {
+        RatePicture const& picture = stream.pictures[i];
+        records.push_back({
+            .display_order = stream.display[i],
+            .decode_order = picture.decode_order,
+            .frame_type = picture.type == FrameType::Key ? 0 : 1,
+            .temporal_layer = picture.temporal_layer,
+            .scene_cut = picture.scene_cut,
+            .qindex = qindex(config, picture.type, picture.temporal_layer, BitDepth::Ten),
+            .bits = (first.sizes[i] / 8) * 8,
+            .stats = {.blocks = model_blocks},
+        });
+    }
+    config.mode = RateControlMode::Vbr;
+    config.bitrate = (first.bits * 50) / 33;
+    std::ranges::sort(records, {}, &PassRecord::display_order);
+    config.first_pass = records;
+    CHECK(valid_first_pass(config, BitDepth::Ten));
+    Outcome const second = code(config, stream, ModelCoder{});
+    CHECK(near_target(second, config, 5, 0));
+    CHECK(std::abs(second.bases.front() - config.qp) <= 1);
+    CHECK(second.bases == code(config, stream, ModelCoder{}, true).bases);
+    for (PassRecord& record : std::span(records).subspan(16)) {
+        record.bits *= 4;
+    }
+    CHECK(code(config, stream, ModelCoder{}).bases.front() > second.bases.front());
+    records.back().display_order = 0;
+    CHECK(!valid_first_pass(config, BitDepth::Ten));
+    records.back().display_order = 32;
+    records.back().bits = -8;
+    CHECK(!valid_first_pass(config, BitDepth::Ten));
+}
+
 // The choice of a base depends on the sizes of the pictures before the decision, not on when
 // between two decisions the pipeline reported them.
 void decisions_do_not_depend_on_when_sizes_arrive() {
@@ -553,6 +600,7 @@ int main() {
     vbr_meets_its_target();
     vbr_holds_its_target_without_a_length();
     a_scene_cut_starts_the_model_again();
+    two_pass_divides_by_complexity();
     decisions_do_not_depend_on_when_sizes_arrive();
     a_cap_only_coarsens();
     cbr_never_empties_the_buffer();

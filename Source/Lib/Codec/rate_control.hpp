@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitstream/frame_type.hpp"
+#include "Codec/first_pass.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
@@ -24,7 +25,7 @@ enum class RateControlMode : uint8_t {
     // Constant quality with a maximum bitrate: `--qp`, or coarser where the stream would
     // exceed the bitrate.
     CappedCrf,
-    // A target bitrate over the stream, one pass, planned over the pictures the lookahead holds.
+    // A target bitrate over the stream, planned with lookahead or a complete first pass.
     Vbr,
     // A target bitrate through a decoder buffer of a given size, picture by picture. Low delay.
     Cbr,
@@ -80,12 +81,18 @@ struct RateControlConfig {
     int lookahead = 0;
     // Blocks the first pass measures in a picture (`FirstPassStats::blocks`).
     int32_t first_pass_blocks = 0;
+    // In display order. Empty for one pass. The caller owns these records.
+    std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
+                                              // designated initializers may omit it.
 };
+
+[[nodiscard]] bool valid_first_pass(RateControlConfig const& config, BitDepth depth);
 
 // What the rate model knows of a picture before it is coded: its place in the structure and
 // the costs the first pass measured (Codec/first_pass.hpp).
 struct RatePicture {
     int64_t decode_order = 0;
+    int64_t display_order = 0;
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
     int64_t intra_cost = 0;
@@ -244,7 +251,28 @@ class RateController {
         int64_t measured_q8 = 0;
         int tpl_offset = 0;
         bool has_tpl = false;
+        int64_t pass_prediction = 0;
     };
+
+    // The first pass may have used a different hierarchy. Match by display order.
+    struct Estimate {
+        size_t rate_class = 0;
+        int qindex = 0;
+        int64_t content_q16 = 0;
+        int64_t overhead = 0;
+        int64_t weight = 0;
+
+        [[nodiscard]] int64_t bits(int index, int64_t correction_q16 = 0) const;
+    };
+
+    void allocate_pass();
+    [[nodiscard]] int two_pass_qp(
+        std::span<RatePicture const> horizon,
+        std::optional<int> retained_q16
+    ) const;
+    std::vector<Estimate> estimates_;
+    std::array<int64_t, class_count> pass_correction_q16_{};
+    int64_t remaining_weight_ = 0;
 
     [[nodiscard]] int64_t budget(int64_t pictures) const;
     // The level of a class at a quantizer index of 8-bit video.

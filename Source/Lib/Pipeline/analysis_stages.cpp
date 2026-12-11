@@ -187,6 +187,7 @@ class PictureDecision final : public OrderedStage {
                 FirstPassStats const& stats = held(plan.display_order)->first_pass.stats;
                 batch_.push_back({
                     .decode_order = plan.decode_order,
+                    .display_order = plan.display_order,
                     .type = plan.is_key() ? FrameType::Key : FrameType::Inter,
                     .temporal_layer = plan.temporal_layer,
                     .intra_cost = stats.intra_cost,
@@ -448,6 +449,7 @@ class InitialRateControl final : public OrderedStage {
                 && horizon.size() < horizon.capacity()) {
                 horizon.push_back({
                     .decode_order = later->decode_order,
+                    .display_order = later->display_order,
                     .type = later->type,
                     .temporal_layer = later->temporal_layer,
                     .intra_cost = later->first_pass.stats.intra_cost,

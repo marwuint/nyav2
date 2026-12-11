@@ -34,6 +34,8 @@ struct EncodeOptions {
     std::string decision_log_path;
     // Write the pass statistics here (Codec/first_pass.hpp). Empty: do not write them.
     std::string stats_path;
+    // Read a previous encode's --stats for two-pass VBR.
+    std::string stats_input;
     // Pictures, by display order, to code as key pictures.
     std::vector<int64_t> forced_keys;
     // `--tbr` and `--mbr` as given, in bits per second, 0 when absent. `parse_options` settles

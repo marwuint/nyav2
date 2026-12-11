@@ -413,6 +413,8 @@ def rate_cases(first: int) -> list[Case]:
         Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),
         Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
         Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
+        Case(small, 8, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "150", "--stats-in", "{stats}"],
+             frames=17, pan=(4, 2), differs_from=ra_crf),
     ]
 
 
@@ -724,6 +726,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
     if case.qindex_map is not None:
         map_in = scratch / "qindex.bin"
         qindex_map(map_in, case.frames, size, case.qindex_map, index)
+    if "{stats}" in case.extra:
+        conformance.run([setup["encoder"], "-i", cut, "--preset", "12", "--threads", "1",
+                         "--stats", scratch / "pass.stats"], "fast first pass")
     streams = []
     outputs = []
     for threads in THREADS:
@@ -732,6 +737,7 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         files = {
             "{map_out}": scratch / f"map-{threads}.bin",
             "{map_in}": map_in,
+            "{stats}": scratch / "pass.stats",
             "{log}": scratch / f"log-{threads}.tsv",
         }
         extra = [str(files.get(option, option)) for option in case.extra]

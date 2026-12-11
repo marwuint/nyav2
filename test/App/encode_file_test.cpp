@@ -214,6 +214,18 @@ void writes_the_pass_statistics(std::string const& dir) {
         CHECK(std::cmp_equal(records->size(), frames));
     }
 
+    EncodeOptions second = options;
+    second.config.rate_control_mode = nyav2::RateControlMode::Vbr;
+    second.config.bitrate = 100'000;
+    second.stats_input = stats_path;
+    CHECK(!nyav2::encode_file(second).has_value());
+    second.stats_path.clear();
+    CHECK(nyav2::encode_file(second).has_value());
+    second.frame_limit = frames - 1;
+    CHECK(!nyav2::encode_file(second).has_value());
+    second.stats_input = stats_path + ".missing";
+    CHECK(!nyav2::encode_file(second).has_value());
+
     options.stats_path = dir + "/no_such_directory/pass.stats";
     auto const failed = nyav2::encode_file(options);
     CHECK(!failed.has_value());

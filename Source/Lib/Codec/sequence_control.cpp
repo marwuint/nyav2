@@ -215,6 +215,8 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::SceneDetection:
         return "the scene cut threshold must be between 0 and 100, and the minimum key interval "
                "must not be negative";
+    case ConfigError::FirstPass:
+        return "two-pass VBR needs valid statistics for each picture at this resolution and depth";
     case ConfigError::RateControl:
         return "a bitrate mode needs a bitrate between 1 kbps and 4 Gbps, cbr needs the low "
                "delay structure, and the buffer levels must be between 20 ms and its size, "
@@ -328,7 +330,11 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         // The controller plans a mini-GOP ahead; `Cbr` adds no delay.
         .lookahead = planned ? mini_gop_size(seq.structure) : 0,
         .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
+        .first_pass = config.first_pass,
     };
+    if (!valid_first_pass(seq.rate_control, seq.bit_depth)) {
+        return std::unexpected(ConfigError::FirstPass);
+    }
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
     // Every hardware thread, SMT siblings included. A second thread on each core shortened a

@@ -220,6 +220,9 @@ struct EncoderConfig {
     RateControlMode rate_control_mode = RateControlMode::Crf;
     int64_t bitrate = 0;
     BufferConfig buffer{};
+    // Previous pass in display order, owned by the caller for the life of the encoder.
+    std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
+                                              // designated initializers may omit it.
     // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
     // met over the stream instead of over a moving window.
     int64_t picture_count = 0;
@@ -255,6 +258,7 @@ enum class ConfigError : uint8_t {
     Lookahead,
     SceneDetection,
     RateControl,
+    FirstPass,
     ThreadCount,
     SuperblockSize,
     TileCount,
