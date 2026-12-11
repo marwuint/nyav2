@@ -482,6 +482,8 @@ struct SubpelRefinement {
 
 // The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
 // none of the tools below is `Plain`: one reference, or two averaged with equal weights.
+// `Refined` has no candidates yet; warp and BAWP would each add a value (the table of tools
+// in Docs/architecture.md names where each tool that is still off enters the search).
 enum class InterTool : uint8_t {
     Plain,
     Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
