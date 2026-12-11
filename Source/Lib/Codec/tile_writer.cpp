@@ -373,7 +373,8 @@ class TileWriter {
                     info->is_inter,
                     info->skip_mode,
                     info->skip,
-                    precision
+                    precision,
+                    picture_.inter->tools.interpolation_filter.value_or(InterpFilter::EightTap)
                 );
             }
         );

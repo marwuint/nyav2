@@ -56,7 +56,8 @@ for scene cuts: inside a mini-GOP, two in a row, in an open GOP and in low delay
 The tools the decoder derives get cases last: the bank of recent vectors in random access and
 low delay, in tiles, at presets that read two entries of a vector stack and in the full search;
 and chroma transform types in key frames and inter frames, at presets that search
-few, the networks' and every luma type.
+few, the networks' and every luma type. The choices a frame header signals follow: each
+interpolation filter for every inter frame, and the filter chosen by comparison.
 
 All the other cases code every picture as a key frame (--keyint 1).
 
@@ -195,7 +196,9 @@ def cases() -> list[Case]:
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
-    matrix += derived_tool_cases(len(matrix))
+    street_off = len(matrix)
+    matrix += derived_tool_cases(street_off)
+    matrix += frame_choice_cases(street_off)
     return matrix
 
 
@@ -423,6 +426,9 @@ def rate_cases(first: int) -> list[Case]:
 
 
 STREET = "old_town_cross_1080p50-48f-10b.y4m"
+# Every tool of derived_tool_cases and frame_choice_cases off, whatever the preset says. A case
+# that turns one on gives its option after these, and the last one given counts.
+TOOLS_OFF = ["--ref-mv-bank", "0", "--chroma-tx-types", "0", "--speed-feature", "inter_frame_filter=0"]
 
 
 def derived_tool_cases(first: int) -> list[Case]:
@@ -439,11 +445,11 @@ def derived_tool_cases(first: int) -> list[Case]:
     chroma = ["--chroma-tx-types", "1"]
     clip, origin = TEXTURE
     return [
-        Case((384, 256), 10, 145, [*street, "--ref-mv-bank", "0"], frames=9, clip=STREET, origin=(1280, 824)),
+        Case((384, 256), 10, 145, [*street, *TOOLS_OFF], frames=9, clip=STREET, origin=(1280, 824)),
         # The bank of recent vectors. It follows the decode order: across the superblocks of a
         # row, from the row above at each superblock, and empty again at each row of each tile.
         # Preset 8 reads two entries of a stack and the full policy every one.
-        Case((384, 256), 10, 145, [*street, *bank], frames=9, clip=STREET, origin=(1280, 824),
+        Case((384, 256), 10, 145, [*street, *TOOLS_OFF, *bank], frames=9, clip=STREET, origin=(1280, 824),
              differs_from=street_off),
         Case((384, 256), 10, 145, [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *bank], frames=7,
              clip=STREET, origin=(1280, 824)),
@@ -460,7 +466,7 @@ def derived_tool_cases(first: int) -> list[Case]:
         # identity and the one-dimensional types and their scans. An intra block's takes the
         # type of its chroma mode: key frames at both depths and sizes, in tiles and with chroma
         # from luma.
-        Case((384, 256), 10, 145, [*street, *chroma], frames=9, clip=STREET, origin=(1280, 824),
+        Case((384, 256), 10, 145, [*street, *TOOLS_OFF, *chroma], frames=9, clip=STREET, origin=(1280, 824),
              differs_from=street_off),
         Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "2", "--preset", "4", "--sb-size", "64", *chroma],
              frames=3, clip=STREET, origin=(1280, 824)),
@@ -472,6 +478,38 @@ def derived_tool_cases(first: int) -> list[Case]:
         Case(odd, 8, QPS[0], [*ALL_INTRA, "--cfl", "1", "--mhccp", "1", *chroma], clip=clip, origin=origin,
              chroma_from_luma="curve"),
         Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL, *chroma], frames=2, pan=(2, 2)),
+    ]
+
+
+def frame_choice_cases(street_off: int) -> list[Case]:
+    """The choices an inter frame's header signals, each forced away from its default;
+    `street_off` is the case of the street cut with every one at its default."""
+    ra = ["--pred-structure", "ra"]
+    ld = ["--pred-structure", "ld"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+    street = [*ra, "--hierarchical-levels", "3", "--preset", "8", "--sb-size", "64", *TOOLS_OFF]
+    clip, origin = TEXTURE
+
+    def filt(level: int) -> list[str]:
+        return ["--speed-feature", f"inter_frame_filter={level}"]
+
+    return [
+        # interpolation_filter. Levels 1 to 3 name EIGHTTAP_SMOOTH, EIGHTTAP_SHARP and BILINEAR
+        # for every inter frame, which must change the stream; 4 to 6 compare the first three
+        # on a sample of blocks. The cuts move by fractions of a sample, with compounds and skip
+        # mode (which keeps its own filter), in tiles and at 8 bits.
+        *[Case((384, 256), 10, 145, [*street, *filt(level)], frames=9, clip=STREET, origin=(1280, 824),
+               differs_from=street_off) for level in (1, 2, 3)],
+        Case((384, 256), 10, 145, [*street, *filt(6)], frames=9, clip=STREET, origin=(1280, 824)),
+        Case((384, 256), 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *filt(4)], frames=7,
+             clip=STREET, origin=(1280, 824)),
+        Case(small, 8, FILTER_QP, [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128", *filt(1)],
+             frames=13, clip=clip, origin=origin),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--preset", "6", "--sb-size", "64", *filt(2)],
+             frames=5, clip=clip, origin=origin),
+        Case(small, 8, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *filt(5)], frames=5,
+             clip=clip, origin=origin),
     ]
 
 

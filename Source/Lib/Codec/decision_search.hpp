@@ -1357,6 +1357,13 @@ class SuperblockSearch {
     // `inter_prediction`.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
 
+    // interp_filter of an inter block (5.20.7.6): EIGHTTAP_SHARP in skip mode, else the
+    // frame's filter.
+    [[nodiscard]] InterpFilter block_filter(bool skip_mode) const {
+        return skip_mode ? InterpFilter::EightTapSharp
+                         : inter_->tools.interpolation_filter.value_or(InterpFilter::EightTap);
+    }
+
     // The part of the block's prediction of `plane` inside the picture.
     [[nodiscard]] ConstPlaneView inter_prediction(PartitionBlock const& block, int plane) const;
 

@@ -156,6 +156,9 @@ struct InterFrame {
 struct InterFrameChoice {
     // FrameMvPrecision: every vector of the frame is a multiple of its step.
     MvPrecision mv_precision = MvPrecision::EighthPel;
+    // interpolation_filter: the filter of every block but a skip mode block. Mode decision's
+    // setup chooses it once the references are reconstructed (`choose_interpolation_filter`).
+    InterpFilter interpolation_filter = InterpFilter::EightTap;
     // Whether blocks may predict from two references, and code skip mode.
     bool reference_select = false;
     bool skip_mode_present = false;

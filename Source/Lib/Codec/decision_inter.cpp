@@ -195,7 +195,8 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
                 at->is_inter,
                 context_.has(cell, CellFlag::SkipMode),
                 context_.has(cell, CellFlag::Skip),
-                inter_->tools.frame_precision
+                inter_->tools.frame_precision,
+                block_filter(false)
             );
         }
     );
@@ -240,7 +241,7 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
             mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, false);
         }
     }
-    mode.interp_filter = choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    mode.interp_filter = block_filter(choice.skip_mode);
     mode.new_mv_context = prediction.new_mv_context;
     return syntax;
 }
@@ -360,8 +361,7 @@ void SuperblockSearch::predict_inter_block(
     InterChoice const& choice,
     int planes
 ) {
-    InterpFilter const filter =
-        choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    InterpFilter const filter = block_filter(choice.skip_mode);
     size_t const lists = is_compound(choice) ? 2 : 1;
     for (int plane = 0; plane < planes; ++plane) {
         int const sx = ss_x(plane);
@@ -682,6 +682,7 @@ Mv SuperblockSearch::search_new_mv(
             .pattern = square_pattern,
             .precision = precision,
             .max_moves = 2,
+            .filter = block_filter(false),
         },
         sequence_.bit_depth,
         mv_cost,

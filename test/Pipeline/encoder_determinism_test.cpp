@@ -274,6 +274,20 @@ EncoderConfig decision_models(bool coarse) {
     return with_features(on, coarse);
 }
 
+// The tools the decoder derives and the frame header's choices, all on: the bank of recent
+// vectors follows the decode order across the superblock wavefront, chroma takes the derived
+// transform types, and each inter frame compares the interpolation filters on its references.
+EncoderConfig derived_tools_and_frame_choices() {
+    constexpr std::array<char const*, 1> on{
+        "inter_frame_filter=6",
+    };
+    EncoderConfig config = with_features(on, false);
+    config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
+    config.derived_tools.chroma_tx_types = nyav2::ToolSwitch::On;
+    config.tile_columns = 2;
+    return config;
+}
+
 // Each model changes what the search codes: a rule that never reached its model would leave
 // the stream of the fixed rules.
 void the_decision_models_reach_the_search() {
@@ -712,6 +726,11 @@ int main() {
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
+    identical_for_every_thread_count(
+        "derived tools and frame choices",
+        derived_tools_and_frame_choices(),
+        20
+    );
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);

@@ -1,5 +1,6 @@
 #include "Codec/decision_log.hpp"
 #include "Codec/delta_q.hpp"
+#include "Codec/inter_frame.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -121,15 +123,24 @@ class ModeDecisionConfiguration final : public ParallelStage {
         : sequence_(sequence)
         // One per worker, and one for a caller that helps.
         , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
-            return MotionFieldScratch();
+            return Scratch();
         }) {}
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         load_frame_cdfs(sequence_, picture);
         {
-            PoolPtr<MotionFieldScratch> scratch = scratch_.try_acquire();
+            PoolPtr<Scratch> scratch = scratch_.try_acquire();
             NY_ASSERT(static_cast<bool>(scratch));
-            prepare_mode_decision(sequence_, picture, *scratch);
+            // The references are reconstructed: the frame's filter is chosen on them, before
+            // the frame's tools are derived from its header.
+            if (!picture.is_intra() && picture.features.inter_frame_filter != 0) {
+                if (!scratch->motion) {
+                    scratch->motion.emplace();
+                }
+                picture.frame.inter.interpolation_filter =
+                    choose_interpolation_filter(sequence_, picture, *scratch->motion);
+            }
+            prepare_mode_decision(sequence_, picture, scratch->field);
         }
         prepare_superblock_quantizers(sequence_, picture);
         choose_loop_filters(sequence_, picture);
@@ -154,9 +165,15 @@ class ModeDecisionConfiguration final : public ParallelStage {
     }
 
   private:
+    struct Scratch {
+        MotionFieldScratch field;
+        // Motion estimation for the frame's filter choice, made when a picture first asks.
+        std::optional<SuperblockMotion> motion;
+    };
+
     SequenceControl const& sequence_;
     // Taking a scratch is the only thing a unit shares with the others.
-    mutable ObjectPool<MotionFieldScratch> scratch_;
+    mutable ObjectPool<Scratch> scratch_;
 };
 
 // Mode decision and reconstruction, one superblock per unit, in wavefront order.

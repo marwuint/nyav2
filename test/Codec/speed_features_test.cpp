@@ -103,6 +103,7 @@ void traits_change_the_levels() {
         PictureFeatures const fast = features(preset, leaf);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
+        CHECK(intra.inter_frame_filter == 0);
         CHECK(fast.tx_type_level <= reference.tx_type_level);
         CHECK(fast.intra_luma_exact_count >= 1);
         CHECK(fast.intra_luma_refine_count >= 1);

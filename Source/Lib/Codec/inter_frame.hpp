@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Codec/block_walk.hpp"
+#include "Codec/motion_estimation.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Common/block_size.hpp"
@@ -54,14 +55,28 @@ namespace nyav2 {
 }
 
 // What decode_block stores of a decoded block and the syntax of the blocks after it reads
-// (5.20.4.1): its references, its flags and, for an intra block, FrameMvPrecision.
+// (5.20.4.1): its references, its flags, for an intra block FrameMvPrecision, and the filter
+// of a frame that signals one (`frame_filter`), which a skip mode block replaces.
 [[nodiscard]] InterNeighbour inter_neighbour(
     std::array<RefFrame, 2> ref_frame,
     bool is_inter,
     bool skip_mode,
     bool skip,
-    MvPrecision frame_precision
+    MvPrecision frame_precision,
+    InterpFilter frame_filter
 );
+
+// The interpolation filter of an inter picture whose references are reconstructed (AV2 spec
+// 5.18.5.1), by the picture's `inter_frame_filter`: the filter the level names, or the one of
+// EIGHTTAP, EIGHTTAP_SMOOTH and EIGHTTAP_SHARP with the least motion-compensated error. The
+// error is measured on the four 32x32 blocks of a sample of 64x64 areas: motion estimation
+// finds each block's vector in the nearest reference, and a sub-sample search with each filter
+// refines it and gives that filter's SAD. A tie keeps the earlier filter. `motion` is scratch.
+[[nodiscard]] InterpFilter choose_interpolation_filter(
+    SequenceControl const& sequence,
+    PictureControl const& picture,
+    SuperblockMotion& motion
+) NY_PRE(!picture.is_intra());
 
 // NPos and NPosBuf of the block at (mi_row, mi_col) of `size` (add_neighbor, 5.20.4.1):
 // `value(row, col)` gives the stored values of the decoded unit at a position inside the tile.
