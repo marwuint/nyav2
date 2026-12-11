@@ -8,6 +8,7 @@ module_tests = [
   'mode_decision_test',
   'mode_info_test',
   'motion_save_oracle',
+  'partition_policy_test',
   'prediction_structure_test',
   'rdoq_oracle',
   'rdoq_test',

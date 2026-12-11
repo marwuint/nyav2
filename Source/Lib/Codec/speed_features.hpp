@@ -71,6 +71,37 @@ struct PictureFeatures {
     uint8_t rect_partition_level = 1;
     // 1: stop trying partitions of a block once PARTITION_NONE codes no coefficient.
     uint8_t partition_early_exit = 0;
+    // How cheap a PARTITION_NONE without coefficients must be to end the search
+    // (`partition_early_exit`; avm-enc's partition_search_breakout): 0 any; 1 to 3 at most
+    // about 8, 4 or 2 bits per sample at the search's lambda. An inter skip that leaves a large
+    // error behind is no reason to stop splitting.
+    uint8_t partition_exit_cost = 0;
+    // A partition of several blocks abandoned once its blocks before the last cost more per
+    // sample than the best partition so far, scaled (SVT-AV1's early_exit_th, the ticket's
+    // "first children already cost more than the parent"): 0 never; 1 to 3 at 7/8, 3/4 or 5/8
+    // of it.
+    uint8_t partition_child_exit = 0;
+    // The block sides motion estimation predicts for each area of an inter picture: an aligned
+    // square is predicted whole where its squared SAD per sample is at most a fraction of the
+    // squared error a bit is worth at the search's lambda. 0 no prediction; 1 to 3 at 1, 2 or 4
+    // times that error.
+    uint8_t partition_depth_prediction = 0;
+    // The depths searched around the predicted sides (SVT-AV1's depth refinement), as levels
+    // below the finest and above the coarsest side predicted over the block: 0 every depth;
+    // 1 two below and two above; 2 one below and two above; 3 one below and one above; 4 one
+    // below and none above.
+    uint8_t partition_depth_window = 0;
+    // PARTITION_NONE skipped for a square of 32x32 or more whose left and above neighbours are
+    // much smaller (avm-enc's adaptive partition search order, SVT-AV1's s_depth): 0 off; 1
+    // both at most a quarter of its side; 2 both at most half of it; 3 either at most half.
+    uint8_t partition_none_skip = 0;
+    // Rectangles only where motion estimation points at them, in inter pictures: a rectangle is
+    // coded whole only where the aligned squares that tile it match with one reference and
+    // vectors within a tolerance while the quadrants of the square it lies in do not; a split
+    // into rectangles is tried only where one of them is such a rectangle, and a square splits
+    // only in the directions that lead to one (HORZ when none does). 0 off; 1 to 3 a tolerance
+    // of 2, 1 or 0 full samples.
+    uint8_t partition_rect_motion = 0;
     // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
     // 2 every delta of every directional mode.
     uint8_t intra_angle_delta_level = 1;

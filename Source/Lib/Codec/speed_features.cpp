@@ -27,6 +27,12 @@ constexpr Ladder<uint8_t> chroma_from_luma_ladder{     1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> rect_partition_ladder{       4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> partition_exit_ladder{       0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> exit_cost_ladder{            0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   3,   3,   3,   3};
+constexpr Ladder<uint8_t> child_exit_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   3,   3};
+constexpr Ladder<uint8_t> depth_prediction_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
+constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   4,   4};
+constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
+constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
@@ -96,6 +102,12 @@ PictureFeatures derive_picture_features(
         .ext_partition_level = ext_partition_ladder[p],
         .rect_partition_level = rect_partition_ladder[p],
         .partition_early_exit = partition_exit_ladder[p],
+        .partition_exit_cost = exit_cost_ladder[p],
+        .partition_child_exit = child_exit_ladder[p],
+        .partition_depth_prediction = depth_prediction_ladder[p],
+        .partition_depth_window = depth_window_ladder[p],
+        .partition_none_skip = none_skip_ladder[p],
+        .partition_rect_motion = rect_motion_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],
@@ -139,6 +151,9 @@ PictureFeatures derive_picture_features(
         features.inter_compound_count = 0;
         features.inter_skip_mode = 0;
         features.inter_ref_frame_mvs = 0;
+        // The first blocks of an intra split predict its cost poorly: abandoning on them makes
+        // the search code large blocks at many more bits (a third more at QP 60).
+        features.partition_child_exit = 0;
     }
     if (!traits.is_reference) {
         uint8_t const drop = fast_picture_drop_ladder[p];
