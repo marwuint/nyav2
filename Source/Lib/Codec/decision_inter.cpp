@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Codec/mv_precision_search.hpp"
 #include "Entropy/rate_estimator.hpp"
 
 #include <algorithm>
@@ -233,7 +234,8 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
                 context_.has(cell, CellFlag::SkipMode),
                 context_.has(cell, CellFlag::Skip),
                 context_.has(cell, CellFlag::MaskedCompound),
-                inter_->tools.frame_precision
+                inter_->tools.frame_precision,
+                *at
             );
         }
     );
@@ -261,7 +263,7 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     syntax.is_inter = true;
     syntax.skip_mode = choice.skip_mode;
     InterModeSyntax& mode = syntax.inter;
-    MvPrecision const precision = inter_->tools.frame_precision;
+    MvPrecision const precision = choice.precision;
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
     mode.precision = precision;
@@ -297,7 +299,11 @@ InterChoice SuperblockSearch::codable_choice(
     InterChoice choice,
     ReferencePrediction const& prediction
 ) const {
+    choice.precision = std::min(choice.precision, inter_->tools.frame_precision);
     choice = codable_vectors(choice, prediction);
+    if (!has_newmv(choice.mode)) {
+        choice.precision = inter_->tools.frame_precision;
+    }
     InterFrameTools const& tools = inter_->tools;
     // A wedge stays with any compound outside skip mode; the block's size, which does not
     // change, allowed it when the search made the candidate.
@@ -323,7 +329,7 @@ InterChoice SuperblockSearch::codable_vectors(
     ReferencePrediction const& prediction
 ) const {
     MvStack const& stack = prediction.stack;
-    MvPrecision const precision = inter_->tools.frame_precision;
+    MvPrecision const precision = choice.precision;
     // The last index the syntax can code into a stack of `count` entries.
     auto const last = [&](int const count) {
         return std::max(0, std::min(count, inter_->tools.max_drl_bits + 1) - 1);
@@ -333,15 +339,7 @@ InterChoice SuperblockSearch::codable_vectors(
     };
     // A NEW list's vector as the syntax codes it around `pred`, or none.
     auto const new_mv = [&](Mv const mv, Mv const pred) -> std::optional<Mv> {
-        Mv const base = mv_difference(pred, Mv{}, precision, false);
-        Mv diff = mv_difference(mv, pred, precision, false);
-        if (!is_precision_compliant(diff, precision)) {
-            diff = lower_mv_precision(diff, precision);
-        }
-        if (!mv_difference_codable(diff, precision, false)) {
-            return std::nullopt;
-        }
-        return Mv{.row = base.row + diff.row, .col = base.col + diff.col};
+        return rounded_new_mv(mv, pred, precision);
     };
     if (!is_compound(choice)) {
         NY_ASSERT(stack.count >= 1);
@@ -355,7 +353,7 @@ InterChoice SuperblockSearch::codable_vectors(
         Mv const pred = stack.candidates[choice.drl[0]].mv[0];
         if (choice.mode == PredictionMode::NewMv) {
             std::optional<Mv> const mv = new_mv(choice.mv[0], pred);
-            if (mv && *mv != mv_difference(pred, Mv{}, precision, false)) {
+            if (mv && *mv != new_mv_predictor(pred, precision)) {
                 choice.mv[0] = *mv;
                 return choice;
             }
@@ -1335,6 +1333,7 @@ void SuperblockSearch::rank_inter_candidates(
 ) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
+    bool const precision = plan.flex_mvres > 0 && inter_->tools.per_block_precision;
     bool const wedges =
         plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
     // Joint refinement holds its target in a list slot.
@@ -1346,7 +1345,7 @@ void SuperblockSearch::rank_inter_candidates(
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !weights && !wedges && !joint) {
+        && !precision && !weights && !wedges && !joint) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1356,8 +1355,11 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((weights || wedges) && !candidates.empty()) {
+    if ((precision || weights || wedges) && !candidates.empty()) {
         size_t const plain = candidates.size();
+        if (precision) {
+            add_precision_candidates(block, plain, plan);
+        }
         if (weights) {
             add_weighted_candidates(block, plan);
         }
@@ -1521,6 +1523,7 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
         record.mv = leaf.inter.mv;
         record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);
+        record.precision = leaf.inter.precision;
     }
     return record;
 }

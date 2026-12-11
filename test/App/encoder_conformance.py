@@ -605,6 +605,8 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=9, pan=(12, 6)),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--flex-mvres", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--flex-mvres", "1"], frames=5),
     ]
 
 

@@ -123,11 +123,11 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     header.film_grain_params_present = false;
     // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
     // translational prediction from one reference or the average of two, with one
-    // interpolation filter and one vector precision per frame, and the tools of the
+    // interpolation filter per frame, and the tools of the
     // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
     // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, the implicit
     // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
-    // differences, per-block precision and the bank of recent vectors.
+    // differences and the bank of recent vectors.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -150,7 +150,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.enable_refinemv = false;
     inter.enable_adaptive_mvd = false;
     inter.enable_mvd_sign_derive = false;
-    inter.enable_flex_mvres = false;
+    inter.enable_flex_mvres = sequence.inter_tools.flex_mvres;
     inter.enable_global_motion = false;
     inter.enable_bru = false;
     return header;

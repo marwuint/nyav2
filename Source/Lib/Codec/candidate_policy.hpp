@@ -489,9 +489,10 @@ enum class InterTool : uint8_t {
     Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
     Wedge, // COMPOUND_WEDGE
     Refined, // refine MV or optical flow refinement
+    Precision,
 };
 
-inline constexpr size_t inter_tool_count = 4;
+inline constexpr size_t inter_tool_count = 5;
 
 // How the inter search of a picture treats the tools beyond the plain candidates
 // (`inter_tool_plan`). The search ranks the candidates of every tool together by prediction
@@ -500,6 +501,7 @@ inline constexpr size_t inter_tool_count = 4;
 // rest. Plain candidates have no budget of their own.
 struct InterToolPlan {
     std::array<uint8_t, inter_tool_count> exact_budget{
+        all_candidates,
         all_candidates,
         all_candidates,
         all_candidates,
@@ -527,6 +529,7 @@ struct InterToolPlan {
     uint8_t wedge_pairs = 0;
     uint8_t wedge_margin = no_margin;
     uint8_t wedges_scored = 0;
+    uint8_t flex_mvres = 0;
 
     [[nodiscard]] constexpr size_t budget(InterTool tool) const {
         return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];

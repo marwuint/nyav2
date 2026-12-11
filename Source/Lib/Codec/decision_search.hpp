@@ -183,6 +183,7 @@ struct ModeDecisionScratch::Buffers {
         // COMPOUND_WEDGE), -1 for the average; and wedge_sign.
         int8_t wedge = -1;
         bool wedge_sign = false;
+        MvPrecision precision = MvPrecision::EighthPel; // capped by FrameMvPrecision
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -1675,6 +1676,11 @@ class SuperblockSearch {
     // of the rows (`wedge_runs`), which gives all 68 wedges and both signs of a pair for about
     // the cost of one prediction.
     void add_wedge_candidates(PartitionBlock const& block, size_t count, InterToolPlan const& plan);
+    void add_precision_candidates(
+        PartitionBlock const& block,
+        size_t count,
+        InterToolPlan const& plan
+    );
 
     // The inter candidates of a block before or after its intra decision: the policy's
     // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by

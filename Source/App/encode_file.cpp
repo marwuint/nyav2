@@ -523,6 +523,13 @@ constexpr std::array tool_options{
         },
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
+    ToolOption{
+        .name = "--flex-mvres",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.flex_mvres;
+        },
+        .help = "per-block motion vector precision (enable_flex_mvres)",
+    },
 };
 
 struct DecisionOption {

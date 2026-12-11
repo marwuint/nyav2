@@ -42,6 +42,7 @@ struct IntraToolSet {
 struct InterToolSet {
     bool cwp = false; // enable_cwp: compound weights other than the plain average
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
+    bool flex_mvres = false; // per-block motion vector precision (enable_flex_mvres)
 
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;
 };
@@ -225,6 +226,7 @@ struct PictureFeatures {
     // 1 the best pair and its best wedge; 2 the best two pairs, two wedges each; 3 every
     // pair, four wedges each.
     uint8_t inter_wedge_level = 0;
+    bool flex_mvres = false;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
     // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the

@@ -220,6 +220,7 @@ PictureFeatures derive_picture_features(
         .inter_joint_search = inter_joint_search_ladder[p],
         .inter_cwp_level = inter_cwp_ladder[p],
         .inter_wedge_level = inter_wedge_ladder[p],
+        .flex_mvres = !traits.is_intra && inter_tools.flex_mvres,
         .inter_skip_mode = inter_skip_mode_ladder[p],
         .inter_ref_frame_mvs = inter_ref_frame_mvs_ladder[p],
         .inter_mv_precision = inter_precision_ladder[p],

@@ -147,7 +147,8 @@ InterNeighbour inter_neighbour(
     bool const skip_mode,
     bool const skip,
     bool const masked_compound,
-    MvPrecision const frame_precision
+    MvPrecision const frame_precision,
+    MvRefBlock const& motion
 ) {
     auto const number = [](RefFrame const ref) {
         return ref == RefFrame::None ? no_ref_frame : static_cast<int>(ref);
@@ -161,8 +162,8 @@ InterNeighbour inter_neighbour(
         .comp_group_idx = masked_compound ? 1 : 0,
         .interp_filter = skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap,
         .motion_mode = MotionMode::Simple,
-        .use_most_probable_precision = false,
-        .precision = frame_precision,
+        .use_most_probable_precision = is_inter && motion.precision == frame_precision,
+        .precision = is_inter ? motion.precision : frame_precision,
     };
 }
 

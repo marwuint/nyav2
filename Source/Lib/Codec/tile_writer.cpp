@@ -379,7 +379,8 @@ class TileWriter {
                     info->skip_mode,
                     info->skip,
                     info->wedge != no_wedge,
-                    precision
+                    precision,
+                    picture_.coding->mode_info.motion(*info)
                 );
             }
         );

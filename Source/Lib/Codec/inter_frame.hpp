@@ -61,7 +61,8 @@ namespace nyav2 {
     bool skip_mode,
     bool skip,
     bool masked_compound,
-    MvPrecision frame_precision
+    MvPrecision frame_precision,
+    MvRefBlock const& motion
 );
 
 // NPos and NPosBuf of the block at (mi_row, mi_col) of `size` (add_neighbor, 5.20.4.1):
