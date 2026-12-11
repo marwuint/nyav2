@@ -2,7 +2,11 @@
 
 #include "Globals/contracts.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
 
 namespace nyav2 {
 
@@ -102,6 +106,11 @@ struct PictureFeatures {
     // only in the directions that lead to one (HORZ when none does). 0 off; 1 to 3 a tolerance
     // of 2, 1 or 0 full samples.
     uint8_t partition_rect_motion = 0;
+    // The partition model asked after PARTITION_NONE of a block at least 32 samples wide and
+    // high (avm-enc's partition MLP, Codec/learned_models.hpp): the search of the block ends
+    // there when the model scores NONE above every other partition. 0 off; from 1 the lead NONE
+    // needs, `level - 1` eighths of a logit. Intra and inter pictures take their own ladders.
+    uint8_t partition_none_stop = 0;
     // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
     // 2 every delta of every directional mode.
     uint8_t intra_angle_delta_level = 1;
@@ -152,6 +161,12 @@ struct PictureFeatures {
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.
     uint8_t tx_type_level = 1;
+    // Primary transform types chosen by AVM's transform type networks where they cover the
+    // transform size (both sides at most 16), for inter blocks and for intra blocks: 0 the
+    // fixed list of `tx_type_level`; from 1 DCT_DCT and that many other types, the networks'
+    // best, never more types than the fixed list has. A larger transform keeps the fixed list.
+    uint8_t tx_type_net_inter = 0;
+    uint8_t tx_type_net_intra = 0;
     // 1: stop trying transform types of a block once one codes no coefficient.
     uint8_t tx_type_early_exit = 1;
     // Of the transform types tried, those (best first by their cost with plain rounding) that
@@ -194,6 +209,36 @@ struct PictureFeatures {
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };
+
+// A level set by hand in place of the preset's, in the pictures it names.
+enum class FeaturePictures : uint8_t {
+    All,
+    Intra,
+    Inter,
+};
+
+struct FeatureOverride {
+    uint8_t PictureFeatures::* field = nullptr;
+    uint8_t level = 0;
+    FeaturePictures pictures = FeaturePictures::All;
+
+    friend constexpr bool operator==(FeatureOverride const&, FeatureOverride const&) = default;
+};
+
+// The most overrides a configuration carries.
+inline constexpr size_t max_feature_overrides = 16;
+
+// An override as text: `name=level`, `name@intra=level` or `name@inter=level`, where `name` is
+// a field of `PictureFeatures` that `speed_features.cpp` lists as settable and `level` is 0 to
+// 255. Nothing for any other text.
+[[nodiscard]] std::optional<FeatureOverride> parse_feature_override(std::string_view text);
+
+// Sets the levels the overrides name for a picture of `traits`, in order.
+void apply_feature_overrides(
+    std::span<FeatureOverride const> overrides,
+    PictureTraits traits,
+    PictureFeatures& features
+);
 
 [[nodiscard]] SequenceFeatures derive_sequence_features(Preset preset) NY_PRE(is_valid(preset));
 

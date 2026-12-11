@@ -23,15 +23,30 @@ namespace nyav2 {
 
 // A score is a logit with this many fractional bits, whatever the model's own scale.
 inline constexpr int learned_score_bits = 10;
+// One logit as a score.
+inline constexpr int32_t learned_score_one =
+    static_cast<int32_t>(1U << static_cast<unsigned>(learned_score_bits));
 
 // The buffers one thread's inferences use. Nothing in a call allocates.
 struct LearnedScratch {
     std::vector<int16_t> activations;
     std::vector<int32_t> accumulators;
 
+    LearnedScratch() = default;
+
     explicit LearnedScratch(ScratchSize size)
         : activations(size.activations())
         , accumulators(size.accumulators()) {}
+
+    // Grows the buffers to `size`; nothing once they hold it.
+    void fit(ScratchSize size) {
+        if (activations.size() < size.activations()) {
+            activations.resize(size.activations());
+        }
+        if (accumulators.size() < size.accumulators()) {
+            accumulators.resize(size.accumulators());
+        }
+    }
 };
 
 class LearnedModels {

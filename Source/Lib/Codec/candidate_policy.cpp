@@ -1,5 +1,6 @@
 #include "Codec/candidate_policy.hpp"
 
+#include "Codec/learned_models.hpp"
 #include "Intra/intra_block.hpp"
 
 #include <algorithm>
@@ -11,7 +12,10 @@
 // prediction cost, then exact evaluation of the best few; presets as data) and from avm-enc
 // (intra_sf.intra_pruning_with_hog: directional luma modes pruned by a histogram of source
 // gradient directions; the transform partition and type limits of tx_sf). None of their code is
-// copied.
+// copied. Two rules ask AVM's models (Codec/learned_models.hpp): the transform type networks
+// choose the types tried after DCT_DCT, which AVM prunes its full list with (prune_tx_2D), and
+// avm-enc's partition MLP ends a block's search after PARTITION_NONE, where avm-enc drops a
+// rectangle with it (prune_rect_partitions).
 
 namespace nyav2 {
 
@@ -289,6 +293,45 @@ struct AreaSquare {
         .size = square_size(side),
     };
     return !moves_alike(squares, square, side / 2, tolerance);
+}
+
+// The types the transform type networks score highest for the residual, after DCT_DCT: the
+// best `count` of the legal ones, a tie to the lower type. False where there is no model for
+// the transform size.
+[[nodiscard]] bool net_tx_types(TxTypeFeatures const& features, int count, TxTypeCandidates& out) {
+    LearnedRuntime const& learned = features.block.picture->learned;
+    if (learned.models == nullptr || features.residual.data == nullptr) {
+        return false;
+    }
+    std::array<int32_t, tx_type_count> scores{};
+    if (!tx_type_scores(
+            *learned.models,
+            learned.kernels,
+            features.tx_size,
+            features.residual,
+            *learned.scratch,
+            scores
+        )) {
+        return false;
+    }
+    uint16_t left = features.legal;
+    auto const take = [&](size_t type) {
+        out.items.push_back(static_cast<TxType>(type));
+        left = static_cast<uint16_t>(left & ~(1U << type));
+    };
+    if (has_bit(left, to_index(TxType::DctDct))) {
+        take(to_index(TxType::DctDct));
+    }
+    for (int n = 0; n < count && left != 0; ++n) {
+        size_t best = tx_type_count;
+        for (size_t t = 0; t < tx_type_count; ++t) {
+            if (has_bit(left, t) && (best == tx_type_count || scores[t] > scores[best])) {
+                best = t;
+            }
+        }
+        take(best);
+    }
+    return true;
 }
 
 // PARTITION_NONE dropped from a square of 32x32 or more whose neighbours are much smaller
@@ -683,6 +726,37 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     return out;
 }
 
+bool PresetPolicy::stop_after_none(
+    PartitionFeatures const& features,
+    PartitionNoneResult const& none
+) const {
+    DecisionPicture const& picture = *features.block.picture;
+    int const level = picture.speed.partition_none_stop;
+    BlockSize const size = features.block.rect.size;
+    // avm-enc asks its model for blocks at least 32 samples wide and high.
+    if (level == 0 || picture.learned.models == nullptr || block_width(size) < 32
+        || block_height(size) < 32) {
+        return false;
+    }
+    std::array<int32_t, partition_mlp_inputs> inputs{};
+    partition_mlp_features(
+        features.block,
+        {.inter_picture = picture.inter_picture, .none_cost = none.cost},
+        inputs
+    );
+    // NONE, HORZ, VERT and SPLIT.
+    std::array<int32_t, 4> scores{};
+    picture.learned.models->run(
+        picture.inter_picture ? AvmModel::PartitionMlpInter : AvmModel::PartitionMlpKey,
+        picture.learned.kernels,
+        inputs,
+        *picture.learned.scratch,
+        scores
+    );
+    int64_t const lead = int64_t{scores[0]} - std::max({scores[1], scores[2], scores[3]});
+    return lead > 0 && lead * 8 > int64_t{level - 1} * learned_score_one;
+}
+
 LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) const {
     PictureFeatures const& speed = features.block.picture->speed;
     LumaModeCandidates out;
@@ -838,27 +912,34 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
             out.items.push_back(type);
         }
     };
-    add(TxType::DctDct);
-    if (speed.tx_type_level >= 1) {
-        // An inter residual has no direction to follow; flat or static content leaves one that
-        // the identity transform codes best.
-        add(features.is_inter ? TxType::Idtx : mode_tx_type(features.intra_dir));
-    }
-    if (speed.tx_type_level >= 2) {
-        add(TxType::AdstAdst);
-        add(TxType::Idtx);
-        add(TxType::AdstDct);
-        add(TxType::DctAdst);
-    }
-    if (speed.tx_type_level >= 3) {
-        for (size_t t = 0; t < tx_type_count; ++t) {
-            add(static_cast<TxType>(t));
-        }
-    }
     // Two or four types; the rest of the set at level 3.
-    constexpr std::array<size_t, 4> limits{1, 2, 4, tx_type_count};
-    while (out.items.size() > limits[std::min<size_t>(speed.tx_type_level, 3)]) {
-        out.items.pop_back();
+    constexpr std::array<int, 4> limits{1, 2, 4, int{tx_type_count}};
+    int const limit = limits[std::min<size_t>(speed.tx_type_level, 3)];
+    int const net_count = std::min<int>(
+        features.is_inter ? speed.tx_type_net_inter : speed.tx_type_net_intra,
+        limit - 1
+    );
+    if (net_count == 0 || !net_tx_types(features, net_count, out)) {
+        add(TxType::DctDct);
+        if (speed.tx_type_level >= 1) {
+            // An inter residual has no direction to follow; flat or static content leaves one
+            // that the identity transform codes best.
+            add(features.is_inter ? TxType::Idtx : mode_tx_type(features.intra_dir));
+        }
+        if (speed.tx_type_level >= 2) {
+            add(TxType::AdstAdst);
+            add(TxType::Idtx);
+            add(TxType::AdstDct);
+            add(TxType::DctAdst);
+        }
+        if (speed.tx_type_level >= 3) {
+            for (size_t t = 0; t < tx_type_count; ++t) {
+                add(static_cast<TxType>(t));
+            }
+        }
+        while (std::cmp_greater(out.items.size(), limit)) {
+            out.items.pop_back();
+        }
     }
     if (speed.tx_type_early_exit != 0) {
         out.early_exit = EarlyExit::OnZeroResidual;

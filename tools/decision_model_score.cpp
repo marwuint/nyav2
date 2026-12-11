@@ -650,6 +650,15 @@ class ScoringPolicy final : public CandidatePolicy {
         return answer;
     }
 
+    [[nodiscard]] bool stop_after_none(
+        PartitionFeatures const& features,
+        PartitionNoneResult const& none
+    ) const override {
+        // An exhaustive partition search tries every candidate: its costs are the labels.
+        bool const exhaustive = s_->sampled != nullptr && s_->options.full_partition;
+        return !exhaustive && s_->preset.stop_after_none(features, none);
+    }
+
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override {
         Session& s = *s_;
         if (s.sampled == nullptr || !s.options.full_luma) {

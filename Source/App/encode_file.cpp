@@ -563,6 +563,23 @@ constexpr std::array decision_options{
                 "fast-trellis or trellis",
     },
     DecisionOption{
+        .name = "--speed-feature",
+        .value = "<name>[@intra|@inter]=<level>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                auto& overrides = options.config.decisions.feature_overrides;
+                std::optional<FeatureOverride> const parsed = parse_feature_override(text);
+                if (!parsed || overrides.size() == max_feature_overrides) {
+                    return false;
+                }
+                overrides.push_back(*parsed);
+                return true;
+            },
+        .help = "set a speed feature's level in place of the preset's, in every picture or in "
+                "intra or inter pictures only; repeatable. Features: partition_none_stop, "
+                "tx_type_level, tx_type_net_inter, tx_type_net_intra",
+    },
+    DecisionOption{
         .name = "--decision-map-in",
         .value = "<path>",
         .parse =
