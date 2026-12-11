@@ -191,6 +191,11 @@ struct Data {
     std::vector<int32_t> transformed;
     std::vector<int32_t> dequantized;
     std::vector<int64_t> scaled;
+    // The decision models' layers (Nn): eight rows of 128 activations and of weights, and the
+    // accumulators a convolution row starts from.
+    std::vector<int16_t> nn_activations;
+    std::vector<int16_t> nn_weights;
+    std::vector<int32_t> nn_start;
     // The in-loop filters' inputs (ticket 74).
     FilterData filters;
 };
@@ -233,6 +238,21 @@ Data make_data() {
         return step(rng);
     });
     std::ranges::generate(data.transformed, [&] {
+        return coefficient(rng);
+    });
+    constexpr size_t nn_rows = 8;
+    std::uniform_int_distribution<int> activation(-2000, 2000);
+    std::uniform_int_distribution<int> weight(-1500, 1500);
+    data.nn_activations.resize(nn_rows * 128);
+    data.nn_weights.resize(nn_rows * 128);
+    data.nn_start.resize(nn_rows * 32);
+    std::ranges::generate(data.nn_activations, [&] {
+        return static_cast<int16_t>(activation(rng));
+    });
+    std::ranges::generate(data.nn_weights, [&] {
+        return static_cast<int16_t>(weight(rng));
+    });
+    std::ranges::generate(data.nn_start, [&] {
         return coefficient(rng);
     });
     return data;
@@ -1181,6 +1201,41 @@ struct Bench {
         );
     }
 
+    // The inference kernels of the decision models: a dense layer's dot product of `length`
+    // inputs, and a convolution row of 32 outputs with 3 taps at stride 1 and at stride 2 (each
+    // call starts from fresh accumulators, copied in, so that they cannot overflow).
+    void nn(int length, int64_t iterations) const {
+        auto const n = static_cast<size_t>(length);
+        report(std::format("nn_dot_{}", length), measure(repeats, iterations, [&](int64_t i) {
+                   size_t const at = static_cast<size_t>(i % 8) * 128;
+                   return static_cast<uint64_t>(static_cast<uint32_t>(kernels.nn_dot(
+                       std::span{data.nn_activations}.subspan(at, n),
+                       std::span{data.nn_weights}.subspan(at, n)
+                   )));
+               }));
+    }
+
+    void nn_conv_row(int stride, int64_t iterations) const {
+        constexpr size_t outputs = 32;
+        constexpr size_t taps = 3;
+        report(
+            std::format("nn_conv_row_{}x{}_s{}", outputs, taps, stride),
+            measure(repeats, iterations, [&](int64_t i) {
+                auto const row = static_cast<size_t>(i % 8);
+                std::array<int32_t, outputs> acc{};
+                std::copy_n(data.nn_start.data() + (row * outputs), outputs, acc.begin());
+                kernels.nn_conv_row(
+                    acc,
+                    std::span{data.nn_activations}
+                        .subspan(row * 128, ((outputs - 1) * static_cast<size_t>(stride)) + taps),
+                    std::span{data.nn_weights}.subspan(row * 128, taps),
+                    stride
+                );
+                return static_cast<uint64_t>(static_cast<uint32_t>(acc[outputs / 2]));
+            })
+        );
+    }
+
     // The TCQ search over the first `count` scan positions of a 32x32 luma transform, on
     // synthetic coefficients: levels that fall off along the scan, both quantizers' points
     // around each and zero, and a start (a last coefficient) at every non-zero position.
@@ -1744,6 +1799,12 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
     }
     bench.block_match(base * scale / 64);
     quant_cases(bench, base * scale);
+    for (int const length : {8, 16, 38, 64, 104, 128}) {
+        bench.nn(length, base * scale * 4);
+    }
+    for (int const stride : {1, 2}) {
+        bench.nn_conv_row(stride, base * scale * 4);
+    }
     return results;
 }
 

@@ -3,6 +3,7 @@
 // rounding; neither allocates. Regenerate the vectors with `tools/nn_export.py vectors` and
 // `tools/nn_export.py avm-intra-mlp --write`.
 
+#include "Kernel/kernel_table.hpp"
 #include "Nn/avm_intra_mode_mlp.hpp"
 #include "Nn/nn_float.hpp"
 #include "Nn/nn_integer.hpp"
@@ -23,6 +24,7 @@
 #include <print>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -134,10 +136,15 @@ struct Runner {
         , float_activations(size.activations())
         , float_accumulators(size.accumulators()) {}
 
-    void integer(Model const& model, ModelInput const& input, std::span<int16_t> scores) {
+    void integer(
+        Model const& model,
+        ModelInput const& input,
+        std::span<int16_t> scores,
+        NnKernels const& kernels = nn_kernels_scalar
+    ) {
         run_integer(
             model,
-            nn_kernels_scalar,
+            kernels,
             input,
             {.activations = activations, .accumulators = accumulators},
             scores
@@ -153,6 +160,24 @@ struct Runner {
         );
     }
 };
+
+// The inference kernels of every SIMD level this CPU runs: the scores must equal the scalar ones
+// (the vectors') bit for bit. A level the CPU lacks is skipped with a message.
+[[nodiscard]] std::vector<std::pair<std::string_view, NnKernels>> simd_kernels() {
+    std::vector<std::pair<std::string_view, NnKernels>> levels;
+    CpuDescription const cpu = detect_cpu();
+    for (CpuLevelInfo const& info : cpu_levels) {
+        if (info.level == CpuLevel::Scalar) {
+            continue;
+        }
+        if (cpu_runs(cpu, info.level)) {
+            levels.emplace_back(info.name, nn_kernels(kernel_table(info.level)));
+        } else {
+            std::println("nn kernels: {} skipped, this machine lacks the level", info.name);
+        }
+    }
+    return levels;
+}
 
 [[nodiscard]] Model parse_ok(Tensor const& bytes) {
     std::expected<Model, std::string> model = Model::parse(bytes.values<uint8_t>());
@@ -222,6 +247,7 @@ void test_random_models() {
         return;
     }
     Coverage coverage;
+    auto const levels = simd_kernels();
     int compared = 0;
     for (PictureTensors const& record : file->records) {
         if (record.find("int_model") == nullptr) {
@@ -261,6 +287,20 @@ void test_random_models() {
             runner.integer(int_model, input, scores);
             runner.real(float_model, input, real);
             CHECK(allocations.load() == before);
+            for (auto const& [level, kernels] : levels) {
+                std::vector<int16_t> simd(outputs);
+                runner.integer(int_model, input, simd, kernels);
+                if (!std::ranges::equal(simd, scores)) {
+                    std::println(
+                        stderr,
+                        "model {} row {}: {} scores differ from scalar",
+                        record.picture,
+                        n,
+                        level
+                    );
+                    CHECK(false);
+                }
+            }
             std::span<int16_t const> const expected = want.subspan(n * outputs, outputs);
             if (!std::ranges::equal(scores, expected)) {
                 std::println(
@@ -426,6 +466,7 @@ void test_avm_intra_mode_mlp() {
     Model const float_model = parse_ok(need(record, "float_model"));
     CHECK(check_signature(float_model, avm_intra_mode_mlp_signature()).has_value());
     Runner runner(model->scratch_size());
+    auto const levels = simd_kernels();
     std::span<int16_t const> const want = need(record, "int_scores").values<int16_t>();
     std::span<float const> const want_float = need(record, "float_scores").values<float>();
     size_t const rows = need(record, "bit_depth").element_count();
@@ -440,6 +481,11 @@ void test_avm_intra_mode_mlp() {
         runner.integer(*model, row.input(), scores);
         runner.real(float_model, row.input(), real);
         CHECK(std::ranges::equal(scores, want.subspan(n * 13, 13)));
+        for (auto const& [level, kernels] : levels) {
+            std::array<int16_t, 13> simd{};
+            runner.integer(*model, row.input(), simd, kernels);
+            CHECK(std::ranges::equal(simd, scores));
+        }
         for (size_t i = 0; i < 13; ++i) {
             CHECK(close(real[i], want_float[(n * 13) + i]));
         }

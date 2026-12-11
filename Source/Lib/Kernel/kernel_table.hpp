@@ -24,6 +24,7 @@
 #include "Intra/intra_predictors.hpp"
 #include "Intra/sample_sums.hpp"
 #include "Kernel/cpu_features.hpp"
+#include "Nn/nn_kernels.hpp"
 #include "Quant/level_contexts.hpp"
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantize.hpp"
@@ -298,11 +299,25 @@ struct KernelTable {
     RefinemvSadFn refinemv_sad;
     ApplyBawpFn apply_bawp;
 
+    // Nn: the two inner loops of integer inference.
+    int32_t (*nn_dot)(std::span<int16_t const> a, std::span<int16_t const> b);
+    void (*nn_conv_row)(
+        std::span<int32_t> acc,
+        std::span<int16_t const> input,
+        std::span<int16_t const> taps,
+        int stride
+    );
+
     // The unified predictor of one kind.
     [[nodiscard]] IntraPredictFn intra_predictor(IntraPredictor predictor) const {
         return predict_intra[static_cast<size_t>(predictor)];
     }
 };
+
+// The inference kernels of `table`, for `run_integer`.
+[[nodiscard]] inline NnKernels nn_kernels(KernelTable const& table) {
+    return {.dot = table.nn_dot, .conv_row = table.nn_conv_row};
+}
 
 // The kernels of `table` that `predict_intra_block` runs.
 [[nodiscard]] inline IntraKernels intra_kernels(KernelTable const& table) {
