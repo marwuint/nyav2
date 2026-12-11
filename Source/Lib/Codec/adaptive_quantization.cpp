@@ -10,10 +10,12 @@
 
 namespace nyav2 {
 
-void balance_offsets(std::span<SuperblockCell> cells, int limit) {
+void balance_offsets(std::span<SuperblockCell> cells, int limit, std::span<uint8_t const> limits) {
     constexpr int step = 4;
-    int const bound = limit / step;
-    auto const steps = [bound](int score, int centre) {
+    NY_ASSERT(limits.empty() || limits.size() == cells.size());
+    auto const steps = [&](size_t i, int centre) {
+        int const bound = (limits.empty() ? limit : std::min<int>(limit, limits[i])) / step;
+        auto const score = cells[i].qindex_offset;
         // Floor division also for negative differences.
         return std::clamp(((score - centre + 256) / step) - (256 / step), -bound, bound);
     };
@@ -24,8 +26,8 @@ void balance_offsets(std::span<SuperblockCell> cells, int limit) {
     while (hi - lo > 1) {
         int const mid = lo + ((hi - lo) / 2);
         int64_t sum = 0;
-        for (auto const& cell : cells) {
-            sum += steps(cell.qindex_offset, mid);
+        for (size_t i = 0; i < cells.size(); ++i) {
+            sum += steps(i, mid);
         }
         if (sum > 0) {
             lo = mid;
@@ -35,13 +37,13 @@ void balance_offsets(std::span<SuperblockCell> cells, int limit) {
         }
     }
     // Only ties move between the two centres, by one step each.
-    for (auto& cell : cells) {
-        int value = steps(cell.qindex_offset, hi);
-        if (deficit > 0 && value < steps(cell.qindex_offset, lo)) {
+    for (size_t i = 0; i < cells.size(); ++i) {
+        int value = steps(i, hi);
+        if (deficit > 0 && value < steps(i, lo)) {
             ++value;
             --deficit;
         }
-        cell.qindex_offset = static_cast<int8_t>(step * value);
+        cells[i].qindex_offset = static_cast<int8_t>(step * value);
     }
     NY_ASSERT(deficit == 0);
 }

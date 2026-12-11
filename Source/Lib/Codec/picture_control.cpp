@@ -126,7 +126,9 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     auto const superblocks = static_cast<size_t>(sequence.superblock_count());
     superblock_quantizers.reserve(superblocks);
     if (sequence.lookahead_tools.aq
-        || (tpl_enabled(sequence) && sequence.lookahead_tools.tpl_superblocks)) {
+        || (tpl_enabled(sequence)
+            && (sequence.lookahead_tools.tpl_superblocks
+                || sequence.lookahead_tools.tpl_bounded))) {
         superblock_priors.reserve(superblocks);
     }
 }
@@ -139,6 +141,8 @@ void PictureControl::recycle() {
     tpl.references.clear();
     tpl.analysed = false;
     tpl.inherited.clear();
+    tpl.damped.clear();
+    std::ranges::fill(tpl.filter_error, uint8_t{255});
     filter_neighbours.clear();
     following = {};
     noise_q8 = -1;

@@ -185,6 +185,8 @@ struct LookaheadConfig {
     // of the temporal filter it gains 0.4% in PSNR-Y and loses 1.3% in SSIMULACRA2 and 0.5% in
     // XPSNR (ticket 87).
     bool tpl_superblocks = false;
+    // Alternative to tpl_superblocks. Uses the built-in temporal filter's motion errors.
+    bool tpl_bounded = false;
     // Filter key, base-layer and layer 1 pictures (Codec/temporal_filter.hpp) when there is a
     // lookahead, with `prefilter` in place of the encoder's filter when it is set. Owned by the
     // caller.

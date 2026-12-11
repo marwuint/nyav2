@@ -421,6 +421,9 @@ class InitialRateControl final : public OrderedStage {
                 );
             }
             propagate_tpl(tpl_window_, tpl_workspace_, picture->tpl.inherited);
+            if (picture->temporal_layer == 0 && !picture->tpl.filter_error.empty()) {
+                propagate_tpl(tpl_window_, tpl_workspace_, picture->tpl.damped, true);
+            }
         }
         if (filter_) {
             choose_filter_neighbours(*picture);

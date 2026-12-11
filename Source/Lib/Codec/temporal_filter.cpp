@@ -91,6 +91,7 @@ constexpr uint16_t centre_weight = 32;
 struct MovedBlock {
     Mv mv;
     int weight = 0;
+    int mse = 0;
 };
 
 // One step of the sub-sample search around the full-sample vector `start` of the block, on the
@@ -121,12 +122,12 @@ struct MovedBlock {
     );
     // The thresholds scale with the block's area.
     int const shift = bit_count(depth) - 8;
+    int64_t const error = (static_cast<int64_t>(fine.distortion) >> (2 * shift)) * 256
+                          / (int64_t{block.source.width} * block.source.height);
     return {
         .mv = fine.mv,
-        .weight = block_weight(
-            (static_cast<int64_t>(fine.distortion) >> (2 * shift)) * 256
-            / (int64_t{block.source.width} * block.source.height)
-        ),
+        .weight = block_weight(error),
+        .mse = static_cast<int>(error / 256),
     };
 }
 
@@ -231,12 +232,13 @@ int filter_strength(int const noise_q8, int const qindex, BitDepth const depth) 
 
 void filter_strip(
     SequenceControl const& sequence,
-    PictureControl const& picture,
+    PictureControl& picture,
     int const strength,
     int const strip,
     FilterScratch& scratch,
     Picture& out
 ) {
+    std::span<uint8_t> const filter_error = picture.tpl.filter_error;
     KernelTable const& kernels = *sequence.kernels;
     Picture const& centre = picture.source;
     int const planes = plane_count(sequence.format);
@@ -286,6 +288,8 @@ void filter_strip(
                 int const width = std::min(sub_block_side, area.x + area.width - x);
                 int const block_height = std::min(sub_block_side, area.y + area.height - y);
                 ConstPlaneView const own = luma.subview(x, y, width, block_height);
+                int error = 0;
+                int matches = 0;
                 for (MotionReference const& reference : references) {
                     std::optional<MotionEstimate> const found =
                         motion.find(reference.ref, x, y, width, block_height);
@@ -299,6 +303,10 @@ void filter_strip(
                         sequence.bit_depth,
                         search_kernels
                     );
+                    if (!filter_error.empty() && reference.ref < 2) {
+                        error += moved.mse;
+                        ++matches;
+                    }
                     if (moved.weight == 0) {
                         continue;
                     }
@@ -328,6 +336,12 @@ void filter_strip(
                             strength + (2 * shift)
                         );
                     }
+                }
+                if (matches > 0) {
+                    static_assert(sub_block_side == tpl_block_side);
+                    auto const index =
+                        raster(y / sub_block_side, x / sub_block_side, picture.tpl.cols);
+                    filter_error[index] = static_cast<uint8_t>(std::min(error / matches, 255));
                 }
             }
         }

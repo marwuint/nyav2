@@ -726,6 +726,10 @@ int main() {
     EncoderConfig aq = small();
     aq.lookahead_tools.aq = true;
     identical_for_every_thread_count("variance delta q", aq, 9);
+    EncoderConfig bounded = lookahead_tools();
+    bounded.lookahead_tools.tpl_superblocks = false;
+    bounded.lookahead_tools.tpl_bounded = true;
+    identical_for_every_thread_count("bounded TPL", bounded, 9, source_noise);
     identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30, source_noise);
     identical_for_every_thread_count(
         "the lookahead's tools in low delay",

@@ -202,6 +202,11 @@ def quantizer_cases(first: int) -> list[Case]:
         plain = first + len(matrix)
         matrix.append(Case((202, 118), depth, 125, opts))
         matrix.append(Case((202, 118), depth, 125, [*opts, "--aq", "1"], differs_from=plain))
+    opts = ["--sb-size", "64", "--hierarchical-levels", "3", "--tf", "1"]
+    plain = first + len(matrix)
+    matrix.append(Case((256, 144), 10, 125, opts, frames=9, pan=(8, 4)))
+    matrix.append(Case((256, 144), 10, 125, [*opts, "--tpl-bounded", "1"], frames=9,
+                       pan=(8, 4), differs_from=plain))
     return matrix
 
 
