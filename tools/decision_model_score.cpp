@@ -840,7 +840,10 @@ class ScoringPolicy final : public CandidatePolicy {
             .mrls = decision.speed.intra_mrl_level != 0,
             .ist = decision.speed.intra_ist_level != 0,
         };
-        InterToolSet const inter_tools{.cwp = decision.speed.inter_cwp_level != 0};
+        InterToolSet const inter_tools{
+            .cwp = decision.speed.inter_cwp_level != 0,
+            .wedge = decision.speed.inter_wedge_level != 0,
+        };
         PictureTraits const traits{
             .is_intra = !picture.inter,
             .is_reference = is_reference(decision.speed, !picture.inter, tools, inter_tools),

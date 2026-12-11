@@ -276,10 +276,15 @@ EncoderConfig decision_models(bool coarse) {
 
 // The inter tools at their widest levels, at a preset that tries compounds.
 EncoderConfig inter_tools() {
-    constexpr std::array<char const*, 2> on{"inter_joint_search=3", "inter_cwp_level=3"};
+    constexpr std::array<char const*, 3> on{
+        "inter_joint_search=3",
+        "inter_cwp_level=3",
+        "inter_wedge_level=3",
+    };
     EncoderConfig config = with_features(on, false);
     config.preset = 8;
     config.inter_tools.cwp = nyav2::ToolSwitch::On;
+    config.inter_tools.wedge = nyav2::ToolSwitch::On;
     return config;
 }
 

@@ -58,9 +58,20 @@ namespace {
     }
 }
 
+// Whether a block of `size` may be a wedge compound with this choice's references and mode
+// (5.20.7.16): a compound outside skip mode, of a size that carries a wedge.
+[[nodiscard]] bool wedge_codable(
+    InterFrameTools const& tools,
+    InterChoice const& choice,
+    BlockSize const size
+) {
+    return tools.enable_masked_compound && is_compound(choice) && !choice.skip_mode
+           && wedge_allowed(size);
+}
+
 // Whether the block codes cwp_idx (5.20.7.6): a NEAR_NEARMV average outside skip mode.
 [[nodiscard]] bool codes_cwp(InterFrameTools const& tools, InterChoice const& choice) {
-    return tools.enable_cwp && is_compound(choice) && !choice.skip_mode
+    return tools.enable_cwp && is_compound(choice) && !choice.skip_mode && choice.wedge < 0
            && choice.mode == PredictionMode::NearNearMv;
 }
 
@@ -221,6 +232,7 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
                 at->is_inter,
                 context_.has(cell, CellFlag::SkipMode),
                 context_.has(cell, CellFlag::Skip),
+                context_.has(cell, CellFlag::MaskedCompound),
                 inter_->tools.frame_precision
             );
         }
@@ -272,6 +284,12 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
         auto const& weights = cwp_weights(inter_->tools, choice);
         mode.cwp_index = static_cast<int>(std::ranges::find(weights, choice.cwp) - weights.begin());
     }
+    if (choice.wedge >= 0) {
+        mode.comp_group_idx = 1;
+        mode.compound_type = CompoundType::Wedge;
+        mode.wedge_index = int{choice.wedge};
+        mode.wedge_sign = choice.wedge_sign;
+    }
     return syntax;
 }
 
@@ -280,8 +298,16 @@ InterChoice SuperblockSearch::codable_choice(
     ReferencePrediction const& prediction
 ) const {
     choice = codable_vectors(choice, prediction);
-    // The weight: skip mode takes its predictor's, NEAR_NEARMV codes one of its pair's.
     InterFrameTools const& tools = inter_->tools;
+    // A wedge stays with any compound outside skip mode; the block's size, which does not
+    // change, allowed it when the search made the candidate.
+    if (!tools.enable_masked_compound || !is_compound(choice) || choice.skip_mode) {
+        choice.wedge = -1;
+    }
+    if (choice.wedge < 0) {
+        choice.wedge_sign = false;
+    }
+    // The weight: skip mode takes its predictor's, NEAR_NEARMV codes one of its pair's.
     if (tools.enable_cwp && is_compound(choice) && choice.skip_mode) {
         choice.cwp = static_cast<int8_t>(prediction.stack.candidates[choice.drl[0]].cwp_idx);
     } else if (
@@ -447,6 +473,13 @@ void SuperblockSearch::predict_inter_block(
     InterpFilter const filter =
         choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
     bool const compound = is_compound(choice);
+    ConstMaskView mask;
+    if (choice.wedge >= 0) {
+        int const width = block_width(block.size);
+        MaskView const weights(buffers_.wedge_mask.data(), width, width, block_height(block.size));
+        wedge_mask(block.size, choice.wedge, choice.wedge_sign ? 1 : 0, weights);
+        mask = weights;
+    }
     for (int plane = 0; plane < planes; ++plane) {
         int const sx = ss_x(plane);
         int const sy = ss_y(plane);
@@ -494,7 +527,16 @@ void SuperblockSearch::predict_inter_block(
                 lists[list] = view;
             }
         }
-        if (compound) {
+        if (compound && choice.wedge >= 0) {
+            sequence_.kernels->blend_compound(
+                dst,
+                lists[0],
+                lists[1],
+                mask,
+                {.x = sx, .y = sy},
+                sequence_.bit_depth
+            );
+        } else if (compound) {
             sequence_.kernels
                 ->compound_average(lists[0], lists[1], choice.cwp, dst, sequence_.bit_depth);
         }
@@ -1150,6 +1192,117 @@ void SuperblockSearch::add_weighted_candidates(
     }
 }
 
+void SuperblockSearch::add_wedge_candidates(
+    PartitionBlock const& block,
+    size_t const count,
+    InterToolPlan const& plan
+) {
+    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    int const width = block_width(block.size);
+    int const height = block_height(block.size);
+    PlaneRect const area =
+        plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
+    // A block that leaves the picture has no source for a part of its rows and columns.
+    if (area.width != width || area.height != height) {
+        return;
+    }
+    ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
+    RdCost const best = candidates.front().score;
+    std::span<int32_t> const prefix = buffers_.wedge_prefix;
+    constexpr size_t stride = 65;
+    uint8_t pairs = 0;
+    for (size_t i = 0; i < count && pairs < plan.wedge_pairs; ++i) {
+        // A copy: the candidates grow below.
+        InterCandidate const average = candidates[i];
+        if (!within_margin(average.score, best, plan.wedge_margin)) {
+            break;
+        }
+        if (average.tool != InterTool::Plain
+            || !wedge_codable(inter_->tools, average.choice, block.size)) {
+            continue;
+        }
+        ++pairs;
+        // Each list's prediction as samples: its average with itself.
+        std::array<PlaneView, 2> const samples{
+            PlaneView(buffers_.inter_prediction[0].data(), width, width, height),
+            PlaneView(buffers_.joint_target.data(), width, width, height),
+        };
+        for (size_t list = 0; list < 2; ++list) {
+            ConstInterPredView const pred = luma_list_prediction(
+                block,
+                average.choice.refs[list],
+                average.choice.mv[list],
+                InterpFilter::EightTap,
+                list
+            );
+            sequence_.kernels
+                ->compound_average(pred, pred, cwp_equal, samples[list], sequence_.bit_depth);
+        }
+        // Per row, the prefix sums of |source - list 0| - |source - list 1|, and the whole
+        // error of list 1: a wedge's cost with sign 0 is that error plus the sums over the
+        // samples list 0 has most of.
+        int64_t second = 0;
+        int64_t difference = 0;
+        for (int y = 0; y < height; ++y) {
+            std::span<Sample const> const src =
+                source.row(area.y + y).subspan(static_cast<size_t>(area.x));
+            std::span<Sample const> const p0 = std::as_const(samples[0]).row(y);
+            std::span<Sample const> const p1 = std::as_const(samples[1]).row(y);
+            std::span<int32_t> const sums = prefix.subspan(static_cast<size_t>(y) * stride, stride);
+            int32_t sum = 0;
+            sums[0] = 0;
+            for (size_t x = 0; x < p0.size(); ++x) {
+                int const e1 = std::abs(int{src[x]} - int{p1[x]});
+                second += e1;
+                sum += std::abs(int{src[x]} - int{p0[x]}) - e1;
+                sums[x + 1] = sum;
+            }
+            difference += sum;
+        }
+
+        struct Estimate {
+            int64_t cost = 0;
+            int8_t wedge = 0;
+            bool sign = false;
+        };
+
+        constexpr size_t most = 4;
+        std::inplace_vector<Estimate, most> kept;
+        size_t const keep = std::min<size_t>(plan.wedges_scored, most);
+        auto const offer = [&](Estimate const estimate) {
+            auto const at = std::ranges::upper_bound(kept, estimate.cost, {}, &Estimate::cost);
+            if (kept.size() < keep) {
+                kept.insert(at, estimate);
+            } else if (at != kept.end()) {
+                kept.pop_back();
+                kept.insert(at, estimate);
+            }
+        };
+        for (int wedge = 0; wedge < wedge_count; ++wedge) {
+            std::span<WedgeRun const> const runs = wedge_runs(block.size, wedge);
+            int64_t first = 0;
+            for (size_t y = 0; y < runs.size(); ++y) {
+                first += prefix[(y * stride) + runs[y].end] - prefix[(y * stride) + runs[y].begin];
+            }
+            // Sign 1 swaps the lists: the complement of the samples.
+            offer({.cost = second + first, .wedge = static_cast<int8_t>(wedge), .sign = false});
+            offer({
+                .cost = second + difference - first,
+                .wedge = static_cast<int8_t>(wedge),
+                .sign = true,
+            });
+        }
+        for (Estimate const& estimate : kept) {
+            InterCandidate wedged = average;
+            wedged.choice.wedge = estimate.wedge;
+            wedged.choice.wedge_sign = estimate.sign;
+            wedged.tool = InterTool::Wedge;
+            wedged.score = inter_prediction_cost(block, wedged);
+            candidates.push_back(wedged);
+        }
+    }
+}
+
 void SuperblockSearch::rank_inter_candidates(
     PartitionBlock const& block,
     uint8_t const exact_count,
@@ -1158,16 +1311,24 @@ void SuperblockSearch::rank_inter_candidates(
 ) {
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
+    bool const wedges =
+        plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !weights) {
+        && !weights && !wedges) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
         candidate.score = inter_prediction_cost(block, candidate);
     }
     std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
-    if (weights && !candidates.empty()) {
-        add_weighted_candidates(block, plan);
+    if ((weights || wedges) && !candidates.empty()) {
+        size_t const plain = candidates.size();
+        if (weights) {
+            add_weighted_candidates(block, plan);
+        }
+        if (wedges) {
+            add_wedge_candidates(block, plain, plan);
+        }
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
     size_t kept = 0;

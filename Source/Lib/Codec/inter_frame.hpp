@@ -60,6 +60,7 @@ namespace nyav2 {
     bool is_inter,
     bool skip_mode,
     bool skip,
+    bool masked_compound,
     MvPrecision frame_precision
 );
 

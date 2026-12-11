@@ -41,6 +41,7 @@ struct IntraToolSet {
 // every picture, whatever the picture features say.
 struct InterToolSet {
     bool cwp = false; // enable_cwp: compound weights other than the plain average
+    bool wedge = false; // enable_masked_compound: compounds blended along a wedge
 
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;
 };
@@ -218,6 +219,11 @@ struct PictureFeatures {
     // NEAR_NEARMV candidates nearest the best: 0 none; 1 the best pair, the weights in the
     // fast order; 2 the best two pairs; 3 every pair and every weight.
     uint8_t inter_cwp_level = 0;
+    // Wedge compounds (COMPOUND_WEDGE, `inter_tool_plan`), tried in the prediction-cost stage
+    // on the compound candidates nearest the best, the wedges ranked by prefix sums: 0 none;
+    // 1 the best pair and its best wedge; 2 the best two pairs, two wedges each; 3 every
+    // pair, four wedges each.
+    uint8_t inter_wedge_level = 0;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
     // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the

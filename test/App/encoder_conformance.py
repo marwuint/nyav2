@@ -171,6 +171,10 @@ class Case:
     # Every frame is a blend of the cut's first frame and that frame upside down: the weight of
     # the second in each frame, of 16 (see faded).
     fade: tuple[int, ...] = ()
+    # The pictures between the first and the last are the first picture on one side of a
+    # slanted line and the last picture, which is the first upside down, on the other (see
+    # divided).
+    divided: bool = False
     # The case whose stream this one's must be smaller than.
     smaller_than: int | None = None
 
@@ -315,6 +319,27 @@ def faded(fmt: conformance.FrameFormat, frames: list[bytes], weights: tuple[int,
         struct.pack(f"<{len(first)}H", *(((16 - w) * a + w * b + 8) >> 4 for a, b in zip(first, flipped)))
         for w in weights
     ]
+
+
+def divided(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
+    """The first 10-bit frame, then frames that hold it left of a slanted line and the same
+    frame upside down right of the line, then the frame upside down: a block on the line
+    predicts each side from another picture."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    flipped = []
+    middle = []
+    origin = 0
+    for width, height in fmt.planes:
+        for row in reversed(range(height)):
+            flipped += first[origin + row * width : origin + (row + 1) * width]
+        for row in range(height):
+            # The line runs from 5/8 of the top edge to 3/8 of the bottom edge.
+            edge = (5 * width * height - 2 * width * row) // (8 * height)
+            start = origin + row * width
+            middle += first[start : start + edge] + tuple(flipped[start + edge : start + width])
+        origin += width * height
+    pack = struct.Struct(f"<{len(first)}H")
+    return [pack.pack(*first), *[pack.pack(*middle)] * (len(frames) - 2), pack.pack(*flipped)]
 
 
 def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes], shape: str) -> list[bytes]:
@@ -552,6 +577,8 @@ def inter_tool_cases(first: int) -> list[Case]:
     # and one part the farther: the weights 12 and 4 predict it, the plain average does not.
     fade = (0, 1, 4, 7, 16)
     cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
+    wedge = ["--wedge", "1", "--speed-feature", "inter_wedge_level=3"]
+    middle = ["--pred-structure", "ra", "--hierarchical-levels", "2", "--preset", "8", "--scd", "0"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
@@ -566,6 +593,18 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case((176, 144), 10, 145, [*ra, *cwp], frames=5, fade=fade, smaller_than=first + 6),
         Case((202, 118), 8, QPS[0], [*ra, *cwp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
              frames=9, pan=(12, 6)),
+        # Wedge compounds: every pair tried, four wedges each. The middle picture of the divided
+        # clip has the picture before left of a line and the picture after right of it. With
+        # the temporal vectors on (the default), later pictures read what the wedge blocks
+        # saved.
+        Case(size, 10, 145, [*ra, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, *wedge], frames=7, clip=clip, origin=origin, differs_from=first + 1),
+        Case((176, 144), 10, 145, middle, frames=3, divided=True),
+        Case((176, 144), 10, 145, [*middle, *wedge], frames=3, divided=True, smaller_than=first + 11),
+        Case((202, 118), 8, QPS[0], [*ra, *wedge, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             frames=9, pan=(12, 6)),
+        # The two together: a wedge block codes no weight, its neighbours may.
+        Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
     ]
 
 
@@ -777,6 +816,11 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = faded(cut_fmt, cut_frames, case.fade)
         label += f" faded by {','.join(map(str, case.fade))}"
+    if case.divided:
+        if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
+            cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
+        cut_frames = divided(cut_fmt, cut_frames)
+        label += " divided along a line"
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:

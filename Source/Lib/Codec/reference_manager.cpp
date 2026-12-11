@@ -8,6 +8,7 @@
 #include "Common/inter_mode.hpp"
 #include "Common/order_hint.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Inter/masks.hpp"
 #include "Inter/motion_field.hpp"
 
 #include <algorithm>
@@ -183,13 +184,46 @@ constexpr int32_t refmvs_limit = 2047;
 // codes no wedge, warp, global motion, optical flow, refinement or TIP, so they are its own)
 // within REFMVS_LIMIT, a single list copied to the other, a pair ordered as the process
 // orders it, compressed.
-SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame) {
+// allowList of 7.22 for the 8x8 position at (`x`, `y`) of a wedge compound: a list is left
+// out where the other has nearly all of the position's 64 weights.
+[[nodiscard]] std::array<bool, 2> wedge_lists(
+    BlockModeInfo const& block,
+    int const x,
+    int const y
+) {
+    std::array<MaskWeight, 64> weights{};
+    wedge_mask_at(
+        block.size,
+        static_cast<int>(unsigned{block.wedge} & ~unsigned{wedge_sign_bit}),
+        (unsigned{block.wedge} & unsigned{wedge_sign_bit}) != 0 ? 1 : 0,
+        x,
+        y,
+        MaskView(weights.data(), 8, 8, 8)
+    );
+    auto const first = std::ranges::count_if(weights, [](MaskWeight m) {
+        return m > 60;
+    });
+    auto const second = std::ranges::count_if(weights, [](MaskWeight m) {
+        return m < 4;
+    });
+    if (first >= 60) {
+        return {true, false};
+    }
+    return {second < 60, true};
+}
+
+// The motion 7.22 saves for the 8x8 position at luma sample (`x`, `y`), which `block` covers.
+SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame, int const x, int const y) {
     std::array<int, 2> refs{no_ref_frame, no_ref_frame};
     std::array<Mv, 2> mvs{};
+    std::array<bool, 2> allowed{true, true};
+    if (block.is_inter && block.wedge != no_wedge) {
+        allowed = wedge_lists(block, x - (block.mi_col * 4), y - (block.mi_row * 4));
+    }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
         Mv const mv = block.mv[list];
-        if (is_inter_ref_frame(ref) && std::abs(mv.row) <= refmvs_limit
+        if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit
             && std::abs(mv.col) <= refmvs_limit) {
             refs[list] = ref;
             mvs[list] = mv;
@@ -256,7 +290,7 @@ void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedM
             NY_ASSERT(block != nullptr);
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
-                 + static_cast<size_t>(x8)] = saved_mv(*block, frame);
+                 + static_cast<size_t>(x8)] = saved_mv(*block, frame, x8 * 8, y8 * 8);
         }
     }
 }

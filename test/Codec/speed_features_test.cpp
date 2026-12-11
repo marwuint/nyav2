@@ -18,7 +18,7 @@ constexpr PictureTraits key{.is_intra = true, .is_reference = true, .temporal_la
 constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
 constexpr nyav2::IntraToolSet all_tools{.cfl = true, .mhccp = true, .mrls = true, .ist = true};
-constexpr nyav2::InterToolSet all_inter_tools{.cwp = true};
+constexpr nyav2::InterToolSet all_inter_tools{.cwp = true, .wedge = true};
 
 // The features of a picture of a sequence with every intra tool on.
 PictureFeatures features(int preset, PictureTraits traits) {
@@ -68,6 +68,7 @@ void ladder_is_monotonic() {
             CHECK(fast.inter_exact_margin <= slow.inter_exact_margin);
             CHECK(fast.inter_joint_search <= slow.inter_joint_search);
             CHECK(fast.inter_cwp_level <= slow.inter_cwp_level);
+            CHECK(fast.inter_wedge_level <= slow.inter_wedge_level);
         }
     }
 }
@@ -154,6 +155,7 @@ void sequence_tools_gate_the_levels() {
                 {}
             );
             CHECK(off.inter_cwp_level == 0);
+            CHECK(off.inter_wedge_level == 0);
             CHECK(off.intra_cfl_level == 0);
             CHECK(off.intra_mhccp_level == 0);
             CHECK(off.intra_mrl_level == 0);
@@ -240,6 +242,39 @@ void cwp_levels_name_a_plan() {
         CHECK(features(preset, key).inter_cwp_level == 0);
         CHECK(features(preset, base).inter_cwp_level >= 1);
         CHECK(features(preset, leaf).inter_cwp_level >= 1);
+    }
+}
+
+// The wedge levels: none, the best pair's best wedge, two pairs and two wedges each, then
+// every pair with four.
+void wedge_levels_name_a_plan() {
+    auto const wedge = static_cast<size_t>(nyav2::InterTool::Wedge);
+
+    struct Expected {
+        uint8_t pairs;
+        uint8_t scored;
+        uint8_t budget;
+    };
+
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.pairs = 0, .scored = 0, .budget = 0},
+            {.pairs = 1, .scored = 1, .budget = 1},
+            {.pairs = 2, .scored = 2, .budget = 1},
+            {.pairs = nyav2::all_candidates, .scored = 4, .budget = 2},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_wedge_level = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.wedge_pairs == expected[level].pairs);
+        CHECK(plan.wedges_scored == expected[level].scored);
+        CHECK(plan.exact_budget[wedge] == expected[level].budget);
+    }
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_wedge_level == 0);
+        CHECK(features(preset, base).inter_wedge_level >= 1);
+        CHECK(features(preset, leaf).inter_wedge_level >= 1);
     }
 }
 
@@ -371,6 +406,7 @@ int main() {
     subpel_levels_name_a_refinement();
     joint_search_levels_name_a_plan();
     cwp_levels_name_a_plan();
+    wedge_levels_name_a_plan();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();

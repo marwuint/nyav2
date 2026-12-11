@@ -197,6 +197,7 @@ constexpr int picture_border = 288;
 ) {
     return {
         .cwp = resolve(config.inter_tools.cwp, preset.cwp),
+        .wedge = resolve(config.inter_tools.wedge, preset.wedge),
     };
 }
 

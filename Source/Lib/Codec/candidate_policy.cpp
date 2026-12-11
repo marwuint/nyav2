@@ -1017,6 +1017,29 @@ InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
         weighted = 2;
         break;
     }
+    auto& wedges = plan.exact_budget[static_cast<size_t>(InterTool::Wedge)];
+    switch (speed.inter_wedge_level) {
+    case 0:
+        wedges = 0;
+        break;
+    case 1:
+        plan.wedge_pairs = 1;
+        plan.wedge_margin = 10;
+        plan.wedges_scored = 1;
+        wedges = 1;
+        break;
+    case 2:
+        plan.wedge_pairs = 2;
+        plan.wedge_margin = 20;
+        plan.wedges_scored = 2;
+        wedges = 1;
+        break;
+    default:
+        plan.wedge_pairs = all_candidates;
+        plan.wedges_scored = 4;
+        wedges = 2;
+        break;
+    }
     return plan;
 }
 

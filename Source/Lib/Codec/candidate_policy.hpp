@@ -516,6 +516,12 @@ struct InterToolPlan {
     uint8_t cwp_pairs = 0;
     uint8_t cwp_margin = no_margin;
     bool cwp_all_weights = false;
+    // Wedges: the compound candidates, cheapest first and within `wedge_margin` percent of
+    // the cheapest candidate, that try wedges (0: none), and the wedges of each, best first
+    // by the estimate of `add_wedge_candidates`, that are predicted and scored.
+    uint8_t wedge_pairs = 0;
+    uint8_t wedge_margin = no_margin;
+    uint8_t wedges_scored = 0;
 
     [[nodiscard]] constexpr size_t budget(InterTool tool) const {
         return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];

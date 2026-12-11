@@ -842,6 +842,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         | flag_if(intra && leaf.luma.mrl_index > 0, CellFlag::UsesMrl)
         | flag_if(leaf.skip, CellFlag::Skip)
         | flag_if(leaf.is_inter && leaf.inter.skip_mode, CellFlag::SkipMode)
+        | flag_if(leaf.is_inter && leaf.inter.wedge >= 0, CellFlag::MaskedCompound)
     );
     for (int r = 0; r < block_height_mi(block.size); ++r) {
         for (int c = 0; c < block_width_mi(block.size); ++c) {
@@ -894,6 +895,12 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
             info.cwp = leaf.inter.cwp;
+            info.wedge = leaf.inter.wedge < 0
+                             ? no_wedge
+                             : static_cast<uint8_t>(
+                                   static_cast<unsigned>(leaf.inter.wedge)
+                                   | (leaf.inter.wedge_sign ? unsigned{wedge_sign_bit} : 0U)
+                               );
         }
         record_filter_block(
             sequence_,

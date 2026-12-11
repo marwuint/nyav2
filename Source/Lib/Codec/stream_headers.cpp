@@ -125,8 +125,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     // translational prediction from one reference or the average of two, with one
     // interpolation filter and one vector precision per frame, and the tools of the
     // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
-    // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, masked compounds
-    // and their implicit masks, optical flow, vector refinement, the adaptive and sign-derived
+    // syntax: TIP, global motion, BRU, the warp and inter-intra motion modes, the implicit
+    // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
     // differences, per-block precision and the bank of recent vectors.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
@@ -138,7 +138,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .extend_warp = false,
     };
     inter.enable_six_param_warp_delta = false;
-    inter.enable_masked_compound = false;
+    inter.enable_masked_compound = sequence.inter_tools.wedge;
     inter.enable_refmvbank = false;
     inter.tip = TipMode::Disabled;
     inter.enable_tip_hole_fill = false;

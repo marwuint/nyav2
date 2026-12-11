@@ -516,6 +516,13 @@ constexpr std::array tool_options{
         },
         .help = "compound weights other than the plain average (enable_cwp)",
     },
+    ToolOption{
+        .name = "--wedge",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.wedge;
+        },
+        .help = "compounds blended along a wedge (enable_masked_compound)",
+    },
 };
 
 struct DecisionOption {

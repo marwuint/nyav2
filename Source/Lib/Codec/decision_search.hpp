@@ -23,8 +23,10 @@
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/scan.hpp"
 #include "Entropy/tx_writer.hpp"
+#include "Inter/blend.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
+#include "Inter/masks.hpp"
 #include "Inter/motion_search.hpp"
 #include "Inter/mv_prediction.hpp"
 #include "Intra/cfl.hpp"
@@ -108,6 +110,7 @@ enum class CellFlag : uint8_t {
     UsesMrl = 1U << 3U, // UsesMrls
     Skip = 1U << 4U, // Skips
     SkipMode = 1U << 5U, // SkipModes
+    MaskedCompound = 1U << 6U, // CompGroupIdxs
 };
 
 [[nodiscard]] constexpr unsigned flag_if(bool on, CellFlag flag) {
@@ -176,6 +179,10 @@ struct ModeDecisionScratch::Buffers {
         // unless the sequence has compound weights and the block is NEAR_NEARMV, which codes
         // one (cwp_idx), or skip mode, which takes its vector predictor's.
         int8_t cwp = cwp_equal;
+        // WedgeIndex of a compound blended along a wedge (comp_group_idx 1 with
+        // COMPOUND_WEDGE), -1 for the average; and wedge_sign.
+        int8_t wedge = -1;
+        bool wedge_sign = false;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -424,6 +431,8 @@ struct ModeDecisionScratch::Buffers {
         inter_predictions.resize(refs_per_frame + max_compound_pairs + 1);
         list_predictions.resize(list_slots * list_slot_samples);
         joint_target.resize(list_slot_samples);
+        wedge_mask.resize(list_slot_samples);
+        wedge_prefix.resize(size_t{64} * 65);
         inter_candidates.reserve(512);
     }
 
@@ -578,6 +587,11 @@ struct ModeDecisionScratch::Buffers {
     // The source a compound's vector is searched against in joint refinement
     // (`search_joint_mv`), a block of at most 64x64 samples.
     std::vector<Sample> joint_target;
+    // The wedge mask of the block being predicted, a block of at most 64x64 weights, and the
+    // prefix sums of the rows of a pair's difference of errors that rank its wedges
+    // (`add_wedge_candidates`): 64 rows of 65 sums. 4 KB and 17 KB a worker.
+    std::vector<MaskWeight> wedge_mask;
+    std::vector<int32_t> wedge_prefix;
 };
 
 namespace decision {
@@ -1647,6 +1661,14 @@ class SuperblockSearch {
     // prediction cost. The two list predictions are the pair's: a weight costs one average
     // and one SATD.
     void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
+
+    // Adds, for the compound candidates nearest the best (`candidates` in ascending order of
+    // prediction cost, `count` of them), the candidates blended along their most promising
+    // wedges, each with its prediction cost. A wedge is estimated without its mask: the sum of
+    // absolute errors of each sample from the list that has most of it, read from prefix sums
+    // of the rows (`wedge_runs`), which gives all 68 wedges and both signs of a pair for about
+    // the cost of one prediction.
+    void add_wedge_candidates(PartitionBlock const& block, size_t count, InterToolPlan const& plan);
 
     // The inter candidates of a block before or after its intra decision: the policy's
     // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by
