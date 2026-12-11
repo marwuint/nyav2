@@ -3,6 +3,7 @@ module_tests = [
   'block_geometry_test',
   'delta_q_test',
   'first_pass_test',
+  'global_motion_test',
   'inter_decision_test',
   'intra_coder_test',
   'learned_features_test',

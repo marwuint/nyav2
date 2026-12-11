@@ -545,6 +545,13 @@ constexpr std::array tool_options{
         .help = "extend a neighbouring model across a block edge",
     },
     ToolOption{
+        .name = "--global-motion",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.global_motion;
+        },
+        .help = "estimate reference rotation, zoom and affine motion",
+    },
+    ToolOption{
         .name = "--wedge",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.wedge;

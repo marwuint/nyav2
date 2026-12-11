@@ -82,6 +82,16 @@ InterFrame make_inter_frame(
     prediction.sb_size = sequence.superblock_size;
     prediction.order_hint = static_cast<int>(frame.order_hint);
     for (size_t i = 0; std::cmp_less(i, refs); ++i) {
+        if (params.global_motion) {
+            auto const& gm = params.global_motion->models[i];
+            if (gm.type != GlobalMotionType::Identity) {
+                tools.global_motion[i] = true;
+                prediction.gm_type[i] = gm.type == GlobalMotionType::RotZoom
+                                            ? WarpModelType::RotZoom
+                                            : WarpModelType::Affine;
+                prediction.gm_params[i].params = gm.params;
+            }
+        }
         int const hint = derived.order_hints[i];
         prediction.order_hints[i] = hint;
         int const distance = relative_dist(prediction.order_hint, hint);

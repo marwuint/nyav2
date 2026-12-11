@@ -162,6 +162,9 @@ struct InterFrameChoice {
     bool skip_mode_present = false;
     // Whether the frame projects the references' saved motion (use_ref_frame_mvs).
     bool use_ref_frame_mvs = false;
+    // Chosen after the references are reconstructed. The models always use
+    // the default predictor, so later headers need no saved parameters.
+    std::optional<GlobalMotionParams> global_motion{};
 };
 
 // What the picture manager sets up for a picture's frame header, in decode order: the decoder

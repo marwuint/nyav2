@@ -5,6 +5,7 @@
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/tpl.hpp"
+#include "Codec/warp_search.hpp"
 #include "Common/inter_mode.hpp"
 #include "Common/order_hint.hpp"
 #include "Entropy/frame_context.hpp"
@@ -180,10 +181,6 @@ namespace {
 // REFMVS_LIMIT: the largest vector component 7.22 saves.
 constexpr int32_t refmvs_limit = 2047;
 
-// AV2 spec 7.22 for one 8x8 position and the block it saves: the block's vectors (the encoder
-// codes no wedge, warp, global motion, optical flow, refinement or TIP, so they are its own)
-// within REFMVS_LIMIT, a single list copied to the other, a pair ordered as the process
-// orders it, compressed.
 // allowList of 7.22 for the 8x8 position at (`x`, `y`) of a wedge compound: a list is left
 // out where the other has nearly all of the position's 64 weights.
 [[nodiscard]] std::array<bool, 2> wedge_lists(
@@ -228,10 +225,19 @@ SavedMv saved_mv(
     }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
-        Mv const mv = (block.inter_mode == PredictionMode::WarpNewMv
-                       || block.inter_mode == PredictionMode::WarpMv)
-                          ? grid.unit(y / 4, x / 4).sub_mv[list]
-                          : block.mv[list];
+        Mv mv = (block.inter_mode == PredictionMode::WarpNewMv
+                 || block.inter_mode == PredictionMode::WarpMv)
+                    ? grid.unit(y / 4, x / 4).sub_mv[list]
+                    : block.mv[list];
+        // 7.22 projects GLOBALMV at the 8x8 centre. Spatial SubMvs
+        // still hold the block vector (7.13.3.19 only writes useWarp=1).
+        if (block.inter_mode == PredictionMode::GlobalMv && frame.inter.global_motion
+            && is_inter_ref_frame(ref)) {
+            auto const& model = frame.inter.global_motion->models[static_cast<size_t>(ref)];
+            if (model.type != GlobalMotionType::Identity) {
+                mv = warp_sub_mv(WarpModel{model.params}, x, y);
+            }
+        }
         if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit
             && std::abs(mv.col) <= refmvs_limit) {
             refs[list] = ref;

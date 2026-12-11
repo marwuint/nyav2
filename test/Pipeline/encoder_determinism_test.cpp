@@ -287,6 +287,7 @@ EncoderConfig inter_tools() {
     config.inter_tools.warp_mv = nyav2::ToolSwitch::On;
     config.inter_tools.warp_delta = nyav2::ToolSwitch::On;
     config.inter_tools.warp_extend = nyav2::ToolSwitch::On;
+    config.inter_tools.global_motion = nyav2::ToolSwitch::On;
     config.inter_tools.local_warp = nyav2::ToolSwitch::On;
     config.inter_tools.wedge = nyav2::ToolSwitch::On;
     return config;

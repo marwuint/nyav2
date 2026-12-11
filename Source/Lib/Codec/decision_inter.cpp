@@ -521,12 +521,15 @@ void SuperblockSearch::predict_inter_block(
             }
             Picture const& reference =
                 picture_.references[static_cast<uint8_t>(choice.refs[list])]->reconstruction();
-            if (choice.motion >= MotionMode::LocalWarp) {
+            auto const ref = static_cast<size_t>(choice.refs[list]);
+            bool const global =
+                choice.mode == PredictionMode::GlobalMv && inter_->tools.global_motion[ref];
+            if (global || choice.motion >= MotionMode::LocalWarp) {
                 InterPredView const
                     view(buffers_.compound_prediction[list].data(), width, width, height);
                 predict_warp(
                     reference.coded_plane(plane),
-                    choice.model,
+                    global ? inter_->prediction.gm_params[ref] : choice.model,
                     {.pred = view,
                      .x = (block.mi_col >> sx) * 4,
                      .y = (block.mi_row >> sy) * 4,
@@ -1015,7 +1018,9 @@ Mv SuperblockSearch::add_reference_candidates(
             slot
         );
     }
-    add_inter_candidate({.refs = single, .mode = PredictionMode::GlobalMv}, slot);
+    if (!inter_->tools.global_motion[slot] || warp_search_size(block.size)) {
+        add_inter_candidate({.refs = single, .mode = PredictionMode::GlobalMv}, slot);
+    }
     if (std::optional<MotionEstimate> const estimate = motion_estimate(block, ref)) {
         for (FullpelMatch const& match : estimate->area) {
             motion.area.push_back(to_mv(match.mv));
@@ -1072,7 +1077,12 @@ void SuperblockSearch::add_compound_candidates(
             slot
         );
     };
-    add(PredictionMode::GlobalGlobalMv, 0, 0, {});
+    // The list cache is keyed by translational MV, so only use it for
+    // GLOBAL_GLOBALMV when both models are identity.
+    if (!inter_->tools.global_motion[static_cast<size_t>(refs[0])]
+        && !inter_->tools.global_motion[static_cast<size_t>(refs[1])]) {
+        add(PredictionMode::GlobalGlobalMv, 0, 0, {});
+    }
     for (int i = 0; i < first_drls; ++i) {
         for (int j = 0; j < second_drls; ++j) {
             add(PredictionMode::NearNearMv, i, j, {});

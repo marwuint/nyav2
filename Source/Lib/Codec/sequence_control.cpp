@@ -201,6 +201,7 @@ constexpr int picture_border = 288;
         .warp_delta = resolve(config.inter_tools.warp_delta, preset.warp_delta),
         .warp_mv = resolve(config.inter_tools.warp_mv, preset.warp_mv),
         .warp_extend = resolve(config.inter_tools.warp_extend, preset.warp_extend),
+        .global_motion = resolve(config.inter_tools.global_motion, preset.global_motion),
         .wedge = resolve(config.inter_tools.wedge, preset.wedge),
     };
 }

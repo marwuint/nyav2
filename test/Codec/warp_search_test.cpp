@@ -103,4 +103,5 @@ int main() {
     fit_neighbours();
     gradient_solve();
     subblock_centres();
+    return check_result();
 }
