@@ -157,9 +157,10 @@ struct PictureFeatures {
     // Of the transform types tried, those (best first by their cost with plain rounding) that
     // the trellis quantizes again; 255 for all.
     uint8_t tx_type_trellis_count = 1;
-    // How the search chooses levels: 0 plain rounding, 1 the trellis with its fast options,
-    // 2 with its full options (Codec/rdoq.hpp).
-    uint8_t quantizer_level = 2;
+    // How the search chooses levels (Codec/rdoq.hpp): 0 plain rounding; 1 the whole-block
+    // search for TCQ blocks and the trellis with its fast options for the others; 2 the
+    // trellis with its fast options; 3 with its full options.
+    uint8_t quantizer_level = 3;
     // Motion estimation ahead of mode decision (Codec/motion_estimation.hpp): 0 none (intra
     // pictures); from 1 the hierarchical search and the window search of every aligned block,
     // with the window radius `motion_search_radius` around each of the hierarchical search's

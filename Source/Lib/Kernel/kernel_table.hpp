@@ -28,6 +28,7 @@
 #include "Quant/qmatrix.hpp"
 #include "Quant/quantize.hpp"
 #include "Quant/rounding.hpp"
+#include "Quant/tcq_block_search.hpp"
 #include "Quant/tcq_search.hpp"
 #include "Transform/forward_2d.hpp"
 #include "Transform/inverse_2d.hpp"
@@ -100,6 +101,8 @@ struct KernelTable {
         TcqTrellis& trellis,
         TcqScratch& scratch
     );
+    void (*tcq_block_candidates)(TcqBlockArgs const& args, TcqBlockScratch& scratch);
+    void (*tcq_block_walk)(TcqBlockArgs const& args, TcqBlockScratch& scratch);
     CoeffError (*coeff_error)(std::span<Coeff const> coeff, std::span<Coeff const> dqcoeff);
     // Plain rounding (Quant/rounding.hpp): where a block ends, the rounded levels with and
     // without TCQ, and the TCQ indices of a block.

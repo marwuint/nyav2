@@ -21,6 +21,7 @@
 #include "Kernel/kernel_table.hpp"
 #include "Quant/level_contexts.hpp"
 #include "Quant/rounding.hpp"
+#include "Quant/tcq_block_search.hpp"
 #include "Quant/tcq_search.hpp"
 #include "Transform/secondary.hpp"
 
@@ -1258,6 +1259,83 @@ struct Bench {
                }));
     }
 
+    // The two kernels of the whole-block TCQ search (Quant/tcq_block_search.hpp) over the first
+    // `count` scan positions of a 32x32 luma transform, on levels that fall off along the
+    // scan as a moderate quantizer leaves them. `tcq_search_<count>` is the exact trellis on
+    // the same number of positions, without the pass that fills its coefficients.
+    void block_walk(int count, int64_t iterations) const {
+        auto const fc = std::make_unique<nyav2::FrameContext>();
+        nyav2::init_default(*fc, 120, false);
+        auto const tables = std::make_unique<nyav2::CoeffRateTables>();
+        static_cast<void>(tables->refresh(*fc));
+        auto const scratch = std::make_unique<nyav2::TcqBlockScratch>();
+        std::vector<nyav2::Coeff> const zeros(size_t{32} * 32);
+        std::array<uint8_t, 16> const neighbours{};
+        nyav2::CoeffBlock const syntax{
+            .coeffs = zeros,
+            .tx_size = nyav2::TxSize::Tx32x32,
+            .tx_type = nyav2::TxType::DctDct,
+            .plane = 0,
+            .plane_bsize = nyav2::BlockSize::Block64x64,
+            .neighbours =
+                {.above = std::span{neighbours}.first(8), .left = std::span{neighbours}.first(8)},
+            .flags = {.allow_tcq = true},
+        };
+        nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, syntax);
+        // A fixed seed: every build must time the same inputs.
+        std::mt19937 rng(37); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        constexpr std::array<int32_t, 2> dequant{160, 200};
+        constexpr int log_scale = 1; // `tx_scale` of a 32x32 transform
+        constexpr int64_t level_units = 16;
+        std::vector<nyav2::Coeff> coeff(size_t{32} * 32);
+        std::vector<int32_t> steps(size_t{32} * 32, dequant[1]);
+        steps[0] = dequant[0];
+        std::vector<int64_t> scaled(size_t{32} * 32);
+        for (int c = 0; c < count; ++c) {
+            // Up to six levels at the start of the scan, one at the end of the search: a
+            // level is 2^(3 + log_scale) coefficient units per step.
+            int64_t const top =
+                (dequant[1] * std::max<int64_t>(1, 6 - ((6 * c) / count))) / level_units;
+            coeff[static_cast<size_t>(ctx.scan.scan[static_cast<size_t>(c)])] =
+                static_cast<nyav2::Coeff>(std::uniform_int_distribution<int64_t>(-top, top)(rng));
+        }
+        nyav2::scale_coefficients(
+            coeff,
+            steps,
+            nyav2::quant_table_bits + log_scale + 1 + nyav2::rounding_bits,
+            scaled
+        );
+        nyav2::TcqBlockArgs const args{
+            .rate = &ctx,
+            .coeff = coeff,
+            .scaled = scaled,
+            .dequant = dequant,
+            .step = {},
+            .log_scale = log_scale,
+            .depth = nyav2::BitDepth::Ten,
+            .end = count,
+            .rdmult = 1'500'000,
+            .dc_only = true,
+        };
+        // A search first: each kernel is then timed alone on the scratch it left.
+        std::vector<int32_t> levels(size_t{32} * 32);
+        std::vector<uint8_t> states(size_t{32} * 32);
+        static_cast<void>(
+            nyav2::tcq_block_search(args, {}, *scratch, {.level = levels, .state = states})
+        );
+        report(
+            std::format("tcq_block_candidates_{}", count),
+            measure(repeats, iterations, [&](int64_t) {
+                kernels.tcq_block_candidates(args, *scratch);
+                return static_cast<uint64_t>(scratch->zero[0]) + scratch->fixed[0][2];
+            })
+        );
+        report(std::format("tcq_block_walk_{}", count), measure(repeats, iterations, [&](int64_t) {
+                   kernels.tcq_block_walk(args, *scratch);
+                   return static_cast<uint64_t>(scratch->cost[0]) + scratch->from[0][0];
+               }));
+    }
+
     void others(int64_t iterations) {
         report(
             "hadamard_8x8",
@@ -1557,6 +1635,7 @@ void quant_cases(Bench const& bench, int64_t const scaled) {
     }
     for (int const count : {16, 64, 256, 1024}) {
         bench.trellis(count, std::max<int64_t>((scaled / 32) / count, 100));
+        bench.block_walk(count, std::max<int64_t>((scaled / 32) / count, 100));
     }
 }
 

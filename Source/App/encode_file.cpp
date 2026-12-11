@@ -376,10 +376,11 @@ constexpr std::array<std::pair<std::string_view, CoefficientTool>, 3> coefficien
     },
 };
 
-constexpr std::array<std::pair<std::string_view, QuantizerChoice>, 4> quantizer_choices{
+constexpr std::array<std::pair<std::string_view, QuantizerChoice>, 5> quantizer_choices{
     {
         {"preset", QuantizerChoice::SpeedFeature},
         {"rounding", QuantizerChoice::Rounding},
+        {"block-search", QuantizerChoice::BlockSearch},
         {"fast-trellis", QuantizerChoice::FastTrellis},
         {"trellis", QuantizerChoice::Trellis},
     },
@@ -556,8 +557,8 @@ constexpr std::array decision_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_name(text, quantizer_choices, options.config.decisions.quantizer);
             },
-        .help = "how mode decision picks levels: preset (default), rounding, fast-trellis or "
-                "trellis",
+        .help = "how mode decision picks levels: preset (default), rounding, block-search, "
+                "fast-trellis or trellis",
     },
     DecisionOption{
         .name = "--decision-map-in",

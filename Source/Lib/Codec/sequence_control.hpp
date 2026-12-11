@@ -112,6 +112,8 @@ enum class QuantizerChoice : uint8_t {
     SpeedFeature,
     // Plain rounding.
     Rounding,
+    // The whole-block search for TCQ blocks, the trellis with its fast options for the others.
+    BlockSearch,
     // The trellis with its fast options.
     FastTrellis,
     // The trellis with its full options.

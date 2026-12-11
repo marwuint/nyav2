@@ -1571,6 +1571,58 @@ RdoqResult tcq_quantize(
     return result;
 }
 
+RdoqResult tcq_block_quantize(
+    RdoqBlock const& block,
+    RdoqWorkspace& work,
+    QuantOutput const& out,
+    RdoqSink* const sink
+) {
+    CoeffRateContext const& ctx = *block.rate;
+    std::span<int16_t const> const scan = ctx.scan.scan;
+    Facts const facts = compute_facts(block, true, work.step, work.scaled);
+    int const end = search_end(block, facts, true);
+    TcqBlockArgs const args{
+        .rate = &ctx,
+        .coeff = block.coeff,
+        .scaled = facts.scaled,
+        .dequant = block.quant.quantizer.dequant,
+        .step = block.quant.matrices.inverse.empty() ? std::span<int32_t const>{} : facts.step,
+        .log_scale = block.quant.log_scale,
+        .depth = block.depth,
+        .end = end,
+        .rdmult = block.rdmult,
+        .dc_only = dc_only_allowed(block.syntax),
+    };
+    int const eob = tcq_block_search(
+        args,
+        {.candidates = block.kernels->tcq_block_candidates, .walk = block.kernels->tcq_block_walk},
+        work.tcq_block,
+        {.level = work.alt_level, .state = work.states}
+    );
+    std::ranges::fill(out.qcoeff, 0);
+    for (int c = 0; c < eob; ++c) {
+        auto const pos = as_index(scan[as_index(c)]);
+        int32_t const level = work.alt_level[as_index(c)];
+        out.qcoeff[pos] = block.coeff[pos] < 0 ? -level : level;
+    }
+    RdoqResult const result = pick_best(
+        block,
+        facts,
+        work,
+        out,
+        {
+            .states = std::span<uint8_t const>{work.states}.first(as_index(eob)),
+            .rate = 0,
+            .found = false,
+            .eob = eob,
+        }
+    );
+    if (sink != nullptr) {
+        log_samples(block, work, out.qcoeff, result.eob, end, *sink);
+    }
+    return result;
+}
+
 } // namespace nyav2
 
 // NOLINTEND(bugprone-signed-bitwise)

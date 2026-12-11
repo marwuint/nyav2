@@ -270,6 +270,9 @@ RdoqResult SuperblockSearch::quantize(
         return round_levels(block, out);
     }
     if (rate_context.use_tcq) {
+        if (quantizer_level_ == 1) {
+            return tcq_block_quantize(block, *buffers_.rdoq, out);
+        }
         return tcq_quantize(block, tcq_options_, *buffers_.rdoq, out);
     }
     return rdoq_quantize(block, rdoq_options_, *buffers_.rdoq, out);
