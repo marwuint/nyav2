@@ -1620,12 +1620,10 @@ class SuperblockSearch {
     // from the first `predictors` entries of each reference's stack, and with each
     // reference's refined NEWMV vector in `new_mvs`, NEW_NEWMV, NEAR_NEWMV and NEW_NEARMV.
     void add_compound_candidates(
-        PartitionBlock const& block,
         std::array<int8_t, 2> refs,
         size_t slot,
         int predictors,
-        std::array<Mv, 2> const& new_mvs,
-        InterToolPlan const& plan
+        std::array<Mv, 2> const& new_mvs
     );
 
     // The pairs of the block's references the policy has the search try, in the frame's
@@ -1635,8 +1633,7 @@ class SuperblockSearch {
         InterFeatures const& features,
         std::span<int const> chosen,
         int predictors,
-        std::span<Mv const> new_mvs,
-        InterToolPlan const& plan
+        std::span<Mv const> new_mvs
     );
 
     // Keeps the `keep` candidates of least prediction cost (luma SATD and the mode info rate
@@ -1654,6 +1651,15 @@ class SuperblockSearch {
     [[nodiscard]] RdCost inter_prediction_cost(
         PartitionBlock const& block,
         InterCandidate const& candidate
+    );
+
+    // Joint refinement: searches the new vectors of the compound candidates nearest the best
+    // (`candidates` in ascending order of prediction cost) again for the pair, each against
+    // the other list's prediction, and puts the result in the candidate's place where its
+    // prediction cost is less. True when a candidate changed (the order is then stale).
+    [[nodiscard]] bool refine_joint_candidates(
+        PartitionBlock const& block,
+        InterToolPlan const& plan
     );
 
     // Adds, for the NEAR_NEARMV candidates nearest the best (`candidates` in ascending order

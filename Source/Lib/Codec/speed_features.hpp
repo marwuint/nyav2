@@ -210,10 +210,11 @@ struct PictureFeatures {
     // Pairs of the ranked references the inter search tries as compounds (the plain average);
     // 0 turns reference_select off.
     uint8_t inter_compound_count = 2;
-    // Joint refinement of a compound's vectors (`inter_tool_plan`): each vector searched again
-    // against the other's prediction. 0 none: the pair takes each reference's NEWMV vector;
-    // 1 NEW_NEWMV, each vector once; 2 NEW_NEARMV and NEAR_NEWMV as well, the new vector
-    // against the near one's prediction; 3 NEW_NEWMV twice.
+    // Joint refinement of a compound's vectors (`inter_tool_plan`), in the prediction-cost
+    // stage: each new vector searched again against the other list's prediction. 0 none: the
+    // pair takes each reference's NEWMV vector; 1 the best NEW_NEWMV candidate within 10% of
+    // the best candidate; 2 the best two within 25%, NEW_NEARMV and NEAR_NEWMV as well;
+    // 3 every such candidate, NEW_NEWMV twice round.
     uint8_t inter_joint_search = 0;
     // Compound weights (cwp_idx, `inter_tool_plan`), tried in the prediction-cost stage on the
     // NEAR_NEARMV candidates nearest the best: 0 none; 1 the best pair, the weights in the

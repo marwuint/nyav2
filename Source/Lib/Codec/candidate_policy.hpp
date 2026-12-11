@@ -504,11 +504,14 @@ struct InterToolPlan {
         all_candidates,
     };
 
-    // Joint refinement of the vectors of a compound: the times each vector of NEW_NEWMV is
-    // searched again against the other's prediction (0: the pair takes each reference's own
-    // NEWMV vector), and whether the new vector of NEW_NEARMV and NEAR_NEWMV is searched
-    // against the near vector's prediction.
-    uint8_t joint_rounds = 0;
+    // Joint refinement of the vectors of a compound: the NEW_NEWMV candidates, cheapest first
+    // and within `joint_margin` percent of the cheapest candidate, whose vectors are searched
+    // again, each against the other's prediction (0: every pair keeps each reference's own
+    // NEWMV vector); the times each vector is searched; and whether NEW_NEARMV and NEAR_NEWMV
+    // count as well, the new vector searched against the near vector's prediction.
+    uint8_t joint_candidates = 0;
+    uint8_t joint_margin = no_margin;
+    uint8_t joint_rounds = 1;
     bool joint_near = false;
     // Compound weights: the NEAR_NEARMV candidates, cheapest first and within `cwp_margin`
     // percent of the cheapest candidate, whose other weights are tried (0: none), and

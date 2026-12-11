@@ -993,9 +993,24 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
 
 InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     InterToolPlan plan;
-    plan.joint_rounds =
-        speed.inter_joint_search >= 3 ? 2 : std::min<uint8_t>(speed.inter_joint_search, 1);
-    plan.joint_near = speed.inter_joint_search >= 2;
+    switch (speed.inter_joint_search) {
+    case 0:
+        break;
+    case 1:
+        plan.joint_candidates = 1;
+        plan.joint_margin = 10;
+        break;
+    case 2:
+        plan.joint_candidates = 2;
+        plan.joint_margin = 25;
+        plan.joint_near = true;
+        break;
+    default:
+        plan.joint_candidates = all_candidates;
+        plan.joint_rounds = 2;
+        plan.joint_near = true;
+        break;
+    }
     auto& weighted = plan.exact_budget[static_cast<size_t>(InterTool::Weighted)];
     switch (speed.inter_cwp_level) {
     case 0:

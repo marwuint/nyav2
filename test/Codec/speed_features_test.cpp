@@ -187,21 +187,27 @@ void subpel_levels_name_a_refinement() {
 
 void joint_search_levels_name_a_plan() {
     struct Expected {
+        uint8_t candidates;
+        uint8_t margin;
         uint8_t rounds;
         bool near;
     };
 
+    constexpr uint8_t all = nyav2::all_candidates;
+    constexpr uint8_t any = nyav2::no_margin;
     constexpr std::array<Expected, 4> expected{
         {
-            {.rounds = 0, .near = false},
-            {.rounds = 1, .near = false},
-            {.rounds = 1, .near = true},
-            {.rounds = 2, .near = true},
+            {.candidates = 0, .margin = any, .rounds = 1, .near = false},
+            {.candidates = 1, .margin = 10, .rounds = 1, .near = false},
+            {.candidates = 2, .margin = 25, .rounds = 1, .near = true},
+            {.candidates = all, .margin = any, .rounds = 2, .near = true},
         },
     };
     for (size_t level = 0; level < expected.size(); ++level) {
         PictureFeatures const speed{.inter_joint_search = static_cast<uint8_t>(level)};
         nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.joint_candidates == expected[level].candidates);
+        CHECK(plan.joint_margin == expected[level].margin);
         CHECK(plan.joint_rounds == expected[level].rounds);
         CHECK(plan.joint_near == expected[level].near);
     }

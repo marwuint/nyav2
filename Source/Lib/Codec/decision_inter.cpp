@@ -1008,12 +1008,10 @@ Mv SuperblockSearch::add_reference_candidates(
 }
 
 void SuperblockSearch::add_compound_candidates(
-    PartitionBlock const& block,
     std::array<int8_t, 2> const refs,
     size_t const slot,
     int const predictors,
-    std::array<Mv, 2> const& new_mvs,
-    InterToolPlan const& plan
+    std::array<Mv, 2> const& new_mvs
 ) {
     ReferencePrediction const& prediction = buffers_.inter_predictions[slot];
     int const limit = std::min(predictors, max_compound_predictors);
@@ -1040,47 +1038,14 @@ void SuperblockSearch::add_compound_candidates(
             add(PredictionMode::NearNearMv, i, j, {});
         }
     }
-    // The NEW vectors: each reference's own search result, or with joint refinement the
-    // vectors searched again for the pair around its first predictors (the other entries
-    // take them too).
-    std::array<Mv, 2> new_new = new_mvs;
-    std::array<Mv, 2> new_near = new_mvs;
-    std::array<Mv, 2> near_new = new_mvs;
-    bool const fits =
-        static_cast<size_t>(block_width(block.size)) * static_cast<size_t>(block_height(block.size))
-        <= ModeDecisionScratch::Buffers::list_slot_samples;
-    if (plan.joint_rounds > 0 && fits) {
-        auto const& first = prediction.stack.candidates[0];
-        new_new = search_joint_pair(block, refs, new_mvs, first.mv, plan.joint_rounds);
-        if (plan.joint_near) {
-            new_near[0] = search_joint_mv(
-                block,
-                refs[0],
-                new_mvs[0],
-                first.mv[0],
-                luma_list_prediction(block, refs[1], first.mv[1], InterpFilter::EightTap, 1)
-            );
-            near_new[1] = search_joint_mv(
-                block,
-                refs[1],
-                new_mvs[1],
-                prediction.list_mvs[1][0],
-                luma_list_prediction(
-                    block,
-                    refs[0],
-                    prediction.list_mvs[0][0],
-                    InterpFilter::EightTap,
-                    0
-                )
-            );
-        }
-    }
+    // The NEW vectors are each reference's own search result; the ranking stage searches the
+    // promising ones again for the pair (`refine_joint_candidates`).
     for (int drl = 0; drl < stack_drls; ++drl) {
-        add(PredictionMode::NewNewMv, drl, 0, new_new);
-        add(PredictionMode::NewNearMv, drl, 0, drl == 0 ? new_near : new_mvs);
+        add(PredictionMode::NewNewMv, drl, 0, new_mvs);
+        add(PredictionMode::NewNearMv, drl, 0, new_mvs);
     }
     for (int drl = 0; drl < std::min(first_drls, second_drls); ++drl) {
-        add(PredictionMode::NearNewMv, drl, drl, drl == 0 ? near_new : new_mvs);
+        add(PredictionMode::NearNewMv, drl, drl, new_mvs);
     }
 }
 
@@ -1089,8 +1054,7 @@ void SuperblockSearch::search_compounds(
     InterFeatures const& features,
     std::span<int const> const chosen,
     int const predictors,
-    std::span<Mv const> const new_mvs,
-    InterToolPlan const& plan
+    std::span<Mv const> const new_mvs
 ) {
     CompoundFeatures compound{.block = features.block, .references = {}};
     for (int const ref : chosen) {
@@ -1129,12 +1093,10 @@ void SuperblockSearch::search_compounds(
             false
         );
         add_compound_candidates(
-            block,
             pair_refs,
             slot,
             std::min(predictors, compound_predictors),
-            {new_mvs[pair.first], new_mvs[pair.second]},
-            plan
+            {new_mvs[pair.first], new_mvs[pair.second]}
         );
     }
 }
@@ -1149,6 +1111,68 @@ RdCost SuperblockSearch::inter_prediction_cost(
         inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
     );
     return satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
+}
+
+bool SuperblockSearch::refine_joint_candidates(
+    PartitionBlock const& block,
+    InterToolPlan const& plan
+) {
+    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    RdCost const best = candidates.front().score;
+    bool moved = false;
+    uint8_t searched = 0;
+    for (size_t i = 0; i < candidates.size() && searched < plan.joint_candidates; ++i) {
+        InterCandidate const& candidate = candidates[i];
+        if (!within_margin(candidate.score, best, plan.joint_margin)) {
+            break;
+        }
+        InterChoice const& choice = candidate.choice;
+        bool const both = choice.mode == PredictionMode::NewNewMv;
+        bool const one = plan.joint_near
+                         && (choice.mode == PredictionMode::NewNearMv
+                             || choice.mode == PredictionMode::NearNewMv);
+        if (!is_compound(choice) || choice.skip_mode || !(both || one)) {
+            continue;
+        }
+        ++searched;
+        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
+        std::array<Mv, 2> const& stack = prediction.stack.candidates[choice.drl[0]].mv;
+        InterCandidate joint = candidate;
+        if (both) {
+            joint.choice.mv =
+                search_joint_pair(block, choice.refs, choice.mv, stack, plan.joint_rounds);
+        } else {
+            size_t const list = choice.mode == PredictionMode::NewNearMv ? 0 : 1;
+            size_t const fixed = 1 - list;
+            Mv const pred = list == 0 ? stack[0] : prediction.list_mvs[1][choice.drl[1]];
+            joint.choice.mv[list] = search_joint_mv(
+                block,
+                choice.refs[list],
+                choice.mv[list],
+                pred,
+                luma_list_prediction(
+                    block,
+                    choice.refs[fixed],
+                    choice.mv[fixed],
+                    InterpFilter::EightTap,
+                    fixed
+                )
+            );
+        }
+        joint.choice = codable_choice(joint.choice, prediction);
+        bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
+            return c.choice == joint.choice;
+        });
+        if (known) {
+            continue;
+        }
+        joint.score = inter_prediction_cost(block, joint);
+        if (joint.score < candidate.score) {
+            candidates[i] = joint;
+            moved = true;
+        }
+    }
+    return moved;
 }
 
 void SuperblockSearch::add_weighted_candidates(
@@ -1313,14 +1337,25 @@ void SuperblockSearch::rank_inter_candidates(
     bool const weights = plan.cwp_pairs > 0 && inter_->tools.enable_cwp;
     bool const wedges =
         plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
+    // Joint refinement holds its target in a list slot.
+    bool const joint = plan.joint_candidates > 0
+                       && static_cast<size_t>(block_width(block.size))
+                                  * static_cast<size_t>(block_height(block.size))
+                              <= ModeDecisionScratch::Buffers::list_slot_samples
+                       && std::ranges::any_of(candidates, [](InterCandidate const& c) {
+                              return is_compound(c.choice) && !c.choice.skip_mode;
+                          });
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !weights && !wedges) {
+        && !weights && !wedges && !joint) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
         candidate.score = inter_prediction_cost(block, candidate);
     }
     std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+    if (joint && refine_joint_candidates(block, plan)) {
+        std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+    }
     if ((weights || wedges) && !candidates.empty()) {
         size_t const plain = candidates.size();
         if (weights) {
@@ -1387,7 +1422,7 @@ void SuperblockSearch::search_inter(
     // Compounds and skip mode, on blocks of 8x8 and more (the syntax also allows thin ones).
     bool const two_lists = std::min(block_width(block.size), block_height(block.size)) >= 8;
     if (two_lists && inter_->tools.reference_select && chosen.size() >= 2) {
-        search_compounds(block, inter_features, chosen, predictors, new_mvs, plan);
+        search_compounds(block, inter_features, chosen, predictors, new_mvs);
     }
     if (two_lists && inter_->tools.skip_mode_present) {
         std::array<int8_t, 2> const pair = skip_mode_pair(block);
