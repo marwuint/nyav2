@@ -47,6 +47,9 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         // camera clips. Only a new coded video sequence can change the choice.
         header_.screen_content.screen_content_tools =
             picture.screen_content ? SeqForce::PerFrame : SeqForce::Off;
+        auto& transform = header_.transform_quant_entropy;
+        transform.enable_fsc = picture.screen_content && sequence_.fsc;
+        transform.enable_idtx_intra = transform.enable_fsc;
         // startCVS: no slot stays valid.
         entries_ = {};
         context_.slots = {};

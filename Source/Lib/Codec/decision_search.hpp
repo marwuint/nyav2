@@ -108,6 +108,7 @@ enum class CellFlag : uint8_t {
     UsesMrl = 1U << 3U, // UsesMrls
     Skip = 1U << 4U, // Skips
     SkipMode = 1U << 5U, // SkipModes
+    Fsc = 1U << 6U, // FscModes
 };
 
 [[nodiscard]] constexpr unsigned flag_if(bool on, CellFlag flag) {
@@ -204,6 +205,7 @@ struct ModeDecisionScratch::Buffers {
         TxPartition tx_partition = TxPartition::None;
         LumaTx luma_tx{};
         PaletteChoice palette{};
+        bool fsc = false;
         // The chroma transform blocks, U's then V's, whose levels came from the trellis.
         uint8_t chroma_trellis = 0;
         bool is_inter = false;
@@ -1154,6 +1156,7 @@ class SuperblockSearch {
         LumaTx tx{};
         bool has_coefficients = false;
         PaletteChoice palette{};
+        bool fsc = false;
     };
 
     [[nodiscard]] PaletteTokensSyntax palette_tokens(
@@ -1680,6 +1683,7 @@ class SuperblockSearch {
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;
     Palette active_palette_{};
+    bool fsc_ = false;
     // The superblock's quantizer (Codec/delta_q.hpp) and lambda.
     SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;

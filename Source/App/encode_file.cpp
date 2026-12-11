@@ -468,6 +468,15 @@ constexpr std::array structure_options{
         .help = "block copy on screen key pictures (default 0, requires --screen-content)",
     },
     StructureOption{
+        .name = "--fsc",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.fsc);
+            },
+        .help = "forward skip coding and intra IDTX in screen sequences (default 0)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =

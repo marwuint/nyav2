@@ -110,7 +110,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
         }
     }
     if (choices.empty()) {
-        choices.push_back(TxChoice{});
+        choices.push_back(TxChoice{.type = fsc_ ? TxType::Idtx : TxType::DctDct});
     }
     size_t const primaries = choices.size();
     // The secondary transforms, on the primary types that carry one.
@@ -419,6 +419,21 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
         if (choice.cost < best.cost) {
             best = choice;
         }
+    }
+    // AV2 spec 5.20.5.5 and 5.20.8.2. Compare the best plain predictor with
+    // the same mode using identity transforms throughout the luma block.
+    if (tools_.allow_screen_content_tools && fsc_allowed(tools_, block.size)) {
+        restore_checkpoint(saved);
+        fsc_ = true;
+        LumaMode const mode = best.cost < infeasible_cost ? best.luma : LumaMode{};
+        Rate const rate = mode_info_rate(mode_syntax(block, mode, UvPredictionMode::Dc, false));
+        LumaChoice const choice =
+            search_luma_mode(block, features, mode, rate, std::min(bound, best.cost), saved);
+        if (choice.cost < best.cost) {
+            best = choice;
+            best.fsc = true;
+        }
+        fsc_ = false;
     }
     if (tools_.allow_screen_content_tools && sequence_.palette) {
         search_palette(block, features, std::min(bound, best.cost), best, saved);

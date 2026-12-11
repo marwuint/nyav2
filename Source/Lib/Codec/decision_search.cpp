@@ -115,6 +115,7 @@ SuperblockSearch::SuperblockSearch(
     };
     tools_ = intra_frame_tools(sequence, picture.is_intra());
     tools_.allow_screen_content_tools = picture.screen_content;
+    tools_.enable_idtx_intra = sequence.fsc && picture.frame.screen_sequence;
     tools_.allow_intrabc = picture.frame.allow_intrabc;
     if (tools_.allow_intrabc) {
         motion_grid_ = coding_.mode_info.mv_ref_grid();
@@ -262,8 +263,8 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     }
     BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
     NY_ASSERT(info != nullptr);
-    unsigned flags =
-        flag_if(info->skip, CellFlag::Skip) | flag_if(info->skip_mode, CellFlag::SkipMode);
+    unsigned flags = flag_if(info->fsc_mode, CellFlag::Fsc) | flag_if(info->skip, CellFlag::Skip)
+                     | flag_if(info->skip_mode, CellFlag::SkipMode);
     if (!info->is_inter) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).
@@ -693,7 +694,7 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
-    if (syntax.palette.size != 0 || syntax.tools.allow_intrabc) {
+    if (syntax.palette.size != 0 || syntax.tools.allow_intrabc || syntax.tools.enable_idtx_intra) {
         return inter_ == nullptr ? rates_.intra_mode_info(syntax)
                                  : rates_.inter_frame_mode_info(inter_frame_syntax(syntax));
     }
@@ -748,7 +749,8 @@ Rate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
-    uint64_t const key = (uint64_t{2} << 40U) | (static_cast<uint64_t>(syntax.is_inter) << 16U)
+    uint64_t const key = (uint64_t{2} << 40U) | (static_cast<uint64_t>(syntax.fsc_mode) << 17U)
+                         | (static_cast<uint64_t>(syntax.is_inter) << 16U)
                          | (static_cast<uint64_t>(to_index(syntax.block_size)) << 8U)
                          | static_cast<uint64_t>(to_index(syntax.partition));
     Rate const* const known = buffers_.memo.find(key);
@@ -808,6 +810,7 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
     }
     syntax.chroma_size = block.size;
     syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
+    syntax.luma.fsc_mode = fsc_;
     syntax.chroma = chroma_mode_syntax(uv, cfl);
     syntax.neighbours = intra_mode_neighbours(
         block.mi_row,
@@ -817,6 +820,7 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
         tile_,
         [&](int row, int col) {
             return IntraNeighbour{
+                .fsc_mode = context_.has(grid(row, col), CellFlag::Fsc),
                 .uses_mrl = context_.has(grid(row, col), CellFlag::UsesMrl) ? 1 : 0,
                 .intrabc = tools_.allow_intrabc && context_.has(grid(row, col), CellFlag::Skip),
             };
@@ -852,6 +856,7 @@ BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition)
     return {
         .block_size = size,
         .is_inter = inter_block_,
+        .fsc_mode = fsc_,
         .tx_mode_select = true,
         .partition = partition,
     };
@@ -863,7 +868,8 @@ TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) cons
     }
     return {
         .tx_size = size,
-        .enable_intra_ist = sequence_.intra_tools.ist,
+        .fsc_mode = fsc_,
+        .enable_intra_ist = sequence_.intra_tools.ist && !fsc_,
         .intra_mode = intra_dir(luma, size),
     };
 }
@@ -895,7 +901,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         | flag_if(is_smooth(leaf.uv), CellFlag::UvSmooth)
         | flag_if(intra && leaf.uv == UvPredictionMode::Cfl, CellFlag::UvCfl)
         | flag_if(intra && leaf.luma.mrl_index > 0, CellFlag::UsesMrl)
-        | flag_if(leaf.skip, CellFlag::Skip)
+        | flag_if(leaf.fsc, CellFlag::Fsc) | flag_if(leaf.skip, CellFlag::Skip)
         | flag_if(leaf.is_inter && leaf.inter.skip_mode, CellFlag::SkipMode)
     );
     for (int r = 0; r < block_height_mi(block.size); ++r) {
@@ -939,6 +945,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
         if (tools_.allow_screen_content_tools) {
             coding_.palettes[coding_.mode_info.cell(block.mi_row, block.mi_col)] = leaf.palette;
         }
+        info.fsc_mode = leaf.fsc;
         info.mode = static_cast<uint8_t>(leaf.luma.mode);
         info.angle_delta = leaf.luma.angle_delta;
         info.mrl_index = leaf.is_inter ? 0 : leaf.luma.mrl_index;
@@ -976,6 +983,7 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
     // The same split of the mode info rate as the search's, so the costs agree to the unit:
     // the luma part with the transform size, then what chroma adds.
     bool const chroma = planes_ > 1;
+    fsc_ = leaf.fsc;
     active_palette_ = leaf.palette.palette;
     Rate const mode_info = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, chroma, leaf.cfl));
     Rate map{};
@@ -1014,6 +1022,7 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
                  )
                        .cost;
     }
+    fsc_ = false;
     finish_block(block, leaf);
     return total;
 }

@@ -94,8 +94,9 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
         .integer_mv = SeqForce::PerFrame,
     };
     TransformQuantEntropyTools& tools = header.transform_quant_entropy;
-    tools.enable_fsc = false;
-    tools.enable_idtx_intra = false;
+    // AV2 spec 5.4.8: enabling FSC implies intra IDTX.
+    tools.enable_fsc = screen_sequence && sequence.fsc;
+    tools.enable_idtx_intra = tools.enable_fsc;
     tools.enable_intra_ist = sequence.intra_tools.ist;
     tools.enable_inter_ist = false;
     // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.

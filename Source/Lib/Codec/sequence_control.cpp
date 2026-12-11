@@ -314,6 +314,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.screen_content = config.screen_content;
     seq.palette = config.palette;
     seq.intrabc = config.intrabc;
+    seq.fsc = config.fsc;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
     seq.lookahead_tools = config.lookahead_tools;
     bool const planned = config.rate_control_mode == RateControlMode::Vbr

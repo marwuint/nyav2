@@ -230,6 +230,7 @@ struct EncoderConfig {
     ScreenContent screen_content = ScreenContent::Off;
     bool palette = true;
     bool intrabc = false;
+    bool fsc = false;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
     LookaheadConfig lookahead_tools{};
@@ -365,6 +366,7 @@ class SequenceControl {
     ScreenContent screen_content = ScreenContent::Off;
     bool palette = true;
     bool intrabc = false;
+    bool fsc = false;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};

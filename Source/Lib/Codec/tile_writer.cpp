@@ -102,6 +102,7 @@ class TileWriter {
     ) {
         IntraFrameTools tools = intra_frame_tools(sequence, picture.is_intra());
         tools.allow_screen_content_tools = picture.screen_content;
+        tools.enable_idtx_intra = sequence.fsc && picture.frame.screen_sequence;
         tools.allow_intrabc = picture.frame.allow_intrabc;
         tools.delta_q_present = picture.delta_q_res.has_value();
         if (filters.gdf) {
@@ -124,9 +125,11 @@ class TileWriter {
         return tools;
     }
 
-    [[nodiscard]] CoeffCodingFlags coefficient_flags(bool is_inter) const {
+    [[nodiscard]] CoeffCodingFlags coefficient_flags(bool is_inter, bool fsc) const {
         CoeffCodingFlags flags = intra_coefficient_flags(sequence_.decisions.coefficient_tool);
         flags.is_inter = is_inter;
+        flags.fsc_mode = fsc;
+        flags.enable_fsc = tools_.enable_idtx_intra;
         return flags;
     }
 
@@ -436,6 +439,7 @@ class TileWriter {
         write_delta_q(syntax);
         syntax.luma =
             {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
+        syntax.luma.fsc_mode = info->fsc_mode;
         syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
         syntax.neighbours = intra_mode_neighbours(
             r,
@@ -448,6 +452,7 @@ class TileWriter {
                     picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
                 NY_ASSERT(neighbour != nullptr);
                 return IntraNeighbour{
+                    .fsc_mode = neighbour->fsc_mode,
                     .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
                     .intrabc = tools_.allow_intrabc && neighbour->is_inter
                 };
@@ -528,6 +533,7 @@ class TileWriter {
                 .block_size = block.size,
                 .is_inter = info->is_inter,
                 .skip = info->skip,
+                .fsc_mode = info->fsc_mode,
                 .tx_mode_select = true,
                 .partition = tx_partition,
             }
@@ -543,7 +549,7 @@ class TileWriter {
         }
         int eob_u = 0;
         for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, info->is_inter, place, eob_u);
+            eob_u = write_tx_block(block, luma, info->is_inter, info->fsc_mode, place, eob_u);
         });
     }
 
@@ -553,6 +559,7 @@ class TileWriter {
         PartitionBlock const& block,
         LumaMode luma,
         bool is_inter,
+        bool fsc,
         TxBlockPlace const& place,
         int eob_u
     ) {
@@ -590,7 +597,7 @@ class TileWriter {
             .plane_bsize = subsampled_size(block.size, ss_x, ss_y),
             .neighbours = {.above = above, .left = left},
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
-            .flags = coefficient_flags(is_inter),
+            .flags = coefficient_flags(is_inter, fsc),
         };
         auto const write_type = [&](int const coded) {
             if (place.plane == 0) {
@@ -598,7 +605,8 @@ class TileWriter {
                     .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
                                         : TxTypeContext{
                                               .tx_size = place.size,
-                                              .enable_intra_ist = sequence_.intra_tools.ist,
+                                              .fsc_mode = fsc,
+                                              .enable_intra_ist = sequence_.intra_tools.ist && !fsc,
                                               .intra_mode = intra_dir(luma, place.size),
                                           },
                     .tx_type = tx_type,

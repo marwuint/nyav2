@@ -25,6 +25,36 @@ def pattern(clip: Path, depth: int) -> conformance.FrameFormat:
     return conformance.FrameFormat(width, height, depth)
 
 
+def check_fsc(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: int) -> None:
+    # Isolated dots favour direct coding of spatial residuals with IDTX.
+    width, height = 136, 80
+    clip = scratch / "sparse.y4m"
+    tag = "420p10" if depth == 10 else "420"
+    with clip.open("wb") as out:
+        out.write(f"YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C{tag}\nFRAME\n".encode())
+        samples = [
+            217 if (x * 19 + y * 31 + x * y) % 97 < 3 else 37
+            for y in range(height) for x in range(width)
+        ] + [128] * (width * height // 2)
+        out.write(bytes(samples) if depth == 8 else struct.pack(f"<{len(samples)}H", *(4 * v for v in samples)))
+    stream, recon = scratch / "fsc.ivf", scratch / "fsc.yuv"
+    results = []
+    for enabled, threads in (("0", 1), ("1", 1), ("1", 4)):
+        encode(encoder, clip, stream, recon, 125, threads, [
+            "--screen-content", "force", "--palette", "0", "--fsc", enabled,
+            "--sb-size", "64", "--preset", "8",
+            "--rate-model", "exact" if depth == 8 else "estimated",
+        ])
+        results.append((stream.read_bytes(), recon.read_bytes()))
+    if results[1] != results[2]:
+        raise AssertionError("FSC differs between thread counts")
+    if len(results[1][0]) >= len(results[0][0]):
+        raise AssertionError("no FSC saving on isolated dots")
+    errors = judge(stream, recon, conformance.FrameFormat(width, height, depth), decoders, scratch)
+    if errors:
+        raise AssertionError(errors)
+
+
 def check(encoder: Path, avm: Path, dav2d: Path) -> None:
     decoders = {
         "avmdec": conformance.find_tool("avmdec", None, avm),
@@ -33,6 +63,7 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
     with tempfile.TemporaryDirectory() as temp:
         scratch = Path(temp)
         for depth in (8, 10):
+            check_fsc(encoder, decoders, scratch, depth)
             clip = scratch / "screen.y4m"
             fmt = pattern(clip, depth)
             expected = None
