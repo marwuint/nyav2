@@ -204,6 +204,12 @@ FrameHeader make_frame_header(
     FrameHeader frame =
         make_key_frame_header(sequence, header, picture.qindex, plan.display_order, filters);
     frame.allow_screen_content_tools = picture.screen_content;
+    if (picture.frame.allow_intrabc) {
+        // AV2 spec 5.18.3.4 and Annex A. Copy from the pre-filter reconstruction.
+        // Global copy with filters enabled counts as two decodes.
+        frame.force_integer_mv = true;
+        frame.intrabc = IntraBcParams{.allow_global = true, .allow_local = true};
+    }
     frame.order_hint = picture.frame.order_hint;
     frame.delta_q_res = picture.delta_q_res;
     uint32_t const refresh =

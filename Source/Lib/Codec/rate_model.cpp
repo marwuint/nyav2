@@ -194,6 +194,12 @@ Rate ExactRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
     Rate const rate = counter_.intra_mode_info(*scratch_, syntax);
     restore_mode_info(*scratch_, *source_);
+    if (syntax.use_intrabc) {
+        scratch_->intrabc_mode_cdf = source_->intrabc_mode_cdf;
+        scratch_->intrabc_bv_precision_cdf = source_->intrabc_bv_precision_cdf;
+        scratch_->skip_txfm_cdfs = source_->skip_txfm_cdfs;
+        scratch_->ndvc = source_->ndvc;
+    }
     return rate;
 }
 

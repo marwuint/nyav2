@@ -459,6 +459,15 @@ constexpr std::array structure_options{
         .help = "search luma palettes on screen pictures (default 1, requires --screen-content)",
     },
     StructureOption{
+        .name = "--intrabc",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.intrabc);
+            },
+        .help = "block copy on screen key pictures (default 0, requires --screen-content)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =

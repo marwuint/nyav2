@@ -1361,6 +1361,16 @@ class SuperblockSearch {
         bool has_coefficients = true;
     };
 
+    [[nodiscard]] IntrabcSyntax copy_syntax(PartitionBlock const& block, Mv mv) const;
+    [[nodiscard]] Mv find_copy(PartitionBlock const& block) const;
+    RdCost code_copy(PartitionBlock const& block, LeafDecision const& leaf);
+    RdCost search_copy(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound,
+        LeafOutcome& out
+    );
+
     // Searches the modes of a block; leaves it coded with the best. In an inter picture with
     // `intra_after_inter` the inter candidates come first.
     RdCost search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out);

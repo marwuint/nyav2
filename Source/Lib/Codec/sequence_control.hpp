@@ -229,6 +229,7 @@ struct EncoderConfig {
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     ScreenContent screen_content = ScreenContent::Off;
     bool palette = true;
+    bool intrabc = false;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
     LookaheadConfig lookahead_tools{};
@@ -363,6 +364,7 @@ class SequenceControl {
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     ScreenContent screen_content = ScreenContent::Off;
     bool palette = true;
+    bool intrabc = false;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};

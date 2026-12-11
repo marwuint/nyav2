@@ -1068,7 +1068,9 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
     if (leaf.is_inter) {
         record.mode = leaf.inter.mode;
         record.is_inter = true;
-        record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
+        if (leaf.inter.refs[0] != intra_frame) {
+            record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
+        }
         record.mv = leaf.inter.mv;
     }
     return record;

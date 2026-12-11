@@ -102,6 +102,7 @@ class TileWriter {
     ) {
         IntraFrameTools tools = intra_frame_tools(sequence, picture.is_intra());
         tools.allow_screen_content_tools = picture.screen_content;
+        tools.allow_intrabc = picture.frame.allow_intrabc;
         tools.delta_q_present = picture.delta_q_res.has_value();
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;
@@ -300,6 +301,7 @@ class TileWriter {
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
         inter_modes_ = superblock.inter_modes;
+        copy_modes_ = superblock.copy_modes;
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
             PartitionNeighbours const neighbours = partition_neighbours(
@@ -329,7 +331,7 @@ class TileWriter {
             leaf
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
-        NY_ASSERT(tx_types_.empty() && inter_modes_.empty());
+        NY_ASSERT(tx_types_.empty() && inter_modes_.empty() && copy_modes_.empty());
         superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
     }
 
@@ -445,7 +447,10 @@ class TileWriter {
                 BlockModeInfo const* const neighbour =
                     picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
                 NY_ASSERT(neighbour != nullptr);
-                return IntraNeighbour{.uses_mrl = neighbour->mrl_index > 0 ? 1 : 0};
+                return IntraNeighbour{
+                    .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
+                    .intrabc = tools_.allow_intrabc && neighbour->is_inter
+                };
             }
         );
         // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
@@ -453,6 +458,14 @@ class TileWriter {
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+        if (tools_.allow_intrabc && info->is_inter) {
+            syntax.use_intrabc = true;
+            NY_ASSERT(!copy_modes_.empty());
+            syntax.intrabc = copy_modes_.front();
+            copy_modes_ = copy_modes_.subspan(1);
+            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
+            syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
+        }
         PaletteDirection direction = PaletteDirection::Rows;
         if (tools_.allow_screen_content_tools && !info->is_inter) {
             // AV2 spec 5.20.8.1. The cache reads the final neighbours.
@@ -637,6 +650,7 @@ class TileWriter {
     std::span<Coeff const> coefficients_;
     std::span<TxChoice const> tx_types_;
     std::span<InterModeSyntax const> inter_modes_;
+    std::span<IntrabcSyntax const> copy_modes_;
 };
 
 } // namespace

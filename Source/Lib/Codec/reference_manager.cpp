@@ -82,6 +82,10 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
     FrameSetup& frame = picture.frame;
     frame.screen_sequence = header_.screen_content.screen_content_tools == SeqForce::PerFrame;
     picture.screen_content &= frame.screen_sequence;
+    frame.allow_intrabc = sequence_.intrabc && picture.screen_content && picture.is_intra()
+                          && sequence_.sequence_superblock_size != BlockSize::Block256x256;
+    frame.copy_reorder = header_.inter.drl_reorder;
+    frame.max_bvp_drl_bits = header_.inter.max_bvp_drl_bits;
     frame.context = context_;
     // get_disp_order_hint recovers it from its low bits and the slots' order hints.
     frame.order_hint =

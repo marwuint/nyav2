@@ -5,6 +5,7 @@ module_tests = [
   'first_pass_test',
   'inter_decision_test',
   'intra_coder_test',
+  'intrabc_test',
   'learned_features_test',
   'learned_policy_test',
   'loop_filter_test',

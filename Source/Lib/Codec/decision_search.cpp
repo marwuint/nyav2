@@ -115,6 +115,10 @@ SuperblockSearch::SuperblockSearch(
     };
     tools_ = intra_frame_tools(sequence, picture.is_intra());
     tools_.allow_screen_content_tools = picture.screen_content;
+    tools_.allow_intrabc = picture.frame.allow_intrabc;
+    if (tools_.allow_intrabc) {
+        motion_grid_ = coding_.mode_info.mv_ref_grid();
+    }
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
@@ -182,6 +186,7 @@ void SuperblockSearch::run() {
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
     superblock_.inter_modes.clear();
+    superblock_.copy_modes.clear();
     RdCost const applied = apply(root_);
     NY_ASSERT(applied == cost);
     superblock_.cost = applied;
@@ -515,7 +520,7 @@ void SuperblockSearch::push_state(
         .planes_end = planes_end,
         .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
     };
-    if (inter_ != nullptr) {
+    if (inter_ != nullptr || tools_.allow_intrabc) {
         // The motion of the rectangle: its units, and the records of the blocks whose top-left
         // lies in it (a block coded inside the rectangle lies inside it).
         ModeInfoGrid& grid = coding_.mode_info;
@@ -566,7 +571,7 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
         copy_context_run(context.first(run.size()), run);
         context = context.subspan(run.size());
     });
-    if (inter_ != nullptr) {
+    if (inter_ != nullptr || tools_.allow_intrabc) {
         ModeInfoGrid& grid = coding_.mode_info;
         BlockRect const& rect = checkpoint.rect;
         int const row_end = std::min(rect.mi_row + block_height_mi(rect.size), sequence_.mi_rows);
@@ -688,7 +693,7 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
-    if (syntax.palette.size != 0) {
+    if (syntax.palette.size != 0 || syntax.tools.allow_intrabc) {
         return inter_ == nullptr ? rates_.intra_mode_info(syntax)
                                  : rates_.inter_frame_mode_info(inter_frame_syntax(syntax));
     }
@@ -813,11 +818,25 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
         [&](int row, int col) {
             return IntraNeighbour{
                 .uses_mrl = context_.has(grid(row, col), CellFlag::UsesMrl) ? 1 : 0,
+                .intrabc = tools_.allow_intrabc && context_.has(grid(row, col), CellFlag::Skip),
             };
         }
     );
     int const h = block_height_mi(block.size);
     int const w = block_width_mi(block.size);
+    if (tools_.allow_intrabc) {
+        auto const neighbours = nyav2::inter_neighbours(
+            block.mi_row,
+            block.mi_col,
+            block.size,
+            sequence_.superblock_size,
+            tile_,
+            [&](int row, int col) {
+                return InterNeighbour{.skip = context_.has(grid(row, col), CellFlag::Skip)};
+            }
+        );
+        syntax.neighbour_skips = {neighbours[1].entries[0].skip, neighbours[1].entries[1].skip};
+    }
     syntax.left_joint_mode = context_.joint[grid(block.mi_row + h - 1, block.mi_col - 1)];
     syntax.above_joint_mode = context_.joint[grid(block.mi_row - 1, block.mi_col + w - 1)];
     // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
@@ -888,7 +907,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
                 [((row + static_cast<size_t>(r)) * max_sb_mi) + col + static_cast<size_t>(c)] = 1;
         }
     }
-    if (inter_ != nullptr) {
+    if (inter_ != nullptr || tools_.allow_intrabc) {
         coding_.mode_info.record_motion(motion_record(block, leaf));
     }
 }
@@ -898,6 +917,10 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
     if (!decided.is_inter) {
         place_block(block, decided);
         return code_intra_block(block, decided);
+    }
+    if (tools_.allow_intrabc) {
+        place_block(block, decided);
+        return code_copy(block, decided);
     }
     // The mode info, the motion record, the prediction and the syntax all take the settled
     // choice: neighbours read the first two, so a stale copy desynchronises the decoder.
@@ -940,7 +963,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             quantizer_.qindex,
             leaf.skip
         );
-        if (inter_ != nullptr) {
+        if (inter_ != nullptr || tools_.allow_intrabc) {
             // The block's motion is recorded once it is coded (finish_block).
             coding_.mode_info.forget_motion(
                 {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}

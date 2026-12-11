@@ -36,6 +36,29 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
             clip = scratch / "screen.y4m"
             fmt = pattern(clip, depth)
             expected = None
+            # Repeated patches should make skipped block copies cheaper than
+            # regular intra prediction. Check the decoder with filters on.
+            copies = []
+            for threads in (1, 4):
+                stream = scratch / f"copy-{threads}.ivf"
+                recon = scratch / f"copy-{threads}.yuv"
+                encode(encoder, clip, stream, recon, 125, threads, [
+                    "--screen-content", "force", "--intrabc", "1", "--palette", "0",
+                    "--keyint", "1", "--preset", "8", "--sb-size", "64",
+                ])
+                copies.append((stream.read_bytes(), recon.read_bytes()))
+                if threads == 1:
+                    errors = judge(stream, recon, fmt, decoders, scratch)
+                    if errors:
+                        raise AssertionError(errors)
+            if copies[0] != copies[1]:
+                raise AssertionError("block copy differs between thread counts")
+            encode(encoder, clip, stream, recon, 125, 1, [
+                "--screen-content", "force", "--intrabc", "0", "--palette", "0",
+                "--keyint", "1", "--preset", "8", "--sb-size", "64",
+            ])
+            if len(copies[0][0]) >= len(stream.read_bytes()):
+                raise AssertionError("no saving on repeated patches")
             for mode, threads, palette in (("force", 1, "1"), ("auto", 4, "1"), ("force", 1, "0"), ("off", 1, "0")):
                 stream = scratch / f"{mode}.ivf"
                 recon = scratch / f"{mode}.yuv"

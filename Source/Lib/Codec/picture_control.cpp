@@ -75,6 +75,9 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     if (sequence.screen_content != ScreenContent::Off) {
         palettes.resize(area(sequence.mi_cols, sequence.mi_rows));
     }
+    if (sequence.intrabc) {
+        copies.reserve(sequence.mi_rows, sequence.mi_cols);
+    }
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
     // than twice its 4x4 units.
     auto const units = static_cast<size_t>(sequence.superblock_size_mi)
@@ -93,6 +96,9 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         superblock.coefficients.reserve(samples);
         superblock.tx_types.reserve(units);
         superblock.inter_modes.reserve(units / 4);
+        if (sequence.intrabc) {
+            superblock.copy_modes.reserve(units / 4);
+        }
     }
 }
 
@@ -110,6 +116,7 @@ void CodingState::recycle() {
         superblock.coefficients.clear();
         superblock.tx_types.clear();
         superblock.inter_modes.clear();
+        superblock.copy_modes.clear();
         superblock.cost = 0;
         superblock.estimated_rate = {};
         superblock.committed_rate = {};

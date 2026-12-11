@@ -73,6 +73,9 @@ namespace {
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
     BlockFeatures const features = block_features(block);
+    if (tools_.allow_intrabc) {
+        return search_copy(block, features, bound, out);
+    }
     if (inter_ == nullptr) {
         return search_intra(block, features, infeasible_cost, bound, out);
     }
