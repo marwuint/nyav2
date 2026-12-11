@@ -117,6 +117,20 @@ SuperblockSearch::SuperblockSearch(
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
+        if (!coding_.decisions.warp_banks.empty()) {
+            warp_banks_ = &coding_.decisions.warp_banks[entropy_slot(sb_row_, false) / 2];
+            if (root_.mi_col == tile_.col_begin) {
+                clear_mv_banks(*warp_banks_);
+            }
+            reset_refmv_bank(
+                *warp_banks_,
+                motion_grid_,
+                inter_->prediction,
+                root_.mi_row,
+                root_.mi_col,
+                root_.mi_row == tile_.row_begin
+            );
+        }
     }
     auto const index = static_cast<size_t>(sb_index_);
     if (!picture.decision_log.empty()) {
@@ -536,11 +550,22 @@ void SuperblockSearch::push_state(
         used += run.size();
     });
     stack.context.resize_down(checkpoint.context + used);
+    if (warp_banks_) {
+        auto const& b = *warp_banks_;
+        stack.warp_banks.push_back({b.warp, b.warp_size, b.warp_start, b.warp_hits});
+    }
     stack.checkpoints.push_back(checkpoint);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
+    if (warp_banks_) {
+        auto const& b = stack.warp_banks.back();
+        warp_banks_->warp = b.models;
+        warp_banks_->warp_size = b.size;
+        warp_banks_->warp_start = b.start;
+        warp_banks_->warp_hits = b.hits;
+    }
     std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
     for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
         for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
@@ -579,6 +604,9 @@ void SuperblockSearch::pop_state(StateStack& stack) {
     stack.context.resize_down(checkpoint.context);
     stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
+    if (warp_banks_) {
+        stack.warp_banks.pop_back();
+    }
     stack.checkpoints.pop_back();
 }
 
@@ -854,7 +882,11 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         }
     }
     if (inter_ != nullptr) {
-        coding_.mode_info.record_motion(motion_record(block, leaf));
+        auto const motion = motion_record(block, leaf);
+        coding_.mode_info.record_motion(motion);
+        if (warp_banks_ && motion.is_warp) {
+            update_warp_param_bank(*warp_banks_, motion.ref_frame, {motion.warp, {}}, false);
+        }
     }
 }
 

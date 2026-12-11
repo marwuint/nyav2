@@ -58,6 +58,9 @@ DecisionContexts::DecisionContexts(SequenceControl const& sequence)
           static_cast<size_t>(sequence.sb_rows) * static_cast<size_t>(sequence.superblock_size_mi)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
+    if (sequence.inter_tools.warp_mv || sequence.inter_tools.warp_delta) {
+        warp_banks.resize(entropy.size() / 2);
+    }
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         above_coefficients[static_cast<size_t>(plane)].resize(above_sizes.size());
         left_coefficients[static_cast<size_t>(plane)].resize(left_sizes.size());

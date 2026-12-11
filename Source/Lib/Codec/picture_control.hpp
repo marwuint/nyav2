@@ -226,6 +226,8 @@ struct DecisionContexts {
     // Two entropy states per superblock row and tile column: the one the row's next
     // superblock searches with, and the one the next row starts from.
     std::vector<FrameContext> entropy;
+    // One bank per tile column and superblock row, as for the running entropy state.
+    std::vector<MvBanks> warp_banks;
 };
 
 // The state of a picture while it is being coded (SVT-AV1's child PictureControlSet): block

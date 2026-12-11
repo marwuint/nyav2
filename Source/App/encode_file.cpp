@@ -524,6 +524,27 @@ constexpr std::array tool_options{
         .help = "fit a local warp to neighbouring vectors",
     },
     ToolOption{
+        .name = "--warp-delta",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.warp_delta;
+        },
+        .help = "refine warp parameters with a gradient solve",
+    },
+    ToolOption{
+        .name = "--warp-mv",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.warp_mv;
+        },
+        .help = "predict directly from the warp reference list",
+    },
+    ToolOption{
+        .name = "--warp-extend",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.warp_extend;
+        },
+        .help = "extend a neighbouring model across a block edge",
+    },
+    ToolOption{
         .name = "--wedge",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.wedge;

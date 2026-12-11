@@ -13,7 +13,7 @@
 #include "Codec/rate_model.hpp"
 #include "Codec/rd_cost.hpp"
 #include "Codec/rdoq.hpp"
-#include "Codec/warp_search.hpp"
+#include "Codec/warp_delta.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
@@ -186,6 +186,7 @@ struct ModeDecisionScratch::Buffers {
         bool wedge_sign = false;
         MotionMode motion = MotionMode::Simple;
         WarpModel model{};
+        WarpDelta delta{};
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -335,12 +336,22 @@ struct ModeDecisionScratch::Buffers {
         CopyStack<MvRefUnit> units;
         std::vector<SavedMotion> motion;
 
+        struct SavedWarpBank {
+            decltype(MvBanks::warp) models;
+            decltype(MvBanks::warp_size) size;
+            decltype(MvBanks::warp_start) start;
+            int hits;
+        };
+
+        std::vector<SavedWarpBank> warp_banks;
+
         void clear() {
             checkpoints.clear();
             samples.resize_down(0);
             context.resize_down(0);
             units.resize_down(0);
             motion.clear();
+            warp_banks.clear();
         }
     };
 
@@ -423,6 +434,7 @@ struct ModeDecisionScratch::Buffers {
             stack->context.reserve(64 * sizeof(BlockContext));
             stack->units.reserve(size_t{16} * decision::max_sb_mi * decision::max_sb_mi);
             stack->motion.reserve(4096);
+            stack->warp_banks.reserve(64);
         }
         nodes.reserve(4096);
         for (std::vector<Sample>& plane : inter_prediction) {
@@ -783,7 +795,7 @@ class SuperblockSearch {
 
     void restore_state(StateStack const& stack);
 
-    static void pop_state(StateStack& stack);
+    void pop_state(StateStack& stack);
 
     // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
     // as writable bytes, always in the same order: the partition and coefficient contexts over
@@ -1670,6 +1682,11 @@ class SuperblockSearch {
     // of prediction cost), the candidates with the other compound weights, each with its
     // prediction cost. The two list predictions are the pair's: a weight costs one average
     // and one SATD.
+    [[nodiscard]] bool derive_warp(
+        PartitionBlock const& block,
+        InterChoice& choice,
+        ReferencePrediction const& prediction
+    ) const;
     void add_warp_candidates(PartitionBlock const& block);
     void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
 
@@ -1789,6 +1806,7 @@ class SuperblockSearch {
     // The inter values of an inter picture, null in an intra one, and the mode info grid as
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
+    MvBanks* warp_banks_ = nullptr;
     MvRefGrid motion_grid_;
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.

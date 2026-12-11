@@ -42,6 +42,9 @@ struct IntraToolSet {
 struct InterToolSet {
     bool cwp = false; // enable_cwp: compound weights other than the plain average
     bool local_warp = false;
+    bool warp_delta = false;
+    bool warp_mv = false;
+    bool warp_extend = false;
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
 
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;

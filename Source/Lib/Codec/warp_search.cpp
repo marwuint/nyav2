@@ -106,32 +106,132 @@ void predict_warp(
 
 namespace decision {
 
+// Both ranking and replay go through the decoder's model derivation. A changed
+// stack can make a cached choice unusable, in which case settle_inter falls
+// back to the translational mode with the same vector predictor.
+bool SuperblockSearch::derive_warp(
+    PartitionBlock const& block,
+    InterChoice& choice,
+    ReferencePrediction const& prediction
+) const {
+    MvPredBlock const target = prediction_block(block, choice.refs, false);
+    WarpBlock const area{block.mi_row, block.mi_col, block.size};
+    auto const& stack = prediction.stack;
+    auto const& frame = inter_->prediction;
+    if (choice.motion == MotionMode::LocalWarp) {
+        auto const model =
+            local_warp_candidate(target, frame, motion_grid_, prediction.warp, choice.mv[0]);
+        if (!model) {
+            return false;
+        }
+        choice.model = *model;
+        return true;
+    }
+    if (choice.motion == MotionMode::ExtendWarp) {
+        auto const model = extended_model(
+            target,
+            frame,
+            motion_grid_,
+            prediction.warp,
+            stack.candidates[choice.drl[0]],
+            choice.mv[0]
+        );
+        if (!model) {
+            return false;
+        }
+        choice.model = *model;
+    } else {
+        if (choice.delta.index >= stack.warp_count) {
+            return false;
+        }
+        auto const& base = stack.warp_params[choice.delta.index];
+        if (choice.mode == PredictionMode::WarpMv) {
+            choice.mv[0] = warp_predictor_mv(base, target, frame);
+            choice.model = set_warp_translation(reduce_warp_model(base), area, choice.mv[0]);
+        } else {
+            choice.model = delta_warp_model(area, choice.mv[0], base, choice.delta);
+        }
+    }
+    return setup_shear(choice.model).valid;
+}
+
 void SuperblockSearch::add_warp_candidates(PartitionBlock const& block) {
     auto& candidates = buffers_.inter_candidates;
     size_t const plain = candidates.size();
+    auto const& tools = sequence_.inter_tools;
+    std::array<bool, refs_per_frame> visited{};
     int tried = 0;
     for (size_t i = 0; i < plain && tried < 3; ++i) {
-        InterCandidate candidate = candidates[i];
-        auto& choice = candidate.choice;
-        if (choice.mode != PredictionMode::NewMv) {
+        InterCandidate const seed = candidates[i];
+        if (seed.choice.refs[1] != no_ref_frame) {
+            continue;
+        }
+        auto const& prediction = buffers_.inter_predictions[seed.prediction];
+        auto const score = [&](InterCandidate candidate, PredictionMode mode, MotionMode motion) {
+            candidate.tool = InterTool::Warp;
+            candidate.choice.mode = mode;
+            candidate.choice.motion = motion;
+            if (!derive_warp(block, candidate.choice, prediction)) {
+                return infeasible_cost;
+            }
+            candidate.score = inter_prediction_cost(block, candidate);
+            candidates.push_back(candidate);
+            return candidate.score;
+        };
+        if (tools.warp_mv && !visited[seed.prediction]) {
+            visited[seed.prediction] = true;
+            for (uint8_t index = 0; index < std::min(2, prediction.stack.warp_count); ++index) {
+                if (prediction.stack.warp_params[index] == default_warp_model) {
+                    continue;
+                }
+                auto direct = seed;
+                direct.choice.drl = {};
+                direct.choice.delta.index = index;
+                score(direct, PredictionMode::WarpMv, MotionMode::DeltaWarp);
+            }
+        }
+        if (seed.choice.mode != PredictionMode::NewMv) {
             continue;
         }
         ++tried;
-        auto const& prediction = buffers_.inter_predictions[candidate.prediction];
-        auto const model = local_warp_candidate(
-            prediction_block(block, choice.refs, false),
-            inter_->prediction,
-            motion_grid_,
-            prediction.warp,
-            choice.mv[0]
-        );
-        if (model) {
-            choice.model = *model;
-            choice.motion = MotionMode::LocalWarp;
-            choice.mode = PredictionMode::WarpNewMv;
-            candidate.tool = InterTool::Warp;
-            candidate.score = inter_prediction_cost(block, candidate);
-            candidates.push_back(candidate);
+        if (tools.local_warp) {
+            score(seed, PredictionMode::WarpNewMv, MotionMode::LocalWarp);
+        }
+        if (tools.warp_extend) {
+            score(seed, PredictionMode::WarpNewMv, MotionMode::ExtendWarp);
+        }
+        if (!tools.warp_delta) {
+            continue;
+        }
+        auto const src = std::as_const(picture_.source)
+                             .coded_plane(0)
+                             .subview(
+                                 block.mi_col * 4,
+                                 block.mi_row * 4,
+                                 block_width(block.size),
+                                 block_height(block.size)
+                             );
+        for (uint8_t index = 0; index < 2; ++index) {
+            auto delta = seed;
+            delta.choice.delta.index = index;
+            RdCost best = infeasible_cost;
+            // Each score leaves the prediction used for the next linearisation.
+            for (int iteration = 0; iteration < 4; ++iteration) {
+                auto const cost = score(delta, PredictionMode::WarpNewMv, MotionMode::DeltaWarp);
+                if (cost >= best || iteration == 3) {
+                    break;
+                }
+                best = cost;
+                auto const next =
+                    gradient_warp_delta(src, inter_prediction(block, 0), delta.choice.delta);
+                if (next == delta.choice.delta) {
+                    break;
+                }
+                delta.choice.delta = next;
+            }
+            if (best > seed.score + seed.score / 20) {
+                break;
+            }
         }
     }
 }

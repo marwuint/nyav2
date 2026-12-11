@@ -139,6 +139,7 @@ MvPredBlock SuperblockSearch::prediction_block(
         .size = block.size,
         .ref_frame = {ref_frame(refs[0]), ref_frame(refs[1])},
         .skip_mode = skip_mode,
+        .derive_wrl = warp_banks_ && refs[1] == no_ref_frame && warp_search_size(block.size),
         .tile = mi_tile(tile_),
     };
 }
@@ -158,7 +159,7 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
             inter_->prediction,
             motion_grid_,
             coding_.motion_field,
-            inter_->banks
+            warp_banks_ ? *warp_banks_ : inter_->banks
         ),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
         .warp = inter_->tools.allow_warpmv_mode
@@ -242,7 +243,7 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
                 inter_->tools.frame_precision
             );
             if (at->is_warp) {
-                neighbour.motion_mode = MotionMode::LocalWarp;
+                neighbour.motion_mode = at->motion_mode;
             }
             return neighbour;
         }
@@ -275,6 +276,10 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     mode.ref_frames = {choice.refs[0], choice.refs[1]};
     mode.mode = choice.mode;
     mode.motion_mode = choice.motion;
+    mode.warp_idx = choice.delta.index;
+    if (choice.motion == MotionMode::DeltaWarp && choice.mode == PredictionMode::WarpNewMv) {
+        mode.warp_delta = {.high_precision = true, .deltas = choice.delta.steps};
+    }
     mode.warp_sample_found = prediction.warp.found;
     mode.warp_mv_count = prediction.warp.count;
     mode.precision = precision;
@@ -360,6 +365,10 @@ InterChoice SuperblockSearch::codable_vectors(
         NY_ASSERT(stack.count >= 1);
         choice.drl[1] = 0;
         clamp_drl(0, stack.count);
+        if (choice.mode == PredictionMode::WarpMv) {
+            choice.drl = {};
+            return choice;
+        }
         if (choice.mode == PredictionMode::GlobalMv) {
             choice.drl[0] = 0;
             choice.mv[0] = stack.global_mvs[0];
@@ -373,6 +382,7 @@ InterChoice SuperblockSearch::codable_vectors(
                 return choice;
             }
         }
+        choice.delta = {};
         choice.motion = MotionMode::Simple;
         choice.mode = PredictionMode::NearMv;
         choice.mv[0] = pred;
@@ -1524,20 +1534,12 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(
     }
     ReferencePrediction prediction = choice_prediction(block, choice);
     choice = codable_choice(choice, prediction);
-    if (choice.motion == MotionMode::LocalWarp) {
-        auto const model = local_warp_candidate(
-            prediction_block(block, choice.refs, false),
-            inter_->prediction,
-            motion_grid_,
-            prediction.warp,
-            choice.mv[0]
-        );
-        if (model) {
-            choice.model = *model;
-        } else {
-            choice.motion = MotionMode::Simple;
-            choice.mode = PredictionMode::NewMv;
-        }
+    if (choice.motion >= MotionMode::LocalWarp && !derive_warp(block, choice, prediction)) {
+        choice.mode =
+            choice.mode == PredictionMode::WarpMv ? PredictionMode::NearMv : PredictionMode::NewMv;
+        choice.motion = MotionMode::Simple;
+        choice.delta = {};
+        choice = codable_choice(choice, prediction);
     }
     return prediction;
 }
@@ -1569,6 +1571,7 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.is_inter = true;
         record.ref_frame = {ref_frame(leaf.inter.refs[0]), ref_frame(leaf.inter.refs[1])};
         record.mv = leaf.inter.mv;
+        record.motion_mode = leaf.inter.motion;
         record.is_warp = leaf.inter.motion >= MotionMode::LocalWarp;
         record.warp = leaf.inter.model;
         record.cwp_idx = static_cast<uint8_t>(leaf.inter.cwp);

@@ -1,5 +1,5 @@
 #include "Codec/mode_info.hpp"
-#include "Codec/warp_search.hpp"
+#include "Codec/warp_delta.hpp"
 #include "check.hpp"
 
 namespace {
@@ -44,6 +44,40 @@ void fit_neighbours() {
     CHECK(model->params[5] > warpedmodel_one);
     CHECK(*model == set_warp_translation(*model, {4, 4, target.size}, {}));
     CHECK(!local_warp_candidate(target, frame, grid.mv_ref_grid(), {}, {}));
+    auto const extended = extended_model(target, frame, grid.mv_ref_grid(), ctx, {}, {0, 8});
+    CHECK(extended.has_value());
+    CHECK(*extended == extend_warp_model(n.warp, false, {4, 4, target.size}, {0, 8}));
+    CHECK(!extended_model(target, frame, grid.mv_ref_grid(), {}, {}, {0, 8}));
+}
+
+// A horizontal ramp with a known change of slope along each axis.
+// The two increments are exactly representable in the bitstream.
+void gradient_solve() {
+    std::array<Sample, 256> pred{};
+    std::array<Sample, 256> src{};
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            auto const i = static_cast<size_t>(16 * y + x);
+            pred[i] = static_cast<Sample>(32 + 64 * x);
+            src[i] = static_cast<Sample>(pred[i] + 2 * (x - 7) - (y - 7));
+        }
+    }
+    auto const delta = gradient_warp_delta({src.data(), 16, 16, 16}, {pred.data(), 16, 16, 16}, {});
+    CHECK(delta.steps[0] == 2 && delta.steps[1] == -1);
+    WarpBlock const block{0, 0, BlockSize::Block16x16};
+    auto const model = delta_warp_model(block, {}, {}, delta);
+    CHECK(model.params[2] == warpedmodel_one + 2048);
+    CHECK(model.params[4] == 1024);
+    CHECK(model.params[5] == model.params[2]);
+    auto const affine = delta_warp_model(block, {}, {}, {.index = 1, .steps = {1, 2, 3, 4}});
+    CHECK(affine.params[4] == 3072);
+    CHECK(affine.params[5] == warpedmodel_one + 4096);
+    MvPredBlock const target{
+        .size = block.size,
+        .ref_frame = {inter_ref(0), RefFrame::None},
+        .tile = {0, 8, 0, 8}
+    };
+    CHECK(warp_predictor_mv(model, target, {.mi_rows = 8, .mi_cols = 8}) == Mv{});
 }
 
 void subblock_centres() {
@@ -67,5 +101,6 @@ void subblock_centres() {
 
 int main() {
     fit_neighbours();
+    gradient_solve();
     subblock_centres();
 }

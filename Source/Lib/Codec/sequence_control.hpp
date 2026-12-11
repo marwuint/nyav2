@@ -172,6 +172,9 @@ struct IntraToolConfig {
 struct InterToolConfig {
     ToolSwitch cwp = ToolSwitch::Preset;
     ToolSwitch local_warp = ToolSwitch::Preset;
+    ToolSwitch warp_delta = ToolSwitch::Preset;
+    ToolSwitch warp_mv = ToolSwitch::Preset;
+    ToolSwitch warp_extend = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
 };
 

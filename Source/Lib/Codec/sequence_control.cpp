@@ -198,6 +198,9 @@ constexpr int picture_border = 288;
     return {
         .cwp = resolve(config.inter_tools.cwp, preset.cwp),
         .local_warp = resolve(config.inter_tools.local_warp, preset.local_warp),
+        .warp_delta = resolve(config.inter_tools.warp_delta, preset.warp_delta),
+        .warp_mv = resolve(config.inter_tools.warp_mv, preset.warp_mv),
+        .warp_extend = resolve(config.inter_tools.warp_extend, preset.warp_extend),
         .wedge = resolve(config.inter_tools.wedge, preset.wedge),
     };
 }

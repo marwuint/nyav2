@@ -381,8 +381,9 @@ class TileWriter {
                     info->wedge != no_wedge,
                     precision
                 );
-                if (info->inter_mode == PredictionMode::WarpNewMv) {
-                    neighbour.motion_mode = MotionMode::LocalWarp;
+                if (info->inter_mode == PredictionMode::WarpNewMv
+                    || info->inter_mode == PredictionMode::WarpMv) {
+                    neighbour.motion_mode = picture_.coding->mode_info.motion(*info).motion_mode;
                 }
                 return neighbour;
             }

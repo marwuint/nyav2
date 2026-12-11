@@ -228,7 +228,8 @@ SavedMv saved_mv(
     }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
-        Mv const mv = block.inter_mode == PredictionMode::WarpNewMv
+        Mv const mv = (block.inter_mode == PredictionMode::WarpNewMv
+                       || block.inter_mode == PredictionMode::WarpMv)
                           ? grid.unit(y / 4, x / 4).sub_mv[list]
                           : block.mv[list];
         if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit

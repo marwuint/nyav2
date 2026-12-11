@@ -135,10 +135,11 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .interintra = false,
         .local_warp = sequence.inter_tools.local_warp,
         // Single-reference LOCALWARP is a WARP_NEWMV, gated by DELTAWARP.
-        .delta_warp = sequence.inter_tools.local_warp,
-        .extend_warp = false,
+        .delta_warp = sequence.inter_tools.local_warp || sequence.inter_tools.warp_delta
+                      || sequence.inter_tools.warp_mv || sequence.inter_tools.warp_extend,
+        .extend_warp = sequence.inter_tools.warp_extend,
     };
-    inter.enable_six_param_warp_delta = false;
+    inter.enable_six_param_warp_delta = sequence.inter_tools.warp_delta;
     inter.enable_masked_compound = sequence.inter_tools.wedge;
     inter.enable_refmvbank = false;
     inter.tip = TipMode::Disabled;

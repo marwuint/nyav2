@@ -175,6 +175,7 @@ class Case:
     # slanted line and the last picture, which is the first upside down, on the other (see
     # divided).
     divided: bool = False
+    zoom: bool = False
     # The case whose stream this one's must be smaller than.
     smaller_than: int | None = None
 
@@ -319,6 +320,27 @@ def faded(fmt: conformance.FrameFormat, frames: list[bytes], weights: tuple[int,
         struct.pack(f"<{len(first)}H", *(((16 - w) * a + w * b + 8) >> 4 for a, b in zip(first, flipped)))
         for w in weights
     ]
+
+
+def zoomed(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
+    """Bilinear zoom into the first 10-bit picture by 1/64 per frame."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    out = [frames[0]]
+    for index in range(1, len(frames)):
+        samples = []
+        origin = 0
+        for width, height in fmt.planes:
+            for y in range(height):
+                row, v = divmod(y * (64 - index), 64)
+                for x in range(width):
+                    col, u = divmod(x * (64 - index), 64)
+                    i = origin + row * width + col
+                    top = first[i] * (64 - u) + first[i + 1] * u
+                    bottom = first[i + width] * (64 - u) + first[i + width + 1] * u
+                    samples.append((top * (64 - v) + bottom * v + 2048) >> 12)
+            origin += width * height
+        out.append(struct.pack(f"<{len(first)}H", *samples))
+    return out
 
 
 def divided(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
@@ -604,6 +626,13 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case((202, 118), 8, QPS[0], [*ra, *wedge, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
              frames=9, pan=(12, 6)),
         Case(size, 10, 145, [*ra, "--local-warp", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--warp-delta", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, "--warp-extend", "1"], frames=7, clip=clip, origin=origin, differs_from=first+1),
+        Case(size, 10, 145, [*ra, "--warp-mv", "1", "--warp-delta", "1", "--warp-extend", "1",
+                             "--local-warp", "1", "--tile-columns", "2", "--sb-size", "64"], frames=9,
+             clip=clip, origin=origin),
+        Case(size, 10, 125, [*ra, "--warp-mv", "1", "--warp-delta", "1", "--warp-extend", "1"],
+             frames=5, clip=clip, origin=origin, zoom=True),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
     ]
@@ -817,6 +846,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = faded(cut_fmt, cut_frames, case.fade)
         label += f" faded by {','.join(map(str, case.fade))}"
+    if case.zoom:
+        cut_frames = zoomed(cut_fmt, cut_frames)
+        label += " with a zoom"
     if case.divided:
         if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
