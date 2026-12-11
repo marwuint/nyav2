@@ -670,19 +670,6 @@ Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
     return estimate;
 }
 
-TxBlockRate SuperblockSearch::coefficient_rate(
-    CoeffBlock const& block,
-    std::optional<TxTypeSyntax> const& type
-) {
-    TxBlockRate const estimate = rates_.coefficients(block, type);
-    if (final_) {
-        account(estimate.rate, buffers_.counter.coefficients(running(), block, type).rate, [&] {
-            return buffers_.exact.coefficients(block, type).rate;
-        });
-    }
-    return estimate;
-}
-
 RdCost SuperblockSearch::cost(Rate rate, int64_t sse) const {
     return rd_cost(rdmult_, rate, pixel_distortion(sse));
 }

@@ -26,10 +26,12 @@
 // with their caps) and joined into one pass, since AV2's rate tables are small enough to sit in
 // registers.
 //
-// What stays outside the kernel is what is not a look-up by position: the low-frequency
-// positions (ten of a luma block, one of a chroma block, each with contexts of its own), the
-// last coefficient, the signs (a count) and the escapes (a chain along the scan, over the few
-// positions that have one). `coeff_rate` adds those.
+// A luma block's low-frequency region (the ten positions of its first four anti-diagonals) has
+// neighbours, caps and tables of its own; the kernel adds its rates too, from the first rows of
+// the same map. What stays outside the kernel is what is not a look-up by position: the last
+// coefficient, a first coefficient whose parity is hidden, the first coefficient of a chroma
+// block, the signs (a count) and the escapes (a chain along the scan, over the few positions
+// that have one). `coeff_rate` adds those.
 //
 // The kernel itself (the dispatch table's `level_map_rate`) is Quant/level_map_rate.hpp; this
 // header holds what `coeff_rate` and the kernel share.
@@ -48,6 +50,11 @@ inline constexpr int level_map_luma_base_contexts = 15;
 inline constexpr int level_map_chroma_base_contexts = 8;
 inline constexpr int level_map_luma_br_contexts = 7;
 inline constexpr int level_map_chroma_br_contexts = 4;
+// The low-frequency region of luma: `coeff_base` has 6 symbols there and the 2D class reaches
+// 21 of its contexts (`base_ctx_lf`); `coeff_br` has 14 contexts (`br_ctx_lf`).
+inline constexpr int level_map_lf_symbols = 6;
+inline constexpr int level_map_lf_base_contexts = 21;
+inline constexpr int level_map_lf_br_contexts = 14;
 
 // One transform block of the 2D class (the transform classes with one transformed axis have
 // their own neighbours and stay in the scalar code of `coeff_rate`), luma with or without TCQ,
@@ -66,6 +73,11 @@ struct LevelMapArgs {
     // `base_uv` and `br_uv`, both `[context][symbol]`. Every rate is below 2^14.
     std::span<uint16_t const> base;
     std::span<uint16_t const> br;
+    // Luma: the rate rows of the low-frequency region, `CoeffRateTables::base_lf[txs]` as one
+    // run of `[context][quantizer][symbol]` and `CoeffRateTables::br_lf` as `[context][symbol]`.
+    // Empty for chroma.
+    std::span<uint16_t const> base_lf;
+    std::span<uint16_t const> br_lf;
     int bwl = 2; // log2 of the coded width, 2 to 5
     int height = 4; // coded height, 4 to 32
     int plane = 0;
@@ -79,6 +91,9 @@ struct LevelMapArgs {
     // The scan index of the block's last coefficient (its end of block less one). The rate is
     // that of the positions before it in scan order.
     int last = 0;
+    // The first scan index of the rate: 1 for a luma block whose first coefficient has its
+    // parity hidden (it is coded with a rate of its own), else 0.
+    int first = 0;
 };
 
 // The level map's length for a region of `rows` rows: the rows, their padding,
@@ -105,6 +120,13 @@ struct LevelMapArgs {
     size_t const br =
         static_cast<size_t>(luma ? level_map_luma_br_contexts : level_map_chroma_br_contexts)
         * symbols;
+    size_t const base_lf =
+        static_cast<size_t>(level_map_lf_base_contexts) * 2 * level_map_lf_symbols;
+    size_t const br_lf = static_cast<size_t>(level_map_lf_br_contexts) * symbols;
+    if (luma ? a.base_lf.size() < base_lf || a.br_lf.size() != br_lf || a.first < 0 || a.first > 1
+             : !a.base_lf.empty() || !a.br_lf.empty() || a.first != 0) {
+        return false;
+    }
     return a.rows >= 1 && a.rows <= a.height && a.cols >= 1 && a.cols <= (1 << a.bwl) && a.last >= 0
            && std::cmp_less(a.last, count) && a.coeff.size() == count && a.scan.scan.size() == count
            && a.scan.iscan.size() == count
@@ -115,8 +137,9 @@ struct LevelMapArgs {
 
 // What the kernel returns.
 struct LevelMapRate {
-    // The `coeff_base` and `coeff_br` rates of the positions outside the low-frequency region
-    // (`lf_limits`) whose scan index is below `LevelMapArgs::last`.
+    // The `coeff_base` and `coeff_br` rates of the positions whose scan index is at least
+    // `LevelMapArgs::first` and below `LevelMapArgs::last`; of a chroma block, those of them
+    // outside the low-frequency region (`lf_limits`: every one but the first coefficient).
     int32_t rate = 0;
     // Non-zero levels of the region.
     int32_t nonzero = 0;

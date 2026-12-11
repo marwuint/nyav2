@@ -460,6 +460,8 @@ struct ModeDecisionScratch::Buffers {
     struct QuantizedTx {
         QuantizedTxKey key;
         RdCost cost = 0;
+        // The rate in `cost`: the coefficients and the transform type syntax.
+        Rate rate;
         int eob = 0;
         uint8_t context = 0;
         // Where the residual and reconstruction start in `quantized_residual` and
@@ -730,11 +732,6 @@ class SuperblockSearch {
 
     [[nodiscard]] Rate tx_size_rate(BlockTxSyntax const& syntax);
 
-    [[nodiscard]] TxBlockRate coefficient_rate(
-        CoeffBlock const& block,
-        std::optional<TxTypeSyntax> const& type
-    );
-
     // The final pass's account of one query: the search's rate, the rate the row's state
     // committed, and the exact model's rate when the rates are reported.
     template<class ExactQuery>
@@ -803,6 +800,9 @@ class SuperblockSearch {
         int eob = 0;
         // Whether the levels came from the trellis.
         bool trellis = false;
+        // The rate in `cost` (the coefficients and the transform type syntax), which the
+        // committed block accounts for without costing the levels again.
+        Rate rate;
     };
 
     // How `finish_tx_block` finds the levels of a type.
@@ -887,6 +887,8 @@ class SuperblockSearch {
     // What one quantization of a transform block costs.
     struct TxCandidate {
         RdCost cost = infeasible_cost;
+        // The rate in `cost`: the coefficients and the transform type syntax.
+        Rate rate;
         int eob = 0;
         uint8_t context = 0;
         // The quantizer's own cost of the levels (`RdoqResult::cost`); none for levels taken

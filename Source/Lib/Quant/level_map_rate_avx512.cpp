@@ -17,9 +17,11 @@
 
 #include <immintrin.h>
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 // The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
@@ -264,6 +266,175 @@ struct Contexts {
     return _mm512_reduce_add_epi32(sum);
 }
 
+// Eight bytes, or four 16-bit values, as a 64-bit lane.
+[[nodiscard]] int64_t level_map_lane(void const* const from) {
+    int64_t lane = 0;
+    std::memcpy(&lane, from, sizeof(lane));
+    return lane;
+}
+
+// The first eight columns of four rows of the map from `row`, a row per 64-bit lane.
+[[nodiscard]] __m256i level_map_corner(
+    uint8_t const* const map,
+    ptrdiff_t const stride,
+    ptrdiff_t const row
+) {
+    return _mm256_setr_epi64x(
+        level_map_lane(map + (row * stride)),
+        level_map_lane(map + ((row + 1) * stride)),
+        level_map_lane(map + ((row + 2) * stride)),
+        level_map_lane(map + ((row + 3) * stride))
+    );
+}
+
+// The first four columns of each row of a corner: 16 bytes in raster order.
+[[nodiscard]] __m128i level_map_corner_bytes(__m256i const corner) {
+    return _mm256_castsi256_si128(
+        _mm256_permutevar8x32_epi32(corner, _mm256_setr_epi32(0, 2, 4, 6, 0, 0, 0, 0))
+    );
+}
+
+// The indices of the rates of the block's first four rows and columns in the low-frequency
+// tables, 16 bytes in raster order, before the quantizer is added: `coeff_base_lf` has rows of
+// six symbols, two rows a context (`base_ctx_lf`), and `coeff_br_lf` rows of four
+// (`br_ctx_lf`).
+struct CornerIndices {
+    __m128i coded;
+    __m128i base;
+    __m128i range;
+};
+
+[[nodiscard, gnu::always_inline]] inline CornerIndices level_map_corner_indices(
+    uint8_t const* const map,
+    ptrdiff_t const stride
+) {
+    __m256i const zero = _mm256_setzero_si256();
+    __m256i const five = _mm256_set1_epi8(5);
+    __m256i const here = level_map_corner(map, stride, 0);
+    __m256i const next = level_map_corner(map, stride, 1);
+    // The neighbours of spec 8.3.2, each under its cap: a shift of a lane by a byte is the
+    // next column.
+    __m256i const right = _mm256_min_epu8(_mm256_srli_epi64(here, 8), five);
+    __m256i const below = _mm256_min_epu8(next, five);
+    __m256i const diagonal = _mm256_min_epu8(_mm256_srli_epi64(next, 8), five);
+    __m256i const range = _mm256_add_epi8(_mm256_add_epi8(right, below), diagonal);
+    __m256i const stats = _mm256_add_epi8(
+        range,
+        _mm256_add_epi8(
+            _mm256_min_epu8(_mm256_srli_epi64(here, 16), five),
+            _mm256_min_epu8(level_map_corner(map, stride, 2), five)
+        )
+    );
+    // `base_ctx_lf`: the halved sum under a cap, from an offset. 8 from 0 for the first
+    // coefficient, 6 from 9 on the next anti-diagonal, 4 from 16 beyond.
+    __m256i const caps = _mm256_setr_epi64x(
+        0x0404040404040608,
+        0x0404040404040406,
+        0x0404040404040404,
+        0x0404040404040404
+    );
+    __m256i const offsets = _mm256_setr_epi64x(
+        0x1010101010100900,
+        0x1010101010101009,
+        0x1010101010101010,
+        0x1010101010101010
+    );
+    __m256i const base_context =
+        _mm256_add_epi8(_mm256_min_epu8(_mm256_avg_epu8(stats, zero), caps), offsets);
+    // `br_ctx_lf`: 7 more for every coefficient but the first.
+    __m256i const range_offsets = _mm256_setr_epi64x(
+        0x0707070707070700,
+        0x0707070707070707,
+        0x0707070707070707,
+        0x0707070707070707
+    );
+    __m256i const range_context = _mm256_add_epi8(
+        _mm256_min_epu8(_mm256_avg_epu8(range, zero), _mm256_set1_epi8(6)),
+        range_offsets
+    );
+    __m256i const base_twice = _mm256_add_epi8(base_context, base_context);
+    __m256i const base_four = _mm256_add_epi8(base_twice, base_twice);
+    __m256i const range_twice = _mm256_add_epi8(range_context, range_context);
+    return {
+        .coded = level_map_corner_bytes(here),
+        .base = level_map_corner_bytes(_mm256_add_epi8(
+            _mm256_add_epi8(base_four, _mm256_add_epi8(base_four, base_four)),
+            _mm256_min_epu8(here, five)
+        )),
+        .range = level_map_corner_bytes(
+            _mm256_add_epi8(_mm256_add_epi8(range_twice, range_twice), _mm256_subs_epu8(here, five))
+        ),
+    };
+}
+
+// The sum of the rates of `table` at the indices `at` whose bit of `wanted` is set.
+[[nodiscard, gnu::always_inline]] inline int32_t level_map_corner_rates(
+    uint16_t const* const table,
+    __m128i const at,
+    uint32_t const wanted
+) {
+    alignas(16) std::array<uint8_t, 16> index{};
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    _mm_store_si128(reinterpret_cast<__m128i*>(index.data()), at);
+    int32_t sum = 0;
+    for (uint32_t bits = wanted; bits != 0; bits &= bits - 1) {
+        sum += table[index[static_cast<size_t>(std::countr_zero(bits))]];
+    }
+    return sum;
+}
+
+// The rates of the low-frequency region of a luma block (its first four anti-diagonals), from
+// the scan index `first` and before the last coefficient. Its ten positions lie in the block's
+// first four rows and columns, whose contexts come from six rows of the map at once; ten
+// look-ups from tables of 252 and 56 rates are then cheaper as loads than as eight registers
+// of rates.
+[[nodiscard]] int32_t level_map_lf_sum(
+    LevelMapArgs const& args,
+    std::span<uint8_t const> const levels
+) {
+    ptrdiff_t const width = ptrdiff_t{1} << args.bwl;
+    CornerIndices const corner = level_map_corner_indices(levels.data(), levels_stride(args.bwl));
+    int16_t const* const iscan = args.scan.iscan.data();
+    __m256i const scan_index = _mm256_setr_epi64x(
+        level_map_lane(iscan),
+        level_map_lane(iscan + width),
+        level_map_lane(iscan + (2 * width)),
+        level_map_lane(iscan + (3 * width))
+    );
+    // The region: four columns of the first row, one less of each row below.
+    constexpr __mmask16 region = 0x137F;
+    __mmask16 const reached = _mm256_mask_cmplt_epi16_mask(
+        _mm256_mask_cmpge_epi16_mask(
+            region,
+            scan_index,
+            _mm256_set1_epi16(static_cast<int16_t>(args.first))
+        ),
+        scan_index,
+        _mm256_set1_epi16(static_cast<int16_t>(args.last))
+    );
+    __m128i base = corner.base;
+    if (args.tcq) {
+        uint8_t const* const from = args.quantizer.data();
+        auto const row = [&](ptrdiff_t const at) {
+            int32_t four = 0;
+            std::memcpy(&four, from + (at * width), sizeof(four));
+            return four;
+        };
+        // Six rates on: the second row of the context. A position the scan does not reach has
+        // any quantizer and is not looked up.
+        __m128i const quantizer = _mm_setr_epi32(row(0), row(1), row(2), row(3));
+        __m128i const twice = _mm_add_epi8(quantizer, quantizer);
+        base = _mm_add_epi8(base, _mm_add_epi8(twice, _mm_add_epi8(twice, twice)));
+    }
+    int32_t sum = level_map_corner_rates(args.base_lf.data(), base, reached);
+    // `coeff_br` is coded from the first level past the base symbols.
+    __mmask16 const ranged = _mm_mask_cmpgt_epi8_mask(reached, corner.coded, _mm_set1_epi8(4));
+    if (ranged != 0) {
+        sum += level_map_corner_rates(args.br_lf.data(), corner.range, ranged);
+    }
+    return sum;
+}
+
 } // namespace
 
 LevelMapRate level_map_rate(
@@ -273,6 +444,9 @@ LevelMapRate level_map_rate(
 ) {
     LevelMapRate out = level_map_store(args, levels, escapes);
     out.rate = level_map_sum(args, levels);
+    if (args.plane == 0) {
+        out.rate += level_map_lf_sum(args, levels);
+    }
     return out;
 }
 

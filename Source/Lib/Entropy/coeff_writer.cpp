@@ -446,6 +446,32 @@ NonZeroRange non_zero_range(std::span<int32_t const> const coeffs, std::span<int
     return range;
 }
 
+NonZeroRange non_zero_range(std::span<int32_t const> const coeffs, ScanOrder const& scan) {
+    constexpr size_t group = 16;
+    int first = 0;
+    int end = 0;
+    for (size_t at = 0; at < coeffs.size(); at += group) {
+        std::span<int32_t const> const here =
+            coeffs.subspan(at, std::min(group, coeffs.size() - at));
+        uint32_t any = 0;
+        for (int32_t const coeff : here) {
+            any |= static_cast<uint32_t>(coeff);
+        }
+        if (any == 0) {
+            continue;
+        }
+        for (size_t i = 0; i < here.size(); ++i) {
+            if (here[i] == 0) {
+                continue;
+            }
+            int const c = scan.iscan[at + i];
+            first = end == 0 ? c : std::min(first, c);
+            end = std::max(end, c + 1);
+        }
+    }
+    return {.first = first, .end = end};
+}
+
 HiddenParity hidden_parity(CoeffBlock const& block, std::span<int16_t const> scan, int const eob) {
     CoeffCodingFlags const& flags = block.flags;
     bool const parity_hiding = flags.allow_parity_hiding && !flags.lossless && block.plane == 0
@@ -488,7 +514,7 @@ bool is_codable(CoeffBlock const& block) {
         return false;
     }
     ScanOrder const scan = block_scan(block);
-    NonZeroRange const nz = non_zero_range(block.coeffs, scan.scan);
+    NonZeroRange const nz = non_zero_range(block.coeffs, scan);
     if (block.plane == 0 && nz.end > 0) {
         // Spec 5.20.8.2: the decoder takes IDTX for forward skip coding and DCT_DCT for an
         // intra block whose only coefficient is the first, without reading a type.
@@ -509,7 +535,7 @@ bool is_codable(CoeffBlock const& block) {
 }
 
 int coded_eob(CoeffBlock const& block) {
-    NonZeroRange const nz = non_zero_range(block.coeffs, block_scan(block).scan);
+    NonZeroRange const nz = non_zero_range(block.coeffs, block_scan(block));
     if (nz.end == 0) {
         return 0;
     }
@@ -557,7 +583,7 @@ int write_all_zero_and_eob(Encoder& enc, FrameContext& fc, CoeffBlock const& blo
 template<class Encoder>
 uint8_t write_coeff_levels(Encoder& enc, FrameContext& fc, CoeffBlock const& block) {
     ScanOrder const scan = block_scan(block);
-    NonZeroRange const nz = non_zero_range(block.coeffs, scan.scan);
+    NonZeroRange const nz = non_zero_range(block.coeffs, scan);
     int const sum = uses_fsc(block) ? write_levels_fsc(enc, fc, block, scan.scan, nz.first)
                                     : write_levels_reverse(enc, fc, block, scan.scan, nz.end);
     return static_cast<uint8_t>(with_dc_sign(std::min(sum, coeff_context_mask), block.coeffs[0]));

@@ -8,6 +8,7 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
+#include "Entropy/scan.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Globals/contracts.hpp"
 
@@ -181,6 +182,14 @@ struct NonZeroRange {
     std::span<int32_t const> coeffs,
     std::span<int16_t const> scan
 ) NY_PRE(scan.size() >= coeffs.size());
+
+// The same range from both directions of the scan: the block is read in raster order, where the
+// zeros of most of it are skipped by groups, and only the coefficients that are not zero look up
+// their place in the scan.
+[[nodiscard]] NonZeroRange non_zero_range(
+    std::span<int32_t const> coeffs,
+    ScanOrder const& scan
+) NY_PRE(scan.iscan.size() >= coeffs.size());
 
 // Spec `parityHiding` and the `isHidden` it leads to: at least PHTHRESH non-zero coefficients
 // after the DC in scan order. `sum_parity` is the spec's `sumAbs1`.

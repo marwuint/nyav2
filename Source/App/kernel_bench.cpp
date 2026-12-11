@@ -1189,12 +1189,15 @@ struct Bench {
         int const diagonals = (last_pos / 32) + (last_pos % 32) + 1;
         int const rows = std::min(32, diagonals);
         auto const& base = tables->base[static_cast<size_t>(ctx.txs_ctx)];
+        auto const& base_lf = tables->base_lf[static_cast<size_t>(ctx.txs_ctx)];
         nyav2::LevelMapArgs const args{
             .coeff = coeff,
             .scan = ctx.scan,
             .quantizer = quantizer,
             .base = {base[0][0].data(), base.size() * 2 * nyav2::level_map_symbols},
             .br = {tables->br[0].data(), tables->br.size() * nyav2::level_map_symbols},
+            .base_lf = {base_lf[0][0].data(), base_lf.size() * 2 * nyav2::level_map_lf_symbols},
+            .br_lf = {tables->br_lf[0].data(), tables->br_lf.size() * nyav2::level_map_symbols},
             .bwl = ctx.bwl,
             .height = ctx.height,
             .plane = 0,
@@ -1668,7 +1671,7 @@ void quant_cases(Bench const& bench, int64_t const scaled) {
     for (int const count : {16, 64, 256, 1024}) {
         bench.rounding(count, std::max<int64_t>((scaled * 4) / count, 1000));
     }
-    for (int const count : {6, 12, 24, 64, 256, 1024}) {
+    for (int const count : {3, 6, 9, 12, 24, 64, 256, 1024}) {
         bench.level_rates(count, std::max<int64_t>((scaled / 4) / count, 1000));
     }
     for (int const count : {16, 64, 256, 1024}) {

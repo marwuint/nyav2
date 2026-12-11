@@ -44,13 +44,27 @@ LevelMapRate level_map_rate(
     }
     // The rates. In scan order, which visits no position after the last.
     constexpr int symbols = level_map_symbols;
-    for (int c = 0; c < args.last; ++c) {
+    for (int c = args.first; c < args.last; ++c) {
         int const pos = args.scan.scan[static_cast<size_t>(c)];
         int const row = pos >> bwl;
+        int const coded = levels[static_cast<size_t>(padded_idx(pos, bwl))];
         if (lf_limits(row, pos - (row << bwl), cls, args.plane)) {
+            if (!luma) {
+                continue;
+            }
+            // Six symbols a row, and `coeff_br` from the first level past them.
+            int const quantizer = args.tcq ? args.quantizer[static_cast<size_t>(pos)] : 0;
+            int const lf_row = (base_ctx_lf(levels, pos, bwl, cls) * 2) + quantizer;
+            int const lf_index =
+                (lf_row * level_map_lf_symbols) + std::min(coded, lf_num_base_levels + 1);
+            out.rate += args.base_lf[static_cast<size_t>(lf_index)];
+            if (coded > lf_num_base_levels) {
+                int const br_index =
+                    (br_ctx_lf(levels, pos, bwl, cls) * symbols) + coded - (lf_num_base_levels + 1);
+                out.rate += args.br_lf[static_cast<size_t>(br_index)];
+            }
             continue;
         }
-        int const coded = levels[static_cast<size_t>(padded_idx(pos, bwl))];
         int const symbol = std::min(coded, num_base_levels + 1);
         int base = 0;
         int br = 0;

@@ -62,6 +62,8 @@ struct LevelMapCase {
         , quantizer(length(args.quantizer), 1, 0, flush, guard)
         , base(length(args.base), 1, 0, flush, 0)
         , br(length(args.br), 1, 0, flush, 0)
+        , base_lf(length(args.base_lf), 1, 0, flush, 0)
+        , br_lf(length(args.br_lf), 1, 0, flush, 0)
         , levels(static_cast<int>(level_map_extent(args.bwl, args.rows)), 1, 0, flush, guard)
         , escapes(args.rows, 1, 0, flush, guard)
         , guarded(args) {
@@ -70,6 +72,8 @@ struct LevelMapCase {
         std::ranges::copy(args.scan.iscan, iscan.view().data);
         std::ranges::copy(args.base, base.view().data);
         std::ranges::copy(args.br, br.view().data);
+        std::ranges::copy(args.base_lf, base_lf.view().data);
+        std::ranges::copy(args.br_lf, br_lf.view().data);
         // The quantizers of the positions the kernel reads; the guard value in the others.
         for (int c = 0; c < args.last && !args.quantizer.empty(); ++c) {
             auto const pos = static_cast<size_t>(args.scan.scan[static_cast<size_t>(c)]);
@@ -84,6 +88,8 @@ struct LevelMapCase {
         guarded.quantizer = {quantizer.view().data, args.quantizer.size()};
         guarded.base = {base.view().data, args.base.size()};
         guarded.br = {br.view().data, args.br.size()};
+        guarded.base_lf = {base_lf.view().data, args.base_lf.size()};
+        guarded.br_lf = {br_lf.view().data, args.br_lf.size()};
     }
 
     template<class T>
@@ -105,6 +111,8 @@ struct LevelMapCase {
     Guarded<uint8_t> quantizer;
     Guarded<uint16_t> base;
     Guarded<uint16_t> br;
+    Guarded<uint16_t> base_lf;
+    Guarded<uint16_t> br_lf;
     Guarded<uint8_t> levels;
     Guarded<uint32_t> escapes;
     LevelMapArgs guarded;
@@ -119,6 +127,9 @@ struct LevelMapPlane {
 struct LevelMapInputs {
     std::array<uint16_t, size_t{level_map_luma_base_contexts} * 2 * level_map_symbols> base_rates{};
     std::array<uint16_t, size_t{level_map_luma_br_contexts} * level_map_symbols> br_rates{};
+    std::array<uint16_t, size_t{level_map_lf_base_contexts} * 2 * level_map_lf_symbols>
+        base_lf_rates{};
+    std::array<uint16_t, size_t{level_map_lf_br_contexts} * level_map_symbols> br_lf_rates{};
     std::array<int32_t, level_map_max_coeffs> coeff{};
     std::array<uint8_t, level_map_max_coeffs> quantizer{};
 };
@@ -142,7 +153,7 @@ inline void check_level_map_trial(
     int const bwl = txb_bwl(tx_size);
     int const count = width * height;
     bool const luma = p.plane == 0;
-    auto& [base_rates, br_rates, coeff, quantizer] = in;
+    auto& [base_rates, br_rates, base_lf_rates, br_lf_rates, coeff, quantizer] = in;
     int eob = 1 + static_cast<int>(rng() % static_cast<unsigned>(count));
     if (trial == 0) {
         eob = count;
@@ -166,8 +177,12 @@ inline void check_level_map_trial(
         q = static_cast<uint8_t>(rng() & 1);
     }
     // Rates below 2^13 (a symbol costs at most 12 bits), a few at the top.
-    for (std::span<uint16_t> const rates :
-         {std::span<uint16_t>{base_rates}, std::span<uint16_t>{br_rates}}) {
+    for (std::span<uint16_t> const rates : {
+             std::span<uint16_t>{base_rates},
+             std::span<uint16_t>{br_rates},
+             std::span<uint16_t>{base_lf_rates},
+             std::span<uint16_t>{br_lf_rates},
+         }) {
         for (uint16_t& rate : rates) {
             rate = static_cast<uint16_t>(rng() % 8 == 0 ? 6144 : rng() % 6145);
         }
@@ -186,6 +201,8 @@ inline void check_level_map_trial(
             (luma ? size_t{level_map_luma_br_contexts} : size_t{level_map_chroma_br_contexts})
             * symbols
         ),
+        .base_lf = luma ? std::span<uint16_t const>{base_lf_rates} : std::span<uint16_t const>{},
+        .br_lf = luma ? std::span<uint16_t const>{br_lf_rates} : std::span<uint16_t const>{},
         .bwl = bwl,
         .height = height,
         .plane = p.plane,
@@ -193,6 +210,8 @@ inline void check_level_map_trial(
         .rows = whole ? height : std::min(height, diagonals),
         .cols = whole ? width : std::min(width, diagonals),
         .last = last,
+        // A hidden first coefficient, one luma trial in three.
+        .first = luma && trial % 3 == 1 ? 1 : 0,
     };
     Flush const flush = trial % 2 == 0 ? Flush::End : Flush::Start;
     LevelMapCase const want(args, flush, 0xA5);

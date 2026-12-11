@@ -134,6 +134,8 @@ static_assert([] {
 struct MapRows {
     std::span<uint16_t const> base;
     std::span<uint16_t const> br;
+    std::span<uint16_t const> base_lf;
+    std::span<uint16_t const> br_lf;
 };
 
 // A table of rate rows as one run of rates.
@@ -148,18 +150,15 @@ template<class Rows>
 [[nodiscard]] MapRows map_rows(CoeffRateContext const& ctx) {
     CoeffRateTables const& t = *ctx.tables;
     if (ctx.plane == 0) {
+        auto const txs = static_cast<size_t>(ctx.txs_ctx);
         return {
-            .base = flat_rows(t.base[static_cast<size_t>(ctx.txs_ctx)]),
+            .base = flat_rows(t.base[txs]),
             .br = flat_rows(t.br),
+            .base_lf = flat_rows(t.base_lf[txs]),
+            .br_lf = flat_rows(t.br_lf),
         };
     }
-    return {.base = flat_rows(t.base_uv), .br = flat_rows(t.br_uv)};
-}
-
-// The scan indices of a block's low-frequency region in the 2D class: the first four
-// anti-diagonals of luma, the first coefficient of chroma (`lf_limits`).
-[[nodiscard]] constexpr int lf_scan_count(int const plane) {
-    return plane == 0 ? 10 : 1;
+    return {.base = flat_rows(t.base_uv), .br = flat_rows(t.br_uv), .base_lf = {}, .br_lf = {}};
 }
 
 // The rate of a block's escapes, from the rows of escaped positions the level map kernel
@@ -225,9 +224,9 @@ template<class Rows>
 // Every neighbour a context reads comes later in the scan (the decoder reads the levels in
 // reverse), so the finished map holds what the progressive map of `reverse_scan_rate` holds at
 // each coefficient: both give the same contexts. The kernel adds the rates of the positions
-// whose rate is a look-up. What is left is added here: the low-frequency region and the last
-// coefficient, which have contexts of their own, the signs, and the escapes, whose predictor
-// runs along the scan.
+// whose rate is a look-up. What is left is added here: the last coefficient, a first
+// coefficient that hides its parity and the first of a chroma block, which have contexts of
+// their own, the signs, and the escapes, whose predictor runs along the scan.
 void reverse_scan_rate_by_map(
     CoeffRateContext const& ctx,
     CoeffBlock const& block,
@@ -273,6 +272,8 @@ void reverse_scan_rate_by_map(
             .quantizer = ctx.use_tcq ? known_quantizer : std::span<uint8_t const>{},
             .base = map.base,
             .br = map.br,
+            .base_lf = map.base_lf,
+            .br_lf = map.br_lf,
             .bwl = ctx.bwl,
             .height = ctx.height,
             .plane = ctx.plane,
@@ -280,6 +281,7 @@ void reverse_scan_rate_by_map(
             .rows = rows,
             .cols = std::min(width, diagonals),
             .last = last,
+            .first = hidden.is_hidden ? 1 : 0,
         },
         levels,
         escape_rows
@@ -294,15 +296,14 @@ void reverse_scan_rate_by_map(
         int const coded = levels[static_cast<size_t>(padded_idx(pos, ctx.bwl))];
         level_rate += lr.coded_rate(coded, quantizer_at(pos)).value;
     };
-    int const lf_end = std::min(lf_scan_count(ctx.plane), last);
     if (hidden.is_hidden) {
         int const level = std::abs(block.coeffs[static_cast<size_t>(scan[0])]);
         int const ph_ctx = base_ctx_ph(levels, scan[0], ctx.bwl, ctx.cls);
         level_rate +=
             row_rate(t.base_ph[static_cast<size_t>(ph_ctx)], std::min(level >> 1, 3)).value;
-    }
-    for (int c = hidden.is_hidden ? 1 : 0; c < lf_end; ++c) {
-        add_level(c);
+    } else if (ctx.plane != 0 && last > 0) {
+        // The low-frequency region of a chroma block.
+        add_level(0);
     }
     if (!hidden.is_hidden || last > 0) {
         add_level(last);
@@ -591,7 +592,7 @@ Rate eob_rate(CoeffRateContext const& ctx, int const eob) {
 }
 
 CoeffRate coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block) {
-    return coeff_rate(ctx, block, non_zero_range(block.coeffs, ctx.scan.scan));
+    return coeff_rate(ctx, block, non_zero_range(block.coeffs, ctx.scan));
 }
 
 CoeffRate coeff_rate(

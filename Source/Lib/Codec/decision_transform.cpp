@@ -320,6 +320,7 @@ SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
             : rates_.coefficients(syntax, type_syntax);
     return {
         .cost = cost(rate.rate, reconstruct(place, coded, eob, type_context.intra_mode)),
+        .rate = rate.rate,
         .eob = eob,
         .context = rate.context,
         .rounding = levels.cost,
@@ -480,6 +481,7 @@ SuperblockSearch::TxCandidate SuperblockSearch::take_quantized(
     );
     return {
         .cost = known.cost,
+        .rate = known.rate,
         .eob = known.eob,
         .context = known.context,
         .rounding = std::nullopt,
@@ -512,6 +514,7 @@ void SuperblockSearch::keep_quantized(
     entries.push_back({
         .key = key,
         .cost = best.cost,
+        .rate = best.rate,
         .eob = best.eob,
         .context = context,
         .samples = static_cast<uint32_t>(residual.size()),
@@ -577,7 +580,15 @@ void SuperblockSearch::commit_tx_rate(
     CoeffBlock syntax = coeff_block(block, place, best.choice.type, search, neighbours);
     syntax.coeffs = std::span{buffers_.best_qcoeff}.first(coded_coefficients(place.size));
     syntax.tx_type = coded.type;
-    static_cast<void>(coefficient_rate(syntax, tx_type_syntax(place, type_context, coded)));
+    std::optional<TxTypeSyntax> const type = tx_type_syntax(place, type_context, coded);
+    // The estimate of these levels is the rate the search costed them at: the same tables and
+    // contexts, so the block is not costed again. The exact model follows the running context.
+    bool const known = sequence_.decisions.rate_model == RateModelKind::Estimated;
+    NY_ASSERT(!known || best.rate.value == rates_.coefficients(syntax, type).rate.value);
+    Rate const estimate = known ? best.rate : rates_.coefficients(syntax, type).rate;
+    account(estimate, buffers_.counter.coefficients(running(), syntax, type).rate, [&] {
+        return buffers_.exact.coefficients(syntax, type).rate;
+    });
 }
 
 std::span<Coeff const> SuperblockSearch::choice_coefficients(
@@ -634,8 +645,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     uint32_t transformed = 0;
     // The transforms the first pass could code, in the order tried.
     std::inplace_vector<Rounded, tx_choice_capacity> rounded;
-    // Whether `best` came from `Buffers::quantized_tx` (luma blocks the search quantized, found
-    // again when quantized the same way), so is kept there already.
+    // Whether `best` came from `Buffers::quantized_tx`, so is kept there already.
     bool best_known = false;
     // Quantizes `choice` (with the trellis or by rounding; `again` is its entry of `rounded` on
     // the second pass), costs the levels and keeps them when cheapest. Empty when there is nothing
@@ -683,6 +693,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
                 .choice = choice,
                 .eob = candidate.eob,
                 .trellis = trellis,
+                .rate = candidate.rate,
             };
             best_context = candidate.context;
             best_known = known != nullptr;

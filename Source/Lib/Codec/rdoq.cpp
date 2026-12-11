@@ -463,10 +463,10 @@ struct LevelCost {
     return num_nz < ph_thresh || (std::abs(levels[as_index(scan[0])]) & 1) == parity;
 }
 
-// The level map pass of `coeff_rate` pays from about this many coded coefficients up (measured
-// by the kernel bench: `coeff_rate_map` against `coeff_rate_scan`); a shorter block keeps the
-// walk along the scan.
-constexpr int level_map_min_eob = 12;
+// The level map pass of `coeff_rate` pays from about this many coded coefficients up with the
+// vector kernels (measured by the kernel bench: `coeff_rate_map` against `coeff_rate_scan`); a
+// shorter block keeps the walk along the scan.
+constexpr int level_map_min_eob = 6;
 
 // A finished candidate: its exact rate and distortion.
 struct Evaluated {
