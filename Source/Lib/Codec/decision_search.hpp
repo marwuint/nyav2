@@ -341,7 +341,8 @@ struct ModeDecisionScratch::Buffers {
         , sums(size_t{decision::max_sb_mi} * decision::max_sb_mi)
         , type_coeffs(tx_type_count * decision::max_coded_coeffs)
         , rdoq(std::make_unique<RdoqWorkspace>())
-        , inter(std::make_unique_for_overwrite<InterWorkspace>()) {
+        , inter(std::make_unique_for_overwrite<InterWorkspace>())
+        , area_motion(size_t{max_motion_areas} * motion_square_count) {
         // Enough for the deepest partition path without growing: every level saves at most
         // the superblock's area of each plane, and the stack holds a few levels per depth.
         for (StateStack* stack : {&saved, &best}) {
@@ -438,6 +439,9 @@ struct ModeDecisionScratch::Buffers {
     std::array<std::vector<InterPred>, 2> compound_prediction;
     // Motion estimation's vectors for the superblock.
     SuperblockMotion motion;
+    // Per 64x64 area of the superblock in raster order, motion estimation's best match for each
+    // aligned square in it (`motion_square_slot`).
+    std::vector<SquareMotion> area_motion;
     // The inter search of one block: what each reference and pair it tries reads of motion
     // vector prediction (`SuperblockSearch::prediction_slots` of them), and its candidates.
     std::vector<ReferencePrediction> inter_predictions;
@@ -1363,16 +1367,29 @@ class SuperblockSearch {
     // Codes the cached subtree of `block` again. Returns its cost.
     RdCost apply(PartitionBlock const& block);
 
+    // What a partition of a block must cost less than: `bound` in all, and its blocks before
+    // the last `per_sample` for each of their samples.
+    struct PartitionBounds {
+        RdCost bound = infeasible_cost;
+        RdCost per_sample = infeasible_cost;
+    };
+
     // One partition of a block, from the block's checkpoint. Returns its cost, infeasible from
-    // `bound` on; `leaf` describes PARTITION_NONE.
+    // its bounds on; `leaf` describes PARTITION_NONE.
     RdCost try_partition(
         PartitionBlock const& block,
         PartitionType partition,
         int depth,
         int rect_depth,
-        RdCost bound,
+        PartitionBounds const& bounds,
         LeafOutcome& leaf
     );
+
+    // Fills `buffers_.area_motion` from motion estimation's result for the superblock.
+    void gather_area_motion();
+
+    // The squares of the 64x64 area holding `block` (`PartitionFeatures::motion`).
+    [[nodiscard]] std::span<SquareMotion const> area_motion(PartitionBlock const& block) const;
 
     // Searches the partition tree of `block`; leaves it coded with the best. Returns its cost.
     RdCost search(PartitionBlock const& block, int depth, int rect_depth);
@@ -1418,6 +1435,8 @@ class SuperblockSearch {
     std::vector<DecisionEntry>* answers_ = nullptr;
     // The final pass: code the chosen tree, record it and commit its symbols.
     bool final_ = false;
+    // Whether `buffers_.area_motion` holds the superblock's motion estimation.
+    bool has_area_motion_ = false;
     // Whether the final pass also measures the chosen tree with the exact model.
     bool report_exact_ = false;
     Rate estimated_;

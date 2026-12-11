@@ -42,6 +42,14 @@ void ladder_is_monotonic() {
             CHECK(fast.tx_type_level <= slow.tx_type_level);
             // The pruning rules only grow with speed.
             CHECK(fast.partition_early_exit >= slow.partition_early_exit);
+            if (slow.partition_early_exit != 0) {
+                // A higher level asks a cheaper PARTITION_NONE to end the search.
+                CHECK(fast.partition_exit_cost <= slow.partition_exit_cost);
+            }
+            CHECK(fast.partition_depth_prediction >= slow.partition_depth_prediction);
+            CHECK(fast.partition_depth_window >= slow.partition_depth_window);
+            CHECK(fast.partition_none_skip >= slow.partition_none_skip);
+            CHECK(fast.partition_rect_motion >= slow.partition_rect_motion);
             CHECK(fast.intra_gradient_pruning >= slow.intra_gradient_pruning);
             CHECK(fast.tx_type_early_exit >= slow.tx_type_early_exit);
             CHECK(fast.motion_search_level <= slow.motion_search_level);

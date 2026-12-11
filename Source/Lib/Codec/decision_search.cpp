@@ -134,6 +134,7 @@ void SuperblockSearch::run() {
     };
     if (inter_ != nullptr) {
         estimate_motion();
+        gather_area_motion();
     }
     SuperblockPrior const prior = policy_.superblock(sb_features);
     record(
