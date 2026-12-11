@@ -48,4 +48,27 @@ void sad_grid(
     }
 }
 
+void sad_grid_row(
+    ConstPlaneView const src,
+    ConstPlaneView const ref,
+    int const cell_rows,
+    int const positions,
+    std::span<uint32_t> const sads
+) {
+    int const cols = src.width / sad_grid_cell_width;
+    int const cell_count = cols * (src.height / cell_rows);
+    for (int p = 0; p < positions; ++p) {
+        ConstPlaneView const shifted(ref.data + p, ref.stride, src.width, src.height);
+        sad_grid(
+            src,
+            shifted,
+            cell_rows,
+            sads.subspan(
+                static_cast<size_t>(p) * static_cast<size_t>(cell_count),
+                static_cast<size_t>(cell_count)
+            )
+        );
+    }
+}
+
 } // namespace nyav2

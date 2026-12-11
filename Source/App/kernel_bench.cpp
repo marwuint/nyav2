@@ -1031,6 +1031,25 @@ struct Bench {
                 })
             );
         }
+        constexpr int positions = nyav2::sad_grid_row_max_positions;
+        constexpr auto row_cells =
+            static_cast<size_t>(positions) * static_cast<size_t>(nyav2::sad_grid_max_cells);
+        std::array<uint32_t, row_cells> row_sads{};
+        for (int const rows : {8, 4}) {
+            report(
+                std::format("sad_grid_row_64x64_rows{}_x{}", rows, positions),
+                measure(repeats, iterations, [&](int64_t i) {
+                    Position const at = position(i);
+                    Position const other = position(i + 5);
+                    int const height = 64 / (8 / rows);
+                    ConstPlaneView const a(data.a.data() + offset(at), plane_size, 64, height);
+                    ConstPlaneView const
+                        b(data.b.data() + offset(other), plane_size, 64 + positions - 1, height);
+                    kernels.sad_grid_row(a, b, rows, positions, row_sads);
+                    return uint64_t{row_sads[static_cast<size_t>(i) % 64]};
+                })
+            );
+        }
         report("downsample_2x2_64x64", measure(repeats, iterations, [&](int64_t i) {
                    PlaneView const half(data.out.data(), plane_size, 32, 32);
                    kernels.downsample_2x2(block_a(i, 64), half);
