@@ -3,6 +3,7 @@
 #include "Bitstream/sequence_header.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
+#include "Codec/scene_detection.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -204,6 +205,18 @@ struct EncoderConfig {
     bool open_gop = false;
     // References one picture names at most, 1 to 7.
     int max_references = 4;
+    // Scene-cut detection (Codec/scene_detection.hpp), and the pictures from a key to the
+    // earliest key a scene cut may place.
+    SceneConfig scene{};
+    int min_key_interval = 0;
+    // Rate control (Codec/rate_control.hpp): the mode, the bitrate in bits per second that
+    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer of `Cbr`.
+    RateControlMode rate_control_mode = RateControlMode::Crf;
+    int64_t bitrate = 0;
+    BufferConfig buffer{};
+    // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
+    // met over the stream instead of over a moving window.
+    int64_t picture_count = 0;
     // How a frame's entropy state derives from its references' and its tiles' (the sequence
     // header's enable_avg_cdf and avg_cdf_type).
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
@@ -234,6 +247,8 @@ enum class ConfigError : uint8_t {
     HierarchicalLevels,
     Structure,
     Lookahead,
+    SceneDetection,
+    RateControl,
     ThreadCount,
     SuperblockSize,
     TileCount,
@@ -334,6 +349,7 @@ class SequenceControl {
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
+    SceneConfig scene{};
     RateControlConfig rate_control;
 
     // Kernels of the instruction set chosen at start.

@@ -114,7 +114,9 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     , source(std::move(source_in))
     , sb_activity(static_cast<size_t>(sequence.superblock_count()))
     , source_pyramid(luma_pyramid(sequence))
-    , tpl(tpl_layout(sequence)) {
+    , tpl(tpl_layout(sequence))
+    , first_pass(first_pass_layout(sequence.mi_cols * 4, sequence.mi_rows * 4)) {
+    rate_horizon.reserve(rate_horizon_capacity(sequence));
     // Allocated once with the picture, so that coding it allocates neither.
     auto const superblocks = static_cast<size_t>(sequence.superblock_count());
     superblock_quantizers.reserve(superblocks);
@@ -134,6 +136,10 @@ void PictureControl::recycle() {
     filter_neighbours.clear();
     noise_q8 = -1;
     filter_buffer.reset();
+    first_pass.clear();
+    scene_cut = false;
+    rate_horizon.clear();
+    base_qp.reset();
     decode_order = -1;
     plan = {};
     type = FrameType::Key;

@@ -346,6 +346,7 @@ class EntropyCoding final : public ParallelStage {
         save_frame_cdfs(sequence_, picture);
         picture.coding.reset();
         picture.references.clear();
+        picture.reference->set_coded_bits(8 * std::ssize(picture.temporal_unit));
         picture.reference->publish_entropy();
         picture.reference.reset();
         pipeline_.wake(StageId::PictureManager);
@@ -378,6 +379,8 @@ class Packetization final : public OrderedStage {
             .type = picture->type,
             .temporal_layer = picture->temporal_layer,
             .qindex = picture->qindex,
+            .scene_cut = picture->scene_cut,
+            .first_pass = picture->first_pass.stats,
             .data = std::move(picture->temporal_unit),
             .digest = stream_digest_,
         });

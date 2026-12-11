@@ -75,7 +75,12 @@ struct Case {
     StructurePlanner planner(structure);
     std::vector<PicturePlan> plans;
     for (int64_t display = 0; display < c.pictures; ++display) {
-        planner.push(display, std::ranges::contains(c.forced_keys, display), plans);
+        planner.push(
+            display,
+            std::ranges::contains(c.forced_keys, display) ? nyav2::KeyRequest::Forced
+                                                          : nyav2::KeyRequest::None,
+            plans
+        );
     }
     planner.finish(plans);
     return plans;
