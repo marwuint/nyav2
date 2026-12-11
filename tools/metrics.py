@@ -410,6 +410,15 @@ def gpu_slot() -> Iterator[int]:
 
 gpu_slot.held = None
 
+# What `VshipBackend.run` runs in its child: the backend class, the device ("" to pick one),
+# the two files and the picture count; it prints the per-frame values and the seconds.
+VSHIP_CHILD = (
+    "import json, sys; sys.path.insert(0, sys.argv[1]); import metrics; "
+    "backend = getattr(metrics, sys.argv[2])(int(sys.argv[3]) if sys.argv[3] else None); "
+    "result = backend.run_files(metrics.Path(sys.argv[4]), metrics.Path(sys.argv[5]), "
+    "int(sys.argv[6])); print(json.dumps([result.frames, result.seconds]))"
+)
+
 
 class VshipLibrary:
     def __init__(self, path: Path) -> None:
@@ -509,9 +518,38 @@ class VshipBackend(Backend):
         return f"vship cannot start: {error}"
 
     def run(self, source: Path, decoded: Path, frames: int) -> Result:
+        """Scores the files in a child process, which holds the GPU only while it scores.
+
+        The Vulkan driver keeps a device context of about 150 MB for the life of a process
+        that scored once, also after its handlers are freed, and the card refuses a new
+        device when about twelve processes hold one. The workers of a batch live for hours,
+        so scoring in them would leave one context per worker."""
+        command = [
+            sys.executable,
+            "-c",
+            VSHIP_CHILD,
+            str(Path(__file__).resolve().parent),
+            type(self).__name__,
+            "" if self.gpu is None else str(self.gpu),
+            str(source),
+            str(decoded),
+            str(frames),
+        ]
+        with gpu_slot():
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            error = (done.stderr.strip().splitlines() or ["no message"])[-1]
+            raise RuntimeError(f"vship scoring failed: {error}")
+        values, seconds = json.loads(done.stdout)
+        return Result(values, seconds)
+
+    def run_files(self, source: Path, decoded: Path, frames: int) -> Result:
+        """Scores the files in this process, which must hold a GPU slot or be the child of one
+        that does."""
         reference, distorted = read_y4m(source), read_y4m(decoded)
         check_pair(reference, distorted, frames)
-        return self.run_planes(
+        return self.run_in_slot(
+            VshipLibrary(VSHIP_LIBRARY),
             vship_colorspace(reference),
             vship_colorspace(distorted),
             reference.line_bytes,
