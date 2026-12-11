@@ -177,6 +177,9 @@ enum class Adaptation : uint8_t {
     // the real cost by the arithmetic rounding only. The counter adapts the CDFs it codes with
     // and puts them back when it is destroyed.
     WithinItem,
+    // The same costs, and the CDFs stay adapted: the state the range encoder leaves, without
+    // its arithmetic.
+    Committed,
 };
 
 // The encoder the syntax writers are instantiated with for rate estimation: the
@@ -219,6 +222,8 @@ class CostCounter {
             saved.cdf = cdf.data();
             saved.size = static_cast<uint8_t>(cdf_size(nsymbs));
             std::copy_n(cdf.begin(), saved.size, saved.saved.begin());
+            update_cdf(cdf, symbol, nsymbs);
+        } else if (adaptation_ == Adaptation::Committed) {
             update_cdf(cdf, symbol, nsymbs);
         }
     }

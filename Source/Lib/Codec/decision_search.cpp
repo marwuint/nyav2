@@ -128,6 +128,8 @@ SuperblockSearch::SuperblockSearch(
 }
 
 void SuperblockSearch::run() {
+    // The committed rate is only reported.
+    buffers_.counter.set_exact(report_exact_);
     load_entropy();
     load_context();
     compute_sums();

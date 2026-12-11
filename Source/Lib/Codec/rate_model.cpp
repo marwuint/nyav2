@@ -20,24 +20,44 @@ Rate SymbolCounter::since_reset() const {
 }
 
 Rate SymbolCounter::partition(FrameContext& fc, PartitionSyntax const& syntax) {
+    if (!exact_) {
+        CostCounter counter(Adaptation::Committed);
+        write_partition(counter, fc, syntax);
+        return counter.rate();
+    }
     reset();
     write_partition(encoder_, fc, syntax);
     return since_reset();
 }
 
 Rate SymbolCounter::intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax) {
+    if (!exact_) {
+        CostCounter counter(Adaptation::Committed);
+        write_intra_frame_mode_info(counter, fc, syntax);
+        return counter.rate();
+    }
     reset();
     write_intra_frame_mode_info(encoder_, fc, syntax);
     return since_reset();
 }
 
 Rate SymbolCounter::inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax) {
+    if (!exact_) {
+        CostCounter counter(Adaptation::Committed);
+        write_inter_frame_mode_info(counter, fc, syntax);
+        return counter.rate();
+    }
     reset();
     write_inter_frame_mode_info(encoder_, fc, syntax);
     return since_reset();
 }
 
 Rate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
+    if (!exact_) {
+        CostCounter counter(Adaptation::Committed);
+        write_block_tx_size(counter, fc, syntax);
+        return counter.rate();
+    }
     reset();
     write_block_tx_size(encoder_, fc, syntax);
     return since_reset();
@@ -48,6 +68,15 @@ TxBlockRate SymbolCounter::coefficients(
     CoeffBlock const& block,
     std::optional<TxTypeSyntax> const& tx_type
 ) {
+    if (!exact_) {
+        CostCounter counter(Adaptation::Committed);
+        uint8_t const context = write_coefficients(counter, fc, block, [&](int eob) {
+            if (tx_type) {
+                write_transform_type(counter, fc, *tx_type, eob);
+            }
+        });
+        return {.rate = counter.rate(), .context = context};
+    }
     reset();
     uint8_t const context = write_coefficients(encoder_, fc, block, [&](int eob) {
         if (tx_type) {

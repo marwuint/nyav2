@@ -76,6 +76,13 @@ class RateModel {
 // the bytes are never used.
 class SymbolCounter {
   public:
+    // Whether the rates returned are the range coder's. When nothing reads them, the writers
+    // run without the coder: the CDFs adapt the same, and the rates are the estimate of the
+    // adapting CDFs (`Adaptation::Committed`).
+    void set_exact(bool exact) {
+        exact_ = exact;
+    }
+
     [[nodiscard]] Rate partition(FrameContext& fc, PartitionSyntax const& syntax);
     [[nodiscard]] Rate intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax);
     [[nodiscard]] Rate inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax);
@@ -94,6 +101,7 @@ class SymbolCounter {
 
     RangeEncoder encoder_;
     RangeEncoder const empty_;
+    bool exact_ = true;
 };
 
 // The reference model. Each query codes into a fresh range coder on a copy of the state, then

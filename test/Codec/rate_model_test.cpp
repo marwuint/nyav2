@@ -253,11 +253,13 @@ class Queries {
     return std::move(*sequence);
 }
 
-// A state adapted by `queries`' syntax, so no CDF is at its default.
-[[nodiscard]] std::unique_ptr<FrameContext> adapted_state(Queries& queries) {
+// A state adapted by `queries`' syntax, so no CDF is at its default. `exact` is whether the
+// counter that commits the syntax runs the range coder.
+[[nodiscard]] std::unique_ptr<FrameContext> adapted_state(Queries& queries, bool exact = true) {
     auto state = std::make_unique<FrameContext>();
     nyav2::init_default(*state, 120, false);
     SymbolCounter counter;
+    counter.set_exact(exact);
     for (int i = 0; i < 400; ++i) {
         if (auto const syntax = queries.partition()) {
             static_cast<void>(counter.partition(*state, *syntax));
@@ -418,7 +420,22 @@ void exact_model_equals_fresh_writers() {
 
 } // namespace
 
+// A counter that commits without the range coder leaves the state the range coder leaves: the
+// search's next superblock reads the same CDFs either way.
+void committing_without_the_coder_adapts_the_same() {
+    SequenceControl const sequence = test_sequence();
+    Queries with_coder(sequence);
+    Queries without_coder(sequence);
+    std::unique_ptr<FrameContext> const exact = adapted_state(with_coder, true);
+    std::unique_ptr<FrameContext> const adapted = adapted_state(without_coder, false);
+    CHECK(std::memcmp(exact.get(), adapted.get(), sizeof(FrameContext)) == 0);
+    std::unique_ptr<FrameContext> fresh = std::make_unique<FrameContext>();
+    nyav2::init_default(*fresh, 120, false);
+    CHECK(std::memcmp(fresh.get(), adapted.get(), sizeof(FrameContext)) != 0);
+}
+
 int main() {
+    committing_without_the_coder_adapts_the_same();
     exact_model_equals_fresh_writers();
     estimated_model_equals_frozen_writers();
     return check_result();
