@@ -6,6 +6,42 @@
 
 namespace nyav2::decision {
 
+namespace {
+
+// The most a PARTITION_NONE of `size` without coefficients may cost and still end the search
+// (`PartitionCandidates::exact_count`, 32nds of a bit per sample); -1 without that exit.
+[[nodiscard]] RdCost zero_residual_exit_cost(
+    PartitionCandidates const& answer,
+    BlockSize size,
+    int64_t rdmult
+) {
+    if (answer.early_exit != EarlyExit::OnZeroResidual) {
+        return -1;
+    }
+    if (answer.exact_count == all_candidates) {
+        return infeasible_cost;
+    }
+    int64_t const samples = int64_t{block_width(size)} * block_height(size);
+    return (samples * rdmult * answer.exact_count) >> 5;
+}
+
+// The cost per sample at which the blocks of a partition before its last abandon it:
+// `refine_count` / 128 of the best cost's (`PartitionCandidates`). The best cost is below 2^61,
+// so a 128th of it times 255 does not overflow.
+[[nodiscard]] RdCost abandon_per_sample(
+    PartitionCandidates const& answer,
+    BlockSize size,
+    RdCost best_cost
+) {
+    if (answer.refine_count == all_candidates || best_cost >= infeasible_cost) {
+        return infeasible_cost;
+    }
+    int64_t const samples = int64_t{block_width(size)} * block_height(size);
+    return ((best_cost >> 7) * answer.refine_count) / samples;
+}
+
+} // namespace
+
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
     BlockFeatures const features = block_features(block);
@@ -232,10 +268,10 @@ RdCost SuperblockSearch::try_partition(
     PartitionType partition,
     int depth,
     int rect_depth,
-    RdCost bound,
-    uint8_t abandon,
+    PartitionBounds const& bounds,
     LeafOutcome& leaf
 ) {
+    RdCost const bound = bounds.bound;
     RdCost total = cost(partition_rate(partition_syntax(block, partition)), 0);
     if (total >= bound) {
         return infeasible_cost;
@@ -252,12 +288,6 @@ RdCost SuperblockSearch::try_partition(
         child_rect_depth = square ? 1 : rect_depth + 1;
     }
     size_t const parts = partition_children(partition, block.size).size();
-    // The cost per sample at which the blocks so far abandon the partition: `abandon` / 128 of
-    // the bound's. The bound is below 2^61, so a 128th of it times 255 does not overflow.
-    int64_t const area = int64_t{block_width(block.size)} * block_height(block.size);
-    RdCost const abandon_per_sample = abandon == all_candidates || bound >= infeasible_cost
-                                          ? infeasible_cost
-                                          : ((bound >> 7) * abandon) / area;
     int64_t done = 0;
     for (size_t i = 0; i < parts; ++i) {
         PartitionBlock const part_block = child(block, partition, i);
@@ -270,7 +300,7 @@ RdCost SuperblockSearch::try_partition(
             return infeasible_cost;
         }
         done += int64_t{block_width(part_block.size)} * block_height(part_block.size);
-        if (i + 1 < parts && total / done > abandon_per_sample) {
+        if (i + 1 < parts && total / done > bounds.per_sample) {
             return infeasible_cost;
         }
     }
@@ -338,15 +368,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     RdCost best_cost = infeasible_cost;
     bool first = true;
     bool saved = false;
-    // The most a PARTITION_NONE without coefficients may cost and still end the search
-    // (`PartitionCandidates`).
-    RdCost exit_cost = RdCost{-1};
-    if (answer.early_exit == EarlyExit::OnZeroResidual) {
-        int64_t const samples = int64_t{block_width(block.size)} * block_height(block.size);
-        exit_cost = answer.exact_count == all_candidates
-                        ? infeasible_cost
-                        : (samples * rdmult_ * answer.exact_count) >> 5;
-    }
+    RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
     // Returns whether the search of the block ends here.
     auto const evaluate = [&](PartitionType partition) {
         if (!first) {
@@ -359,8 +381,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
             partition,
             depth,
             rect_depth,
-            best_cost,
-            answer.refine_count,
+            {.bound = best_cost, .per_sample = abandon_per_sample(answer, block.size, best_cost)},
             leaf
         );
         if (logging) {

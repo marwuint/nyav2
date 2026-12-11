@@ -133,61 +133,82 @@ struct PredictedSides {
     int coarsest = 0;
 };
 
-// Adds the predicted sides of the aligned square of `side` at (x, y) in the area to `out`,
-// where the square meets the block's part of the area, [x0, x1) x [y0, y1).
-void add_predicted_sides(
+// An aligned square of a 64x64 motion area, in samples from the area's top-left corner.
+struct AreaSquare {
+    int side = 64;
+    int x = 0;
+    int y = 0;
+};
+
+// Whether the square is predicted whole: its squared SAD per sample is at most
+// `flat_sixteenths` / 16 of the squared error a bit is worth at the search's lambda
+// (rdmult / 2048), so that little of its residual would be worth coding and splitting it buys
+// little.
+[[nodiscard]] bool flat_square(int64_t sad, int side, int64_t flat_sixteenths, int64_t rdmult) {
+    int64_t const area = int64_t{side} * side;
+    return sad * sad * 2048 * 16 <= area * area * rdmult * flat_sixteenths;
+}
+
+// The sides predicted over `block`'s part of its 64x64 area: from the area down, a square is
+// predicted whole where it is flat (`flat_square`) or 8x8, and splits into its quadrants
+// otherwise; a square without a match leaves every side from 8 to its own possible.
+[[nodiscard]] PredictedSides predicted_sides(
     std::span<SquareMotion const> squares,
     int64_t flat_sixteenths,
     int64_t rdmult,
-    int side,
-    int x,
-    int y,
-    BlockRect const& block,
-    PredictedSides& out
+    BlockRect const& block
 ) {
     int const x0 = (block.mi_col * 4) % 64;
     int const y0 = (block.mi_row * 4) % 64;
     int const x1 = x0 + block_width(block.size);
     int const y1 = y0 + block_height(block.size);
-    if (x >= x1 || x + side <= x0 || y >= y1 || y + side <= y0) {
-        return;
-    }
+    PredictedSides out;
     auto const settle = [&](int predicted) {
         out.finest = std::min(out.finest, predicted);
         out.coarsest = std::max(out.coarsest, predicted);
     };
-    uint32_t const whole = squares[motion_square_slot(side, x, y)].sad;
-    if (side == 8) {
-        settle(8);
-        return;
+    // Depth first: at most four squares at each of three levels wait at once.
+    std::inplace_vector<AreaSquare, 16> pending{AreaSquare{}};
+    while (!pending.empty()) {
+        AreaSquare const square = pending.back();
+        pending.pop_back();
+        if (square.x >= x1 || square.x + square.side <= x0 || square.y >= y1
+            || square.y + square.side <= y0) {
+            continue;
+        }
+        uint32_t const sad = squares[motion_square_slot(square.side, square.x, square.y)].sad;
+        if (square.side == 8 || sad == no_motion_sad) {
+            settle(8);
+            settle(square.side);
+            continue;
+        }
+        if (flat_square(sad, square.side, flat_sixteenths, rdmult)) {
+            settle(square.side);
+            continue;
+        }
+        int const half = square.side / 2;
+        for (int q = 0; q < 4; ++q) {
+            pending.push_back({
+                .side = half,
+                .x = square.x + ((q % 2) * half),
+                .y = square.y + ((q / 2) * half),
+            });
+        }
     }
-    if (whole == no_motion_sad) {
-        // No evidence: every side stays possible.
-        settle(8);
-        settle(side);
-        return;
-    }
-    // Predicted whole where its squared SAD per sample is at most `flat_sixteenths` / 16 of
-    // the squared error a bit is worth at the search's lambda (rdmult / 2048): little of its
-    // residual would be worth coding, so splitting it buys little.
-    int64_t const area = int64_t{side} * side;
-    int64_t const sad = whole;
-    if (sad * sad * 2048 * 16 <= area * area * rdmult * flat_sixteenths) {
-        settle(side);
-        return;
-    }
-    int const half = side / 2;
-    for (int q = 0; q < 4; ++q) {
-        add_predicted_sides(
-            squares,
-            flat_sixteenths,
-            rdmult,
-            half,
-            x + ((q & 1) * half),
-            y + ((q >> 1) * half),
-            block,
-            out
-        );
+    return out;
+}
+
+// The square block of `side` samples (8 to 64).
+[[nodiscard]] BlockSize square_size(int side) {
+    switch (side) {
+    case 64:
+        return BlockSize::Block64x64;
+    case 32:
+        return BlockSize::Block32x32;
+    case 16:
+        return BlockSize::Block16x16;
+    default:
+        return BlockSize::Block8x8;
     }
 }
 
@@ -241,12 +262,143 @@ void add_predicted_sides(
     BlockRect const square{
         .mi_row = rect.mi_row - (rect.mi_row % side_mi),
         .mi_col = rect.mi_col - (rect.mi_col % side_mi),
-        .size = side == 64   ? BlockSize::Block64x64
-                : side == 32 ? BlockSize::Block32x32
-                : side == 16 ? BlockSize::Block16x16
-                             : BlockSize::Block8x8,
+        .size = square_size(side),
     };
     return !moves_alike(squares, square, side / 2, tolerance);
+}
+
+// PARTITION_NONE dropped from a square of 32x32 or more whose neighbours are much smaller
+// (`partition_none_skip`).
+void skip_none_next_to_small_blocks(PartitionFeatures const& features, PartitionCandidates& out) {
+    int const level = features.block.picture->speed.partition_none_skip;
+    int const width = block_width(features.block.rect.size);
+    if (level == 0 || width != block_height(features.block.rect.size) || width < 32
+        || out.items.size() < 2) {
+        return;
+    }
+    // A neighbour outside the tile or picture (Invalid) is no evidence.
+    int const limit = width / (level >= 2 ? 2 : 4);
+    auto const small = [&](BlockSize size) {
+        return size != BlockSize::Invalid
+               && std::max(block_width(size), block_height(size)) <= limit;
+    };
+    bool const left = small(features.block.left_size);
+    bool const above = small(features.block.above_size);
+    if (level >= 3 ? left || above : left && above) {
+        std::erase(out.items, PartitionType::None);
+    }
+}
+
+// Whether some block of `p` is a rectangle the motion points at.
+[[nodiscard]] bool leads_to_rectangle(
+    std::span<SquareMotion const> motion,
+    BlockRect const& rect,
+    PartitionType p,
+    int tolerance
+) {
+    return std::ranges::any_of(partition_children(p, rect.size), [&](PartitionChild const& child) {
+        BlockRect const part{
+            .mi_row = rect.mi_row + child.row_offset_mi,
+            .mi_col = rect.mi_col + child.col_offset_mi,
+            .size = child.size,
+        };
+        return block_width(child.size) != block_height(child.size)
+               && promising_rectangle(motion, part, tolerance);
+    });
+}
+
+// Rectangles only where the motion points at them (`partition_rect_motion`): a rectangle coded
+// whole where it is promising, a split into rectangles where one of them is, and a square keeps
+// one way to its quadrants (HORZ, or VERT where HORZ is not a candidate).
+void keep_rectangles_the_motion_points_at(
+    PartitionFeatures const& features,
+    PartitionCandidates& out
+) {
+    using enum PartitionType;
+    int const level = features.block.picture->speed.partition_rect_motion;
+    if (level == 0 || features.motion.size() != motion_square_count) {
+        return;
+    }
+    int const tolerance = 3 - std::min(level, 3);
+    BlockRect const& rect = features.block.rect;
+    int const width = block_width(rect.size);
+    int const height = block_height(rect.size);
+    bool const square = width == height;
+    auto const leads = [&](PartitionType p) {
+        return leads_to_rectangle(features.motion, rect, p, tolerance);
+    };
+    bool const has_horz = std::ranges::find(out.items, Horz) != out.items.end();
+    bool const has_vert = std::ranges::find(out.items, Vert) != out.items.end();
+    bool const vert_kept = has_vert && (!has_horz || leads(Vert));
+    bool const horz_kept = leads(Horz) || !vert_kept;
+    // The split of a rectangle's long side, which leads back towards squares.
+    bool const wide = width > height;
+    PartitionCandidates gated = out;
+    gated.items.clear();
+    for (PartitionType const p : out.items) {
+        bool keep = true;
+        if (p == None) {
+            keep = square || promising_rectangle(features.motion, rect, tolerance);
+        } else if (square && (p == Horz || p == Vert)) {
+            keep = p == Horz ? horz_kept : vert_kept;
+        } else if (!square && (p == (wide ? Horz : Vert))) {
+            keep = leads(p);
+        }
+        if (keep) {
+            gated.items.push_back(p);
+        }
+    }
+    if (!gated.items.empty()) {
+        out = gated;
+    }
+}
+
+// Whether partition `p` of a block keeps to the window [thinnest, widest] of block sides.
+[[nodiscard]] bool within_window(BlockSize size, PartitionType p, int thinnest, int widest) {
+    if (p == PartitionType::None) {
+        return std::max(block_width(size), block_height(size)) <= widest;
+    }
+    return std::ranges::all_of(partition_children(p, size), [&](PartitionChild const& child) {
+        return std::min(block_width(child.size), block_height(child.size)) >= thinnest;
+    });
+}
+
+// The depth window around the sides motion estimation predicts (`partition_depth_prediction`,
+// `partition_depth_window`).
+void keep_the_predicted_depths(PartitionFeatures const& features, PartitionCandidates& out) {
+    PictureFeatures const& speed = features.block.picture->speed;
+    if (speed.partition_depth_prediction == 0 || speed.partition_depth_window == 0
+        || features.motion.size() != motion_square_count) {
+        return;
+    }
+    // Squared SAD per sample against sixteenths of the squared error a bit is worth.
+    constexpr std::array<int64_t, 4> flat_sixteenths{0, 16, 32, 64};
+    // The factors the window reaches below the finest and above the coarsest predicted side.
+    constexpr std::array<std::pair<int, int>, 5> windows{
+        {{64, 64}, {4, 4}, {2, 4}, {2, 2}, {2, 1}},
+    };
+    PredictedSides const sides = predicted_sides(
+        features.motion,
+        flat_sixteenths[std::min<size_t>(speed.partition_depth_prediction, 3)],
+        features.rdmult,
+        features.block.rect
+    );
+    auto const [below, above] = windows[std::min<size_t>(speed.partition_depth_window, 4)];
+    PartitionCandidates windowed = out;
+    windowed.items.clear();
+    for (PartitionType const p : out.items) {
+        if (within_window(
+                features.block.rect.size,
+                p,
+                sides.finest / below,
+                sides.coarsest * above
+            )) {
+            windowed.items.push_back(p);
+        }
+    }
+    if (!windowed.items.empty()) {
+        out = windowed;
+    }
 }
 
 } // namespace
@@ -501,107 +653,9 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     }
     constexpr std::array<uint8_t, 4> child_exits{all_candidates, 112, 96, 80};
     out.refine_count = child_exits[std::min<size_t>(speed.partition_child_exit, 3)];
-    if (speed.partition_none_skip != 0 && square && width >= 32 && out.items.size() > 1) {
-        // A neighbour outside the tile or picture (Invalid) is no evidence.
-        int const limit = width >> (speed.partition_none_skip >= 2 ? 1 : 2);
-        auto const small = [&](BlockSize size) {
-            return size != BlockSize::Invalid
-                   && std::max(block_width(size), block_height(size)) <= limit;
-        };
-        bool const left = small(features.block.left_size);
-        bool const above = small(features.block.above_size);
-        if (speed.partition_none_skip >= 3 ? left || above : left && above) {
-            std::erase(out.items, None);
-        }
-    }
-    if (speed.partition_rect_motion != 0 && features.motion.size() == motion_square_count) {
-        int const tolerance = 3 - std::min<int>(speed.partition_rect_motion, 3);
-        BlockRect const& rect = features.block.rect;
-        // Whether some block of `p` is a rectangle the motion points at.
-        auto const leads_to_rectangle = [&](PartitionType p) {
-            for (PartitionChild const& child : partition_children(p, rect.size)) {
-                BlockRect const part{
-                    .mi_row = rect.mi_row + child.row_offset_mi,
-                    .mi_col = rect.mi_col + child.col_offset_mi,
-                    .size = child.size,
-                };
-                if (block_width(child.size) != block_height(child.size)
-                    && promising_rectangle(features.motion, part, tolerance)) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        // A square keeps one way to its quadrants: HORZ, or VERT where HORZ is not a candidate.
-        bool const has_horz = std::ranges::find(out.items, Horz) != out.items.end();
-        bool const has_vert = std::ranges::find(out.items, Vert) != out.items.end();
-        bool const vert_kept = has_vert && (!has_horz || leads_to_rectangle(Vert));
-        bool const horz_kept = leads_to_rectangle(Horz) || !vert_kept;
-        PartitionCandidates gated = out;
-        gated.items.clear();
-        for (PartitionType const p : out.items) {
-            bool keep = true;
-            if (p == None) {
-                keep = square || promising_rectangle(features.motion, rect, tolerance);
-            } else if (square && p == Horz) {
-                keep = horz_kept;
-            } else if (square && p == Vert) {
-                keep = vert_kept;
-            } else if (!square && (p == Horz || p == Vert) && !squarer(p)) {
-                keep = leads_to_rectangle(p);
-            }
-            if (keep) {
-                gated.items.push_back(p);
-            }
-        }
-        if (!gated.items.empty()) {
-            out = gated;
-        }
-    }
-    if (speed.partition_depth_prediction != 0 && speed.partition_depth_window != 0
-        && features.motion.size() == motion_square_count) {
-        // Squared SAD per sample against sixteenths of the squared error a bit is worth.
-        constexpr std::array<int64_t, 4> flat_sixteenths{0, 16, 32, 64};
-        // Levels searched below the finest and above the coarsest predicted side.
-        constexpr std::array<std::pair<int, int>, 5> windows{
-            {{6, 6}, {2, 2}, {1, 2}, {1, 1}, {1, 0}}
-        };
-        PredictedSides sides;
-        add_predicted_sides(
-            features.motion,
-            flat_sixteenths[std::min<size_t>(speed.partition_depth_prediction, 3)],
-            features.rdmult,
-            64,
-            0,
-            0,
-            features.block.rect,
-            sides
-        );
-        auto const [below, above] = windows[std::min<size_t>(speed.partition_depth_window, 4)];
-        int const thinnest = sides.finest >> below;
-        int const widest = sides.coarsest << above;
-        PartitionCandidates windowed = out;
-        windowed.items.clear();
-        for (PartitionType const p : out.items) {
-            bool keep = true;
-            if (p == None) {
-                keep = std::max(width, height) <= widest;
-            } else {
-                for (PartitionChild const& child :
-                     partition_children(p, features.block.rect.size)) {
-                    keep =
-                        keep
-                        && std::min(block_width(child.size), block_height(child.size)) >= thinnest;
-                }
-            }
-            if (keep) {
-                windowed.items.push_back(p);
-            }
-        }
-        if (!windowed.items.empty()) {
-            out = windowed;
-        }
-    }
+    skip_none_next_to_small_blocks(features, out);
+    keep_rectangles_the_motion_points_at(features, out);
+    keep_the_predicted_depths(features, out);
     return out;
 }
 

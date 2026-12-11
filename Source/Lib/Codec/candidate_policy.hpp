@@ -293,9 +293,13 @@ struct SquareMotion {
 [[nodiscard]] constexpr size_t motion_square_slot(int side, int x, int y) NY_PRE(
     side == 8 || side == 16 || side == 32 || side == 64
 ) NY_PRE(x >= 0 && x < 64 && y >= 0 && y < 64) {
+    // The larger squares come first: one 64, four 32s, sixteen 16s.
+    size_t first = 0;
+    for (int larger = 64; larger > side; larger /= 2) {
+        first += static_cast<size_t>(64 / larger) * static_cast<size_t>(64 / larger);
+    }
     int const per_row = 64 / side;
-    int const first = side == 64 ? 0 : side == 32 ? 1 : side == 16 ? 5 : 21;
-    return static_cast<size_t>(first + ((y / side) * per_row) + (x / side));
+    return first + static_cast<size_t>(((y / side) * per_row) + (x / side));
 }
 
 struct PartitionFeatures {
