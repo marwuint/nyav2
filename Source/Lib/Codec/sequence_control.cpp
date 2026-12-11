@@ -259,6 +259,9 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
     seq.intra_tools = resolved_intra_tools(config, features.intra_tools);
+    if (seq.format == ChromaFormat::Yuv420 || seq.format == ChromaFormat::Yuv422) {
+        seq.cfl_filter = config.cfl_filter;
+    }
     seq.policy = make_policy(config.decisions);
     auto models = LearnedModels::load();
     if (!models) {

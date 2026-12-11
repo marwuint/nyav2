@@ -24,7 +24,10 @@ namespace nyav2 {
 // tools are off: TIP (it needs motion between the references), global motion (a motion model
 // search), BRU (block-level reference updates), and frame size changes with reference scaling
 // (a resize decision). No frame is a bridge or RAS frame.
-[[nodiscard]] SequenceHeader make_sequence_header(SequenceControl const& sequence);
+[[nodiscard]] SequenceHeader make_sequence_header(
+    SequenceControl const& sequence,
+    CflFilter selected = CflFilter::Default
+);
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
 // the in-loop filter parameters of `filters`: one tile per tile of `sequence`,

@@ -398,6 +398,25 @@ struct StructureOption {
 
 constexpr std::array structure_options{
     StructureOption{
+        .name = "--cfl-filter",
+        .value = "<0|1|2|auto>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                if (text == "auto") {
+                    config.cfl_filter.reset();
+                    return true;
+                }
+                int index = 0;
+                if (!parse_number(text, index) || index < 0 || index > 2) {
+                    return false;
+                }
+                config.cfl_filter = cfl_filter_from_index(index);
+                return true;
+            },
+        .help = "sequence CfL downsampling filter, 0 box (default), 1 horizontal 1-2-1, "
+                "2 colocated, auto from the first input picture",
+    },
+    StructureOption{
         .name = "--pred-structure",
         .value = "<ra|ld>",
         .parse =

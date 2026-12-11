@@ -117,6 +117,7 @@ void CodingState::recycle() {
 PictureControl::PictureControl(SequenceControl const& sequence, Picture source_in, int slot_in)
     : slot(slot_in)
     , source(std::move(source_in))
+    , cfl_filter(sequence.cfl_filter.value_or(CflFilter::Default))
     , sb_activity(static_cast<size_t>(sequence.superblock_count()))
     , source_pyramid(luma_pyramid(sequence))
     , tpl(tpl_layout(sequence))

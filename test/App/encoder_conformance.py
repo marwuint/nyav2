@@ -308,6 +308,15 @@ def intra_tool_cases(first: int) -> list[Case]:
              "--sb-size", "64", "--tile-columns", "2", "--tile-rows", "2", "--mrls", "1",
              "--decision-log", "{log}"], clip=clip, origin=origin, chooses=(("luma_mode", range(61, 73)),)),
     ]
+    # Non-default filters affect the CfL slopes, the MHCCP reference and restoration.
+    matrix += [
+        Case((176, 144), depth, QPS[0], [*mhccp, "--cfl-filter", index, "--lr", "1",
+             "--decision-log", "{log}"], clip=clip, origin=origin, chroma_from_luma="line",
+             chooses=(("chroma_mode", range(13, 14)),))
+        for index, depth in (("1", 8), ("2", 10))
+    ]
+    matrix.append(Case((202, 118), 10, QPS[0], ["--cfl-filter", "auto", "--cfl", "1",
+                       "--mhccp", "1", "--lr", "1", "--keyint", "2"], clip=clip, origin=origin))
     return matrix
 
 

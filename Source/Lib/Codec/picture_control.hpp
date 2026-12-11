@@ -274,6 +274,8 @@ struct PictureControl {
     Picture source;
     int64_t display_order = -1;
     bool force_key = false;
+    // The same cfl_ds_filter_index on every picture, known at first submission.
+    CflFilter cfl_filter = CflFilter::Default;
     // Picture decision: the scene detector's verdict (Codec/scene_detection.hpp).
     bool scene_cut = false;
 

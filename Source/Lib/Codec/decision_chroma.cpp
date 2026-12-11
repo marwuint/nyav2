@@ -52,7 +52,7 @@ void SuperblockSearch::prepare_cfl(PartitionBlock const& block, LumaMode luma) {
         .width = tx_width(u.size),
         .height = tx_height(u.size),
         .format = sequence_.format,
-        .filter = cfl_filter_from_index(0),
+        .filter = picture_.cfl_filter,
         .depth = sequence_.bit_depth,
         .have_above = context.up_available,
         .have_left = context.left_available,
