@@ -10,42 +10,42 @@
 namespace nyav2 {
 namespace {
 
-constexpr int64_t lattice_unit = int64_t{1} << rounding_bits;
+constexpr int64_t rounding_lattice_unit = int64_t{1} << rounding_bits;
 
 // The two lattice points around a scaled value and where between them it lies. Points are in
 // lattice units (levels without TCQ, half steps with TCQ).
-struct Bracket {
+struct RoundingBracket {
     int64_t low;
     int64_t high;
     int64_t offset; // scaled value - low * 256
 };
 
-[[nodiscard]] bool takes_high(Bracket const& b, int const rounding) {
+[[nodiscard]] bool rounding_takes_high(RoundingBracket const& b, int const rounding) {
     return b.offset >= (int64_t{(1 << rounding_bits) - rounding} * (b.high - b.low));
 }
 
-[[nodiscard]] Bracket plain_bracket(int64_t const scaled) {
+[[nodiscard]] RoundingBracket rounding_plain_bracket(int64_t const scaled) {
     int64_t const low = scaled >> rounding_bits;
     return {.low = low, .high = low + 1, .offset = scaled - (low << rounding_bits)};
 }
 
 // TCQ: quantizer 0 has the even half steps, quantizer 1 zero and the odd ones.
-[[nodiscard]] Bracket tcq_bracket(int64_t const scaled, int const q) {
+[[nodiscard]] RoundingBracket rounding_tcq_bracket(int64_t const scaled, int const q) {
     if (q == 0) {
         int64_t const low = (scaled >> (rounding_bits + 1)) << 1;
         return {.low = low, .high = low + 2, .offset = scaled - (low << rounding_bits)};
     }
-    if (scaled < lattice_unit) {
+    if (scaled < rounding_lattice_unit) {
         return {.low = 0, .high = 1, .offset = scaled};
     }
-    int64_t const low = (((scaled - lattice_unit) >> (rounding_bits + 1)) << 1) + 1;
+    int64_t const low = (((scaled - rounding_lattice_unit) >> (rounding_bits + 1)) << 1) + 1;
     return {.low = low, .high = low + 2, .offset = scaled - (low << rounding_bits)};
 }
 
 [[nodiscard]] int32_t round_plain_level(int64_t const scaled, int const rounding) {
-    Bracket const b = plain_bracket(scaled);
+    RoundingBracket const b = rounding_plain_bracket(scaled);
     return static_cast<int32_t>(
-        std::min<int64_t>(takes_high(b, rounding) ? b.high : b.low, rounding_max_level)
+        std::min<int64_t>(rounding_takes_high(b, rounding) ? b.high : b.low, rounding_max_level)
     );
 }
 
@@ -53,8 +53,8 @@ struct Bracket {
 // L at point 2 L, quantizer 1 at 2 L - 1), the point clamped to the largest index a decoder
 // accepts.
 [[nodiscard]] int32_t round_tcq_level(int64_t const scaled, int const q, int const rounding) {
-    Bracket const b = tcq_bracket(scaled, q);
-    int64_t const point = takes_high(b, rounding) ? b.high : b.low;
+    RoundingBracket const b = rounding_tcq_bracket(scaled, q);
+    int64_t const point = rounding_takes_high(b, rounding) ? b.high : b.low;
     int64_t const top = q == 0 ? (int64_t{1} << 20) - 2 : (int64_t{1} << 20) - 1;
     int64_t const clamped = std::min(point, top);
     return static_cast<int32_t>(q == 0 ? clamped >> 1 : (clamped + 1) >> 1);

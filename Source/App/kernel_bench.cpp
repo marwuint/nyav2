@@ -15,17 +15,18 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
-#include "Entropy/level_contexts.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/level_contexts.hpp"
 #include "Quant/rounding.hpp"
 #include "Quant/tcq_search.hpp"
 #include "Transform/secondary.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -1068,7 +1069,7 @@ struct Bench {
         std::mt19937 rng(23); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
         std::vector<int64_t> scaled(total);
         std::ranges::generate(scaled, [&] {
-            int64_t const v = static_cast<int64_t>(rng() % 100'000);
+            auto const v = static_cast<int64_t>(rng() % 100'000);
             return (rng() % 4) == 0 ? v * 20 : v / 100;
         });
         std::vector<int16_t> iscan(total);
@@ -1079,7 +1080,7 @@ struct Bench {
         std::vector<int32_t> level1(total);
         std::vector<uint8_t> quantizer(total);
         std::ranges::generate(quantizer, [&] {
-            return static_cast<uint8_t>(rng() & 1);
+            return static_cast<uint8_t>(rng() % 2);
         });
         nyav2::RoundingOffsets const offsets{.per_position = {}, .uniform = 85};
         auto const block = [n](int64_t i) {
@@ -1139,10 +1140,7 @@ struct Bench {
     // `width` x `width` (a power of two, 4 to 32) whose first `eob` scan positions hold the
     // coefficients, as a moderate quantizer leaves them.
     void contexts(int width, int eob, int64_t iterations) const {
-        int bwl = 0;
-        while ((1 << bwl) < width) {
-            ++bwl;
-        }
+        int const bwl = std::countr_zero(static_cast<unsigned>(width));
         nyav2::LevelContextBlock const block{
             .bwl = bwl,
             .height = width,
@@ -1157,13 +1155,18 @@ struct Bench {
         // The coefficients near the top left corner, as the scan puts the first `eob`.
         for (int row = 0; row < block.rows; ++row) {
             for (int col = 0; col < block.cols; ++col) {
-                if (row + col < eob / 2 + 2 && rng() % 3 != 0) {
-                    int32_t const level = static_cast<int32_t>(1 + (rng() % 4));
-                    coeff[static_cast<size_t>((row * width) + col)] =
-                        (rng() & 1) != 0 ? -level : level;
+                if (row + col < (eob / 2) + 2 && rng() % 3 != 0) {
+                    auto const level = static_cast<int32_t>(1 + (rng() % 4));
+                    coeff
+                        [(static_cast<size_t>(row) * static_cast<size_t>(width))
+                         + static_cast<size_t>(col)] = rng() % 2 != 0 ? -level : level;
                 }
             }
         }
+        // A position of the region outside the low-frequency one, where the contexts are set.
+        auto const probe = static_cast<size_t>(
+            nyav2::padded_idx(((block.rows - 1) * width) + block.cols - 1, bwl)
+        );
         std::vector<uint8_t> levels(extent);
         std::vector<uint8_t> base(extent);
         std::vector<uint8_t> range(extent);
@@ -1172,7 +1175,7 @@ struct Bench {
             measure(repeats, iterations, [&](int64_t) {
                 std::ranges::fill(levels, uint8_t{0});
                 kernels.level_contexts(coeff, block, levels, base, range);
-                return static_cast<uint64_t>(base[extent / 4]) + range[extent / 4];
+                return static_cast<uint64_t>(base[probe]) + range[probe];
             })
         );
     }
@@ -1534,6 +1537,29 @@ struct Bench {
     }
 };
 
+// The quantizer's cases (`scaled` is the default iteration count of a case, in the scale given).
+void quant_cases(Bench const& bench, int64_t const scaled) {
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.quant(count, std::max<int64_t>((scaled * 4) / count, 1000));
+    }
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.rounding(count, std::max<int64_t>((scaled * 4) / count, 1000));
+    }
+    constexpr std::array contexts_cases{
+        std::pair{4, 16},
+        std::pair{8, 20},
+        std::pair{8, 64},
+        std::pair{16, 60},
+        std::pair{32, 120},
+    };
+    for (auto const [width, eob] : contexts_cases) {
+        bench.contexts(width, eob, std::max<int64_t>(scaled / 16, 1000));
+    }
+    for (int const count : {16, 64, 256, 1024}) {
+        bench.trellis(count, std::max<int64_t>((scaled / 32) / count, 100));
+    }
+}
+
 // Every case, on `kernels`.
 Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, int64_t scale) {
     Results results;
@@ -1638,23 +1664,7 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
         bench.subpel(side, iterations);
     }
     bench.block_match(base * scale / 64);
-    for (int const count : {16, 64, 256, 1024}) {
-        bench.quant(count, std::max<int64_t>((base * scale * 4) / count, 1000));
-    }
-    for (int const count : {16, 64, 256, 1024}) {
-        bench.rounding(count, std::max<int64_t>((base * scale * 4) / count, 1000));
-    }
-    for (auto const [width, eob] :
-         {std::pair{4, 16},
-          std::pair{8, 20},
-          std::pair{8, 64},
-          std::pair{16, 60},
-          std::pair{32, 120}}) {
-        bench.contexts(width, eob, std::max<int64_t>(base * scale / 16, 1000));
-    }
-    for (int const count : {16, 64, 256, 1024}) {
-        bench.trellis(count, std::max<int64_t>((base * scale / 32) / count, 100));
-    }
+    quant_cases(bench, base * scale);
     return results;
 }
 

@@ -672,18 +672,10 @@ struct CoeffRate {
 // The same for a caller that knows where the non-zero coefficients are (a quantizer does):
 // `nz` must be `non_zero_range(block.coeffs, ctx.scan.scan)`. Saves a pass over the block.
 //
-// `level_contexts` (Entropy/level_contexts.hpp, the dispatch table's entry) switches a block of
+// `level_contexts` (Quant/level_contexts.hpp, the dispatch table's entry) switches a block of
 // the 2D class to the vector pass: the contexts of its whole level map at once, then the rate
 // by table look-ups. The result is the same; the pass pays from about a dozen coefficients up,
 // so a caller passes it for blocks that have that many.
-using LevelContextsFn = void (*)(
-    std::span<int32_t const> coeff,
-    LevelContextBlock const& block,
-    std::span<uint8_t> levels,
-    std::span<uint8_t> base,
-    std::span<uint8_t> br
-);
-
 [[nodiscard]] CoeffRate
 coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block, NonZeroRange nz, LevelContextsFn level_contexts = nullptr) NY_PRE(
     coeff_rate_args_valid(block)

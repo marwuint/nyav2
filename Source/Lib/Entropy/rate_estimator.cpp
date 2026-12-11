@@ -200,7 +200,7 @@ void reverse_scan_rate_by_map(
         }
         int const row = pos >> ctx.bwl;
         int const col = pos - (row << ctx.bwl);
-        SplitLevel split;
+        SplitLevel split{};
         if (c != eob - 1 && row + col >= lf_diagonals) {
             auto const at = static_cast<size_t>(padded_idx(pos, ctx.bwl));
             int const coded = levels[at];

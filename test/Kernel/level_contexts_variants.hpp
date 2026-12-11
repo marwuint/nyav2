@@ -1,9 +1,9 @@
 #pragma once
 
-#include "Entropy/level_contexts.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
+#include "Quant/level_contexts.hpp"
 #include "check.hpp"
 
 #include <algorithm>
@@ -20,6 +20,7 @@
 // (variant_check.hpp). The kernel's `base` and `br` hold anything outside the region and at its
 // low-frequency positions, so those are compared where the kernel documents them.
 
+// NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2::test {
 
 // A coefficient magnitude of the kinds the contexts change at: zero most of the time (the
@@ -56,7 +57,12 @@ inline void check_level_contexts(KernelTable const& table, std::mt19937& rng) {
         bool tcq;
     };
 
-    constexpr std::array planes{Plane{0, false}, Plane{0, true}, Plane{1, false}, Plane{2, false}};
+    constexpr std::array planes{
+        Plane{.plane = 0, .tcq = false},
+        Plane{.plane = 0, .tcq = true},
+        Plane{.plane = 1, .tcq = false},
+        Plane{.plane = 2, .tcq = false},
+    };
     std::uniform_int_distribution<int> density_pick(0, 3);
     constexpr std::array densities{4, 20, 60, 100};
     for (int bwl = 2; bwl <= 5; ++bwl) {
@@ -85,8 +91,10 @@ inline void check_level_contexts(KernelTable const& table, std::mt19937& rng) {
                     for (int row = 0; row < block.rows; ++row) {
                         for (int col = 0; col < block.cols; ++col) {
                             int32_t const magnitude = level_context_magnitude(rng, density);
-                            coeff[static_cast<size_t>((row << bwl) + col)] =
-                                (rng() & 1) != 0 ? -magnitude : magnitude;
+                            coeff
+                                [(static_cast<size_t>(row) << static_cast<size_t>(bwl))
+                                 + static_cast<size_t>(col)] =
+                                    (rng() & 1) != 0 ? -magnitude : magnitude;
                         }
                     }
                     auto const length = static_cast<int>(extent);
@@ -150,3 +158,5 @@ inline void check_level_contexts(KernelTable const& table, std::mt19937& rng) {
 }
 
 } // namespace nyav2::test
+
+// NOLINTEND(bugprone-signed-bitwise)

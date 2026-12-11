@@ -27,7 +27,7 @@
 #include <span>
 
 // The intrinsics are the point of an AVX2 file: x86 SIMD by design.
-// NOLINTBEGIN(portability-simd-intrinsics)
+// NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 
 namespace {
@@ -77,7 +77,7 @@ int scan_end_scaled(
     }
     __m128i m = _mm_max_epu32(_mm256_castsi256_si128(best), _mm256_extracti128_si256(best, 1));
     m = _mm_max_epu32(m, _mm_unpackhi_epi64(m, m));
-    auto end = static_cast<int>(_mm_cvtsi128_si32(m));
+    auto end = _mm_cvtsi128_si32(m);
     for (; i < n; ++i) {
         if (scaled[i] >= threshold) {
             end = std::max(end, iscan[i] + 1);
@@ -216,4 +216,4 @@ void tcq_indices(
 
 } // namespace nyav2::avx2
 
-// NOLINTEND(portability-simd-intrinsics)
+// NOLINTEND(portability-simd-intrinsics, bugprone-signed-bitwise)

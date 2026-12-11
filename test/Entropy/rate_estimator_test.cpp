@@ -11,9 +11,9 @@
 //
 // Run with `--bench` for the coefficient rate micro-benchmark.
 
-#include "Entropy/level_contexts.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/level_contexts.hpp"
 #include "check.hpp"
 #include "random_cdf.hpp"
 #include "random_syntax.hpp"
@@ -698,9 +698,10 @@ void check_coefficient_stream(int const seed, int const base_qindex, int const b
         // is the same.
         nyav2::CoeffRateContext const context = nyav2::coeff_rate_context(tables, view);
         nyav2::NonZeroRange const range = nyav2::non_zero_range(view.coeffs, context.scan.scan);
-        for (nyav2::LevelContextsFn const kernel :
-             {nyav2::LevelContextsFn{nyav2::level_contexts},
-              nyav2::select_kernel_table().level_contexts}) {
+        for (nyav2::LevelContextsFn const kernel : {
+                 nyav2::LevelContextsFn{nyav2::level_contexts},
+                 nyav2::select_kernel_table().level_contexts,
+             }) {
             CoeffRate const mapped = nyav2::coeff_rate(context, view, range, kernel);
             bool const same = mapped.eob == fast.eob && mapped.levels == fast.levels
                               && mapped.signs == fast.signs && mapped.escapes == fast.escapes;

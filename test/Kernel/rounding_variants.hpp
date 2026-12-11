@@ -19,6 +19,7 @@
 // rounding boundary, the largest scaled values, uniform and per-position offsets, guarded
 // buffers (variant_check.hpp).
 
+// NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2::test {
 
 inline constexpr int max_rounding_length = 1024 + 9;
@@ -56,15 +57,18 @@ inline constexpr int max_rounding_length = 1024 + 9;
         return 0;
     case 4:
         // The plain boundary of the offset.
-        return std::max<int64_t>(0, (step(rng) * 256) + 256 - offset + near(rng));
+        return std::max<int64_t>(0, (step(rng) * 256) + 256 - offset + int64_t{near(rng)});
     case 5:
         // The TCQ boundary above one lattice step: 256 + 512 k + 512 - 2 offset.
-        return std::max<int64_t>(0, 256 + (step(rng) * 512) + 512 - (2 * offset) + near(rng));
+        return std::max<int64_t>(
+            0,
+            256 + (step(rng) * 512) + 512 - (2 * int64_t{offset}) + near(rng)
+        );
     case 6:
         // The TCQ boundary below one lattice step and the step itself.
         return std::max<int64_t>(0, 256 - offset + near(rng) + (near(rng) < 0 ? 0 : 255));
     default:
-        return std::max<int64_t>(0, (step(rng) * 512) + 512 - (2 * offset) + near(rng));
+        return std::max<int64_t>(0, (step(rng) * 512) + 512 - (2 * int64_t{offset}) + near(rng));
     }
 }
 
@@ -100,8 +104,8 @@ inline void check_scan_end_scaled(KernelTable const& table, std::mt19937& rng) {
             Guarded<int16_t> const iscan(length, 1, 0, flush, 0x5A5A);
             // A random scan: the inverse of a permutation of the positions.
             std::vector<int16_t> permutation(n);
-            std::iota(permutation.begin(), permutation.end(), int16_t{0});
-            std::shuffle(permutation.begin(), permutation.end(), rng);
+            std::ranges::iota(permutation, int16_t{0});
+            std::ranges::shuffle(permutation, rng);
             for (size_t i = 0; i < n; ++i) {
                 iscan[i] = permutation[i];
             }
@@ -283,3 +287,5 @@ inline void check_tcq_indices(KernelTable const& table, std::mt19937& rng) {
 }
 
 } // namespace nyav2::test
+
+// NOLINTEND(bugprone-signed-bitwise)

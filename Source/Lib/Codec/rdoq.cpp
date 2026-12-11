@@ -279,6 +279,7 @@ constexpr int64_t lattice_unit = int64_t{1} << rounding_bits;
 }
 
 // Up to four candidate levels of one coefficient, zero first.
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
 struct Candidates {
     // Entries from `count` up are never read: not zeroed, a candidate list is built per
     // coefficient and quantizer in the trellis input's hot loop.

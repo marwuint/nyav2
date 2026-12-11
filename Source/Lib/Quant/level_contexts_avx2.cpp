@@ -15,8 +15,8 @@
 
 #include "Dsp/synonyms_avx2.hpp"
 #include "Entropy/coeff_writer.hpp"
-#include "Entropy/level_contexts.hpp"
 #include "Entropy/txb_context.hpp"
+#include "Quant/level_contexts.hpp"
 
 #include <immintrin.h>
 
@@ -25,7 +25,7 @@
 #include <span>
 
 // The intrinsics are the point of an AVX2 file: x86 SIMD by design.
-// NOLINTBEGIN(portability-simd-intrinsics)
+// NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 
 namespace {
@@ -125,7 +125,7 @@ void level_contexts(
                         _mm_add_epi8(_mm_min_epu8(right, three), _mm_min_epu8(below, three)),
                         _mm_add_epi8(_mm_min_epu8(diagonal, three), _mm_min_epu8(load(2), three))
                     ),
-                    _mm_min_epu8(load(2 * stride), three)
+                    _mm_min_epu8(load(static_cast<ptrdiff_t>(2) * stride), three)
                 );
                 // The anti-diagonal of each position: 0 below 6, 5 below 8, else 10.
                 __m128i const anti_diagonal = _mm_add_epi8(
@@ -161,4 +161,4 @@ void level_contexts(
 
 } // namespace nyav2::avx2
 
-// NOLINTEND(portability-simd-intrinsics)
+// NOLINTEND(portability-simd-intrinsics, bugprone-signed-bitwise)

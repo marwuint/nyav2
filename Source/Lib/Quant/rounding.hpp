@@ -10,7 +10,9 @@
 // The vector passes of plain rounding, the quantizer the searches never lose to
 // (`round_levels` in Codec/rdoq.hpp): where the block ends, the rounded level of every
 // coefficient, and the TCQ indices of a block. The scalar kernels are the specification;
-// `avx2::` and `avx512::` give the same results.
+// `avx2::` gives the same results, and `avx512::` for the two passes that gain from 512-bit
+// registers (`scan_end_scaled`, `round_tcq_levels`); the other two keep the AVX2 entry at the
+// AVX-512 level (kernel bench: not faster there).
 //
 // Encoder-only code, written for this codebase: neither SVT-AV1 (no TCQ, and its
 // `svt_av1_highbd_quantize_fp` rounds with a table of reciprocals instead of the lattice
@@ -120,19 +122,9 @@ namespace avx512 {
     int64_t threshold
 ) NY_PRE(scaled.size() == iscan.size() && threshold >= 0);
 
-void round_plain_levels(std::span<Coeff const> coeff, std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<Coeff> out) NY_PRE(
-    scaled.size() == coeff.size() && out.size() == coeff.size()
-) NY_PRE(rounding_offsets_valid(rounding, coeff.size()));
-
 void round_tcq_levels(std::span<int64_t const> scaled, RoundingOffsets const& rounding, std::span<int32_t> level0, std::span<int32_t> level1) NY_PRE(
     level0.size() == scaled.size() && level1.size() == scaled.size()
 ) NY_PRE(rounding_offsets_valid(rounding, scaled.size()));
-
-void tcq_indices(
-    std::span<Coeff const> levels,
-    std::span<uint8_t const> quantizer,
-    std::span<Coeff> out
-) NY_PRE(quantizer.size() == levels.size() && out.size() == levels.size());
 
 } // namespace avx512
 
