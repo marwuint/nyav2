@@ -183,6 +183,11 @@ struct PictureFeatures {
     uint8_t motion_search_level = 1;
     // Half the side of the full-sample window around each motion estimation centre.
     uint8_t motion_search_radius = 8;
+    // How NEWMV refines a whole-sample vector to the picture's precision
+    // (`subpel_refinement`), per step of the precision: 0 the square of eight vectors around
+    // a centre that moves twice; 1 the square around a centre that moves once; 2 SVT-AV1's
+    // tree with its second level; 3 the tree's first level alone.
+    uint8_t subpel_search_level = 0;
     // The references motion estimation searches and the inter search tries, nearest first
     // (the policy ranks them).
     uint8_t inter_reference_count = 2;

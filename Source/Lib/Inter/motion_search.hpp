@@ -451,11 +451,24 @@ enum class SubpelMetric : uint8_t {
     Sse,
 };
 
+// How a step chooses the vectors around its centre.
+enum class SubpelShape : uint8_t {
+    // `pattern` scaled by the step, around a centre that moves to the best vector at most
+    // `max_moves` times per step.
+    Pattern,
+    // SVT-AV1's tree (svt_av1_find_best_sub_pixel_tree): the four vectors one step across a
+    // side of the centre, then the corner between the better of each pair. Where that moved
+    // the best and `max_moves` is above 1, the two vectors beside the best that lead away
+    // from the centre, and the corner beyond them when one of the two is better. At most 8
+    // vectors a step, where the square pattern scores up to 13. `pattern` is not read, and
+    // no step is taken with a `max_moves` of 0.
+    Tree,
+};
+
 // Every start (1/8 samples) is evaluated, after it is clamped into the bounds and lowered to
-// `precision`, and the best is the first centre. Then for each step of 1/2, 1/4 and 1/8 sample
-// that `precision` allows, the pattern scaled by the step is evaluated around the centre, which
-// moves to the best vector at most `max_moves` times per step. Predictions use `filter` for
-// both directions, through the two passes of 7.13.3.18.
+// `precision`, and the best is the first centre. Then each step of 1/2, 1/4 and 1/8 sample
+// that `precision` allows evaluates the vectors of `shape` around the centre and moves to the
+// best. Predictions use `filter` for both directions, through the two passes of 7.13.3.18.
 struct SubpelPlan {
     std::span<Mv const> starts;
     std::span<FullpelMv const> pattern;
@@ -463,6 +476,7 @@ struct SubpelPlan {
     int max_moves = 1;
     InterpFilter filter = InterpFilter::EightTap;
     SubpelMetric metric = SubpelMetric::Sad;
+    SubpelShape shape = SubpelShape::Pattern;
 };
 
 [[nodiscard]] constexpr bool subpel_plan_valid(SubpelPlan const& plan) {

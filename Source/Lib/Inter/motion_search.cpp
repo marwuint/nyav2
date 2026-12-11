@@ -692,6 +692,7 @@ struct SubpelEvaluator {
 struct SubpelSearch {
     SubpelEvaluator const& evaluator;
     MvCostsFn mv_costs;
+    FullpelBounds bounds;
     Best<SubpelMatch> best{};
     std::inplace_vector<Mv, subpel_batch> batch{};
     std::inplace_vector<Mv, subpel_memory> scored{};
@@ -717,25 +718,109 @@ struct SubpelSearch {
     }
 
     void score() {
-        if (batch.empty()) {
-            return;
-        }
-        std::array<MotionCost, subpel_batch> distortion{};
-        std::array<MotionCost, subpel_batch> rate{};
-        evaluator.distortions(batch, std::span{distortion}.first(batch.size()));
-        mv_costs(batch, std::span{rate}.first(batch.size()));
-        for (size_t i = 0; i < batch.size(); ++i) {
-            bool const better = best.offer({
-                .mv = batch[i],
-                .cost = distortion[i] + rate[i],
-                .distortion = distortion[i],
-            });
-            moved = moved || better;
+        std::array<MotionCost, subpel_batch> costs{};
+        offer(batch, costs);
+        for (Mv const mv : batch) {
             if (scored.size() < scored.capacity()) {
-                scored.push_back(batch[i]);
+                scored.push_back(mv);
             }
         }
         batch.clear();
+    }
+
+    // Offers `mvs` in order; `costs[i]` is the cost of `mvs[i]`.
+    void offer(std::span<Mv const> const mvs, std::span<MotionCost> const costs) {
+        if (mvs.empty()) {
+            return;
+        }
+        std::array<MotionCost, subpel_batch> distortion{};
+        evaluator.distortions(mvs, std::span{distortion}.first(mvs.size()));
+        mv_costs(mvs, costs.first(mvs.size()));
+        for (size_t i = 0; i < mvs.size(); ++i) {
+            costs[i] += distortion[i];
+            bool const better =
+                best.offer({.mv = mvs[i], .cost = costs[i], .distortion = distortion[i]});
+            moved = moved || better;
+        }
+    }
+
+    // Offers the vectors of `mvs` inside the bounds, in order. A vector outside costs the
+    // most, as svt_check_better has it.
+    template<size_t N>
+    std::array<MotionCost, N> offer_inside(std::array<Mv, N> const& mvs) {
+        std::array<MotionCost, N> costs;
+        costs.fill(std::numeric_limits<MotionCost>::max());
+        std::inplace_vector<Mv, N> inside;
+        std::inplace_vector<uint8_t, N> index;
+        for (size_t i = 0; i < N; ++i) {
+            if (bounds.contains(mvs[i])) {
+                inside.push_back(mvs[i]);
+                index.push_back(static_cast<uint8_t>(i));
+            }
+        }
+        std::array<MotionCost, N> scored_costs{};
+        offer(inside, scored_costs);
+        for (size_t i = 0; i < inside.size(); ++i) {
+            costs[index[i]] = scored_costs[i];
+        }
+        return costs;
+    }
+
+    // `SubpelShape::Pattern` around the best.
+    void pattern_step(std::span<FullpelMv const> const pattern, int const step, int const moves) {
+        start_step();
+        for (int move = 0; move < moves; ++move) {
+            Mv const centre = best.match.mv;
+            moved = false;
+            for (FullpelMv const offset : pattern) {
+                Mv const mv{
+                    .row = centre.row + (step * offset.row),
+                    .col = centre.col + (step * offset.col),
+                };
+                if (bounds.contains(mv)) {
+                    add(mv);
+                }
+            }
+            score();
+            if (!moved) {
+                break;
+            }
+        }
+    }
+
+    // `SubpelShape::Tree` around the best: svt_first_level_check, then
+    // svt_second_level_check_v2 where `second` asks for it.
+    void tree_step(int const step, bool const second) {
+        Mv const centre = best.match.mv;
+        std::array<MotionCost, 4> const side = offer_inside<4>({{
+            {.row = centre.row, .col = centre.col - step},
+            {.row = centre.row, .col = centre.col + step},
+            {.row = centre.row - step, .col = centre.col},
+            {.row = centre.row + step, .col = centre.col},
+        }});
+        Mv diagonal{
+            .row = side[2] <= side[3] ? -step : step,
+            .col = side[0] <= side[1] ? -step : step,
+        };
+        offer_inside<1>({{{.row = centre.row + diagonal.row, .col = centre.col + diagonal.col}}});
+        Mv const first = best.match.mv;
+        if (!second || first == centre) {
+            return;
+        }
+        // The corner did not win: search away from it.
+        if (first.row == centre.row) {
+            diagonal.row = -diagonal.row;
+        } else if (first.col == centre.col) {
+            diagonal.col = -diagonal.col;
+        }
+        MotionCost const before = best.match.cost;
+        offer_inside<2>({{
+            {.row = first.row + diagonal.row, .col = first.col},
+            {.row = first.row, .col = first.col + diagonal.col},
+        }});
+        if (best.match.cost < before) {
+            offer_inside<1>({{{.row = first.row + diagonal.row, .col = first.col + diagonal.col}}});
+        }
     }
 };
 
@@ -761,7 +846,7 @@ SubpelMatch subpel_search(
         .depth = depth,
         .kernels = kernels,
     };
-    SubpelSearch search{.evaluator = evaluator, .mv_costs = mv_costs};
+    SubpelSearch search{.evaluator = evaluator, .mv_costs = mv_costs, .bounds = bounds};
 
     // Starts are clamped to the whole-sample bounds, which are multiples of every step down to
     // one sample, so lowering keeps them inside.
@@ -773,25 +858,15 @@ SubpelMatch subpel_search(
         search.add(lower_mv_precision(clamped, plan.precision));
     }
     search.score();
+    if (plan.max_moves == 0) {
+        return search.best.match;
+    }
     int const finest = 1 << precision_shift(plan.precision);
     for (int step = 4; step >= finest; step /= 2) {
-        search.start_step();
-        for (int move = 0; move < plan.max_moves; ++move) {
-            Mv const centre = search.best.match.mv;
-            search.moved = false;
-            for (FullpelMv const offset : plan.pattern) {
-                Mv const mv{
-                    .row = centre.row + (step * offset.row),
-                    .col = centre.col + (step * offset.col),
-                };
-                if (bounds.contains(mv)) {
-                    search.add(mv);
-                }
-            }
-            search.score();
-            if (!search.moved) {
-                break;
-            }
+        if (plan.shape == SubpelShape::Tree) {
+            search.tree_step(step, plan.max_moves > 1);
+        } else {
+            search.pattern_step(plan.pattern, step, plan.max_moves);
         }
     }
     return search.best.match;

@@ -694,6 +694,7 @@ Mv SuperblockSearch::search_new_mv(
     if (pred != to_mv(coarse.mv)) {
         subpel_starts.push_back(pred);
     }
+    SubpelRefinement const refinement = subpel_refinement(picture_.features);
     SubpelMatch const fine = subpel_search(
         target,
         plane,
@@ -701,7 +702,8 @@ Mv SuperblockSearch::search_new_mv(
             .starts = subpel_starts,
             .pattern = square_pattern,
             .precision = precision,
-            .max_moves = 2,
+            .max_moves = refinement.max_moves,
+            .shape = refinement.shape,
         },
         sequence_.bit_depth,
         each_mv_cost(mv_cost),

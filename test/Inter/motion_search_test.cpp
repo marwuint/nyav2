@@ -802,8 +802,53 @@ nyav2::SubpelMatch one_by_one(
         };
         offer(nyav2::lower_mv_precision(clamped, plan.precision));
     }
+    if (plan.max_moves == 0) {
+        return best;
+    }
+    // svt_check_better: a vector outside the bounds costs the most.
+    auto const check = [&](Mv const centre, int const row, int const col) {
+        Mv const mv{.row = centre.row + row, .col = centre.col + col};
+        if (!bounds.contains(mv)) {
+            return std::numeric_limits<MotionCost>::max();
+        }
+        Block const prediction =
+            predicted_block(ref, {.x = block.x, .y = block.y, .width = w, .height = h}, mv, depth);
+        MotionCost const distortion =
+            plan.metric == nyav2::SubpelMetric::Sad
+                ? nyav2::sad(block.source, prediction.const_view())
+                : static_cast<MotionCost>(nyav2::sse(block.source, prediction.const_view()));
+        offer(mv);
+        return distortion + length_rate(mv);
+    };
     int const finest = 1 << nyav2::precision_shift(plan.precision);
     for (int step = 4; step >= finest; step /= 2) {
+        if (plan.shape == nyav2::SubpelShape::Tree) {
+            // svt_first_level_check and svt_second_level_check_v2 of SVT-AV1's mcomp.c.
+            Mv const centre = best.mv;
+            MotionCost const left = check(centre, 0, -step);
+            MotionCost const right = check(centre, 0, step);
+            MotionCost const up = check(centre, -step, 0);
+            MotionCost const down = check(centre, step, 0);
+            int diag_col = left <= right ? -step : step;
+            int diag_row = up <= down ? -step : step;
+            check(centre, diag_row, diag_col);
+            Mv const first = best.mv;
+            if (first == centre || plan.max_moves <= 1) {
+                continue;
+            }
+            if (centre.row == first.row) {
+                diag_row = -diag_row;
+            } else if (centre.col == first.col) {
+                diag_col = -diag_col;
+            }
+            MotionCost const before = best.cost;
+            check(first, diag_row, 0);
+            check(first, 0, diag_col);
+            if (best.cost < before) {
+                check(first, diag_row, diag_col);
+            }
+            continue;
+        }
         for (int move = 0; move < plan.max_moves; ++move) {
             Mv const centre = best.mv;
             bool moved = false;
@@ -827,13 +872,15 @@ nyav2::SubpelMatch one_by_one(
 // The search scores the candidates around a centre together, shares the horizontal pass of
 // those in one column, compares a whole-sample vector without filtering and skips a vector it
 // scored before. None of that shows: the match is the one the candidates give one by one, on
-// noise (many moves) and smooth texture, for every pattern, precision and metric, from one
-// start and from two, in blocks of one tile and of two, at the picture's edges.
+// noise (many moves) and smooth texture, for every pattern and for the tree (the empty
+// pattern here), every precision and metric, from one start and from two, in blocks of one
+// tile and of two, at the picture's edges.
 void subpel_equals_one_by_one(std::mt19937& rng) {
-    constexpr std::array<std::span<FullpelMv const>, 3> patterns{
+    constexpr std::array<std::span<FullpelMv const>, 4> patterns{
         nyav2::square_pattern,
         nyav2::diamond_pattern,
         nyav2::hexagon_pattern,
+        std::span<FullpelMv const>{},
     };
     constexpr std::array precisions{
         MvPrecision::HalfPel,
@@ -843,6 +890,7 @@ void subpel_equals_one_by_one(std::mt19937& rng) {
     std::vector<std::array<int, 2>> sizes(block_sizes.begin(), block_sizes.end());
     sizes.push_back({128, 64});
     std::uniform_int_distribution<int> fraction(-12, 12);
+    std::uniform_int_distribution<int> moves(0, 3);
     int index = 0;
     for (BitDepth const depth : depths) {
         for (Texture const texture : {Texture::Noise, Texture::Smooth}) {
@@ -867,9 +915,11 @@ void subpel_equals_one_by_one(std::mt19937& rng) {
                             .starts = starts,
                             .pattern = pattern,
                             .precision = precisions[static_cast<size_t>(index) % 3],
-                            .max_moves = index % 4,
-                            .metric = (index / 4) % 2 == 0 ? nyav2::SubpelMetric::Sad
-                                                           : nyav2::SubpelMetric::Sse,
+                            .max_moves = moves(rng),
+                            .metric = moves(rng) % 2 == 0 ? nyav2::SubpelMetric::Sad
+                                                          : nyav2::SubpelMetric::Sse,
+                            .shape = pattern.empty() ? nyav2::SubpelShape::Tree
+                                                     : nyav2::SubpelShape::Pattern,
                         };
                         nyav2::SubpelMatch const found = nyav2::subpel_search(
                             block,
@@ -882,6 +932,48 @@ void subpel_equals_one_by_one(std::mt19937& rng) {
                         CHECK(found == one_by_one(ref, plane, block, plan, depth));
                     }
                 }
+            }
+        }
+    }
+}
+
+// Where two sides of the centre cost the same, the tree takes its corner on the side scored
+// first (left, up), as SVT-AV1's get_best_diag_step does. On a flat picture every prediction
+// matches, so the rate alone decides: of the four corners only the top-left one is reached.
+void tree_takes_the_first_of_equal_sides() {
+    for (BitDepth const depth : depths) {
+        Picture flat =
+            Picture::create(160, 128, nyav2::ChromaFormat::Yuv400, test_border).value();
+        PlaneView const samples = flat.coded_plane(0);
+        for (int r = 0; r < samples.height; ++r) {
+            std::fill_n(samples.data + (r * samples.stride), samples.width, Sample{100});
+        }
+        nyav2::extend_borders(flat);
+        SearchPlane const plane = nyav2::search_plane(flat, 0);
+        ConstPlaneView const source = std::as_const(flat).coded_plane(0).subview(64, 48, 16, 16);
+        SearchBlock const block{.source = source, .x = 64, .y = 48};
+        std::array const starts{Mv{}};
+        for (int const row : {-4, 4}) {
+            for (int const col : {-4, 4}) {
+                Mv const corner{.row = row, .col = col};
+                auto const rate = [&](Mv const mv) {
+                    return MotionCost{mv == corner ? 0U : 10U};
+                };
+                nyav2::SubpelMatch const found = nyav2::subpel_search(
+                    block,
+                    plane,
+                    {
+                        .starts = starts,
+                        .pattern = {},
+                        .precision = MvPrecision::HalfPel,
+                        .max_moves = 1,
+                        .shape = nyav2::SubpelShape::Tree,
+                    },
+                    depth,
+                    nyav2::each_mv_cost(rate),
+                    kernels
+                );
+                CHECK(found.mv == (row < 0 && col < 0 ? corner : Mv{}));
             }
         }
     }
@@ -1361,6 +1453,7 @@ int main() {
     subpel_starts_are_lowered(rng);
     subpel_prediction_is_the_real_one(rng);
     subpel_equals_one_by_one(rng);
+    tree_takes_the_first_of_equal_sides();
     wider_window_is_never_worse(rng);
     windows_outside_the_bounds(rng);
     pyramid_levels(rng);

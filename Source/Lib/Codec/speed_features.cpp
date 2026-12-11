@@ -68,6 +68,7 @@ constexpr Ladder<uint8_t> tx_type_trellis_ladder{    255, 255, 255,   4,   2,   
 constexpr Ladder<uint8_t> quantizer_ladder{            3,   3,   3,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_radius_ladder{       24,  24,  16,  16,  16,  12,  12,  12,   8,   8,   8,   6,   6,   4};
+constexpr Ladder<uint8_t> subpel_search_ladder{        0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_refs_ladder{           7,   7,   7,   5,   4,   4,   3,   3,   3,   2,   2,   2,   1,   1};
 constexpr Ladder<uint8_t> inter_predictors_ladder{     4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_exact_ladder{        255, 255,  12,   8,   6,   5,   4,   4,   3,   3,   2,   2,   1,   1};
@@ -89,9 +90,10 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 4> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 5> settable{
     {
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
+        {"subpel_search_level", &PictureFeatures::subpel_search_level},
         {"tx_type_level", &PictureFeatures::tx_type_level},
         {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
         {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra},
@@ -200,6 +202,7 @@ PictureFeatures derive_picture_features(
         .quantizer_level = quantizer_ladder[p],
         .motion_search_level = motion_search_ladder[p],
         .motion_search_radius = motion_radius_ladder[p],
+        .subpel_search_level = subpel_search_ladder[p],
         .inter_reference_count = inter_refs_ladder[p],
         .inter_predictor_count = inter_predictors_ladder[p],
         .inter_exact_count = inter_exact_ladder[p],

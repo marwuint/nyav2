@@ -66,7 +66,7 @@ void ladder_is_monotonic() {
 }
 
 // The decision models prune from preset 4 up, and the stop after PARTITION_NONE in intra
-// pictures only: the slow presets keep the whole search.
+// pictures only: the slow presets keep the whole search, of sub-sample vectors too.
 void model_rules_spare_the_slow_presets() {
     for (PictureTraits const traits : {key, base, leaf}) {
         for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
@@ -74,6 +74,7 @@ void model_rules_spare_the_slow_presets() {
             if (preset < 4) {
                 CHECK(set.tx_type_net_inter == 0);
                 CHECK(set.tx_type_net_intra == 0);
+                CHECK(set.subpel_search_level == 0);
             }
             if (preset < 4 || !traits.is_intra) {
                 CHECK(set.partition_none_stop == 0);
@@ -155,6 +156,20 @@ void sequence_tools_gate_the_levels() {
 
 // A level set by hand replaces the preset's in the pictures it names, and text that names no
 // settable feature or no level is not an override.
+void subpel_levels_name_a_refinement() {
+    using nyav2::SubpelRefinement;
+    using nyav2::SubpelShape;
+    constexpr std::array expected{
+        SubpelRefinement{.shape = SubpelShape::Pattern, .max_moves = 2},
+        SubpelRefinement{.shape = SubpelShape::Pattern, .max_moves = 1},
+        SubpelRefinement{.shape = SubpelShape::Tree, .max_moves = 2},
+        SubpelRefinement{.shape = SubpelShape::Tree, .max_moves = 1},
+    };
+    for (uint8_t level = 0; level < expected.size(); ++level) {
+        CHECK(nyav2::subpel_refinement({.subpel_search_level = level}) == expected[level]);
+    }
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -174,6 +189,10 @@ void overrides_replace_levels() {
     CHECK(
         checked_value(parse_feature_override("tx_type_net_intra@intra=255")).pictures
         == FeaturePictures::Intra
+    );
+    CHECK(
+        parse_feature_override("subpel_search_level=3")
+        == (FeatureOverride{.field = &PictureFeatures::subpel_search_level, .level = 3})
     );
     for (char const* const text : {
              "",
@@ -214,6 +233,7 @@ void overrides_replace_levels() {
 
 int main() {
     overrides_replace_levels();
+    subpel_levels_name_a_refinement();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();
