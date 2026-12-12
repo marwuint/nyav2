@@ -7,7 +7,7 @@
 
 `status` lists every backend and why one is missing. `score` prints one value per frame.
 `validate` compares the SSIMULACRA2 and Butteraugli backends against the libjxl reference
-tools on distorted frames and prints the table that Docs/architecture.md quotes.
+tools on distorted frames. Docs/architecture.md summarises that comparison.
 
 Metrics (the key is the name in a bench result):
 
