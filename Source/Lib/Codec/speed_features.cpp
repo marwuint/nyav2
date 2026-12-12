@@ -92,6 +92,7 @@ constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> inter_frame_filter_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> primary_ref_search_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
+constexpr Ladder<uint8_t> inter_rank_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> deblock_ladder{              0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> cdef_ladder{                 1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
@@ -152,6 +153,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "tx_type_net_inter", .field = &PictureFeatures::tx_type_net_inter, .maximum = 255},
     {.name = "tx_type_net_intra", .field = &PictureFeatures::tx_type_net_intra, .maximum = 255},
     {.name = "tcq_start_pruning", .field = &PictureFeatures::tcq_start_pruning, .maximum = 1},
+    {.name = "inter_rank_level", .field = &PictureFeatures::inter_rank_level, .maximum = 1},
 });
 
 void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
@@ -354,6 +356,7 @@ PictureFeatures derive_picture_features(
         features.intra_mode_reduction = intra_mode_reduction_ladder[p];
         features.intra_refine_margin = intra_refine_margin_ladder[p];
         features.inter_exact_margin = inter_exact_margin_ladder[p];
+        features.inter_rank_level = inter_rank_ladder[p];
         features.partition_none_stop = inter_pic_none_stop_ladder[p];
     }
     if (traits.is_intra) {

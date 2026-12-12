@@ -28,6 +28,22 @@ PictureFeatures features(int preset, PictureTraits traits) {
     return nyav2::derive_picture_features(Preset{preset}, traits, all_tools, all_inter_tools);
 }
 
+void inter_prediction_cost_and_margin() {
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        bool const calibrated = preset == 8 || preset == 9;
+        for (PictureTraits const traits : {base, leaf}) {
+            PictureFeatures const f = features(preset, traits);
+            CHECK(nyav2::inter_rank_rate_scale(f.inter_rank_level, 8, 8) == (calibrated ? 8 : 4));
+            CHECK(nyav2::inter_rank_rate_scale(f.inter_rank_level, 4, 8) == (calibrated ? 2 : 4));
+            CHECK(nyav2::inter_rank_rate_scale(f.inter_rank_level, 8, 4) == (calibrated ? 2 : 4));
+            CHECK(nyav2::inter_survivor_margin(f, 30, false) == (calibrated ? 8 : 30));
+            CHECK(nyav2::inter_survivor_margin(f, 30, true) == 30);
+            CHECK(nyav2::inter_survivor_margin(f, 5, false) == 5);
+            CHECK(nyav2::inter_survivor_margin(f, nyav2::no_margin, false) == nyav2::no_margin);
+        }
+    }
+}
+
 void multiple_reference_lines_follow_the_best_direction() {
     nyav2::PresetPolicy const policy;
     nyav2::DecisionPicture picture;
@@ -741,6 +757,7 @@ void the_exact_stage_keeps_within_budgets() {
 } // namespace
 
 int main() {
+    inter_prediction_cost_and_margin();
     the_exact_stage_keeps_within_budgets();
     every_override_has_a_range();
     fitted_chroma_choices();

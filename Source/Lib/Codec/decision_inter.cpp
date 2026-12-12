@@ -1482,6 +1482,12 @@ void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
         return;
     }
     InterModeRates const& tables = *inter_rates_;
+    int64_t const scale = inter_rank_rate_scale(
+        picture_.features.inter_rank_level,
+        block_width(block.size),
+        block_height(block.size)
+    );
+    int64_t const multiplier = satd_multiplier_ * scale;
     // Before sorting, modes of each reference or pair are contiguous. Skip mode can
     // share a prediction slot with an ordinary compound but has its own header.
     InterBlockSyntax syntax =
@@ -1524,13 +1530,12 @@ void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
         }
         auto const match = std::ranges::find(ranked, choice.mv, &RankedPrediction::mv);
         if (match != ranked.end()) {
-            candidate.score =
-                satd_cost(satd_multiplier_ * inter_rank_rate_scale, rate, match->distortion);
+            candidate.score = satd_cost(multiplier, rate, match->distortion);
             continue;
         }
         predict_inter_block(block, choice, 1);
         int64_t const distortion = inter_luma_satd(block);
-        candidate.score = satd_cost(satd_multiplier_ * inter_rank_rate_scale, rate, distortion);
+        candidate.score = satd_cost(multiplier, rate, distortion);
         if (ranked.size() < decltype(ranked)::capacity()) {
             ranked.push_back({.mv = choice.mv, .distortion = distortion});
         }
@@ -1563,7 +1568,13 @@ RdCost SuperblockSearch::inter_prediction_cost(
     } else {
         predict_inter_block(block, candidate.choice, 1);
     }
-    return satd_cost(satd_multiplier_ * inter_rank_rate_scale, rate, inter_luma_satd(block));
+    int64_t const scale = inter_rank_rate_scale(
+        picture_.features.inter_rank_level,
+        block_width(block.size),
+        block_height(block.size)
+    );
+    int64_t const multiplier = satd_multiplier_ * scale;
+    return satd_cost(multiplier, rate, inter_luma_satd(block));
 }
 
 bool SuperblockSearch::refine_joint_candidates(
@@ -1908,6 +1919,10 @@ void SuperblockSearch::rank_inter_candidates(
             add_refined_candidates(block, plain, plan);
         }
         buffers_.sort_inter_candidates();
+    }
+    if (!candidates.empty()) {
+        margin =
+            inter_survivor_margin(picture_.features, margin, candidates.front().choice.skip_mode);
     }
     size_t kept = 0;
     take_ranked(

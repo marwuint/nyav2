@@ -199,6 +199,9 @@ struct PictureFeatures {
     // The margin, in percent above the least prediction cost, beyond which an inter candidate
     // does not reach the exact stage (`Candidates::exact_margin`); 255 for none.
     uint8_t inter_exact_margin = 255;
+    // 1: match the rate weight to the prediction metric and tighten the
+    // exact margin when the leading mode can code a residual.
+    uint8_t inter_rank_level = 0;
     // Cross-chroma transform: 0 off, 1 the strongest rotation, 2 all six rotations.
     uint8_t cctx_level = 0;
     // Secondary transforms of inter luma blocks: 0 off, 1 all three kernels of set 0.

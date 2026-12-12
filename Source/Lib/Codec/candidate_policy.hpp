@@ -600,6 +600,19 @@ struct InterToolPlan {
 
 [[nodiscard]] InterToolPlan inter_tool_plan(PictureFeatures const& speed);
 
+// Skip mode cannot code a residual, so a large prediction-cost gap behind it
+// is weak evidence against the next candidate. Preserve an unlimited search.
+[[nodiscard]] constexpr uint8_t inter_survivor_margin(
+    PictureFeatures const& speed,
+    uint8_t margin,
+    bool skip_mode
+) {
+    if (speed.inter_rank_level == 0 || skip_mode || margin == no_margin) {
+        return margin;
+    }
+    return std::min<uint8_t>(margin, 8);
+}
+
 // The candidates the exact stage takes from `sorted`, the candidates in ascending order of
 // prediction cost (`score`) with each one's `tool`: the first `keep` that lie within `margin`
 // of the least and inside their tool's budget. A candidate over its tool's budget is passed over
