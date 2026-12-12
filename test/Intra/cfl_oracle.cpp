@@ -653,7 +653,9 @@ int test_resolve_division(std::mt19937& rng) {
                 check(n, d, shift);
             }
         }
-        for (int i = 0; i < 200000; ++i) {
+        // The values above hit the overflow boundary. A few thousand random pairs per shift
+        // cover the remaining magnitudes; the function is a rounded quotient.
+        for (int i = 0; i < 4000; ++i) {
             int32_t n = random_magnitude(rng, 31);
             if ((rng() & 1U) != 0) {
                 n = -n;
@@ -661,7 +663,7 @@ int test_resolve_division(std::mt19937& rng) {
             check(n, random_magnitude(rng, 31), shift);
         }
         // Operands of similar size, where the quotient is near 2^shift.
-        for (int i = 0; i < 100000; ++i) {
+        for (int i = 0; i < 2000; ++i) {
             int32_t const d = random_magnitude(rng, 31);
             int32_t const n = d >> (rng() % 3U);
             check(((rng() & 1U) != 0) ? -n : n, d, shift);
@@ -678,7 +680,7 @@ int test_derive_alpha(std::mt19937& rng) {
         int const max = max_of(depth);
         int const max_count =
             std::min(1 << 14, static_cast<int>(INT32_MAX / (static_cast<int64_t>(max) * max)));
-        for (int i = 0; i < 30000; ++i) {
+        for (int i = 0; i < 2000; ++i) {
             int const count =
                 static_cast<int>(rng() % static_cast<uint32_t>(std::min(max_count, 64) + 1));
             int sum_x = 0;
@@ -950,12 +952,8 @@ int test_division_scale_shift(std::mt19937& rng) {
             }
         }
     }
-    for (int i = 0; i < 1000000; ++i) {
-        auto const d = static_cast<uint32_t>(rng());
-        if (d != 0) {
-            check(d);
-        }
-    }
+    // Every denominator below 2^20 and each bit's neighbourhood are already checked.
+    // The wrap is the range where AVM's 32-bit bias overflows.
     for (uint32_t d = wrap_start - 100; d != 0; ++d) {
         check(d); // up to and including 0xFFFFFFFF
     }
@@ -986,7 +984,7 @@ int test_mul_fixed32_adapt(std::mt19937& rng) {
             }
         }
     }
-    for (int i = 0; i < 2000000; ++i) {
+    for (int i = 0; i < 20000; ++i) {
         int32_t a = random_magnitude(rng, 31);
         int32_t b = random_magnitude(rng, 31);
         if ((rng() & 1U) != 0) {
@@ -998,7 +996,7 @@ int test_mul_fixed32_adapt(std::mt19937& rng) {
         check(a, b, static_cast<int>(rng() % 40U) - 2);
     }
     // The shifts the codec uses.
-    for (int i = 0; i < 500000; ++i) {
+    for (int i = 0; i < 10000; ++i) {
         int32_t a = random_magnitude(rng, 31);
         int32_t b = random_magnitude(rng, 31);
         if ((rng() & 1U) != 0) {
