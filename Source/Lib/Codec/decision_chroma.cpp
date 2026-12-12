@@ -322,6 +322,9 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
     if (exact == out.modes.size()) {
         return out;
     }
+    TxSize const size = max_rect_tx_size(subsampled_size(block.size, ss_x(1), ss_y(1)));
+    int64_t const multiplier =
+        satd_multiplier_ * intra_rank_rate_scale(picture_.features, size);
     std::array<RdCost, chroma_candidate_capacity> scores{};
     for (size_t i = 0; i < out.modes.size(); ++i) {
         if (out.modes[i] == UvPredictionMode::Cfl) {
@@ -352,7 +355,7 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
                 }
             );
         }
-        scores[i] = satd_cost(satd_multiplier_ * intra_rank_rate_scale, out.rates[i], sum);
+        scores[i] = satd_cost(multiplier, out.rates[i], sum);
         note.prediction_cost(static_cast<uint8_t>(out.modes[i]), scores[i]);
     }
     shortlist(out.order, scores, exact);
@@ -449,6 +452,9 @@ void SuperblockSearch::rank_cfl_choices(CflShortlist& list, size_t exact, Decisi
     CflBlock const& cfl = buffers_.cfl;
     std::array<std::array<int64_t, cfl_plane_slots>, 2> satds{};
     std::array<std::array<bool, cfl_plane_slots>, 2> known{};
+    int64_t const multiplier =
+        satd_multiplier_
+        * intra_rank_rate_scale(picture_.features, cfl.places[0].size);
     std::array<RdCost, cfl_choice_count> scores{};
     for (size_t i = 0; i < list.choices.size(); ++i) {
         CflChoice const choice = list.choices[i];
@@ -462,7 +468,7 @@ void SuperblockSearch::rank_cfl_choices(CflShortlist& list, size_t exact, Decisi
             }
             sum += satds[p][slot];
         }
-        scores[i] = satd_cost(satd_multiplier_ * intra_rank_rate_scale, list.rates[i], sum);
+        scores[i] = satd_cost(multiplier, list.rates[i], sum);
         note.prediction_cost(static_cast<uint16_t>(cfl_choice_index(choice)), scores[i]);
     }
     shortlist(list.order, scores, exact);

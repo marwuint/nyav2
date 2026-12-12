@@ -122,7 +122,20 @@ inline constexpr size_t tx_choice_capacity = tx_type_count + (2 * ist_choice_cou
 // The dead zone of plain rounding, in 1/256 of a quantizer step (`RoundingOffsets`): a level is
 // rounded up from 256 - offset 256ths of the way to it.
 inline constexpr uint8_t plain_rounding_offset = 96;
-inline constexpr int64_t intra_rank_rate_scale = 1;
+
+// The unnormalised 8x8 Hadamard multiplies the L2 norm by eight.
+// A four-sample side uses SAD instead. Level 1 follows the inter ranking scale of the picture,
+// because intra candidates are ranked against inter ones there.
+[[nodiscard]] constexpr int64_t intra_rank_rate_scale(PictureFeatures const& features, TxSize size) {
+    if (features.intra_rank_level == 0) {
+        return 1;
+    }
+    if (tx_width(size) < 8 || tx_height(size) < 8) {
+        return 2;
+    }
+    return features.intra_rank_level == 1 ? inter_rank_rate_scale(features.inter_rank_level, 8, 8)
+                                          : 8;
+}
 
 inline FullPolicy const full_policy{};
 

@@ -104,6 +104,7 @@ constexpr Ladder<uint8_t> narrow_motion_ladder{        0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> two_refs_top_layers_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> partition_refinement_ladder{ 0,   0,   0,   0,   0,   0,   2,   2,   3,   3,   3,   3,   0,   0};
+constexpr Ladder<uint8_t> intra_rank_ladder{           0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   0,   0,   0,   0};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -155,6 +156,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "tx_type_level", .field = &PictureFeatures::tx_type_level, .maximum = 3},
     {.name = "tx_type_net_inter", .field = &PictureFeatures::tx_type_net_inter, .maximum = 255},
     {.name = "tx_type_net_intra", .field = &PictureFeatures::tx_type_net_intra, .maximum = 255},
+    {.name = "intra_rank_level", .field = &PictureFeatures::intra_rank_level, .maximum = 2},
     {.name = "tcq_start_pruning", .field = &PictureFeatures::tcq_start_pruning, .maximum = 1},
     {.name = "inter_rank_level", .field = &PictureFeatures::inter_rank_level, .maximum = 1},
     {
@@ -288,6 +290,7 @@ PictureFeatures derive_picture_features(
         .partition_shape_pruning = shape_pruning_ladder[p],
         .tx_bound_pruning = tx_bound_pruning_ladder[p],
         .intra_rank_pruning = intra_rank_pruning_ladder[p],
+        .intra_rank_level = intra_rank_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],
@@ -363,6 +366,7 @@ PictureFeatures derive_picture_features(
         features.intra_chroma_exact_count = inter_pic_chroma_exact_ladder[p];
         features.intra_cfl_exact_count = inter_pic_cfl_exact_ladder[p];
         features.intra_after_inter = intra_after_inter_ladder[p];
+        features.intra_rank_level = std::min<uint8_t>(features.intra_rank_level, 1);
         features.intra_mode_reduction = intra_mode_reduction_ladder[p];
         features.intra_refine_margin = intra_refine_margin_ladder[p];
         features.inter_exact_margin = inter_exact_margin_ladder[p];

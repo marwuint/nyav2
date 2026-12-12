@@ -174,6 +174,10 @@ void traits_change_the_levels() {
         PictureFeatures const intra = features(preset, key);
         PictureFeatures const reference = features(preset, base);
         PictureFeatures const fast = features(preset, leaf);
+        bool const calibrated = preset >= 6 && preset <= 9;
+        CHECK(intra.intra_rank_level == (calibrated ? 2 : 0));
+        CHECK(reference.intra_rank_level == (calibrated ? 1 : 0));
+        CHECK(fast.intra_rank_level == reference.intra_rank_level);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
         CHECK(reference.motion_window_reduction == (preset >= 6 && preset <= 9));

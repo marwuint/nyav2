@@ -341,15 +341,14 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         .y = block.mi_row * 4,
     };
     uint8_t const margin = picture_.features.intra_after_inter == 2 ? 50 : 30;
+    int64_t const multiplier =
+        satd_multiplier_ * intra_rank_rate_scale(picture_.features, whole.size);
     std::array<RdCost, luma_candidate_count> scores{};
     for (size_t i = 0; i < out.modes.size(); ++i) {
         LumaMode const luma = out.modes[i];
         static_cast<void>(predict(block, whole, luma));
-        scores[i] = satd_cost(
-            satd_multiplier_ * intra_rank_rate_scale,
-            out.rates[i],
-            satd(tx_width(whole.size), tx_height(whole.size))
-        );
+        scores[i] =
+            satd_cost(multiplier, out.rates[i], satd(tx_width(whole.size), tx_height(whole.size)));
         note.prediction_cost(luma_candidate_index(luma), scores[i]);
         // With no ranking, one competitive prediction keeps the original order.
         if (!rank && within_margin(scores[i], inter_score, margin)) {
@@ -557,17 +556,17 @@ void SuperblockSearch::search_mrl(
             .x = block.mi_col * 4,
             .y = block.mi_row * 4,
         };
+        int64_t const multiplier =
+            satd_multiplier_
+            * intra_rank_rate_scale(picture_.features, whole.size);
         std::array<RdCost, mrl_line_count> scores{};
         for (uint8_t const line : lines) {
             LumaMode luma = base;
             luma.mrl_index = line;
             Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
             static_cast<void>(predict(block, whole, luma));
-            scores[line] = satd_cost(
-                satd_multiplier_ * intra_rank_rate_scale,
-                rate,
-                satd(tx_width(whole.size), tx_height(whole.size))
-            );
+            scores[line] =
+                satd_cost(multiplier, rate, satd(tx_width(whole.size), tx_height(whole.size)));
             mrl_note.prediction_cost(line, scores[line]);
         }
         for (size_t i = 0; i < exact; ++i) {

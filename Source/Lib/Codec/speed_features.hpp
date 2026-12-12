@@ -156,6 +156,9 @@ struct PictureFeatures {
     uint8_t tx_bound_pruning = 0;
     // Tighten the SATD shortlist by rank, then the plain-transform shortlist by RD cost.
     uint8_t intra_rank_pruning = 0;
+    // Intra prediction rate weight: 0 unscaled, 1 matches inter SATD, 2 uses 8x SATD
+    // rate weight. Both levels use 2x for SAD on blocks with a four-sample side.
+    uint8_t intra_rank_level = 0;
     // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
     // 2 every delta of every directional mode.
     uint8_t intra_angle_delta_level = 1;
