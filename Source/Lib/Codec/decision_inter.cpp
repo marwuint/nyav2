@@ -294,18 +294,24 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::choice_prediction(
 }
 
 std::array<int8_t, 2> SuperblockSearch::skip_mode_pair(PartitionBlock const& block) const {
-    InterNeighbours const npos_buf = inter_neighbours(block.mi_row, block.mi_col, block.size)[1];
+    auto const& npos_buf = inter_context(block.mi_row, block.mi_col, block.size).syntax.npos_buf;
     std::array<int, 2> const refs =
         skip_mode_refs(npos_buf, inter_->skip_mode_frame, inter_->prediction);
     return {static_cast<int8_t>(refs[0]), static_cast<int8_t>(refs[1])};
 }
 
-std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
+SuperblockSearch::InterContext const& SuperblockSearch::inter_context(
     int mi_row,
     int mi_col,
     BlockSize size
 ) const {
-    return nyav2::inter_neighbours(
+    if (inter_context_) {
+        auto const& b = inter_context_->syntax.block;
+        if (b.mi_row == mi_row && b.mi_col == mi_col && b.size == size) {
+            return *inter_context_;
+        }
+    }
+    auto const [npos, npos_buf] = nyav2::inter_neighbours(
         mi_row,
         mi_col,
         size,
@@ -327,15 +333,31 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
             );
         }
     );
-}
-
-InterBlockSyntax SuperblockSearch::inter_frame_syntax(IntraBlockSyntax const& intra) const {
-    auto const [npos, npos_buf] = inter_neighbours(intra.mi_row, intra.mi_col, intra.size);
-    InterBlockSyntax syntax;
-    syntax.block = intra;
+    InterContext& ctx = inter_context_.emplace(InterContext{});
+    auto& syntax = ctx.syntax;
     syntax.tools = inter_->tools;
     syntax.npos = npos;
     syntax.npos_buf = npos_buf;
+    syntax.block = mode_syntax(
+        {.size = size, .mi_row = mi_row, .mi_col = mi_col, .chroma = {}},
+        {},
+        UvPredictionMode::Dc,
+        planes_ > 1
+    );
+    ctx.memo_key = (static_cast<uint64_t>(is_inter_context(syntax)) << 48U)
+                   | (static_cast<uint64_t>(skip_mode_context(syntax)) << 52U);
+    // Without segmentation or block filter signalling only skip_flag changes
+    // between an ordinary candidate's residual and skipped forms.
+    auto const& n = npos_buf.entries;
+    auto const index = static_cast<size_t>(skip_context({n[0].skip, n[1].skip}, false));
+    auto const& cdf = buffers_.frozen->skip_txfm_cdfs[index];
+    ctx.skip_delta = symbol_rate(cdf, 1, 2) - symbol_rate(cdf, 0, 2);
+    return ctx;
+}
+
+InterBlockSyntax SuperblockSearch::inter_frame_syntax(IntraBlockSyntax const& intra) const {
+    InterBlockSyntax syntax = inter_context(intra.mi_row, intra.mi_col, intra.size).syntax;
+    syntax.block = intra;
     return syntax;
 }
 
@@ -345,9 +367,9 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
     bool skip,
     ReferencePrediction const& prediction
 ) const {
-    IntraBlockSyntax intra = mode_syntax(block, {}, UvPredictionMode::Dc, planes_ > 1);
-    intra.skip = skip;
-    InterBlockSyntax syntax = inter_frame_syntax(intra);
+    NY_ASSERT(block.tree_type == TreeType::Shared);
+    InterBlockSyntax syntax = inter_context(block.mi_row, block.mi_col, block.size).syntax;
+    syntax.block.skip = skip;
     syntax.is_inter = true;
     syntax.skip_mode = choice.skip_mode;
     InterModeSyntax& mode = syntax.inter;
@@ -1011,11 +1033,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter(
     RdCost bound,
     InterPass pass
 ) {
-    InterBlockSyntax const syntax = inter_block_syntax(block, leaf.inter, leaf.skip, prediction);
-    Rate const mode_rate = inter_mode_info_rate(syntax);
-    if (final_) {
-        superblock_.inter_modes.push_back(syntax.inter);
-    }
+    Rate const mode_rate = inter_candidate_rate(block, leaf, prediction);
     inter_block_ = true;
     InterOutcome out;
     if (leaf.skip) {
@@ -1488,6 +1506,53 @@ void SuperblockSearch::search_compounds(
     }
 }
 
+Rate SuperblockSearch::plain_inter_prefix(
+    PartitionBlock const& block,
+    InterChoice const& choice,
+    ReferencePrediction const& prediction
+) {
+    auto& prefix = prediction.prefix[static_cast<size_t>(choice.skip_mode)];
+    if (!prefix) {
+        InterBlockSyntax syntax = inter_context(block.mi_row, block.mi_col, block.size).syntax;
+        syntax.is_inter = true;
+        syntax.inter.ref_frames = {choice.refs[0], choice.refs[1]};
+        syntax.skip_mode = choice.skip_mode;
+        syntax.block.skip = choice.skip_mode;
+        prefix = inter_reference_rate(*buffers_.frozen, syntax);
+    }
+    return *prefix;
+}
+
+Rate SuperblockSearch::inter_candidate_rate(
+    PartitionBlock const& block,
+    LeafDecision const& leaf,
+    ReferencePrediction const& prediction
+) {
+    InterChoice const& choice = leaf.inter;
+    if (!final_ && inter_rates_ && !tools_.delta_q_present
+        && choice.mode != PredictionMode::JointNewMv) {
+        InterModeRates const& tables = *inter_rates_;
+        Rate rate = plain_inter_prefix(block, choice, prediction)
+                    + plain_inter_rate(tables, block.size, choice, prediction);
+        if (leaf.skip && !choice.skip_mode) {
+            rate += inter_context(block.mi_row, block.mi_col, block.size).skip_delta;
+        }
+        NY_ASSERT(
+            rate
+            == rates_.inter_frame_mode_info(
+                inter_block_syntax(block, choice, leaf.skip, prediction)
+            )
+        );
+        return rate;
+    }
+    InterBlockSyntax const syntax = inter_block_syntax(block, choice, leaf.skip, prediction);
+    Rate const rate = inter_mode_info_rate(syntax);
+    if (final_) {
+        superblock_.inter_modes.push_back(syntax.inter);
+    }
+    return rate;
+}
+
 Rate SuperblockSearch::plain_inter_rate(
     InterModeRates const& tables,
     BlockSize const size,
@@ -1508,9 +1573,12 @@ Rate SuperblockSearch::plain_inter_rate(
             return rate;
         }
         if (mode != NearNearMv && reads_refinemv(inter_->tools, choice, size)) {
-            // The initial candidates decline explicit refinement, with no optical flow.
             auto const index = 1 + to_index(mode) - to_index(NearNearMv);
-            rate += symbol_rate(buffers_.frozen->refinemv_flag_cdf[index], 0, 2);
+            rate += symbol_rate(
+                buffers_.frozen->refinemv_flag_cdf[index],
+                int{choice.refinemv == RefineMv::On},
+                2
+            );
         }
     } else {
         NY_ASSERT(mode >= NearMv && mode <= NewMv);
@@ -1555,12 +1623,9 @@ void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
         block_height(block.size)
     );
     int64_t const multiplier = satd_multiplier_ * scale;
+
     // Before sorting, modes of each reference or pair are contiguous. Skip mode can
     // share a prediction slot with an ordinary compound but has its own header.
-    InterBlockSyntax syntax =
-        inter_frame_syntax(mode_syntax(block, {}, UvPredictionMode::Dc, planes_ > 1));
-    syntax.is_inter = true;
-
     struct RankedPrediction {
         MvPair mv;
         int64_t distortion;
@@ -1572,15 +1637,12 @@ void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
     for (InterCandidate& candidate : candidates) {
         InterChoice const& choice = candidate.choice;
         size_t const slot = choice.skip_mode ? skip_mode_prediction : candidate.prediction;
+        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
         if (slot != previous) {
             ranked.clear();
             previous = slot;
-            syntax.inter.ref_frames = {choice.refs[0], choice.refs[1]};
-            syntax.skip_mode = choice.skip_mode;
-            syntax.block.skip = choice.skip_mode;
-            prefix = inter_reference_rate(*buffers_.frozen, syntax);
+            prefix = plain_inter_prefix(block, choice, prediction);
         }
-        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
         Rate const rate = prefix + plain_inter_rate(tables, block.size, choice, prediction);
         NY_ASSERT(
             rate

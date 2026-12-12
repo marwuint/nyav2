@@ -269,6 +269,8 @@ struct ModeDecisionScratch::Buffers {
         WarpContext warp{};
         std::array<std::array<Mv, max_ref_mv_stack_size>, 2> list_mvs{};
         std::array<int, 2> list_counts{};
+        // A skip mode may borrow an ordinary pair's stack, but has its own header.
+        mutable std::array<std::optional<Rate>, 2> prefix{};
     };
 
     // `prediction` indexes `inter_predictions`. `tool` counts against the exact-stage budget.
@@ -1566,12 +1568,13 @@ class SuperblockSearch {
     // The references of a skip mode block here (skip_mode_frames).
     [[nodiscard]] std::array<int8_t, 2> skip_mode_pair(PartitionBlock const& block) const;
 
-    // NPos and NPosBuf of the block at (mi_row, mi_col) of `size`, from the decoded neighbours.
-    [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
-        int mi_row,
-        int mi_col,
-        BlockSize size
-    ) const;
+    struct InterContext {
+        InterBlockSyntax syntax;
+        uint64_t memo_key = 0;
+        Rate skip_delta;
+    };
+
+    [[nodiscard]] InterContext const& inter_context(int mi_row, int mi_col, BlockSize size) const;
 
     // The inter frame mode info syntax of the block `intra` describes, as an intra block.
     [[nodiscard]] InterBlockSyntax inter_frame_syntax(IntraBlockSyntax const& intra) const;
@@ -1787,6 +1790,17 @@ class SuperblockSearch {
 
     void rank_plain_inter(PartitionBlock const& block);
 
+    [[nodiscard]] Rate plain_inter_prefix(
+        PartitionBlock const& block,
+        InterChoice const& choice,
+        ReferencePrediction const& prediction
+    );
+    [[nodiscard]] Rate inter_candidate_rate(
+        PartitionBlock const& block,
+        LeafDecision const& leaf,
+        ReferencePrediction const& prediction
+    );
+
     [[nodiscard]] Rate plain_inter_rate(
         InterModeRates const& tables,
         BlockSize size,
@@ -1968,6 +1982,7 @@ class SuperblockSearch {
     CandidatePolicy const& policy_;
     RateModel& rates_;
     std::optional<InterModeRates> inter_rates_;
+    mutable std::optional<InterContext> inter_context_;
     std::optional<MvMagnitudeRates> mv_rates_;
     DecisionPicture decision_picture_;
     IntraFrameTools tools_;

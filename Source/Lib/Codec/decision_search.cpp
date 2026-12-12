@@ -800,6 +800,9 @@ void SuperblockSearch::cache(PartitionBlock const& block, CacheNode const& node)
 }
 
 Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
+    // Every leaf trial or replay starts with its partition. Even a cached leaf
+    // can see different neighbours when reached through another partition.
+    inter_context_.reset();
     Rate const estimate = rates_.partition(syntax);
     if (final_) {
         account(estimate, buffers_.counter.partition(running(), syntax), [&] {
@@ -844,13 +847,12 @@ Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
     }
     // In an inter frame the syntax also reads the neighbours' skip modes and whether they
     // are inter blocks.
-    InterBlockSyntax const inter = inter_frame_syntax(syntax);
-    uint64_t const inter_key = key | (static_cast<uint64_t>(is_inter_context(inter)) << 48U)
-                               | (static_cast<uint64_t>(skip_mode_context(inter)) << 52U);
+    uint64_t const inter_key =
+        key | inter_context(syntax.mi_row, syntax.mi_col, syntax.size).memo_key;
     if (Rate const* const known = buffers_.memo.find(inter_key)) {
         return *known;
     }
-    Rate const rate = rates_.inter_frame_mode_info(inter);
+    Rate const rate = rates_.inter_frame_mode_info(inter_frame_syntax(syntax));
     buffers_.memo.insert(inter_key, rate);
     return rate;
 }
