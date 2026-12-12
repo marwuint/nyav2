@@ -434,13 +434,9 @@ def jumbo() -> int:
         ),
         encoding="utf-8",
     )
-    done = subprocess.run(
-        ["c++", "-fsyntax-only", *compile_flags(entry), str(unit)],
-        cwd=entry["directory"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # Preprocess the generated file as a whole, including the per-source target pragmas.
+    flags = [*compile_flags(entry), str(unit)]
+    done = LintCache("c++").run(["c++", "-fsyntax-only", *flags], entry["directory"], flags)
     print(done.stderr, end="", file=sys.stderr)
     return done.returncode
 

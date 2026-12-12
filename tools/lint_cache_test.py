@@ -80,6 +80,21 @@ class LintCacheTest(unittest.TestCase):
             analyze()
         self.assertEqual(len(self.calls), 3)
 
+    def test_jumbo(self):
+        self.checkout("one")
+        self.assertEqual(lint.jumbo(), 0)
+        lib = self.checkout("two")
+        self.assertEqual(lint.jumbo(), 0)
+        self.assertEqual(self.calls, ["jumbo.cpp"])
+        (lib / "shared.hpp").write_text("#pragma once\n#define VALUE 1\n")
+        self.assertEqual(lint.jumbo(), 0)
+        self.assertEqual(self.calls, ["jumbo.cpp"] * 2)
+        (lib / "shared.hpp").write_text("#pragma once\n#define VALUE unknown_name\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(lint.jumbo(), 0)
+            self.assertNotEqual(lint.jumbo(), 0)
+        self.assertEqual(self.calls, ["jumbo.cpp"] * 4)
+
     def test_seeds_always_run(self):
         with patch.object(lint, "analyze_all", return_value=[]), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(lint.analyze(), 0)
