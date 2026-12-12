@@ -1104,6 +1104,7 @@ class SuperblockSearch {
         // The quantizer's own cost of the levels (`RdoqResult::cost`); none for levels taken
         // from `Buffers::quantized_tx`.
         std::optional<int64_t> rounding;
+        int64_t zero_distortion = 0;
     };
 
     // The transform type syntax of a luma block coded with `coded`; none for chroma.

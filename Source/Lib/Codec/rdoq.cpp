@@ -579,6 +579,7 @@ Evaluated evaluate(
         .eob = e.eob,
         .rate = e.rate,
         .distortion = e.distortion,
+        .zero_distortion = e.zero_distortion,
         .cost = e.cost,
         .choice = choice,
         .search_estimate = {},
@@ -700,7 +701,7 @@ struct SearchPath {
 };
 
 // The final comparison of the searches: the search's levels (in `out`), plain rounding and the
-// all-zero block, at their exact cost. Leaves the winner in `out`. `known_rounding` is the
+// all-zero block, at their exact cost. Leaves the winner in `out`. `known.rounding` is the
 // cost `round_levels` returned for the block when the caller has it: rounding is then compared
 // by that cost and neither rounded nor costed again, and when it wins the result is that cost
 // alone (see the header).
@@ -710,24 +711,32 @@ RdoqResult pick_best(
     RdoqWorkspace& work,
     QuantOutput const& out,
     SearchPath const& path,
-    std::optional<int64_t> const known_rounding
+    RdoqKnown const& known
 ) {
     CoeffRateContext const& ctx = *block.rate;
     auto const n = static_cast<size_t>(ctx.seg_eob);
     NY_ASSERT(out.qcoeff.size() == n); // the search's `zero_distortion` covers the block
-    Evaluated const search = evaluate(block, out.qcoeff, out.dqcoeff, path.quantizer, path.eob);
+    // If the trellis reproduced the rounding, both its rate and its reconstruction
+    // have already been costed. The all-zero block still competes.
+    bool const duplicate =
+        known.rounding && !known.levels.empty() && std::ranges::equal(known.levels, out.qcoeff);
+    Evaluated const search =
+        duplicate
+            ? Evaluated{.rate = {}, .cost = known.rounding.value_or(no_cost), .zero_distortion = known.zero_distortion}
+            : evaluate(block, out.qcoeff, out.dqcoeff, path.quantizer, path.eob);
     NY_ASSERT(search.cost != no_cost);
 
     Evaluated zero;
     zero.rate.all_zero = {.value = ctx.all_zero[1]};
     zero.distortion = search.zero_distortion;
+    zero.zero_distortion = search.zero_distortion;
     zero.cost = rd_cost(block.rdmult, zero.rate.total(), zero.distortion);
 
     RdoqResult result = to_result(search, RdoqChoice::Search);
-    if (known_rounding) {
-        if (*known_rounding < result.cost) {
+    if (known.rounding) {
+        if (duplicate || *known.rounding < result.cost) {
             result = RdoqResult{};
-            result.cost = *known_rounding;
+            result.cost = *known.rounding;
             result.choice = RdoqChoice::Rounding;
         }
     } else {
@@ -1484,7 +1493,7 @@ RdoqResult rdoq_quantize(
             work,
             out,
             {.quantizer = {}, .rate = search.rate(), .found = found, .eob = search.eob()},
-            known.rounding
+            known
         );
     }();
     if (sink != nullptr) {
@@ -1642,7 +1651,7 @@ RdoqResult tcq_quantize(
             .found = found.best_state >= 0,
             .eob = eob,
         },
-        known.rounding
+        known
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);
@@ -1702,7 +1711,7 @@ RdoqResult tcq_block_quantize(
             .found = false,
             .eob = eob,
         },
-        known.rounding
+        known
     );
     if (sink != nullptr) {
         log_samples(block, work, out.qcoeff, result.eob, end, *sink);

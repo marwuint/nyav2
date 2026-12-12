@@ -370,6 +370,7 @@ SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
         .eob = eob,
         .context = rate.context,
         .rounding = levels.cost,
+        .zero_distortion = levels.zero_distortion,
     };
 }
 
@@ -687,6 +688,7 @@ struct SuperblockSearch::TxBlockSearch {
     bool tried_dct = false;
     // The primary types whose slot of `type_coeffs` holds this block's transform, one bit each.
     uint32_t transformed = 0;
+    int64_t best_zero_distortion = 0;
     TxTypeContext type_context;
     CoefficientContexts neighbours;
     // The transform whose rounding was the last call on the quantizer's workspace, which
@@ -719,6 +721,7 @@ SuperblockSearch::TxTried SuperblockSearch::offer_tx_levels(
         tx.best.rate = candidate.rate;
         tx.best_context = candidate.context;
         tx.best_known = known;
+        tx.best_zero_distortion = candidate.zero_distortion;
         keep_best_tx(tx.place);
     }
     if (first) {
@@ -763,6 +766,10 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
     RdoqKnown const from_rounding{
         .rounding = first ? std::nullopt : again->rounding,
         .facts = trellis && tx.rounded_last == choice ? RdoqFacts::InWorkspace : RdoqFacts::Compute,
+        .levels = !first && again->rounding && tx.best.choice == choice
+                      ? std::span{buffers_.best_qcoeff}.first(coeffs.size())
+                      : std::span<Coeff const>{},
+        .zero_distortion = tx.best_zero_distortion,
     };
     RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis, from_rounding);
     tx.rounded_last = trellis ? std::nullopt : std::optional{choice};

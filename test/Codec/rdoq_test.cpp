@@ -1092,42 +1092,34 @@ void check_known_rounding() {
                     if (whole_block && !k.ctx.use_tcq) {
                         continue;
                     }
-                    auto const search = [&](std::optional<int64_t> const known) {
+                    auto const search = [&](RdoqKnown const& known) {
                         Outputs o;
                         o.q.assign(static_cast<size_t>(k.count()), 7);
                         o.dq.assign(static_cast<size_t>(k.count()), 7);
                         QuantOutput const out{.qcoeff = o.q, .dqcoeff = o.dq};
                         if (whole_block) {
-                            o.result = tcq_block_quantize(
-                                k.block(),
-                                *work,
-                                out,
-                                nullptr,
-                                {.rounding = known}
-                            );
+                            o.result = tcq_block_quantize(k.block(), *work, out, nullptr, known);
                         } else if (k.ctx.use_tcq) {
-                            o.result = tcq_quantize(
-                                k.block(),
-                                {},
-                                *work,
-                                out,
-                                nullptr,
-                                {.rounding = known}
-                            );
+                            o.result = tcq_quantize(k.block(), {}, *work, out, nullptr, known);
                         } else {
-                            o.result = rdoq_quantize(
-                                k.block(),
-                                {},
-                                *work,
-                                out,
-                                nullptr,
-                                {.rounding = known}
-                            );
+                            o.result = rdoq_quantize(k.block(), {}, *work, out, nullptr, known);
                         }
                         return o;
                     };
-                    Outputs const alone = search(std::nullopt);
-                    Outputs const given = search(rounding.result.cost);
+                    Outputs const alone = search({});
+                    Outputs const given = search({.rounding = rounding.result.cost, .levels = {}});
+                    Outputs const reused = search({
+                        .rounding = rounding.result.cost,
+                        .levels = rounding.q,
+                        .zero_distortion = rounding.result.zero_distortion,
+                    });
+                    CHECK(reused.result.cost == alone.result.cost);
+                    if (reused.result.choice == RdoqChoice::Rounding) {
+                        CHECK(alone.q == rounding.q);
+                    } else {
+                        CHECK(reused.q == alone.q);
+                        CHECK(reused.dq == alone.dq);
+                    }
                     ++cases;
                     ++choices[static_cast<size_t>(alone.result.choice)];
                     CHECK(given.result.choice == alone.result.choice);

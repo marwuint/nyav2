@@ -60,7 +60,7 @@ struct SuperblockSearch::ChromaPair {
             if (known.rounding && levels.choice == RdoqChoice::Rounding) {
                 break;
             }
-            known = {.rounding = levels.cost, .facts = RdoqFacts::InWorkspace};
+            known = {.rounding = levels.cost, .facts = RdoqFacts::InWorkspace, .levels = {}};
             int const eob = levels.eob;
             if (p == 0 && joint && !cctx_type_coded(context, eob)) {
                 return infeasible_cost;
