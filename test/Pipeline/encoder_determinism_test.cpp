@@ -1002,7 +1002,8 @@ int main() {
         "tx_bound_pruning=2",
         "partition_shape_pruning=2",
         "ref_sad_pruning=2",
-        "partition_flat_exit=2"
+        "partition_flat_exit=2",
+        "ist_group_pruning=2",
     };
     EncoderConfig fast = with_features(fast_decisions, false);
     fast.preset = 6;

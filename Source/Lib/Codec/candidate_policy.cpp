@@ -1103,7 +1103,16 @@ IstCandidates PresetPolicy::ist_choices(TxTypeFeatures const& features) const {
     constexpr std::array<size_t, 4> sets{0, 1, 3, size_t{ist_set_count}};
     size_t const level = std::min<size_t>(features.block.picture->speed.intra_ist_level, 3);
     IstCandidates out;
-    for (size_t index = 0; index < sets[level] * ist_kernel_count; ++index) {
+    // AVM search_tx_type skips secondary transforms after a DC-only DCT.
+    // Group them by primary type, advancing only the best primary to IST.
+    // At level 2 also require four coefficients in the scan up to EOB
+    // and limit the search to the most probable set.
+    int const prune = features.block.picture->speed.ist_group_pruning;
+    if (prune != 0) {
+        out.exact_count = prune == 1 ? 2 : 4;
+    }
+    size_t const count = prune >= 2 ? std::min<size_t>(1, sets[level]) : sets[level];
+    for (size_t index = 0; index < count * ist_kernel_count; ++index) {
         out.items.push_back(ist_choice_of_index(index));
     }
     return out;

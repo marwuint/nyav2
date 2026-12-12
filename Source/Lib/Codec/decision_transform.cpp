@@ -811,8 +811,27 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .rounded = {},
     };
     for (TxChoice const choice : search.types) {
+        // All primary types come first. The secondary types follow, grouped
+        // by primary. Preserve the full fallback for an uncodable primary.
+        if (choice.sec_tx_type != 0 && tx.best.cost < infeasible_cost
+            && !try_secondary_group(
+                search.ist_min_eob,
+                choice.type,
+                tx.best.choice.type,
+                tx.best.eob
+            )) {
+            continue;
+        }
         if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
             census<"tx_type">(to_index(choice.type));
+            if (choice.sec_tx_type != 0) {
+                census<"ist_try">(choice.stx_set);
+                census<"ist_behind">(
+                    0,
+                    tx.best.cost < infeasible_cost
+                        && (tx.best.choice.type != choice.type || tx.best.eob <= 1)
+                );
+            }
         }
         bool const stop = first_tx_pass(tx, choice);
         // An uncodable first transform has no cost to compare.
@@ -853,6 +872,9 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
             census<"tx_win">();
             census<"tx_first">(0, best.choice == search.types.front());
             census<"tx_trellis_win">(0, best.trellis);
+            if (best.choice.sec_tx_type != 0) {
+                census<"ist_win">(best.choice.stx_set);
+            }
         }
     }
     if (place.plane == 0 && !final_ && !tx.best_known && best.cost < infeasible_cost) {

@@ -535,6 +535,31 @@ void depth_exit_needs_sparse_uniform_reconstruction() {
     CHECK(!stops());
 }
 
+void secondary_transform_groups() {
+    using enum nyav2::TxType;
+    using nyav2::try_secondary_group;
+    nyav2::DecisionPicture picture;
+    nyav2::TxTypeFeatures request;
+    request.block.picture = &picture;
+    picture.speed.intra_ist_level = 2;
+    auto const answer = [&](uint8_t level) {
+        picture.speed.ist_group_pruning = level;
+        return nyav2::PresetPolicy{}.ist_choices(request);
+    };
+    CHECK(try_secondary_group(answer(0).exact_count, DctDct, AdstAdst, 0));
+    CHECK(!try_secondary_group(answer(1).exact_count, DctDct, AdstAdst, 5));
+    CHECK(!try_secondary_group(answer(1).exact_count, DctDct, DctDct, 1));
+    CHECK(try_secondary_group(answer(1).exact_count, DctDct, DctDct, 2));
+    CHECK(!try_secondary_group(answer(2).exact_count, AdstAdst, AdstAdst, 3));
+    CHECK(try_secondary_group(answer(2).exact_count, AdstAdst, AdstAdst, 4));
+    CHECK(answer(1).items.size() == size_t{3} * nyav2::ist_kernel_count);
+    CHECK(answer(2).items.size() == nyav2::ist_kernel_count);
+    picture.speed.intra_ist_level = 0;
+    CHECK(answer(2).items.empty());
+    request.is_inter = true;
+    CHECK(answer(2).exact_count == nyav2::all_candidates);
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -665,6 +690,7 @@ int main() {
     shape_pruning_preserves_a_split();
     reference_pruning_by_presearch();
     depth_exit_needs_sparse_uniform_reconstruction();
+    secondary_transform_groups();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();

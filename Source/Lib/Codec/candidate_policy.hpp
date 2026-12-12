@@ -274,7 +274,19 @@ using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
 // For transform types refine_margin limits the best rounding's excess over the
 // remaining RD budget before the search tries another type or the trellis.
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
+// With an IST group limit, exact_count is the minimum EOB of the winning
+// primary transform. Only that primary advances to the secondary search.
 using IstCandidates = Candidates<IstChoice, ist_choice_count>;
+
+[[nodiscard]] constexpr bool try_secondary_group(
+    uint8_t min_eob,
+    TxType primary,
+    TxType best,
+    int eob
+) {
+    return min_eob == all_candidates || (primary == best && eob >= int{min_eob});
+}
+
 // References, by their position in the frame's list (LAST_FRAME is 0).
 using InterReferenceCandidates = Candidates<uint8_t, refs_per_frame>;
 

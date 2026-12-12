@@ -187,6 +187,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
             .early_exit = answer.early_exit,
             .trellis_count = answer.refine_count,
             .refine_margin = answer.refine_margin,
+            .ist_min_eob = ist_answer.exact_count,
             .bound = bound,
             .note = noted,
             .ist_note = ist_noted,
