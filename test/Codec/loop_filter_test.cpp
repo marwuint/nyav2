@@ -633,6 +633,58 @@ void cdef_statistics_measure_the_filter() {
     CHECK(filtered_skipped);
 }
 
+// A partial batch at the end of a class must count only the real samples.
+void restoration_correlations() {
+    EncoderConfig config;
+    config.width = 36;
+    config.height = 36;
+    config.superblock_size = 64;
+    config.thread_count = 1;
+    auto const sequence = SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    auto make_picture = [&](int border) {
+        auto created = Picture::create(sequence->width, sequence->height, sequence->format, border);
+        CHECK(created.has_value());
+        return std::move(*created);
+    };
+    ObjectPool<CodingState> states(1, [&](size_t) {
+        return CodingState(*sequence, make_picture(0));
+    });
+    PictureControl picture(*sequence, make_picture(sequence->border), 0);
+    picture.coding = states.try_acquire();
+    picture.features.restoration_level = 3;
+    picture.qindex = 100;
+    auto& state = picture.coding->filters;
+    nyav2::choose_loop_filters(*sequence, picture);
+    for (int plane = 0; plane < picture.source.plane_count(); ++plane) {
+        auto const rec = state.cdef_frame.coded_plane(plane);
+        auto const src = picture.source.coded_plane(plane);
+        for (int y = 0; y < rec.height; ++y) {
+            std::ranges::fill(rec.row(y), y % 2 == 0 ? 0 : 255);
+            std::ranges::fill(src.row(y), y % 2 == 0 ? 255 : 0);
+        }
+    }
+    nyav2::RestorationScratch scratch;
+    auto& search = state.restoration_search;
+    search.measure(*sequence, picture, 0, scratch);
+    for (int plane = 0; plane < picture.source.plane_count(); ++plane) {
+        nyav2::WienerStats total;
+        for (auto const& stats : search.planes[static_cast<size_t>(plane)].stats) {
+            total.add(stats);
+        }
+        // The vertical pair sees two opposite rows except at the clamped edges.
+        auto const rec = state.cdef_frame.coded_plane(plane);
+        int64_t const row = int64_t{rec.width} * 255 * 255;
+        CHECK(total.samples == int64_t{rec.width} * rec.height);
+        CHECK(total.e[0] == row * ((4 * (rec.height - 2)) + 2));
+        CHECK(total.b[0] == row * ((2 * (rec.height - 2)) + 2));
+        CHECK(total.e[1] == 0);
+    }
+}
+
 // Three units that need a fitted correction, the fixed PC filter, and no
 // correction respectively. The second picture can copy the first one's fit.
 void restoration_switches_and_reuse() {
@@ -705,6 +757,7 @@ int main() {
     screen_deblocking();
     deblocking_trials_measure_the_filter();
     cdef_statistics_measure_the_filter();
+    restoration_correlations();
     restoration_switches_and_reuse();
     return check_result();
 }

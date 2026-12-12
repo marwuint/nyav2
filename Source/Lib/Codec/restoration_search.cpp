@@ -44,16 +44,50 @@ void features_at(
     }
 }
 
-void observe(WienerStats& stats, Features const& f, size_t count, int diff) {
-    ++stats.samples;
-    for (size_t i = 0; i < count; ++i) {
-        stats.b[i] += int64_t{f[i]} * diff;
-        auto* const row = stats.e.data() + triangle(i);
-        for (size_t j = 0; j <= i; ++j) {
-            row[j] += int64_t{f[i]} * f[j];
+// A tap pair differs from the center by at most 2 * 4095. The dot
+// product of 32 such differences fits in a signed 32-bit accumulator.
+struct Observations { // NOLINT(cppcoreguidelines-pro-type-member-init)
+    using Column = std::array<int16_t, 32>;
+    std::array<Column, fit_taps> taps;
+    Column target;
+    size_t size = 0;
+
+    static int dot(Column const& a, Column const& b) {
+        return std::inner_product(a.begin(), a.end(), b.begin(), 0);
+    }
+
+    void flush(WienerStats& stats, size_t count) {
+        if (size == 0) {
+            return;
+        }
+        stats.samples += static_cast<int64_t>(size);
+        if (size < target.size()) {
+            std::fill(target.data() + size, target.data() + target.size(), 0);
+            for (size_t i = 0; i < count; ++i) {
+                std::fill(taps[i].data() + size, taps[i].data() + target.size(), 0);
+            }
+        }
+        for (size_t i = 0; i < count; ++i) {
+            stats.b[i] += dot(taps[i], target);
+            auto* const row = stats.e.data() + triangle(i);
+            for (size_t j = 0; j <= i; ++j) {
+                row[j] += dot(taps[i], taps[j]);
+            }
+        }
+        size = 0;
+    }
+
+    void add(WienerStats& stats, Features const& f, size_t count, int diff) {
+        target[size] = static_cast<int16_t>(diff);
+        for (size_t i = 0; i < count; ++i) {
+            taps[i][size] = static_cast<int16_t>(f[i]);
+        }
+        ++size;
+        if (size == target.size()) {
+            flush(stats, count);
         }
     }
-}
+};
 
 // PC-Wiener's first twelve tap pairs are identical to the luma features. Evaluate
 // its fixed correction here, including the center term, before discarding them.
@@ -86,6 +120,8 @@ void measure_region(
     auto const selector = pc_wiener_filter_selector(set);
     auto const bank = pc_wiener_filter_set(set);
     auto const input = region.source;
+    [[gnu::uninitialized]] std::array<Observations, wiener_ns_classes> observations;
+    auto* const stats = plane.stats.data() + (region.unit * plane.classes);
     int64_t pc = 0;
     for (int y = 0; y < input.height; ++y) {
         auto const src = source.row(region.y + y);
@@ -109,8 +145,11 @@ void measure_region(
                     max_sample(params.depth)
                 );
             }
-            observe(plane.stats[(region.unit * plane.classes) + group], f, count, diff);
+            observations[group].add(stats[group], f, count, diff);
         }
+    }
+    for (size_t group = 0; group < plane.classes; ++group) {
+        observations[group].flush(stats[group], count);
     }
     plane.pc_delta[region.unit] += pc;
 }
