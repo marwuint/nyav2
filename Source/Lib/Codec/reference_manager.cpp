@@ -4,6 +4,7 @@
 #include "Codec/mode_info.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
+#include "Codec/tip_field.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/inter_mode.hpp"
 #include "Common/order_hint.hpp"
@@ -346,19 +347,55 @@ void save_motion_field(SequenceControl const& sequence, PictureControl const& pi
     // Intra blocks save no reference and no vector.
     std::ranges::fill(field.mvs, SavedMv{});
     if (!picture.is_intra()) {
-        save_block_motion(picture.coding->mode_info, frame, field);
+        save_block_motion(
+            picture.coding->mode_info,
+            frame,
+            field,
+            picture.inter ? &picture.inter->prediction : nullptr,
+            &picture.coding->motion_field
+        );
     }
 }
 
-void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedMotionField& field) {
+void save_block_motion(
+    ModeInfoGrid const& grid,
+    FrameSetup const& frame,
+    SavedMotionField& field,
+    MvPredFrame const* prediction,
+    MotionField const* projected
+) {
     // 7.22 runs for every block in decode order, and each block saves the 8x8 positions its
     // 8x8 steps start in. Of the blocks that save a position, the one that holds its bottom
     // right 4x4 comes last, so it is the one the field keeps.
     for (int y8 = 0; y8 < field.height8; ++y8) {
         for (int x8 = 0; x8 < field.width8; ++x8) {
-            BlockModeInfo const* const block =
-                grid.find(PlaneGroup::Luma, (2 * y8) + 1, (2 * x8) + 1);
+            BlockModeInfo const* block = grid.find(PlaneGroup::Luma, (2 * y8) + 1, (2 * x8) + 1);
             NY_ASSERT(block != nullptr);
+            // A TIP block stores its base vector for spatial prediction. For
+            // temporal prediction, expand each 16x16 region to the two lists.
+            BlockModeInfo expanded;
+            if (block->ref_frame[0] == tip_frame || frame.inter.tip == TipFrameMode::AsOutput) {
+                NY_ASSERT(prediction != nullptr && projected != nullptr);
+                [[assume(prediction != nullptr && projected != nullptr)]];
+                bool const output = frame.inter.tip == TipFrameMode::AsOutput;
+                auto const origin = [output](int pos8, int base4) {
+                    return output ? (pos8 / 2) * 2
+                                  : (base4 + ((((2 * pos8) + 1 - base4) / 4) * 4)) / 2;
+                };
+                expanded.is_inter = true;
+                expanded.ref_frame = {
+                    static_cast<int8_t>(prediction->closest_past),
+                    static_cast<int8_t>(prediction->closest_future),
+                };
+                expanded.mv = tip_vectors(
+                    *prediction,
+                    *projected,
+                    origin(y8, block->mi_row),
+                    origin(x8, block->mi_col),
+                    output ? Mv{} : block->mv[0]
+                );
+                block = &expanded;
+            }
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
                  + static_cast<size_t>(x8)] = saved_mv(*block, frame, x8 * 8, y8 * 8);

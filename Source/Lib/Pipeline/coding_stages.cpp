@@ -8,6 +8,7 @@
 #include "Codec/stream_headers.hpp"
 #include "Codec/temporal_filter.hpp"
 #include "Codec/tile_writer.hpp"
+#include "Codec/tip_prediction.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
@@ -297,6 +298,9 @@ class Gdf final : public RowFilter {
         }
         // In an all-intra stream the filters change no bit of the stream, so the digest holds
         // their output for the determinism test.
+        if (sequence().inter_tools.tip && !picture.is_intra()) {
+            choose_tip_output(sequence(), picture);
+        }
         picture.digest = digest_samples(picture.digest, *picture.reconstruction);
         if (reconstructions_ != nullptr) {
             reconstructions_->push(copy_visible(picture));

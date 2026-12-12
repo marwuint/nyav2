@@ -16,6 +16,9 @@ namespace nyav2::decision {
 namespace {
 
 [[nodiscard]] RefFrame ref_frame(int8_t const ref) {
+    if (ref == tip_frame) {
+        return RefFrame::Tip;
+    }
     return ref < 0 ? RefFrame::None : inter_ref(ref);
 }
 
@@ -183,7 +186,8 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::choice_prediction(
 
 std::array<int8_t, 2> SuperblockSearch::skip_mode_pair(PartitionBlock const& block) const {
     InterNeighbours const npos_buf = inter_neighbours(block.mi_row, block.mi_col, block.size)[1];
-    std::array<int, 2> const refs = skip_mode_refs(npos_buf, inter_->skip_mode_frame);
+    std::array<int, 2> const refs =
+        skip_mode_refs(npos_buf, inter_->skip_mode_frame, inter_->prediction);
     return {static_cast<int8_t>(refs[0]), static_cast<int8_t>(refs[1])};
 }
 
@@ -246,7 +250,7 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
         mode.inter_intra = true;
         mode.interintra_mode = *choice.intra;
         mode.wedge_interintra = choice.intra_wedge >= 0;
-        mode.interintra_wedge_index = choice.intra_wedge;
+        mode.interintra_wedge_index = int{choice.intra_wedge};
         mode.compound_type = mode.wedge_interintra ? CompoundType::Wedge : CompoundType::Intra;
     }
     mode.use_amvd = choice.use_amvd;
@@ -285,7 +289,9 @@ InterChoice SuperblockSearch::codable_choice(
     ReferencePrediction const& prediction
 ) const {
     choice.precision = std::min(choice.precision, inter_->tools.frame_precision);
-    if (choice.skip_mode || inter_->tools.interpolation_filter) {
+    if (choice.refs[0] == tip_frame) {
+        choice.filter = InterpFilter::EightTapSharp;
+    } else if (choice.skip_mode || inter_->tools.interpolation_filter) {
         choice.filter = block_filter(choice.skip_mode);
     }
     if (choice.use_amvd || choice.mode == PredictionMode::JointNewMv
@@ -461,6 +467,10 @@ void SuperblockSearch::predict_inter_block(
     InterChoice const& choice,
     int planes
 ) {
+    if (choice.refs[0] == tip_frame) {
+        predict_tip_block(block, choice, planes);
+        return;
+    }
     InterpFilter const filter = choice.filter;
     bool const compound = is_compound(choice);
     ConstMaskView mask;
@@ -1463,6 +1473,15 @@ void SuperblockSearch::search_inter(
         }
     }
 
+    if (inter_->tools.tip_enabled && block_width(block.size) >= 16
+        && block_height(block.size) >= 16) {
+        buffers_.inter_predictions[tip_prediction] = reference_prediction(block, tip_frame);
+        add_inter_candidate(
+            {.refs = {tip_frame, no_ref_frame}, .mode = PredictionMode::NearMv},
+            tip_prediction
+        );
+    }
+
     // The prediction-cost stage: luma SATD and the mode info rate of the residual form.
     rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
 
@@ -1540,6 +1559,7 @@ MvRefBlock SuperblockSearch::motion_record(PartitionBlock const& block, LeafDeci
         record.precision = leaf.inter.precision;
         record.use_amvd = leaf.inter.use_amvd;
         record.filter = leaf.inter.filter;
+        record.tip_16x16 = leaf.inter.refs[0] == tip_frame;
     }
     return record;
 }

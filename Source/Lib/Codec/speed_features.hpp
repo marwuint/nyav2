@@ -42,6 +42,8 @@ struct IntraToolSet {
 struct InterToolSet {
     bool cwp = false; // enable_cwp: compound weights other than the plain average
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
+    bool tip_output = false; // allow header-only TIP output with --tip 1
+    bool tip = false; // temporal interpolated prediction
     bool inter_intra = false; // smooth and wedge inter-intra prediction
     bool switchable_filter = false; // choose the interpolation filter per block
     bool mvd_sign_derive = false; // derive the final sign for coarse motion vector differences

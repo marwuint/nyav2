@@ -198,6 +198,8 @@ constexpr int picture_border = 288;
     return {
         .cwp = resolve(config.inter_tools.cwp, preset.cwp),
         .wedge = resolve(config.inter_tools.wedge, preset.wedge),
+        .tip_output = resolve(config.inter_tools.tip_output, preset.tip_output),
+        .tip = resolve(config.inter_tools.tip, preset.tip),
         .inter_intra = resolve(config.inter_tools.inter_intra, preset.inter_intra),
         .switchable_filter =
             resolve(config.inter_tools.switchable_filter, preset.switchable_filter),

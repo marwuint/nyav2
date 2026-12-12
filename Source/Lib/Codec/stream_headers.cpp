@@ -1,6 +1,7 @@
 #include "Codec/stream_headers.hpp"
 
 #include "Bitstream/obu.hpp"
+#include "Codec/tip_prediction.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -139,7 +140,11 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.enable_masked_compound = sequence.inter_tools.wedge;
     inter.enable_refmvbank = sequence.derived_tools.ref_mv_bank;
     inter.tip = TipMode::Disabled;
-    inter.enable_tip_hole_fill = false;
+    if (sequence.inter_tools.tip) {
+        inter.tip =
+            sequence.inter_tools.tip_output ? TipMode::Enabled : TipMode::EnabledWithoutOutput;
+    }
+    inter.enable_tip_hole_fill = sequence.inter_tools.tip;
     inter.enable_tip_refinemv = false;
     inter.enable_bawp = false;
     inter.enable_cwp = sequence.inter_tools.cwp;
@@ -227,6 +232,13 @@ FrameHeader make_frame_header(
     inter.ref_frame_idx.emplace(plan.reference_slots.begin(), plan.reference_slots.end());
     inter.use_ref_frame_mvs = choice.use_ref_frame_mvs;
     inter.opfl_refine = header.inter.opfl_refine;
+    if (choice.tip) {
+        inter.tip = TipParams{.mode = *choice.tip, .allow_hole_fill = true};
+        if (*choice.tip == TipFrameMode::AsOutput) {
+            set_tip_output_header(frame, picture);
+            return frame;
+        }
+    }
     inter.mv_precision = choice.mv_precision;
     inter.interpolation_filter =
         picture.features.switchable_filter
@@ -246,6 +258,10 @@ void write_frame_temporal_unit(
     std::span<std::vector<uint8_t> const> tiles
 ) {
     write_obu(out, {.type = ObuType::TemporalDelimiter}, {});
+    if (frame.obu_type == ObuType::RegularTip || frame.obu_type == ObuType::LeadingTip) {
+        write_frame_header_obu(out, header, context, frame, {});
+        return;
+    }
     if (frame.frame_type == FrameType::Key) {
         write_sequence_header_obu(out, header, 0);
     }

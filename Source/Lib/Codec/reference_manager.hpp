@@ -81,8 +81,9 @@ void save_motion_field(SequenceControl const& sequence, PictureControl const& pi
 
 // The 8x8 positions of `field` (its width8 by height8 already sized) as the luma blocks of an
 // inter frame save them (7.22), the frame's order hint and its references' ordering a pair.
-void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedMotionField& field) NY_PRE(
-    field.mvs.size() == static_cast<size_t>(field.width8) * static_cast<size_t>(field.height8)
-) NY_PRE(2 * field.width8 <= grid.mi_cols() && 2 * field.height8 <= grid.mi_rows());
+// A TIP frame also needs its reference pair and the scaled motion field.
+void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedMotionField& field, MvPredFrame const* prediction = nullptr, MotionField const* projected = nullptr) NY_PRE(
+    !frame.inter.tip || (prediction != nullptr && projected != nullptr)
+) NY_PRE(field.mvs.size() == static_cast<size_t>(field.width8) * static_cast<size_t>(field.height8)) NY_PRE(2 * field.width8 <= grid.mi_cols() && 2 * field.height8 <= grid.mi_rows());
 
 } // namespace nyav2

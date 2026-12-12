@@ -65,7 +65,7 @@ void SuperblockSearch::add_intra_blends(PartitionBlock const& block, size_t cons
     auto& candidates = buffers_.inter_candidates;
     for (size_t i = 0; i < count; ++i) {
         InterCandidate const single = candidates[i];
-        if (single.choice.refs[1] != no_ref_frame) {
+        if (single.choice.refs[0] == tip_frame || single.choice.refs[1] != no_ref_frame) {
             continue;
         }
         InterCandidate best = single;

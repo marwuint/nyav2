@@ -524,6 +524,20 @@ constexpr std::array tool_options{
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
     ToolOption{
+        .name = "--tip-output",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.tip_output;
+        },
+        .help = "allow header-only TIP output with --tip 1",
+    },
+    ToolOption{
+        .name = "--tip",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.tip;
+        },
+        .help = "temporal interpolated prediction",
+    },
+    ToolOption{
         .name = "--inter-intra",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.inter_intra;

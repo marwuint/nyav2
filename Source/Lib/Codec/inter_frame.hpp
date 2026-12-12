@@ -28,11 +28,12 @@ namespace nyav2 {
 ) NY_PRE(!picture.is_intra());
 
 // skip_mode_frames (5.20.7.10): the references of a skip mode block, from its decoded
-// neighbours in NPosBuf, else the frame's SkipModeFrame. The encoder enables no TIP, so no
-// neighbour predicts from TIP_FRAME.
+// neighbours in NPosBuf, else the frame's SkipModeFrame. A TIP neighbour supplies the ordered TIP
+// pair.
 [[nodiscard]] std::array<int, 2> skip_mode_refs(
     InterNeighbours const& npos_buf,
-    std::array<int, 2> skip_mode_frame
+    std::array<int, 2> skip_mode_frame,
+    MvPredFrame const& frame
 );
 
 // 7.11.2 find_mode_ctx: NewMvContext of `block` (single prediction when `ref_frame[1]` is None),

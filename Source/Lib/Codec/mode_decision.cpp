@@ -2,6 +2,7 @@
 
 #include "Codec/decision_search.hpp"
 #include "Codec/inter_frame.hpp"
+#include "Codec/tip_prediction.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -43,6 +44,9 @@ void prepare_mode_decision(
     picture.inter.reset();
     if (!picture.is_intra()) {
         picture.inter = make_inter_frame(sequence, picture, scratch, picture.coding->motion_field);
+        if (sequence.inter_tools.tip) {
+            choose_tip_reference(sequence, picture, scratch);
+        }
     }
     DecisionConfig const& config = sequence.decisions;
     picture.decision_map = config.maps != nullptr && config.policy == PolicyKind::Map

@@ -154,9 +154,9 @@ struct InterFrame {
 
 // The frame-level choices of an inter frame's header that inter mode decision reads.
 struct InterFrameChoice {
-    // FrameMvPrecision: every vector of the frame is a multiple of its step.
+    // FrameMvPrecision bounds the precision of newly coded differences.
     MvPrecision mv_precision = MvPrecision::EighthPel;
-    // interpolation_filter: the filter of every block but a skip mode block. Mode decision's
+    // Frame filter, used for motion search even with switchable filters. Mode decision's
     // setup chooses it once the references are reconstructed (`choose_interpolation_filter`).
     InterpFilter interpolation_filter = InterpFilter::EightTap;
     // Whether blocks may predict from two references, and code skip mode.
@@ -167,6 +167,7 @@ struct InterFrameChoice {
     // primary_ref_frame: primary_ref_choose for the reference the decoder derives, or the
     // reference entropy coding found cheaper (`PrimaryAlternative`).
     uint8_t primary_ref_frame = primary_ref_choose;
+    std::optional<TipFrameMode> tip = std::nullopt;
 };
 
 // A reference an inter frame may signal as primary_ref_frame in place of the derived one, with

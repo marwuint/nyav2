@@ -191,7 +191,7 @@ struct ModeDecisionScratch::Buffers {
         MvPrecision precision = MvPrecision::EighthPel; // capped by FrameMvPrecision
         bool use_amvd = false;
         uint8_t jmvd_scale_mode = 0;
-        std::optional<InterIntraMode> intra{};
+        std::optional<InterIntraMode> intra = std::nullopt;
         int8_t intra_wedge = -1;
         InterpFilter filter = InterpFilter::EightTap;
 
@@ -456,8 +456,8 @@ struct ModeDecisionScratch::Buffers {
         for (std::vector<InterPred>& list : compound_prediction) {
             list.resize(decision::max_block_samples);
         }
-        // Every reference, every pair and the skip mode pair.
-        inter_predictions.resize(refs_per_frame + max_compound_pairs + 1);
+        // Every reference, every pair, the skip mode pair and TIP.
+        inter_predictions.resize(refs_per_frame + max_compound_pairs + 2);
         list_predictions.resize(list_slots * list_slot_samples);
         joint_target.resize(list_slot_samples);
         wedge_mask.resize(list_slot_samples);
@@ -1446,10 +1446,11 @@ class SuperblockSearch {
     using InterCandidate = ModeDecisionScratch::Buffers::InterCandidate;
 
     // Where the block's predictions lie in `inter_predictions`: each reference's at its
-    // position, then each compound pair's, then the skip mode pair's.
+    // position, followed by every compound pair, the skip mode pair and TIP.
     static constexpr size_t pair_predictions = refs_per_frame;
     static constexpr size_t skip_mode_prediction = refs_per_frame + max_compound_pairs;
-    static constexpr size_t prediction_slots = skip_mode_prediction + 1;
+    static constexpr size_t tip_prediction = skip_mode_prediction + 1;
+    static constexpr size_t prediction_slots = tip_prediction + 1;
 
     // The block as motion vector prediction reads it. A skip mode block's stack takes temporal
     // candidates even when its pair names one reference twice.
@@ -1534,8 +1535,8 @@ class SuperblockSearch {
     // decoder-side refinement) is applied in this one place.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
 
-    // interp_filter of an inter block (5.20.7.6): EIGHTTAP_SHARP in skip mode, else the
-    // frame's filter.
+    // Skip mode uses EIGHTTAP_SHARP. For a switchable filter, ordinary candidates
+    // start with EIGHTTAP until choose_block_filters compares the alternatives.
     [[nodiscard]] InterpFilter block_filter(bool skip_mode) const {
         return skip_mode ? InterpFilter::EightTapSharp
                          : inter_->tools.interpolation_filter.value_or(InterpFilter::EightTap);
@@ -1732,6 +1733,7 @@ class SuperblockSearch {
         int plane,
         PlaneView dst
     );
+    void predict_tip_block(PartitionBlock const& block, InterChoice const& choice, int planes);
     void choose_block_filters(PartitionBlock const& block);
     void add_precision_candidates(
         PartitionBlock const& block,

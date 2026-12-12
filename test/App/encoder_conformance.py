@@ -724,6 +724,15 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=9, pan=(12, 6)),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--tip", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--tip", "1"], frames=5),
+        # A repeated picture makes header-only TIP output cheaper than coding its tiles.
+        Case((176, 144), 10, 145, [*middle, "--tip", "1"], frames=5, fade=(0, 0, 0, 0, 0)),
+        Case((176, 144), 10, 145, [*middle, "--tip", "1", "--tip-output", "1"],
+             frames=5, fade=(0, 0, 0, 0, 0), smaller_than=first + 17),
+        Case(size, 10, 145, [*ra, "--tip", "1", "--tip-output", "1", "--inter-intra", "1",
+                              "--switchable-filter", "1", "--flex-mvres", "1", "--jmvd", "1",
+                              "--adaptive-mvd", "1", "--mvd-sign-derive", "1"], frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, [*ra, "--inter-intra", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case((176, 144), 8, 125, ["--preset", "6", "--inter-intra", "1"], frames=3, divided=True),
         Case(size, 10, 145, [*ra, "--inter-intra", "1", "--switchable-filter", "1", "--jmvd", "1",

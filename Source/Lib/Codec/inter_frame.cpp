@@ -127,7 +127,7 @@ InterFrame make_inter_frame(
                 .frame_height = sequence.height,
                 .num_total_refs = refs,
                 .proj_step = params.tmvp_sample_step,
-                .enable_tip = false,
+                .enable_tip = seq.tip != TipMode::Disabled,
                 .reduced_ref_frame_mvs_mode = seq.reduced_ref_frame_mvs_mode,
                 .bru_ref = RefFrame::None,
             },
@@ -288,9 +288,15 @@ InterpFilter choose_interpolation_filter(
 
 std::array<int, 2> skip_mode_refs(
     InterNeighbours const& npos_buf,
-    std::array<int, 2> const skip_mode_frame
+    std::array<int, 2> const skip_mode_frame,
+    MvPredFrame const& frame
 ) {
     for (InterNeighbour const& neighbour : npos_buf.list()) {
+        if (neighbour.ref_frames[0] == tip_frame) {
+            int const a = static_cast<int>(frame.closest_past);
+            int const b = static_cast<int>(frame.closest_future);
+            return {std::min(a, b), std::max(a, b)};
+        }
         if (is_inter_ref_frame(neighbour.ref_frames[0])
             && is_inter_ref_frame(neighbour.ref_frames[1])) {
             return neighbour.ref_frames;
