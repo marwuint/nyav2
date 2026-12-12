@@ -69,8 +69,10 @@ class TileWriter {
         std::optional<std::span<uint8_t const>> trial = std::nullopt
     ) {
         if (trial) {
+            primary_ = trial->empty() ? primary_ref_none : trial->front();
             load_cdfs(*fc_, picture_, *trial);
         } else {
+            primary_ = picture_.frame.derived.derived_primary_ref_frame;
             *fc_ = *picture_.coding->initial_cdfs;
         }
         // clear_above_context
@@ -617,7 +619,14 @@ class TileWriter {
             inter.tools = picture_.inter->tools;
             if (picture_.segmentation) {
                 inter.tools.segmentation_temporal_update = picture_.segmentation->temporal_update;
-                inter.segment = segment;
+                inter.segment =
+                    primary_ == picture_.segment_primary ? segment : InterSegmentSyntax{};
+                // With a different primary, every ID is explicit and neither neighbour
+                // contributes a prediction flag. This holds for trials and final writes.
+                NY_ASSERT(
+                    primary_ == picture_.segment_primary
+                    || (!inter.segment.seg_id_predicted && inter.segment.pred_context == 0)
+                );
             }
             auto const [npos, npos_buf] = inter_neighbours(
                 block,
@@ -798,6 +807,7 @@ class TileWriter {
     LoopFilterParams const& filters_;
     IntraFrameTools tools_;
     size_t tile_index_;
+    uint8_t primary_ = primary_ref_none;
     RangeEncoder encoder_;
     ColorMap color_map_;
     // AboveMiSizes[0] by 4x4 column of the frame and LeftMiSizes[0] by 4x4 row of the
