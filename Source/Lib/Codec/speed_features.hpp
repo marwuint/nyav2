@@ -114,8 +114,8 @@ struct PictureFeatures {
     // (avm-enc partition_search_breakout, with `partition_early_exit`), and an inter skip that
     // leaves a large error is no reason to stop splitting.
     uint8_t partition_exit_cost = 0;
-    // 0 never; 1 to 3 abandon a multi-block partition once the blocks before the last cost more
-    // than 7/8, 3/4 or 5/8 of the best so far per sample (SVT-AV1 early_exit_th).
+    // Levels 1 to 3 abandon a partition if the running cost before the last child reaches
+    // 7/8, 3/4 or 5/8 of the best whole partition (SVT-AV1 early_exit_th). Level 0 disables it.
     uint8_t partition_child_exit = 0;
     // 0 no prediction; 1 to 3 predict an aligned square of an inter picture whole where its
     // squared SAD per sample is at most 1, 2 or 4 times the squared error a bit is worth at the

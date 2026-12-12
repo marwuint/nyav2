@@ -360,6 +360,8 @@ void motion_bounds_leave_an_escape() {
 void the_exits_tighten_with_the_level() {
     PictureFeatures speed = quadtree();
     CHECK(answer(speed, whole, {}).refine_count == all_candidates);
+    CHECK(nyav2::child_exit_cost(160, all_candidates) == nyav2::infeasible_cost);
+    CHECK(nyav2::child_exit_cost(nyav2::infeasible_cost, 112) == nyav2::infeasible_cost);
     speed.partition_early_exit = 1;
     PartitionCandidates const any = answer(speed, whole, {});
     CHECK(any.exact_count == all_candidates);
@@ -371,6 +373,9 @@ void the_exits_tighten_with_the_level() {
         PartitionCandidates const out = answer(speed, whole, {});
         CHECK(out.exact_count < previous_exit);
         CHECK(out.refine_count < previous_child);
+        // A first quadrant costing 60 can still win with three siblings costing 10 each.
+        CHECK(nyav2::child_exit_cost(160, out.refine_count) == 160 - (20 * level));
+        CHECK(nyav2::child_exit_cost(161, out.refine_count) == 161 - (20 * level));
         previous_exit = out.exact_count;
         previous_child = out.refine_count;
     }

@@ -1924,11 +1924,11 @@ class SuperblockSearch {
     // Codes the cached subtree of `block` again in this visit's context.
     RdCost apply(PartitionBlock const& block);
 
-    // What a partition of a block must cost less than: `bound` in all, and its blocks before
-    // the last `per_sample` for each of their samples.
+    // The full partition must beat `bound`. Before the last child, its running
+    // cost must also stay below `child_exit`.
     struct PartitionBounds {
         RdCost bound = infeasible_cost;
-        RdCost per_sample = infeasible_cost;
+        RdCost child_exit = infeasible_cost;
     };
 
     // One partition of a block, from the block's checkpoint. Returns its cost, infeasible from

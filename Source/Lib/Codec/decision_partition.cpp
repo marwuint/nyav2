@@ -149,21 +149,6 @@ void log_partitions(
     return (samples * rdmult * answer.exact_count) >> 5;
 }
 
-// The cost per sample at which the blocks of a partition before its last abandon it:
-// `refine_count` / 128 of the best cost's (`PartitionCandidates`). The best cost is below 2^61,
-// so a 128th of it times 255 does not overflow.
-[[nodiscard]] RdCost abandon_per_sample(
-    PartitionCandidates const& answer,
-    BlockSize size,
-    RdCost best_cost
-) {
-    if (answer.refine_count == all_candidates || best_cost >= infeasible_cost) {
-        return infeasible_cost;
-    }
-    int64_t const samples = int64_t{block_width(size)} * block_height(size);
-    return ((best_cost >> 7) * answer.refine_count) / samples;
-}
-
 // The partitions the search tries: the legal ones of the policy's answer, each once, or the
 // first legal partition when the answer leaves none.
 [[nodiscard]] std::inplace_vector<PartitionType, partition_candidate_capacity> searched_partitions(
@@ -539,7 +524,6 @@ RdCost SuperblockSearch::try_partition(
         child_rect_depth = square ? 1 : rect_depth + 1;
     }
     size_t const parts = partition_children(partition, block.size).size();
-    int64_t done = 0;
     for (size_t i = 0; i < parts; ++i) {
         PartitionBlock const part_block = child(block, partition, i);
         RdCost const part = search(part_block, depth + 1, child_rect_depth);
@@ -550,8 +534,8 @@ RdCost SuperblockSearch::try_partition(
         if (total >= bound) {
             return infeasible_cost;
         }
-        done += int64_t{block_width(part_block.size)} * block_height(part_block.size);
-        if (i + 1 < parts && total / done > bounds.per_sample) {
+        if (i + 1 < parts && total >= bounds.child_exit) {
+            census<"child_exit">(i);
             return infeasible_cost;
         }
     }
@@ -615,7 +599,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
             partition,
             depth,
             rect_depth,
-            {.bound = best_cost, .per_sample = abandon_per_sample(answer, block.size, best_cost)},
+            {.bound = best_cost, .child_exit = child_exit_cost(best_cost, answer.refine_count)},
             leaf
         );
 #ifdef NYAV2_SEARCH_CENSUS

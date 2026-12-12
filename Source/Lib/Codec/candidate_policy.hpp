@@ -215,8 +215,21 @@ inline constexpr size_t cfl_choice_count =
 //                 coefficients may cost and still end the search, in 32nds of a bit per sample
 //                 at the search's lambda (`all_candidates`: any)
 //   refine_count  a partition of several blocks is abandoned once its blocks before the last
-//                 cost more per sample than `refine_count` / 128 of the best partition so far
+//                 together cost at least `refine_count` / 128 of the best partition so far
 using PartitionCandidates = Candidates<PartitionType, partition_candidate_capacity>;
+
+// Compare the cumulative cost with a fraction of the parent cost. A costly
+// first child need not be representative of its siblings. Round up without
+// multiplying a near-infeasible cost by the numerator.
+[[nodiscard]] constexpr RdCost child_exit_cost(RdCost best, uint8_t numerator) {
+    if (numerator == all_candidates || best >= infeasible_cost) {
+        return infeasible_cost;
+    }
+    RdCost const whole = (best / 128) * numerator;
+    RdCost const remainder = (best % 128) * numerator;
+    return whole + ((remainder + 127) / 128);
+}
+
 // Decision maps and logs name the twelve DIP choices after the ordinary joint modes.
 inline constexpr size_t luma_candidate_count = luma_joint_mode_count + dip_choices;
 
