@@ -339,10 +339,7 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         );
         note.prediction_cost(luma_candidate_index(luma), scores[i]);
     }
-    std::ranges::stable_sort(out.order, [&](size_t a, size_t b) {
-        return scores[a] < scores[b];
-    });
-    out.order.resize(exact);
+    shortlist(out.order, scores, exact);
     return out;
 }
 
@@ -373,8 +370,8 @@ void SuperblockSearch::plain_stage(
         note.plain_cost(luma_candidate_index(list.modes[i]), costs[i]);
         restore_checkpoint();
     }
-    std::ranges::stable_sort(list.order, [&](size_t a, size_t b) {
-        return costs[a] < costs[b];
+    refine_order(list.order, refine, [&](size_t i) {
+        return costs[i];
     });
     RdCost const best = std::min(costs[list.order.front()], inter_cost);
     size_t kept = 0;
