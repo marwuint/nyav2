@@ -160,6 +160,8 @@ At presets 8 and 9, inter ranking weights the rate by eight times `satd_multipli
 
 At presets 6 through 9, `motion_window_reduction` keeps the coarsest search range. It corrects the doubled vector by up to two samples at half resolution and one at full resolution, then halves the window radius for the aligned squares. TPL and the temporal filter use the same reduction. The search for NEWMV still uses the original radius.
 
+At presets 6 through 9 with the estimated rate model, `single_new_mv` searches one NEWMV per reference. Both DRL entries still supply NEARMV candidates. The second predictor is also a full-sample starting point for the search around the first. The search keeps the cheaper of the two ways to signal NEWMV. Compound candidates use the result of that search.
+
 At refine-MV levels 1 and 2, the rank stage scores implicit `NEAR_NEARMV` refinement with the two cached list predictions. It still charges the coded mode's rate. Explicit refinement candidates, exact evaluation and recoding use the decoder's prediction. A worker reuses the refined vectors of a luma tile only within one superblock, for the same tile rectangle, reference planes, starting vectors and centre rule.
 
 Joint search levels 1 and 2 sample the two list predictions on a 4×4 grid. They skip nearly identical predictions and pairs whose errors differ by more than 20% of the smaller error. They search the list with the smaller error if it carries a new vector. Level 3 alternates the new vectors. A block can reuse a joint search result only when the rate predictor also matches.

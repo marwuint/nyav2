@@ -466,7 +466,7 @@ struct InterReference {
 };
 
 // The `refine_count` of an inter answer: the vector predictors (DRL entries) of each reference
-// that NEARMV takes and NEWMV refines around; `exact_count` counts the inter candidates (of
+// that NEARMV takes and NEWMV searches from. `exact_count` counts the inter candidates (of
 // every reference and mode) that the residual's transform search codes after the prediction
 // cost ranked them; OnZeroResidual stops it at the first that codes no coefficient.
 struct InterFeatures {

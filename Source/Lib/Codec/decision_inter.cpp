@@ -1383,6 +1383,38 @@ Mv SuperblockSearch::add_reference_candidates(
     for (Mv const mv : answered) {
         centres.push_back(fullpel(mv));
     }
+    if (picture_.features.single_new_mv != 0 && predictors == 2 && drls == 2
+        && centres.size() < max_motion_centres && inter_rates_) {
+        auto const& stack = prediction.stack.candidates;
+        centres.push_back(fullpel(stack[1].mv[0]));
+        Mv const refined = search_new_mv(block, ref, stack[0].mv[0], centres, nullptr);
+        // Keep one NEWMV slot. The two predictors may code the result at
+        // different rates or turn it into a NEARMV already in the list.
+        auto const candidate = [&](uint8_t index) {
+            return codable_choice(
+                {
+                    .refs = single,
+                    .mode = PredictionMode::NewMv,
+                    .drl = {index, 0},
+                    .mv = {refined, Mv{}},
+                },
+                prediction,
+                block.size
+            );
+        };
+        auto const rate = [&](InterChoice const& choice) {
+            return plain_inter_rate(*inter_rates_, block.size, choice, prediction);
+        };
+        InterChoice const first = candidate(0);
+        InterChoice const second = candidate(1);
+        if (first.mode == PredictionMode::NewMv
+            && (second.mode != PredictionMode::NewMv || rate(first) <= rate(second))) {
+            buffers_.inter_candidates.push_back({.choice = first, .prediction = slot});
+        } else if (second.mode == PredictionMode::NewMv) {
+            buffers_.inter_candidates.push_back({.choice = second, .prediction = slot});
+        }
+        return refined;
+    }
     SubpelMemo memo;
     Mv first{};
     for (int drl = 0; drl < drls; ++drl) {

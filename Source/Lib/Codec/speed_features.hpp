@@ -251,7 +251,7 @@ struct PictureFeatures {
     // (the policy ranks them).
     uint8_t inter_reference_count = 2;
     // Vector predictors (DRL entries) the inter search tries per reference: NEARMV takes each,
-    // NEWMV refines around each.
+    // NEWMV refines around each unless single_new_mv combines the searches.
     uint8_t inter_predictor_count = 2;
     // Inter candidates that reach the exact stage (transform search on the residual) after
     // the prediction-cost stage; 255 for all.
@@ -317,6 +317,8 @@ struct PictureFeatures {
     uint8_t motion_window_reduction = 0;
     // 1 adds a shared integer scroll vector from each available lookahead source.
     uint8_t screen_scroll = 0;
+    // 1 uses the second of two predictors as a start for one NEWMV search per reference.
+    uint8_t single_new_mv = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };
