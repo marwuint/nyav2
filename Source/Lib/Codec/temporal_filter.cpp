@@ -55,6 +55,16 @@ constexpr uint16_t centre_weight = 32;
     return noise_q8 < 1024 ? 0 : 1;
 }
 
+[[nodiscard]] MvPrecision filter_precision(uint8_t const level) {
+    constexpr std::array precisions{
+        MvPrecision::OnePel,
+        MvPrecision::HalfPel,
+        MvPrecision::QuarterPel,
+        MvPrecision::EighthPel,
+    };
+    return precisions[std::min<size_t>(level, precisions.size() - 1)];
+}
+
 // The neighbours as references of the motion search, in the order of `filter_neighbours`.
 [[nodiscard]] std::inplace_vector<MotionReference, max_filter_neighbours> neighbour_references(
     PictureControl const& picture
@@ -87,6 +97,7 @@ struct MovedBlock {
     SearchBlock const block,
     FullpelMv const start,
     SearchPlane const reference,
+    MvPrecision const precision,
     BitDepth const depth,
     MotionSearchKernels const& kernels
 ) {
@@ -97,7 +108,7 @@ struct MovedBlock {
         {
             .starts = starts,
             .pattern = square_pattern,
-            .precision = MvPrecision::EighthPel,
+            .precision = precision,
             .max_moves = 1,
             .metric = SubpelMetric::Sse,
         },
@@ -217,6 +228,30 @@ int filter_strength(int const noise_q8, int const qindex, BitDepth const depth) 
     return std::clamp(strength, 0, 6);
 }
 
+namespace {
+
+// Starts the sums of each plane's part of `area` with the picture's own samples.
+void start_sums(
+    std::array<FilterAccumulator, 3>& sums,
+    Picture const& centre,
+    PlaneRect const area,
+    int const planes,
+    PlaneSubsampling const chroma,
+    KernelTable const& kernels
+) {
+    for (int p = 0; p < planes; ++p) {
+        int const ss_x = p == 0 ? 0 : chroma.x;
+        int const ss_y = p == 0 ? 0 : chroma.y;
+        sums[static_cast<size_t>(p)].start(
+            centre.coded_plane(p)
+                .subview(area.x >> ss_x, area.y >> ss_y, area.width >> ss_x, area.height >> ss_y),
+            kernels
+        );
+    }
+}
+
+} // namespace
+
 void filter_strip(
     SequenceControl const& sequence,
     PictureControl& picture,
@@ -242,6 +277,7 @@ void filter_strip(
     auto const plan = lookahead_motion_plan(picture.features, picture.source_pyramid.levels());
     MotionSearchKernels const search_kernels = motion_kernels(kernels);
     ConvolveKernels const convolve = convolve_kernels(kernels, &scratch.inter);
+    MvPrecision const precision = filter_precision(picture.features.filter_mv_precision);
 
     ConstPlaneView const luma = centre.coded_plane(0);
     SuperblockMotion& motion = scratch.motion;
@@ -257,19 +293,7 @@ void filter_strip(
             .height = height,
         };
         motion.estimate(area, luma, source_planes, references, plan, search_kernels);
-        for (int p = 0; p < planes; ++p) {
-            int const ss_x = p == 0 ? 0 : chroma.x;
-            int const ss_y = p == 0 ? 0 : chroma.y;
-            sums[static_cast<size_t>(p)].start(
-                centre.coded_plane(p).subview(
-                    area.x >> ss_x,
-                    area.y >> ss_y,
-                    area.width >> ss_x,
-                    area.height >> ss_y
-                ),
-                kernels
-            );
-        }
+        start_sums(sums, centre, area, planes, chroma, kernels);
         for (int y = area.y; y < area.y + area.height; y += sub_block_side) {
             for (int x = area.x; x < area.x + area.width; x += sub_block_side) {
                 int const width = std::min(sub_block_side, area.x + area.width - x);
@@ -287,6 +311,7 @@ void filter_strip(
                         {.source = own, .x = x, .y = y},
                         found->match.mv,
                         reference.plane,
+                        precision,
                         sequence.bit_depth,
                         search_kernels
                     );

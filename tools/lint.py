@@ -539,7 +539,7 @@ def speed_features() -> int:
     internal = set("""
         ext_partition_level partition_early_exit partition_exit_cost intra_chroma_level
         intra_cfl_level intra_mhccp_level intra_ist_level tx_type_early_exit
-        quantizer_level inter_skip_mode inter_ref_frame_mvs inter_mv_precision
+        quantizer_level inter_skip_mode inter_mv_precision
     """.split())
     # Exclude assignments, comments, tests and the code deriving the levels.
     access = re.compile(r"(?:\.|->)(\w+)\b(?!\s*=(?!=))")

@@ -339,6 +339,10 @@ struct PictureFeatures {
     uint8_t inter_tx_refinement = 0;
     // Spend more bits in superblocks with less change between consecutive sources.
     uint8_t temporal_aq = 0;
+    // The temporal filter's vectors: 0 full samples, 1 half, 2 quarter, 3 eighth.
+    uint8_t filter_mv_precision = 3;
+    // The most neighbours the temporal filter blends into a picture, nearest first.
+    uint8_t filter_neighbours = 6;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };
@@ -348,6 +352,9 @@ enum class FeaturePictures : uint8_t {
     All,
     Intra,
     Inter,
+    // Inter pictures of temporal layers 0 and 1, and those of the layers above.
+    Low,
+    High,
 };
 
 struct FeatureOverride {
@@ -370,7 +377,8 @@ struct FeatureOption {
 [[nodiscard]] std::span<FeatureOption const> feature_options();
 [[nodiscard]] bool valid_feature_override(FeatureOverride const& value);
 
-// An override as text: `name=level`, `name@intra=level` or `name@inter=level`, where `name` is
+// An override as text: `name=level` or `name@pictures=level` with `intra`, `inter`, `low` (inter
+// pictures of temporal layers 0 and 1) or `high` (the layers above), where `name` is
 // a settable field of `PictureFeatures` and `level` is in its inclusive range from 0 to maximum.
 // Nothing for any other text.
 [[nodiscard]] std::optional<FeatureOverride> parse_feature_override(std::string_view text);

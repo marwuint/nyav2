@@ -561,6 +561,8 @@ class InitialRateControl final : public OrderedStage {
     void choose_filter_neighbours(PictureControl& picture) const {
         int64_t const centre = picture.display_order;
         int const reach = filter_reach(picture.type, picture.temporal_layer, levels_);
+        size_t const most =
+            std::min<size_t>(max_filter_neighbours, picture.features.filter_neighbours);
         for (int distance = 1; distance <= reach; ++distance) {
             for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
                 int64_t const wanted = centre + (side * distance);
@@ -572,7 +574,7 @@ class InitialRateControl final : public OrderedStage {
                     });
                 PictureControl const* const held = find_source(centre, wanted);
                 if (held != nullptr && !filtered_between
-                    && picture.filter_neighbours.size() < max_filter_neighbours) {
+                    && picture.filter_neighbours.size() < most) {
                     picture.filter_neighbours.push_back({.display_order = wanted, .picture = held});
                 }
             }

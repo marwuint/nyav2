@@ -116,6 +116,8 @@ constexpr Ladder<uint8_t> intra_inter_pruning_ladder{  0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> intra_pic_shape_ladder{      0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_tx_refinement_ladder{  0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> temporal_aq_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> filter_mv_precision_ladder{  3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3};
+constexpr Ladder<uint8_t> filter_neighbours_ladder{    6,   6,   6,   6,   6,   6,   6,   6,   6,   6,   6,   6,   6,   6};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -127,6 +129,22 @@ constexpr Ladder<uint8_t> temporal_aq_ladder{          0,   0,   0,   0,   0,   
 
 [[nodiscard]] uint8_t lowered(uint8_t level, uint8_t drop, uint8_t floor) {
     return static_cast<uint8_t>(std::max<int>(level - drop, floor));
+}
+
+[[nodiscard]] bool applies_to(FeaturePictures pictures, PictureTraits traits) {
+    switch (pictures) {
+    case FeaturePictures::All:
+        return true;
+    case FeaturePictures::Intra:
+        return traits.is_intra;
+    case FeaturePictures::Inter:
+        return !traits.is_intra;
+    case FeaturePictures::Low:
+        return !traits.is_intra && traits.temporal_layer <= 1;
+    case FeaturePictures::High:
+        return !traits.is_intra && traits.temporal_layer > 1;
+    }
+    return false;
 }
 
 constexpr auto settable = std::to_array<FeatureOption>({
@@ -183,6 +201,9 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "single_tx_trellis", .field = &PictureFeatures::single_tx_trellis, .maximum = 1},
     {.name = "inter_tx_refinement", .field = &PictureFeatures::inter_tx_refinement, .maximum = 1},
     {.name = "temporal_aq", .field = &PictureFeatures::temporal_aq, .maximum = 1},
+    {.name = "filter_mv_precision", .field = &PictureFeatures::filter_mv_precision, .maximum = 3},
+    {.name = "filter_neighbours", .field = &PictureFeatures::filter_neighbours, .maximum = 6},
+    {.name = "inter_ref_frame_mvs", .field = &PictureFeatures::inter_ref_frame_mvs, .maximum = 1},
     {.name = "rect_partition_level", .field = &PictureFeatures::rect_partition_level, .maximum = 4},
     {
         .name = "partition_rect_motion",
@@ -315,7 +336,7 @@ std::span<FeatureOption const> feature_options() {
 bool valid_feature_override(FeatureOverride const& value) {
     auto const* const option = std::ranges::find(settable, value.field, &FeatureOption::field);
     return option != settable.end() && value.level <= option->maximum
-           && value.pictures <= FeaturePictures::Inter;
+           && value.pictures <= FeaturePictures::High;
 }
 
 std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
@@ -332,6 +353,10 @@ std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
             out.pictures = FeaturePictures::Intra;
         } else if (pictures == "inter") {
             out.pictures = FeaturePictures::Inter;
+        } else if (pictures == "low") {
+            out.pictures = FeaturePictures::Low;
+        } else if (pictures == "high") {
+            out.pictures = FeaturePictures::High;
         } else {
             return std::nullopt;
         }
@@ -353,9 +378,7 @@ void apply_feature_overrides(
     PictureFeatures& features
 ) {
     for (FeatureOverride const& set : overrides) {
-        bool const applies = set.pictures == FeaturePictures::All
-                             || (set.pictures == FeaturePictures::Intra) == traits.is_intra;
-        if (applies) {
+        if (applies_to(set.pictures, traits)) {
             features.*set.field = set.level;
         }
     }
@@ -473,6 +496,8 @@ PictureFeatures derive_picture_features(
         .motion_window_reduction = narrow_motion_ladder[p],
         .screen_scroll = screen_scroll_ladder[p],
         .temporal_aq = temporal_aq_ladder[p],
+        .filter_mv_precision = filter_mv_precision_ladder[p],
+        .filter_neighbours = filter_neighbours_ladder[p],
     };
     if (ext_partitions_ladder[p] == 0) {
         features.ext_partition_level = 0;

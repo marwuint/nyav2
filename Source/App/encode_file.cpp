@@ -942,7 +942,7 @@ constexpr std::array decision_options{
     },
     DecisionOption{
         .name = "--speed-feature",
-        .value = "<name>[@intra|@inter]=<level>",
+        .value = "<name>[@intra|@inter|@low|@high]=<level>",
         .parse =
             [](std::string_view text, EncodeOptions& options) {
                 auto& overrides = options.config.decisions.feature_overrides;

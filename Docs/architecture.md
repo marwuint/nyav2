@@ -112,7 +112,7 @@ A preset is a number from 0 to 13, slowest first. Search code does not read it. 
 
 Presets 6 to 8 limit inter search to two references on the top two temporal layers of the configured hierarchy, keeping the base layer unchanged. The full-sample search against reconstructed pictures takes the two nearest references. The block policy ranks them by matching error. The open-loop searches in TPL and temporal filtering have their own reference limits. Preset 9 already uses two references on every inter picture.
 
-`--speed-feature name[@intra|@inter]=level` overrides a public level. The last match wins. `feature_options()` is the name and the inclusive range for parsing, the API and `--help`. A level can only narrow a search the sequence still allows.
+`--speed-feature name[@intra|@inter|@low|@high]=level` overrides a public level in every picture, in intra or inter pictures, or in inter pictures of temporal layers 0 and 1 or of the layers above. The last match wins. `feature_options()` is the name and the inclusive range for parsing, the API and `--help`. A level can only narrow a search the sequence still allows.
 
 ## Rate control and prediction structure
 

@@ -739,6 +739,22 @@ void overrides_replace_levels() {
         set.partition_none_stop = preset.partition_none_stop;
         CHECK(set == preset);
     }
+    // `low` is the inter pictures of temporal layers 0 and 1, `high` those above.
+    std::array const layered{
+        checked_value(parse_feature_override("cdef_level@low=4")),
+        checked_value(parse_feature_override("cdef_level@high=5")),
+    };
+    CHECK(layered[0].pictures == FeaturePictures::Low);
+    CHECK(layered[1].pictures == FeaturePictures::High);
+    for (uint8_t layer = 0; layer < 5; ++layer) {
+        PictureTraits const traits{.is_intra = false, .temporal_layer = layer};
+        PictureFeatures set = features(8, traits);
+        nyav2::apply_feature_overrides(layered, traits, set);
+        CHECK(set.cdef_level == (layer <= 1 ? 4 : 5));
+    }
+    PictureFeatures intra = features(8, key);
+    nyav2::apply_feature_overrides(layered, key, intra);
+    CHECK(intra.cdef_level == features(8, key).cdef_level);
 }
 
 // The exact stage takes the cheapest candidates within the count and the margin, and of each
