@@ -195,43 +195,87 @@ struct RegionTables {
     };
 }
 
+// Consecutive possible ends with the same EOB rate, base row and range row.
+// Every coded dimension is at least four, so all four low-frequency diagonals
+// fit. The range row differs at DC only. The base row depends on area alone.
+struct StartRun {
+    int16_t end = 0;
+    uint8_t base = 0;
+    bool lf = false;
+};
+
+constexpr auto start_runs = [] {
+    // At most two runs per EOB token, split further at two base boundaries
+    // and at the end of the low-frequency region.
+    constexpr int lf_count = (lf_diagonals * (lf_diagonals + 1)) / 2;
+    constexpr size_t sizes = std::bit_width(static_cast<unsigned>(tcq_block_max_coeffs / 16));
+    std::array<std::array<StartRun, 2 * eob_group_start.size() + 3>, sizes> runs{};
+    for (size_t size = 0; size < runs.size(); ++size) {
+        int const area = 16 << size;
+        size_t n = 0;
+        for (int c = 0; c < area;) {
+            bool const lf = c < lf_count;
+            int const base = base_ctx_eob(2, area / 4, c);
+            int const last = eob_rate_run_end(c + 1);
+            int end = c + 1;
+            while (end < last && (end < lf_count) == lf && base_ctx_eob(2, area / 4, end) == base) {
+                ++end;
+            }
+            runs[size][n++] =
+                {.end = static_cast<int16_t>(end), .base = static_cast<uint8_t>(base), .lf = lf};
+            c = end;
+        }
+    }
+    return runs;
+}();
+
 // The cost of a path whose last coefficient is each scan index, with the even and with the odd
-// level of quantizer 0: `TcqBlockScratch::start`.
+// level of quantizer 0: TcqBlockScratch::start.
 void set_starts(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
     CoeffRateContext const& ctx = *args.rate;
     CoeffRateTables const& t = *ctx.tables;
-    auto const txs = static_cast<size_t>(ctx.txs_ctx);
-    int32_t eob_bits = 0;
-    int eob_run_end = 0; // `eob_bits` is the rate of every end of block up to here
-    for (int c = 0; c < args.end; ++c) {
-        scratch.start[idx(c)] = {dead_cost, dead_cost};
-        if (c == 0 && !args.dc_only) {
-            continue;
-        }
-        Place const at = place_of(ctx, c);
-        ContextRegion const region = region_of(at.diagonal);
-        if (c + 1 > eob_run_end) {
-            eob_bits = eob_rate(ctx, c + 1).value;
-            eob_run_end = eob_rate_run_end(c + 1);
-        }
-        auto const e = idx(base_ctx_eob(ctx.bwl, ctx.height, c));
+    auto const txs = idx(ctx.txs_ctx);
+    int const lambda = scratch.setup.lambda;
+    int c = 0;
+    if (!args.dc_only && args.end > 0) {
+        scratch.start[0] = {dead_cost, dead_cost};
+        ++c;
+    }
+    auto const& runs = start_runs[idx(ctx.eob_multisize)];
+    size_t i = idx(c); // DC is a run on its own.
+    while (c < args.end) {
+        StartRun const run = runs[i++];
+        int const end = std::min<int>(args.end, run.end);
+        int const cap = (run.lf ? lf_num_base_levels : num_base_levels) + 1;
+        auto const e = idx(run.base);
         uint16_t const* const base =
-            region.lf ? t.base_lf_eob[txs][e].data() : t.base_eob[txs][e].data();
+            run.lf ? t.base_lf_eob[txs][e].data() : t.base_eob[txs][e].data();
         uint16_t const* const range =
-            region.lf ? t.br_lf[idx(br_ctx_lf_eob(at.pos, TxClass::Class2d))].data()
-                      : t.br[0].data();
-        for (size_t parity = 0; parity < 2; ++parity) {
-            int const coded = scratch.coded[idx(at.pos)][2 * parity];
-            if (coded == 0) {
-                continue;
+            run.lf ? t.br_lf[idx(br_ctx_lf_eob(ctx.scan.scan[idx(c)], TxClass::Class2d))].data()
+                   : t.br[0].data();
+        int const eob = eob_rate(ctx, c + 1).value;
+        auto const surcharge = [&](int level) {
+            int32_t rate = eob + base[std::min(level, cap) - 1];
+            if (level >= cap) {
+                rate += range[level - cap];
             }
-            int32_t rate = eob_bits + base[std::min(coded, region.base_cap) - 1];
-            if (coded >= region.base_cap) {
-                rate += range[coded - region.base_cap];
-            }
-            scratch.start[idx(c)][parity] =
-                scratch.fixed[idx(at.pos)][2 * parity]
-                + static_cast<int32_t>(scaled_rate_wide(scratch.setup.lambda, rate));
+            return static_cast<int32_t>(scaled_rate_wide(lambda, rate));
+        };
+        // At quantizer 0 the two smallest pairs are (0, 1) and (2, 1).
+        // Both levels are below either cap. Round after adding the EOB rate.
+        // The odd candidate is always present, even when the even one is zero.
+        int const one = static_cast<int32_t>(scaled_rate_wide(lambda, eob + base[0]));
+        int const two = static_cast<int32_t>(scaled_rate_wide(lambda, eob + base[1]));
+        for (; c < end; ++c) {
+            auto const pos = idx(ctx.scan.scan[idx(c)]);
+            auto const& coded = scratch.coded[pos];
+            auto const& fixed = scratch.fixed[pos];
+            int const even = coded[0];
+            int const odd = coded[2];
+            scratch.start[idx(c)] = {
+                even == 0 ? dead_cost : fixed[0] + (even == 2 ? two : surcharge(even)),
+                fixed[2] + (odd == 1 ? one : surcharge(odd)),
+            };
         }
     }
 }

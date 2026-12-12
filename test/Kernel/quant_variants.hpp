@@ -465,6 +465,14 @@ inline void randomize_tcq_block_rates(
     randomize(tables.br);
     randomize(tables.br_lf);
     randomize(tables.dc_sign);
+    randomize(tables.eob_extra);
+    randomize(tables.eob_flag16);
+    randomize(tables.eob_flag32);
+    randomize(tables.eob_flag64);
+    randomize(tables.eob_flag128);
+    randomize(tables.eob_flag256);
+    randomize(tables.eob_flag512);
+    randomize(tables.eob_flag1024);
 }
 
 // A coefficient's magnitude in 1/256 of a half step, for a position whose levels reach `top`.
@@ -646,6 +654,39 @@ inline void report_tcq_block(
     );
 }
 
+// The original start calculation, separately for every coefficient and parity.
+// Compare even the starts discarded by the walk, including forbidden DC.
+inline void check_tcq_starts(TcqBlockArgs const& args, TcqBlockScratch const& scratch) {
+    auto const& ctx = *args.rate;
+    auto const& t = *ctx.tables;
+    auto const txs = static_cast<size_t>(ctx.txs_ctx);
+    for (int c = 0; c < args.end; ++c) {
+        auto const at = static_cast<size_t>(c);
+        int const pos = ctx.scan.scan[at];
+        auto const p = static_cast<size_t>(pos);
+        int const width = 1 << static_cast<unsigned>(ctx.bwl);
+        auto const region = tcq_block::region_of((pos / width) + (pos % width));
+        auto const e = static_cast<size_t>(base_ctx_eob(ctx.bwl, ctx.height, c));
+        auto const* base = region.lf ? t.base_lf_eob[txs][e].data() : t.base_eob[txs][e].data();
+        auto const br = static_cast<size_t>(br_ctx_lf_eob(pos, TxClass::Class2d));
+        auto const* range = region.lf ? t.br_lf[br].data() : t.br[0].data();
+        for (size_t parity = 0; parity < 2; ++parity) {
+            int const coded = scratch.coded[p][2 * parity];
+            int32_t want = tcq_block::dead_cost;
+            if (coded != 0 && (c != 0 || args.dc_only)) {
+                int64_t rate =
+                    eob_rate(ctx, c + 1).value + base[std::min(coded, region.base_cap) - 1];
+                if (coded >= region.base_cap) {
+                    rate += range[coded - region.base_cap];
+                }
+                want = scratch.fixed[p][2 * parity]
+                       + static_cast<int32_t>(((rate * scratch.setup.lambda) + 16384) / 32768);
+            }
+            CHECK(scratch.start[at][parity] == want);
+        }
+    }
+}
+
 // The candidates of the search: with the variant in place of the scalar kernel, a search
 // leaves the same bytes in a scratch that held the same junk, so the variant writes what the
 // scalar kernel writes and nothing else.
@@ -663,6 +704,7 @@ inline void check_tcq_block_candidates(KernelTable const& table, std::mt19937& r
             *got_scratch,
             paths.path(1)
         );
+        check_tcq_starts(args, *got_scratch);
         bool const ok = want == got
                         && std::memcmp(
                                static_cast<void const*>(want_scratch.get()),
