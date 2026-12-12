@@ -161,6 +161,77 @@ void the_cost_test_is_exact_at_the_threshold() {
     }
 }
 
+// A mixture of black and white lets the mean move several levels while the histograms
+// stay similar. Only the cost test can name a cut in these pictures.
+FirstPassPicture mixed(uint8_t mean, int64_t intra_cost, int64_t inter_cost, int32_t intra_blocks) {
+    FirstPassPicture made;
+    made.stats = {
+        .blocks = 1980,
+        .intra_cost = intra_cost,
+        .inter_cost = inter_cost,
+        .intra_blocks = intra_blocks,
+        .mean = mean,
+    };
+    for (RegionHistogram& region : made.regions) {
+        region.samples = 255;
+        region.mean = mean;
+        region.bins[0] = 255U - mean;
+        region.bins[255] = mean;
+    }
+    return made;
+}
+
+void a_duplicate_then_fast_motion_is_one_scene() {
+    // The first five pictures of overgeared_vortex, with the measured costs and means.
+    std::vector<FirstPassPicture> const stream{
+        mixed(155, 17383804, 17383804, 1980),
+        mixed(155, 17383804, 0, 0),
+        mixed(150, 16791790, 15734068, 1549),
+        mixed(139, 15999257, 14601546, 1476),
+        mixed(138, 15609852, 7561915, 335),
+    };
+    CHECK(judge_all({}, stream) == Changes({none, none, cut, cut, none}));
+    SceneDetector detector({});
+    for (size_t i = 0; i < stream.size(); ++i) {
+        FirstPassPicture const* next = i + 1 < stream.size() ? &stream[i + 1] : nullptr;
+        CHECK(detector.judge(stream[i], next, {.distance = static_cast<int64_t>(i)}) == none);
+    }
+}
+
+void the_cost_threshold_grows_from_the_last_key() {
+    auto const check = [](SceneTiming timing, int64_t required) {
+        for (int64_t const cost : {required - 1, required}) {
+            SceneDetector detector({});
+            FirstPassPicture const candidate = flat(200, cost);
+            FirstPassPicture const after = flat(200);
+            CHECK(detector.judge(flat(50), &candidate) == none);
+            CHECK(detector.judge(candidate, &after, timing) == (cost == required ? cut : none));
+        }
+    };
+    check({.distance = 2}, 9875);
+    check({.distance = 10}, 9800);
+    check({.distance = 25}, 9500);
+    check({.distance = 100}, 9000);
+    check({.distance = 250}, 8000);
+    check({.distance = 8, .key_interval = 80}, 9500);
+    check({.distance = 6, .min_key_interval = 12, .key_interval = 36}, 9750);
+    check({.distance = 24, .min_key_interval = 12, .key_interval = 36}, 8750);
+    check({.distance = 6, .min_key_interval = 12, .key_interval = 12}, 9000);
+}
+
+void a_hard_cut_can_follow_a_key_by_two_pictures() {
+    FirstPassPicture const first = flat(50);
+    FirstPassPicture const duplicate = flat(50, 0);
+    FirstPassPicture const hard = flat(200, dear_inter);
+    FirstPassPicture const after = flat(200);
+    for (int const threshold : {0, 20}) {
+        SceneDetector detector({.threshold = threshold});
+        CHECK(detector.judge(first, &duplicate) == none);
+        CHECK(detector.judge(duplicate, &hard, {.distance = 1}) == none);
+        CHECK(detector.judge(hard, &after, {.distance = 2}) == cut);
+    }
+}
+
 // A higher threshold makes a cut easier to find: the same picture is a cut at 50 and not at 20.
 void a_larger_threshold_finds_more_cuts() {
     std::vector<FirstPassPicture> const stream{
@@ -414,6 +485,9 @@ int main() {
     well_predicted_content_is_no_change_even_when_the_costs_vary();
     a_picture_that_prediction_does_not_help_is_a_cut();
     the_cost_test_is_exact_at_the_threshold();
+    a_duplicate_then_fast_motion_is_one_scene();
+    the_cost_threshold_grows_from_the_last_key();
+    a_hard_cut_can_follow_a_key_by_two_pictures();
     a_larger_threshold_finds_more_cuts();
     a_cheap_prediction_is_no_cut();
     the_histogram_test_finds_a_cut_with_the_cost_test_off();

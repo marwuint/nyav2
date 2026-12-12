@@ -1089,8 +1089,8 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_number(text, options.config.scene.threshold);
             },
-        .help = "a cut when predicting a picture from the one before costs within this many "
-                "percent of coding it alone (default 20); 0 leaves only the histogram test",
+        .help = "maximum percent savings from prediction for a cut (default 20), reduced near "
+                "a key picture. 0 leaves only the histogram test",
     },
     RateOption{
         .name = "--min-keyint",
