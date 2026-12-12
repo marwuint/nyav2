@@ -51,7 +51,8 @@ class LintCacheTest(unittest.TestCase):
         database = []
         for source in lib.glob("*.cpp"):
             path = os.path.relpath(source, build)
-            database.append({"directory": str(build), "file": path, "command": f"c++ -std=c++26 -c {path}"})
+            command = f"c++ -std=c++26 -Werror -Wpedantic -c {path}"
+            database.append({"directory": str(build), "file": path, "command": command})
         (build / "compile_commands.json").write_text(json.dumps(database))
         return lib
 
@@ -79,6 +80,21 @@ class LintCacheTest(unittest.TestCase):
         with patch.dict(os.environ, {"CTCACHE_DISABLE": "1"}):
             analyze()
         self.assertEqual(len(self.calls), 3)
+
+    def test_embedded_data(self):
+        lib = self.checkout("one")
+        embedded = lib / "data.bin"
+        embedded.write_bytes(b"abc")
+        (lib / "other.cpp").write_text('unsigned char data[] = {\n#embed "data.bin"\n};\n')
+        for _ in range(2):
+            lint.analyze_all(lint.ANALYZER_CHECKERS, lint.ANALYZER_CONFIG)
+            self.assertEqual(lint.jumbo(), 0)
+        self.assertEqual(len(self.calls), 4)
+        self.calls.clear()
+        embedded.write_bytes(b"def")
+        lint.analyze_all(lint.ANALYZER_CHECKERS, lint.ANALYZER_CONFIG)
+        self.assertEqual(lint.jumbo(), 0)
+        self.assertCountEqual(self.calls, ["other.cpp", "jumbo.cpp"])
 
     def test_jumbo(self):
         self.checkout("one")

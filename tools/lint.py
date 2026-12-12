@@ -242,7 +242,10 @@ class LintCache:
         # Expand includes and evaluate conditionals but keep macro definitions, calls and
         # comments. Plain -E can hide a change to the spelling of a diagnostic's source line.
         probe = [line[0], "-E", "-fdirectives-only", "-CC", *flags]
-        source = subprocess.run(probe, cwd=directory, capture_output=True, check=False)
+        # --analyze implies -w. Without it the probe alone rejects C++ #embed under
+        # -Werror. Diagnostic switches here do not affect the preprocessed bytes.
+        diagnostics = ["-w"] if "--analyze" in line else []
+        source = subprocess.run([*probe, *diagnostics], cwd=directory, capture_output=True, check=False)
         if source.returncode or source.stderr or any(
             macro in source.stdout for macro in (b"__DATE__", b"__TIME__", b"__TIMESTAMP__")
         ):
