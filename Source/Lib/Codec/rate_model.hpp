@@ -61,6 +61,10 @@ class RateModel {
     // The mode info of a block of an inter frame.
     [[nodiscard]] virtual Rate inter_frame_mode_info(InterBlockSyntax const& syntax) = 0;
     // The transform size and partition symbols of a block.
+    [[nodiscard]] virtual Rate palette_tokens(
+        PaletteTokensSyntax const& syntax,
+        ColorMap const& map
+    ) = 0;
     [[nodiscard]] virtual Rate tx_size(BlockTxSyntax const& syntax) = 0;
     // The coefficients syntax of one transform block: all_zero, end of block, the transform
     // type syntax `tx_type` describes (luma only; empty for chroma, which codes none with
@@ -87,6 +91,11 @@ class SymbolCounter {
     [[nodiscard]] Rate region(FrameContext& fc, BlockSize size, bool intra);
     [[nodiscard]] Rate intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax);
     [[nodiscard]] Rate inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax);
+    [[nodiscard]] Rate palette_tokens(
+        FrameContext& fc,
+        PaletteTokensSyntax const& syntax,
+        ColorMap const& map
+    );
     [[nodiscard]] Rate tx_size(FrameContext& fc, BlockTxSyntax const& syntax);
 
     // `eob` is the block's end of block, `coded_eob(block)`, which the caller knows.
@@ -120,6 +129,10 @@ class ExactRateModel final : public RateModel {
     [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
     // Restores the whole state: the inter syntax adapts too many members to list.
     [[nodiscard]] Rate inter_frame_mode_info(InterBlockSyntax const& syntax) override;
+    [[nodiscard]] Rate palette_tokens(
+        PaletteTokensSyntax const& syntax,
+        ColorMap const& map
+    ) override;
     [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
     [[nodiscard]] TxBlockRate coefficients(
         CoeffBlock const& block,
@@ -150,6 +163,10 @@ class EstimatedRateModel final : public RateModel {
     [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
     [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
     [[nodiscard]] Rate inter_frame_mode_info(InterBlockSyntax const& syntax) override;
+    [[nodiscard]] Rate palette_tokens(
+        PaletteTokensSyntax const& syntax,
+        ColorMap const& map
+    ) override;
     [[nodiscard]] Rate tx_size(BlockTxSyntax const& syntax) override;
     [[nodiscard]] TxBlockRate coefficients(
         CoeffBlock const& block,

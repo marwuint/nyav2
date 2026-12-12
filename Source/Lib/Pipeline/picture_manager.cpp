@@ -80,6 +80,7 @@ class PictureManager final : public OrderedStage {
             picture->base_qp = rate_.start(
                 {
                     .decode_order = picture->decode_order,
+                    .display_order = picture->display_order,
                     .type = picture->type,
                     .temporal_layer = picture->temporal_layer,
                     .intra_cost = picture->first_pass.stats.intra_cost,

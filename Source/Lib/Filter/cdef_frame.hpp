@@ -4,7 +4,9 @@
 #include "Filter/cdef_block.hpp"
 #include "Globals/contracts.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -52,6 +54,37 @@ struct CdefMiFacts {
     bool lossless_chroma = false;
 };
 
+// What the direction search of an 8x8 luma block (spec 7.18.2) gives the filter, in two bytes
+// so that a picture's worth can be kept between a search and the filter.
+struct CdefBlockAnalysis {
+    uint8_t dir = 0; // yDir
+    // 0 when var is 0, otherwise 4 + varStr, 4 to 16: the luma primary strength of spec 7.18.1
+    // is ( priStr * var_strength + 8 ) >> 4.
+    uint8_t var_strength = 0;
+
+    friend constexpr bool operator==(CdefBlockAnalysis const&, CdefBlockAnalysis const&) = default;
+};
+
+inline constexpr int cdef_max_var_shift = 12;
+
+[[nodiscard]] constexpr CdefBlockAnalysis cdef_block_analysis(CdefDirection const& direction) {
+    if (direction.var == 0) {
+        return {.dir = static_cast<uint8_t>(direction.dir), .var_strength = 0};
+    }
+    auto const shifted = static_cast<uint32_t>(direction.var) >> 6U;
+    int const var_str =
+        shifted != 0 ? std::min(std::bit_width(shifted) - 1, cdef_max_var_shift) : 0;
+    return {
+        .dir = static_cast<uint8_t>(direction.dir),
+        .var_strength = static_cast<uint8_t>(4 + var_str),
+    };
+}
+
+// The 8x8 luma blocks of a frame: (mi_rows / 2) rows of (mi_cols / 2).
+[[nodiscard]] constexpr size_t cdef_block_count(int mi_rows, int mi_cols) {
+    return static_cast<size_t>(mi_rows / 2) * static_cast<size_t>(mi_cols / 2);
+}
+
 struct CdefFrameParams {
     BitDepth depth = BitDepth::Ten;
     int num_planes = 3; // 1 for monochrome
@@ -80,6 +113,9 @@ struct CdefFrameInput {
     // major. -1 means no filtering (the unit was all skip, so no index was coded), otherwise
     // an index into `params.strengths`.
     std::span<int8_t const> unit_idx;
+    // The direction search of every 8x8 luma block, `cdef_block_count` entries in raster order,
+    // when a search has run it (`cdef_search_unit`); empty to run it here.
+    std::span<CdefBlockAnalysis const> analysis;
 };
 
 // Shifts of a non-negative value. The values here are sizes and positions, never negative.
@@ -198,6 +234,10 @@ using CdefDestination = std::array<PlaneView, 3>;
                * static_cast<size_t>(cdef_unit_cols(p.mi_cols))) {
         return false;
     }
+    if (!input.analysis.empty()
+        && input.analysis.size() != cdef_block_count(p.mi_rows, p.mi_cols)) {
+        return false;
+    }
     for (int plane = 0; plane < p.num_planes; ++plane) {
         auto const i = static_cast<size_t>(plane);
         int const width = cdef_plane_width(p, plane);
@@ -232,5 +272,105 @@ void cdef_filter_unit_rows(
     int unit_row_count,
     CdefKernels const& kernels = {}
 ) NY_PRE(cdef_args_valid(input, src, dst, first_unit_row, unit_row_count));
+
+// --- Strength search statistics -----------------------------------------------------------------
+//
+// An encoder that searches the strengths needs, for each unit, the distortion each candidate
+// strength would leave. `cdef_search_unit` measures it for one unit: the direction search and
+// the padded window of each block are made once, and each candidate costs one kernel call and
+// one sum of squared errors on the block. Luma and chroma are measured apart, since a cdef_idx
+// names a luma and a chroma strength and any pair may be signalled.
+
+// A primary and a secondary strength as the frame header codes them (the secondary 0, 1, 2
+// or 4).
+struct CdefStrengthPair {
+    uint8_t primary = 0;
+    uint8_t secondary = 0;
+
+    friend constexpr bool operator==(CdefStrengthPair const&, CdefStrengthPair const&) = default;
+};
+
+// The 8x8 blocks of a unit in two classes: 0 for the blocks CDEF filters whatever
+// cdef_on_skip_txfm_frame_enable is, 1 for the blocks whose four 4x4 units are all skipped,
+// which it filters only when the flag is 1 (spec 7.18.1).
+inline constexpr size_t cdef_block_classes = 2;
+
+struct CdefSearchInput {
+    // `strength_count`, `strengths` and `on_skip_txfm` are not read.
+    CdefFrameParams params;
+    // The frame before CDEF and the picture being coded, both the size of the CDEF frame.
+    CdefSource deblocked{};
+    CdefSource source{};
+    std::span<CdefMiFacts const> mi;
+    // The candidates of luma and of chroma. Entry 0 of each is {0, 0}, no filtering.
+    std::span<CdefStrengthPair const> luma;
+    std::span<CdefStrengthPair const> chroma;
+    // 1 measures every 8x8 block, 2 the blocks of a checkerboard, for half the work.
+    int block_step = 1;
+};
+
+// The size of a unit's statistics: for each class, one sum per luma candidate and then one per
+// chroma candidate (both chroma planes together).
+[[nodiscard]] constexpr size_t cdef_unit_stats_size(size_t luma_count, size_t chroma_count) {
+    return cdef_block_classes * (luma_count + chroma_count);
+}
+
+[[nodiscard]] constexpr bool cdef_search_args_valid(
+    CdefSearchInput const& input,
+    int unit_row,
+    int unit_col,
+    std::span<CdefBlockAnalysis const> analysis,
+    std::span<uint64_t const> sse
+) {
+    CdefFrameParams const& p = input.params;
+    if (p.mi_rows <= 0 || p.mi_cols <= 0 || p.mi_rows % 2 != 0 || p.mi_cols % 2 != 0) {
+        return false;
+    }
+    if ((p.num_planes != 1 && p.num_planes != 3) || p.damping < 3 || p.damping > 6) {
+        return false;
+    }
+    if (unit_row < 0 || unit_row >= cdef_unit_rows(p.mi_rows) || unit_col < 0
+        || unit_col >= cdef_unit_cols(p.mi_cols)) {
+        return false;
+    }
+    if (input.luma.empty() || input.luma.front() != CdefStrengthPair{}
+        || (p.num_planes > 1
+            && (input.chroma.empty() || input.chroma.front() != CdefStrengthPair{}))) {
+        return false;
+    }
+    if (input.block_step != 1 && input.block_step != 2) {
+        return false;
+    }
+    if (input.mi.size() != static_cast<size_t>(p.mi_rows) * static_cast<size_t>(p.mi_cols)
+        || analysis.size() != cdef_block_count(p.mi_rows, p.mi_cols)
+        || sse.size() != cdef_unit_stats_size(input.luma.size(), input.chroma.size())) {
+        return false;
+    }
+    for (int plane = 0; plane < p.num_planes; ++plane) {
+        auto const i = static_cast<size_t>(plane);
+        int const width = cdef_plane_width(p, plane);
+        int const height = cdef_plane_height(p, plane);
+        if (input.deblocked[i].width != width || input.deblocked[i].height != height
+            || input.source[i].width != width || input.source[i].height != height) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Measures unit (unit_row, unit_col). Writes the direction search of every 8x8 block of the
+// unit to `analysis` (the frame's array, `cdef_block_count` entries), and to `sse` the sum of
+// squared errors against `input.source` that each candidate leaves on the measured blocks of
+// each class, laid out as `cdef_unit_stats_size` says. Reads `input.deblocked` as
+// `cdef_filter_unit_rows` does for the unit's rows, and writes nothing else, so units may be
+// measured at the same time.
+void cdef_search_unit(
+    CdefSearchInput const& input,
+    int unit_row,
+    int unit_col,
+    std::span<CdefBlockAnalysis> analysis,
+    std::span<uint64_t> sse,
+    CdefKernels const& kernels = {}
+) NY_PRE(cdef_search_args_valid(input, unit_row, unit_col, analysis, sse));
 
 } // namespace nyav2

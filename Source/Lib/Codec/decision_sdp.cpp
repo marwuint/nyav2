@@ -14,7 +14,7 @@ bool allows_extended_children(PartitionChildren const& children) {
 
 LumaMode luma_at(ModeInfoGrid const& grid, int row, int col) {
     BlockModeInfo const* const info = grid.find(PlaneGroup::Luma, row, col);
-    NY_ASSERT(info != nullptr && !info->is_inter);
+    NY_ASSERT(info != nullptr);
     return {.mode = static_cast<PredictionMode>(info->mode), .angle_delta = info->angle_delta};
 }
 
@@ -57,17 +57,11 @@ bool SuperblockSearch::intra_subtree(PartitionBlock const& block) const {
 // Use the shared search's layout and luma modes. Only the forced test level
 // can turn an inter leaf into an intra leaf.
 RdCost SuperblockSearch::sdp_luma(PartitionBlock const& block, LeafDecision leaf) {
-    if (leaf.is_inter) {
+    if (leaf.is_inter && !tools_.allow_intrabc) {
         leaf = {};
     }
     leaf.uv = UvPredictionMode::Dc;
-    place_block(block, leaf);
-    Rate const mode = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, false));
-    Rate const tx = tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
-    LumaOutcome const luma =
-        code_luma_blocks(block, {}, leaf.luma, leaf.tx_partition, &leaf.luma_tx, infeasible_cost);
-    finish_block(block, leaf);
-    return cost(mode + tx, 0) + luma.cost;
+    return code_block(block, leaf);
 }
 
 // AV2 spec 5.20.3.1. Only a 64x64 intra root starts two trees. In an

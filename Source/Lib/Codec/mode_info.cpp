@@ -1,5 +1,7 @@
 #include "Codec/mode_info.hpp"
 
+#include "Codec/warp_search.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
@@ -98,7 +100,15 @@ void ModeInfoGrid::record_motion(MvRefBlock const& block) {
     MvRefUnit const unit{.block = static_cast<int32_t>(origin), .sub_mv = block.mv};
     for (int row = block.mi_row; row < row_end; ++row) {
         auto const first = motion_units_.begin() + static_cast<ptrdiff_t>(cell(row, block.mi_col));
-        std::fill_n(first, col_end - block.mi_col, unit);
+        if (!block.is_warp) {
+            std::fill_n(first, col_end - block.mi_col, unit);
+            continue;
+        }
+        for (int col = block.mi_col; col < col_end; ++col) {
+            auto& at = first[col - block.mi_col];
+            at = unit;
+            at.sub_mv[0] = warp_sub_mv(block.warp, (col / 2) * 8, (row / 2) * 8);
+        }
     }
 }
 

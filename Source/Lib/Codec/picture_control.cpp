@@ -60,6 +60,9 @@ DecisionContexts::DecisionContexts(SequenceControl const& sequence)
           * static_cast<size_t>(sequence.for_frame(false).superblock_size_mi)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
+    if (sequence.inter_tools.warp_mv || sequence.inter_tools.warp_delta) {
+        warp_banks.resize(entropy.size() / 2);
+    }
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         above_coefficients[static_cast<size_t>(plane)].resize(above_sizes.size());
         left_coefficients[static_cast<size_t>(plane)].resize(left_sizes.size());
@@ -74,6 +77,12 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     , tile_cdfs(saved_cdf_tiles(sequence))
     , filters(sequence, std::move(cdef_frame))
     , decisions(sequence) {
+    if (sequence.screen_content != ScreenContent::Off) {
+        palettes.resize(area(sequence.mi_cols, sequence.mi_rows));
+    }
+    if (sequence.intrabc) {
+        copies.reserve(sequence.mi_rows, sequence.mi_cols);
+    }
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
     // than twice its 4x4 units.
     auto const large_count = static_cast<size_t>(sequence.for_frame(false).superblock_count());
@@ -104,7 +113,16 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         // Inter leaves cannot be 4x4. Own chroma also excludes 4x8
         // and 8x4 in 4:2:0.
         superblock.inter_modes.reserve(units / (sequence.format == ChromaFormat::Yuv420 ? 4 : 2));
+        if (sequence.intrabc) {
+            superblock.copy_modes.reserve(units / 4);
+        }
     }
+}
+
+PaletteChoice const& CodingState::palette_at(int row, int col) const {
+    auto const* info = mode_info.find(PlaneGroup::Luma, row, col);
+    NY_ASSERT(info != nullptr);
+    return palettes[mode_info.cell(info->mi_row, info->mi_col)];
 }
 
 void CodingState::recycle() {
@@ -116,6 +134,7 @@ void CodingState::recycle() {
         superblock.coefficients.clear();
         superblock.tx_types.clear();
         superblock.inter_modes.clear();
+        superblock.copy_modes.clear();
         superblock.cost = 0;
         superblock.estimated_rate = {};
         superblock.committed_rate = {};
@@ -173,7 +192,7 @@ void PictureControl::recycle() {
     coding.reset();
     reconstruction.reset();
     quantizer = {};
-    rdmult = 0;
+    lambda = {};
     decision_map = nullptr;
     delta_q_res.reset();
     superblock_quantizers.clear();

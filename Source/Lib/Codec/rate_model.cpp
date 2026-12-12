@@ -63,6 +63,19 @@ Rate SymbolCounter::inter_frame_mode_info(FrameContext& fc, InterBlockSyntax con
     return since_reset();
 }
 
+Rate SymbolCounter::palette_tokens(
+    FrameContext& fc,
+    PaletteTokensSyntax const& syntax,
+    ColorMap const& map
+) {
+    if (!exact_) {
+        return palette_tokens_rate(fc, syntax, map, Adaptation::Committed);
+    }
+    reset();
+    write_palette_tokens(encoder_, fc, syntax, map);
+    return since_reset();
+}
+
 Rate SymbolCounter::tx_size(FrameContext& fc, BlockTxSyntax const& syntax) {
     if (!exact_) {
         CostCounter counter(Adaptation::Committed);
@@ -199,6 +212,12 @@ Rate ExactRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
     Rate const rate = counter_.intra_mode_info(*scratch_, syntax);
     restore_mode_info(*scratch_, *source_);
+    if (syntax.use_intrabc) {
+        scratch_->intrabc_mode_cdf = source_->intrabc_mode_cdf;
+        scratch_->intrabc_bv_precision_cdf = source_->intrabc_bv_precision_cdf;
+        scratch_->skip_txfm_cdfs = source_->skip_txfm_cdfs;
+        scratch_->ndvc = source_->ndvc;
+    }
     return rate;
 }
 
@@ -206,6 +225,14 @@ Rate ExactRateModel::inter_frame_mode_info(InterBlockSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
     Rate const rate = counter_.inter_frame_mode_info(*scratch_, syntax);
     *scratch_ = *source_;
+    return rate;
+}
+
+Rate ExactRateModel::palette_tokens(PaletteTokensSyntax const& syntax, ColorMap const& map) {
+    NY_ASSERT(source_ != nullptr);
+    Rate const rate = counter_.palette_tokens(*scratch_, syntax, map);
+    scratch_->identity_row_cdf_y = source_->identity_row_cdf_y;
+    scratch_->palette_y_color_index_cdf = source_->palette_y_color_index_cdf;
     return rate;
 }
 
@@ -260,6 +287,11 @@ Rate EstimatedRateModel::intra_mode_info(IntraBlockSyntax const& syntax) {
 Rate EstimatedRateModel::inter_frame_mode_info(InterBlockSyntax const& syntax) {
     NY_ASSERT(fc_ != nullptr);
     return inter_frame_mode_info_rate(*fc_, syntax);
+}
+
+Rate EstimatedRateModel::palette_tokens(PaletteTokensSyntax const& syntax, ColorMap const& map) {
+    NY_ASSERT(fc_ != nullptr);
+    return palette_tokens_rate(*fc_, syntax, map);
 }
 
 Rate EstimatedRateModel::tx_size(BlockTxSyntax const& syntax) {

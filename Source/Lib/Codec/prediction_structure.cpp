@@ -1,8 +1,11 @@
 #include "Codec/prediction_structure.hpp"
 
+#include "Codec/first_pass.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <ranges>
 #include <utility>
 
 namespace nyav2 {
@@ -11,6 +14,15 @@ namespace {
 
 // Base pictures a random access base picture refers to: the latest ones.
 constexpr size_t kept_base_count = 2;
+
+// SVT-AV1's dynamic mini-GOP uses early motion and distortion. Here each picture
+// votes with the adjacent-frame search the first pass already made. A pan can be
+// well predicted despite large vectors, and occlusion can defeat the search entirely.
+[[nodiscard]] bool active(FirstPassPicture const& picture) {
+    FirstPassStats const& stats = picture.stats;
+    return (stats.blocks > 0 && picture.fast_blocks * 4 >= stats.blocks)
+           || (stats.intra_cost > 0 && stats.inter_cost * 5 >= stats.intra_cost * 2);
+}
 
 // Closest first; of two at the same distance the earlier one.
 void rank_references(int64_t display_order, std::vector<int64_t>& candidates, int limit) {
@@ -55,8 +67,23 @@ int mini_gop_size(StructureConfig const& config) {
 void StructurePlanner::push(
     int64_t display_order,
     KeyRequest request,
-    std::vector<PicturePlan>& out
+    std::vector<PicturePlan>& out,
+    FirstPassPicture const* analysis
 ) {
+    if (request == KeyRequest::Flash && last_key_ >= 0 && config_.key_interval != 1) {
+        // A periodic key due here moves to the next picture. Finish the preceding
+        // hierarchy so the flash can be output immediately without a refresh.
+        finish(out);
+        PicturePlan flash = new_plan(display_order, PictureKind::Inter);
+        flash.temporal_layer = static_cast<uint8_t>(config_.levels - 1);
+        flash.is_reference = false;
+        for (auto const reference : std::views::reverse(kept_)) {
+            flash.references.push_back(reference);
+        }
+        emit(flash, out);
+        anchor_ = display_order;
+        return;
+    }
     bool const cut = request == KeyRequest::SceneCut && last_key_ >= 0;
     bool const cut_key = cut && display_order - last_key_ >= config_.min_key_interval;
     bool const key =
@@ -75,7 +102,16 @@ void StructurePlanner::push(
         return;
     }
     pending_.push_back(display_order);
-    if (std::cmp_equal(pending_.size(), mini_gop_size(config_))) {
+    int const maximum = mini_gop_size(config_);
+    int const count = static_cast<int>(pending_.size());
+    if (config_.adaptive_mini_gop && analysis != nullptr && active(*analysis)) {
+        ++active_pictures_;
+    }
+    // Decide at powers of two. Sustained activity ends a group at a quarter of its
+    // maximum, a simple majority at half. Never split below a pair.
+    bool const quarter = count * 4 == maximum && active_pictures_ * 4 >= count * 3;
+    bool const half = count * 2 == maximum && active_pictures_ * 2 > count;
+    if (count == maximum || (count >= 2 && (quarter || half))) {
         plan_mini_gop(std::nullopt, out);
     }
 }
@@ -133,7 +169,7 @@ void StructurePlanner::plan_mini_gop(std::optional<int64_t> right, std::vector<P
     };
 
     std::vector<Interval> stack;
-    stack.push_back({.low = low, .high = high, .depth = 1, .ends = {low, high}});
+    stack.push_back({.low = low, .high = high, .depth = 1, .ends = {kept_.back(), high}});
     while (!stack.empty()) {
         Interval const interval = stack.back();
         stack.pop_back();
@@ -190,6 +226,7 @@ void StructurePlanner::plan_mini_gop(std::optional<int64_t> right, std::vector<P
         }
     }
     pending_.clear();
+    active_pictures_ = 0;
 }
 
 void StructurePlanner::plan_low_delay(int64_t display_order, std::vector<PicturePlan>& out) {

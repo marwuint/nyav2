@@ -114,9 +114,29 @@ SuperblockSearch::SuperblockSearch(
         .mi_cols = sequence.mi_cols,
     };
     tools_ = intra_frame_tools(sequence, picture.is_intra());
+    tools_.allow_screen_content_tools = picture.screen_content;
+    tools_.enable_idtx_intra = sequence.fsc && picture.frame.screen_sequence;
+    tools_.allow_intrabc = picture.frame.allow_intrabc;
+    if (tools_.allow_intrabc) {
+        motion_grid_ = coding_.mode_info.mv_ref_grid();
+    }
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
+        if (!coding_.decisions.warp_banks.empty()) {
+            warp_banks_ = &coding_.decisions.warp_banks[entropy_slot(sb_row_, false) / 2];
+            if (root_.mi_col == tile_.col_begin) {
+                clear_mv_banks(*warp_banks_);
+            }
+            reset_refmv_bank(
+                *warp_banks_,
+                motion_grid_,
+                inter_->prediction,
+                root_.mi_row,
+                root_.mi_col,
+                root_.mi_row == tile_.row_begin
+            );
+        }
     }
     auto const index = static_cast<size_t>(sb_index_);
     if (!picture.decision_log.empty()) {
@@ -164,7 +184,12 @@ void SuperblockSearch::run() {
         prior.lambda_scale_q4 == 0 ? 16 : prior.lambda_scale_q4
     );
     satd_multiplier_ = satd_multiplier_q8(rdmult_);
-    trellis_rdmult_ = rdoq_multiplier(rdmult_);
+    LambdaFactors const& lambda = picture_.lambda;
+    motion_multiplier_ = satd_multiplier_q8(apply_lambda_factor(rdmult_, lambda.motion));
+    trellis_rdmult_ = {
+        rdoq_multiplier(rdmult_, lambda.trellis_luma),
+        rdoq_multiplier(rdmult_, lambda.trellis_chroma),
+    };
 
     // The whole superblock, so the final pass starts from the state the search started
     // from.
@@ -181,6 +206,7 @@ void SuperblockSearch::run() {
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
     superblock_.inter_modes.clear();
+    superblock_.copy_modes.clear();
     bool const sdp = sequence_.sdp != 0 && (inter_ == nullptr || sequence_.sdp >= 2);
     RdCost const applied = sdp ? apply_sdp(root_, inter_ != nullptr) : apply(root_);
     NY_ASSERT(sdp || applied == cost);
@@ -257,9 +283,9 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     }
     BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
     NY_ASSERT(info != nullptr);
-    unsigned flags =
-        flag_if(info->skip, CellFlag::Skip) | flag_if(info->skip_mode, CellFlag::SkipMode);
-    if (!info->is_inter) {
+    unsigned flags = flag_if(info->fsc_mode, CellFlag::Fsc) | flag_if(info->skip, CellFlag::Skip)
+                     | flag_if(info->skip_mode, CellFlag::SkipMode);
+    if (!info->is_inter || (tools_.allow_intrabc && sequence_.sdp != 0)) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).
         auto const mode = static_cast<PredictionMode>(info->mode);
@@ -283,6 +309,14 @@ void SuperblockSearch::load_context() {
     auto const col0 = static_cast<size_t>(root_.mi_col);
     size_t const row0 = static_cast<size_t>(sb_row_) * static_cast<size_t>(sb_mi());
     for (size_t i = 0; std::cmp_less(i, sb_mi()); ++i) {
+        if (tools_.allow_screen_content_tools) {
+            // The palette cache drops the above palette at every 64-row boundary.
+            context_.above_palettes[i] = {};
+            int const r = root_.mi_row + static_cast<int>(i);
+            context_.left_palettes[i] = left || r >= sequence_.mi_rows
+                                            ? Palette{}
+                                            : coding_.palette_at(r, root_.mi_col - 1).palette;
+        }
         context_.above_sizes[i] = top ? cleared_partition_context : saved.above_sizes[col0 + i];
         context_.left_sizes[i] = left ? cleared_partition_context : saved.left_sizes[row0 + i];
     }
@@ -419,6 +453,10 @@ void SuperblockSearch::for_each_context_run(BlockRect const& rect, Visit const& 
     auto const cols = static_cast<size_t>(block_width_mi(rect.size));
     visit(std::as_writable_bytes(std::span{context_.above_sizes}.subspan(col, cols)));
     visit(std::as_writable_bytes(std::span{context_.left_sizes}.subspan(row, rows)));
+    if (tools_.allow_screen_content_tools) {
+        visit(std::as_writable_bytes(std::span{context_.above_palettes}.subspan(col, cols)));
+        visit(std::as_writable_bytes(std::span{context_.left_palettes}.subspan(row, rows)));
+    }
     // A plane's units of the block: those it starts in up to those it ends in.
     auto const units = [](size_t first, size_t count, int shift) {
         auto const s = static_cast<unsigned>(shift);
@@ -507,7 +545,7 @@ void SuperblockSearch::push_state(
         .planes_end = planes_end,
         .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
     };
-    if (inter_ != nullptr) {
+    if (inter_ != nullptr || tools_.allow_intrabc) {
         // The motion of the rectangle: its units, and the records of the blocks whose top-left
         // lies in it (a block coded inside the rectangle lies inside it).
         ModeInfoGrid& grid = coding_.mode_info;
@@ -541,11 +579,24 @@ void SuperblockSearch::push_state(
         used += run.size();
     });
     stack.context.resize_down(checkpoint.context + used);
+    if (warp_banks_ != nullptr) {
+        auto const& b = *warp_banks_;
+        stack.warp_banks.push_back(
+            {.models = b.warp, .size = b.warp_size, .start = b.warp_start, .hits = b.warp_hits}
+        );
+    }
     stack.checkpoints.push_back(checkpoint);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
+    if (warp_banks_ != nullptr) {
+        auto const& b = stack.warp_banks.back();
+        warp_banks_->warp = b.models;
+        warp_banks_->warp_size = b.size;
+        warp_banks_->warp_start = b.start;
+        warp_banks_->warp_hits = b.hits;
+    }
     std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
     for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
         for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
@@ -558,7 +609,7 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
         copy_context_run(context.first(run.size()), run);
         context = context.subspan(run.size());
     });
-    if (inter_ != nullptr) {
+    if (inter_ != nullptr || tools_.allow_intrabc) {
         ModeInfoGrid& grid = coding_.mode_info;
         BlockRect const& rect = checkpoint.rect;
         int const row_end = std::min(rect.mi_row + block_height_mi(rect.size), sequence_.mi_rows);
@@ -584,6 +635,9 @@ void SuperblockSearch::pop_state(StateStack& stack) {
     stack.context.resize_down(checkpoint.context);
     stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
+    if (warp_banks_ != nullptr) {
+        stack.warp_banks.pop_back();
+    }
     stack.checkpoints.pop_back();
 }
 
@@ -680,7 +734,8 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
-    if (syntax.tree != TreeType::Shared) {
+    if (syntax.tree != TreeType::Shared || syntax.palette.size != 0 || syntax.tools.allow_intrabc
+        || syntax.tools.enable_idtx_intra) {
         return inter_ == nullptr ? rates_.intra_mode_info(syntax)
                                  : rates_.inter_frame_mode_info(inter_frame_syntax(syntax));
     }
@@ -735,7 +790,8 @@ Rate SuperblockSearch::mode_info_rate(IntraBlockSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::tx_size_rate(BlockTxSyntax const& syntax) {
-    uint64_t const key = (uint64_t{2} << 40U) | (static_cast<uint64_t>(syntax.is_inter) << 16U)
+    uint64_t const key = (uint64_t{2} << 40U) | (static_cast<uint64_t>(syntax.fsc_mode) << 17U)
+                         | (static_cast<uint64_t>(syntax.is_inter) << 16U)
                          | (static_cast<uint64_t>(to_index(syntax.block_size)) << 8U)
                          | static_cast<uint64_t>(to_index(syntax.partition));
     Rate const* const known = buffers_.memo.find(key);
@@ -788,8 +844,16 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
     syntax.mi_row = block.mi_row;
     syntax.mi_col = block.mi_col;
     syntax.is_chroma_ref = with_chroma;
+    if (tools_.allow_screen_content_tools) {
+        syntax.palette = active_palette_;
+        syntax.above_palette =
+            context_.above_palettes[static_cast<size_t>(block.mi_col - root_.mi_col)];
+        syntax.left_palette =
+            context_.left_palettes[static_cast<size_t>(block.mi_row - root_.mi_row)];
+    }
     syntax.chroma_size = block.size;
     syntax.luma = {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
+    syntax.luma.fsc_mode = fsc_;
     syntax.chroma = chroma_mode_syntax(uv, cfl);
     syntax.neighbours = intra_mode_neighbours(
         block.mi_row,
@@ -799,12 +863,27 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
         tile_,
         [&](int row, int col) {
             return IntraNeighbour{
+                .fsc_mode = context_.has(grid(row, col), CellFlag::Fsc),
                 .uses_mrl = context_.has(grid(row, col), CellFlag::UsesMrl) ? 1 : 0,
+                .intrabc = tools_.allow_intrabc && context_.has(grid(row, col), CellFlag::Skip),
             };
         }
     );
     int const h = block_height_mi(block.size);
     int const w = block_width_mi(block.size);
+    if (tools_.allow_intrabc) {
+        auto const neighbours = nyav2::inter_neighbours(
+            block.mi_row,
+            block.mi_col,
+            block.size,
+            sequence_.superblock_size,
+            tile_,
+            [&](int row, int col) {
+                return InterNeighbour{.skip = context_.has(grid(row, col), CellFlag::Skip)};
+            }
+        );
+        syntax.neighbour_skips = {neighbours[1].entries[0].skip, neighbours[1].entries[1].skip};
+    }
     syntax.left_joint_mode = context_.joint[grid(block.mi_row + h - 1, block.mi_col - 1)];
     syntax.above_joint_mode = context_.joint[grid(block.mi_row - 1, block.mi_col + w - 1)];
     // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
@@ -820,6 +899,7 @@ BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition)
     return {
         .block_size = size,
         .is_inter = inter_block_,
+        .fsc_mode = fsc_,
         .tx_mode_select = true,
         .partition = partition,
     };
@@ -831,7 +911,8 @@ TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) cons
     }
     return {
         .tx_size = size,
-        .enable_intra_ist = sequence_.intra_tools.ist,
+        .fsc_mode = fsc_,
+        .enable_intra_ist = sequence_.intra_tools.ist && !fsc_,
         .intra_mode = intra_dir(luma, size),
     };
 }
@@ -844,6 +925,18 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         std::span{context_.left_sizes}.subspan(row),
         block.size
     );
+    if (tools_.allow_screen_content_tools) {
+        std::fill_n(
+            context_.above_palettes.begin() + static_cast<ptrdiff_t>(col),
+            block_width_mi(block.size),
+            leaf.palette.palette
+        );
+        std::fill_n(
+            context_.left_palettes.begin() + static_cast<ptrdiff_t>(row),
+            block_height_mi(block.size),
+            leaf.palette.palette
+        );
+    }
     auto const joint = static_cast<uint8_t>(joint_index(leaf.luma));
     bool const intra = !leaf.is_inter;
     auto const flags = static_cast<uint8_t>(
@@ -851,8 +944,9 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         | flag_if(is_smooth(leaf.uv), CellFlag::UvSmooth)
         | flag_if(intra && leaf.uv == UvPredictionMode::Cfl, CellFlag::UvCfl)
         | flag_if(intra && leaf.luma.mrl_index > 0, CellFlag::UsesMrl)
-        | flag_if(leaf.skip, CellFlag::Skip)
+        | flag_if(leaf.fsc, CellFlag::Fsc) | flag_if(leaf.skip, CellFlag::Skip)
         | flag_if(leaf.is_inter && leaf.inter.skip_mode, CellFlag::SkipMode)
+        | flag_if(leaf.is_inter && leaf.inter.wedge >= 0, CellFlag::MaskedCompound)
     );
     for (int r = 0; r < block_height_mi(block.size); ++r) {
         for (int c = 0; c < block_width_mi(block.size); ++c) {
@@ -863,8 +957,12 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
                 [((row + static_cast<size_t>(r)) * max_sb_mi) + col + static_cast<size_t>(c)] = 1;
         }
     }
-    if (inter_ != nullptr) {
-        coding_.mode_info.record_motion(motion_record(block, leaf));
+    if (inter_ != nullptr || tools_.allow_intrabc) {
+        auto const motion = motion_record(block, leaf);
+        coding_.mode_info.record_motion(motion);
+        if ((warp_banks_ != nullptr) && motion.is_warp) {
+            update_warp_param_bank(*warp_banks_, motion.ref_frame, {motion.warp, {}}, false);
+        }
     }
 }
 
@@ -873,6 +971,10 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
     if (!decided.is_inter) {
         place_block(block, decided);
         return code_intra_block(block, decided);
+    }
+    if (tools_.allow_intrabc) {
+        place_block(block, decided);
+        return code_copy(block, decided);
     }
     // The mode info, the motion record, the prediction and the syntax all take the settled
     // choice: neighbours read the first two, so a stale copy desynchronises the decoder.
@@ -888,6 +990,10 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             PlaneGroup::Luma,
             {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}
         );
+        if (tools_.allow_screen_content_tools) {
+            coding_.palettes[coding_.mode_info.cell(block.mi_row, block.mi_col)] = leaf.palette;
+        }
+        info.fsc_mode = leaf.fsc;
         info.mode = static_cast<uint8_t>(leaf.luma.mode);
         info.angle_delta = leaf.luma.angle_delta;
         info.mrl_index = leaf.is_inter ? 0 : leaf.luma.mrl_index;
@@ -904,6 +1010,13 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             info.ref_frame = leaf.inter.refs;
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
+            info.cwp = leaf.inter.cwp;
+            info.wedge = leaf.inter.wedge < 0
+                             ? no_wedge
+                             : static_cast<uint8_t>(
+                                   static_cast<unsigned>(leaf.inter.wedge)
+                                   | (leaf.inter.wedge_sign ? unsigned{wedge_sign_bit} : 0U)
+                               );
         }
         record_filter_block(
             sequence_,
@@ -912,7 +1025,7 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             quantizer_.qindex,
             leaf.skip
         );
-        if (inter_ != nullptr) {
+        if (inter_ != nullptr || tools_.allow_intrabc) {
             // The block's motion is recorded once it is coded (finish_block).
             coding_.mode_info.forget_motion(
                 {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}
@@ -924,8 +1037,17 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
 RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecision const& leaf) {
     // The same split of the mode info rate as the search's, so the costs agree to the unit:
     // the luma part with the transform size, then what chroma adds.
-    bool const chroma = planes_ > 1;
+    bool const chroma = planes_ > 1 && block.tree_type != TreeType::Luma;
+    fsc_ = leaf.fsc;
+    active_palette_ = leaf.palette.palette;
     Rate const mode_info = mode_info_rate(mode_syntax(block, leaf.luma, leaf.uv, chroma, leaf.cfl));
+    Rate map{};
+    if (active_palette_.size != 0) {
+        static_cast<void>(
+            palette_map(palette_source(block), block.size, active_palette_, buffers_.color_map)
+        );
+        map = map_rate(palette_tokens(block, leaf.palette));
+    }
     Rate const luma_only =
         chroma ? mode_info_estimate(mode_syntax(block, leaf.luma, leaf.uv, false)) : mode_info;
     Rate const tx_size = tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
@@ -938,7 +1060,8 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
         &leaf.luma_tx,
         infeasible_cost
     );
-    RdCost total = cost(luma_only + tx_size, 0) + luma.cost;
+    active_palette_ = {};
+    RdCost total = cost(luma_only + map + tx_size, 0) + luma.cost;
     if (chroma) {
         if (leaf.uv == UvPredictionMode::Cfl) {
             prepare_cfl(block, leaf.luma);
@@ -954,6 +1077,7 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
                  )
                        .cost;
     }
+    fsc_ = false;
     finish_block(block, leaf);
     return total;
 }

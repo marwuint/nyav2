@@ -421,6 +421,7 @@ struct Coverage {
     std::array<size_t, 4> planes_on{};
     size_t pictures = 0;
     size_t changed_samples = 0;
+    size_t listed_edges = 0; // segments filtered from an edge list
 };
 
 struct Picture {
@@ -1450,11 +1451,60 @@ class Case {
             CHECK(mismatches == 0);
             CHECK(outside_writes == 0);
         }
+        check_edge_lists(layout);
         tally();
         cov_.pictures += 1;
     }
 
   private:
+    // The edge lists give the samples the frame filter gives: each plane's edges listed for the
+    // picture, in pieces of a few rows, and filtered with the thresholds of DfDeltaQ, every
+    // vertical edge first.
+    void check_edge_lists(DeblockLayout const& layout) {
+        DeblockFrameParams const& f = pic_.params;
+        std::vector<nyav2::DeblockEdgeRecord> records;
+        for (int plane = 0; plane < plane_count_; ++plane) {
+            auto const p = static_cast<size_t>(plane);
+            std::vector<uint16_t> listed = input_[p];
+            PlaneView const view{
+                listed.data() + (border * strides_[p]) + border,
+                strides_[p],
+                sizes_[p][0],
+                sizes_[p][1],
+            };
+            for (EdgeDirection const edges : {EdgeDirection::Vertical, EdgeDirection::Horizontal}) {
+                size_t const kind =
+                    plane == 0 ? (edges == EdgeDirection::Vertical ? 0U : 1U) : 1U + p;
+                if (!f.apply[kind]) {
+                    continue;
+                }
+                nyav2::DeblockLevelThresholds const thresholds =
+                    nyav2::deblock_level_thresholds(f.delta_q[kind], f.depth);
+                int begin = 0;
+                while (begin < f.mi_rows) {
+                    int const end = std::min(begin + (2 * between(rng_, 1, 20)), f.mi_rows);
+                    records.resize(nyav2::deblock_max_edges(f, plane, begin, end));
+                    size_t const count = nyav2::deblock_collect_edges(
+                        f,
+                        layout,
+                        {.plane = plane, .edges = edges, .mi_row_begin = begin, .mi_row_end = end},
+                        records
+                    );
+                    nyav2::deblock_filter_edges(
+                        std::span(records).first(count),
+                        {.view = view},
+                        edges,
+                        thresholds,
+                        f.depth
+                    );
+                    cov_.listed_edges += count;
+                    begin = end;
+                }
+            }
+            CHECK(listed == ours_[p]);
+        }
+    }
+
     static constexpr int border = 12;
     // AVM reuses an edge's parameters along a prediction block (mi_size_min in
     // set_lpf_parameters) without checking the picture edge, so it filters the edges of blocks
@@ -1515,6 +1565,7 @@ void check_coverage(Coverage const& cov) {
         cov.tip_blocks,
         cov.refinemv_blocks
     );
+    CHECK(cov.listed_edges > 0);
     constexpr std::array<DeblockOutcome, 8> outcomes{
         DeblockOutcome::Filtered,
         DeblockOutcome::InactiveSuperblock,

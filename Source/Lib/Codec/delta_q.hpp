@@ -47,7 +47,8 @@ struct SuperblockQuantizer {
     // CurrentQIndex after the superblock as the decoder derives it: `qindex`, or the previous
     // superblock's for one that reads no delta. Set by `settle_delta_q`.
     int coded_qindex = 0;
-    // The lambda of `qindex`, scaled by the superblock's prior, before the policy's scale.
+    // The lambda of `qindex` times the picture's factor (`PictureControl::lambda`), scaled by
+    // the superblock's prior, before the policy's scale.
     int64_t rdmult = 0;
     // The tables of `qindex`, in `qindex_quantizers`.
     QuantizerTables const* tables = nullptr;

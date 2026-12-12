@@ -33,6 +33,7 @@ RdCost SuperblockSearch::code_large(PartitionBlock const& block, LeafOutcome& ou
     if (leaf.is_inter) {
         ReferencePrediction const prediction = settle_inter(block, leaf.inter);
         place_block(block, leaf);
+        buffers_.list_keys.clear();
         predict_inter_block(block, leaf.inter, planes_);
         InterBlockSyntax const syntax =
             inter_block_syntax(block, leaf.inter, leaf.skip, prediction);

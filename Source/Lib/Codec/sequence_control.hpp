@@ -3,7 +3,9 @@
 #include "Bitstream/sequence_header.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
+#include "Codec/rd_cost.hpp"
 #include "Codec/scene_detection.hpp"
+#include "Codec/screen_content.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -41,14 +43,21 @@ enum class CcsoMode : uint8_t {
     Band,
 };
 
-// The in-loop filters, each on or off, and the fixed parameters each one runs with. There is no
-// filter search yet: `Codec/loop_filter` derives every picture's parameters and per-unit
-// choices from these by a fixed rule. A filter that is off is off in the sequence header.
+// The in-loop filters, each on or off, and the fixed parameters each one runs with. Deblocking
+// and CDEF have a parameter search (`Codec/filter_search.hpp`), and CCSO, restoration and GDF have
+// their own, which the picture's feature levels turn on; without it, and for the other filters, `Codec/loop_filter` derives every
+// picture's parameters and per-unit choices from these by a fixed rule. A filter that is off
+// is off in the sequence header.
 struct LoopFilterConfig {
     bool deblocking = true;
     // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.
     std::array<int, 4> deblocking_delta_q{};
+    // The feature level may search DfDeltaQ. Off: every picture has `deblocking_delta_q`.
+    bool deblocking_search = true;
     bool cdef = true;
+    // The feature level may search the CDEF parameters. Off: every picture has `cdef_damping`
+    // and `cdef_strengths`.
+    bool cdef_search = true;
     int cdef_damping = 3; // 3 to 6
     // The strengths cdef_idx chooses from, 1 to 8.
     std::inplace_vector<CdefStrengths, max_cdef_strengths> cdef_strengths{
@@ -168,6 +177,18 @@ struct IntraToolConfig {
     ToolSwitch ist = ToolSwitch::Preset;
 };
 
+// The inter tools of `InterToolSet`, each as the user sets it.
+struct InterToolConfig {
+    ToolSwitch cwp = ToolSwitch::Preset;
+    ToolSwitch local_warp = ToolSwitch::Preset;
+    ToolSwitch warp_delta = ToolSwitch::Preset;
+    ToolSwitch warp_mv = ToolSwitch::Preset;
+    ToolSwitch warp_extend = ToolSwitch::Preset;
+    ToolSwitch global_motion = ToolSwitch::Preset;
+    ToolSwitch bawp = ToolSwitch::Preset;
+    ToolSwitch wedge = ToolSwitch::Preset;
+};
+
 class TemporalPrefilter;
 
 // The tools that look at source pictures ahead of coding, and how their results are coded.
@@ -188,6 +209,18 @@ struct LookaheadConfig {
     // caller.
     bool temporal_filter = true;
     TemporalPrefilter const* prefilter = nullptr;
+};
+
+// Values in place of the measured tables', for measuring them again: per class of pictures
+// {key, layer 0, ..., layer 5}, nullopt for the table's value.
+struct TuningConfig {
+    // Quantizer index offsets from the `--qp` base (`LayerOffsets`), -128 to 127.
+    PerPictureClass<std::optional<int>> qp_offsets{};
+    // Lambda factors in 1/128 (`LambdaTable`), 16 to 1024.
+    PerPictureClass<std::optional<int>> lambda_mode{};
+    PerPictureClass<std::optional<int>> lambda_motion{};
+    PerPictureClass<std::optional<int>> lambda_trellis_luma{};
+    PerPictureClass<std::optional<int>> lambda_trellis_chroma{};
 };
 
 // What the user asks for. Zero means "let the encoder choose" where a comment says so.
@@ -215,11 +248,20 @@ struct EncoderConfig {
     // earliest key a scene cut may place.
     SceneConfig scene{};
     int min_key_interval = 0;
+    bool adaptive_mini_gop = false;
     // Rate control (Codec/rate_control.hpp): the mode, the bitrate in bits per second that
-    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer of `Cbr`.
+    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer.
     RateControlMode rate_control_mode = RateControlMode::Crf;
     int64_t bitrate = 0;
     BufferConfig buffer{};
+    // Previous pass in display order, owned by the caller for the life of the encoder.
+    std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
+                                              // designated initializers may omit it.
+    // Screen coding tools are gated by picture classification.
+    ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
+    bool intrabc = false;
+    bool fsc = false;
     // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
     // met over the stream instead of over a moving window.
     int64_t picture_count = 0;
@@ -242,6 +284,8 @@ struct EncoderConfig {
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
     IntraToolConfig intra_tools{};
+    TuningConfig tuning{};
+    InterToolConfig inter_tools{};
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -257,6 +301,7 @@ enum class ConfigError : uint8_t {
     Lookahead,
     SceneDetection,
     RateControl,
+    FirstPass,
     ThreadCount,
     SuperblockSize,
     Sdp,
@@ -264,6 +309,7 @@ enum class ConfigError : uint8_t {
     LoopFilter,
     Decisions,
     DecisionModels,
+    Tuning,
     OutOfMemory,
 };
 
@@ -295,7 +341,8 @@ class SequenceControl {
 
     // Feature levels for one picture. The preset itself is not readable from here.
     [[nodiscard]] PictureFeatures picture_features(PictureTraits traits) const {
-        PictureFeatures features = derive_picture_features(preset_, traits, intra_tools);
+        PictureFeatures features =
+            derive_picture_features(preset_, traits, intra_tools, inter_tools);
         apply_feature_overrides(decisions.feature_overrides, traits, features);
         return features;
     }
@@ -350,8 +397,9 @@ class SequenceControl {
     int sdp = 0;
     bool ext_partitions = false;
     bool uneven_4way_partitions = false;
-    // The intra tools the sequence header turns on.
+    // The intra and inter tools the sequence header turns on.
     IntraToolSet intra_tools{};
+    InterToolSet inter_tools{};
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.
@@ -366,10 +414,16 @@ class SequenceControl {
     // Prediction structure, entropy state across frames and rate control.
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
+    ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
+    bool intrabc = false;
+    bool fsc = false;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};
     RateControlConfig rate_control;
+    // The lambda factors of each class of pictures (Codec/rd_cost.hpp).
+    LambdaTable lambda;
 
     // Kernels of the instruction set chosen at start.
     KernelTable const* kernels = nullptr;

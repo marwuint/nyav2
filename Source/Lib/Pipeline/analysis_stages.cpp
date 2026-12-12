@@ -81,6 +81,10 @@ class PictureAnalysis final : public ParallelStage {
         for (uint32_t const activity : picture.sb_activity) {
             picture.digest = digest_mix(picture.digest, activity);
         }
+        picture.screen_content =
+            sequence_.screen_content == ScreenContent::Force
+            || (sequence_.screen_content == ScreenContent::Auto
+                && detect_screen_content(picture.source.plane(0), sequence_.bit_depth));
         extend_borders(picture.source);
         picture.source_pyramid.build(
             std::as_const(picture.source).coded_plane(0),
@@ -158,10 +162,14 @@ class PictureDecision final : public OrderedStage {
             request = KeyRequest::Forced;
         } else if (picture->scene_cut) {
             request = KeyRequest::SceneCut;
+        } else if (
+            sequence_.scene.enabled && sequence_.scene.transitions && change == SceneChange::Flash
+        ) {
+            request = KeyRequest::Flash;
         }
         int64_t const display_order = picture->display_order;
         held_.push_back(std::move(picture));
-        planner_.push(display_order, request, plans_);
+        planner_.push(display_order, request, plans_, &held_.back()->first_pass);
         release(out);
     }
 
@@ -187,6 +195,7 @@ class PictureDecision final : public OrderedStage {
                 FirstPassStats const& stats = held(plan.display_order)->first_pass.stats;
                 batch_.push_back({
                     .decode_order = plan.decode_order,
+                    .display_order = plan.display_order,
                     .type = plan.is_key() ? FrameType::Key : FrameType::Inter,
                     .temporal_layer = plan.temporal_layer,
                     .intra_cost = stats.intra_cost,
@@ -448,6 +457,7 @@ class InitialRateControl final : public OrderedStage {
                 && horizon.size() < horizon.capacity()) {
                 horizon.push_back({
                     .decode_order = later->decode_order,
+                    .display_order = later->display_order,
                     .type = later->type,
                     .temporal_layer = later->temporal_layer,
                     .intra_cost = later->first_pass.stats.intra_cost,
