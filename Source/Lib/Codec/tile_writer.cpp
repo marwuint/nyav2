@@ -380,7 +380,8 @@ class TileWriter {
     // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1).
     [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
         PartitionBlock const& block,
-        MvPrecision const precision
+        MvPrecision const precision,
+        InterpFilter const frame_filter
     ) const {
         return nyav2::inter_neighbours(
             block.mi_row,
@@ -398,7 +399,7 @@ class TileWriter {
                     info->wedge != no_wedge,
                     precision,
                     picture_.coding->mode_info.motion(*info),
-                    picture_.inter->tools.interpolation_filter.value_or(InterpFilter::EightTap)
+                    frame_filter
                 );
             }
         );
@@ -542,7 +543,9 @@ class TileWriter {
             NY_ASSERT(!copy_modes_.empty());
             syntax.intrabc = copy_modes_.front();
             copy_modes_ = copy_modes_.subspan(1);
-            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
+            // IntraBC reads only skip flags and has no inter frame filter.
+            auto const neighbours =
+                inter_neighbours(block, MvPrecision::OnePel, InterpFilter::EightTap)[1];
             syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
         }
         PaletteDirection const direction = block_palette(syntax, *info);
@@ -553,7 +556,11 @@ class TileWriter {
                 inter.tools.segmentation_temporal_update = picture_.segmentation->temporal_update;
                 inter.segment = segment;
             }
-            auto const [npos, npos_buf] = inter_neighbours(block, inter.tools.frame_precision);
+            auto const [npos, npos_buf] = inter_neighbours(
+                block,
+                inter.tools.frame_precision,
+                inter.tools.interpolation_filter.value_or(InterpFilter::EightTap)
+            );
             inter.block = syntax;
             inter.npos = npos;
             inter.npos_buf = npos_buf;
