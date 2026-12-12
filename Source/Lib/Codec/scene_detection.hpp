@@ -9,7 +9,8 @@
 //
 // Two tests name a picture the first of a scene, and either suffices:
 // - x264's (slicetype.c, scenecut_internal): predicting the picture from the one before it
-//   costs nearly what coding it by itself does, `inter_cost >= (1 - threshold) * intra_cost`;
+//   costs nearly what coding it by itself does. The allowed savings grow with the distance
+//   from the last key. The picture immediately after a key cannot start a scene;
 // - SVT-AV1's (pd_process.c, scene_transition_detector): in half of the 4x4 regions the
 //   distance between the luma histograms of the picture and the one before it leaves its
 //   running average by more than 3000/4096 of the region's samples.
@@ -29,8 +30,7 @@ namespace nyav2 {
 struct SceneConfig {
     // Whether the encoder acts on a cut. When it does not, no picture is named a scene cut.
     bool enabled = true;
-    // Percent, x264's --scenecut scale: a cut needs inter_cost >= (100 - threshold)% of
-    // intra_cost. 0 turns the cost test off.
+    // Maximum savings in percent on x264's --scenecut scale. 0 turns the cost test off.
     int threshold = 20;
     // Track larger, sustained brightness ramps and keep flashes out of the reference set.
     bool transitions = false;
@@ -48,13 +48,25 @@ enum class SceneChange : uint8_t {
     Fade,
 };
 
+// The planner supplies the distance in display order, including for forced and open keys.
+// Without a known key (distance zero) the cost test uses the full threshold.
+struct SceneTiming {
+    int64_t distance = 0;
+    int min_key_interval = 0;
+    int key_interval = 0;
+};
+
 class SceneDetector {
   public:
     explicit SceneDetector(SceneConfig const& config);
 
     // Judges `current`, the picture after the last one judged. `next` is the picture after it,
     // null when the stream ends with `current`. The first picture of a stream is no change.
-    [[nodiscard]] SceneChange judge(FirstPassPicture const& current, FirstPassPicture const* next);
+    [[nodiscard]] SceneChange judge(
+        FirstPassPicture const& current,
+        FirstPassPicture const* next,
+        SceneTiming timing = {}
+    );
 
   private:
     struct Region {
