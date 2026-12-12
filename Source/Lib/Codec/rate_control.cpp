@@ -282,6 +282,9 @@ bool valid_first_pass(RateControlConfig const& config, BitDepth depth) {
         return false;
     }
     int64_t display = 0;
+    // The scene detector reads these costs before the live first pass can
+    // check them. An 8x8 SATD has 64 coefficients of at most 64 12-bit samples.
+    int64_t const max_cost = int64_t{config.first_pass_blocks} * 64 * 64 * 4095;
     for (PassRecord const& record : records) {
         if (record.display_order != display++ || record.qindex <= min_qindex
             || record.qindex > max_qindex(depth) || record.bits <= 0 || record.bits % 8 != 0
@@ -289,7 +292,9 @@ bool valid_first_pass(RateControlConfig const& config, BitDepth depth) {
             || (record.frame_type != 0 && record.frame_type != 1)
             || (record.frame_type == 0 && record.temporal_layer != 0)
             || record.stats.blocks != config.first_pass_blocks || record.stats.inter_cost < 0
-            || record.stats.intra_cost < record.stats.inter_cost) {
+            || record.stats.intra_cost < record.stats.inter_cost
+            || record.stats.intra_cost > max_cost || record.stats.intra_blocks < 0
+            || record.stats.intra_blocks > record.stats.blocks) {
             return false;
         }
     }
