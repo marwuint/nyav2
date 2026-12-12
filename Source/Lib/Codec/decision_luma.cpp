@@ -73,6 +73,7 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             }
             out.cost += result.cost;
             out.tx.types[index] = result.choice;
+            out.tx.eob_sum = static_cast<uint16_t>(out.tx.eob_sum + result.eob);
             if (place.row_off == 0 && place.col_off == 0) {
                 out.tx.first_coded = result.eob == 0 ? TxType::DctDct : result.choice.type;
             }

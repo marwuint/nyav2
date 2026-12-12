@@ -503,6 +503,38 @@ void reference_pruning_by_presearch() {
     CHECK(refs(2).size() == 3);
 }
 
+void depth_exit_needs_sparse_uniform_reconstruction() {
+    nyav2::DecisionPicture picture;
+    nyav2::PartitionFeatures request;
+    request.block.picture = &picture;
+    request.block.rect.size = nyav2::BlockSize::Block16x16;
+    int64_t end = 499;
+    auto const errors = [&] {
+        return std::array<int64_t, 4>{0, 0, end, end};
+    };
+    nyav2::PartitionNoneResult none{.eob_sum = 38};
+    none.quadrant_errors.emplace(errors);
+    auto const stops = [&] {
+        return nyav2::PresetPolicy{}.stop_after_none(request, none);
+    };
+    CHECK(!stops());
+    picture.speed.partition_flat_exit = 1;
+    CHECK(stops());
+    end = 500;
+    CHECK(!stops());
+    picture.bit_depth = nyav2::BitDepth::Ten;
+    CHECK(stops());
+    none.eob_sum = 39;
+    CHECK(!stops());
+    picture.speed.partition_flat_exit = 2;
+    CHECK(stops());
+    none.eob_sum = 64;
+    CHECK(!stops());
+    none.eob_sum = 0;
+    none.quadrant_errors.reset();
+    CHECK(!stops());
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -632,6 +664,7 @@ int main() {
     transform_bound_after_rounding();
     shape_pruning_preserves_a_split();
     reference_pruning_by_presearch();
+    depth_exit_needs_sparse_uniform_reconstruction();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();

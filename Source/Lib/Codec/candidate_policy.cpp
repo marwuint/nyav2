@@ -488,6 +488,32 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
     });
 }
 
+// SVT-AV1 eval_sub_depth_skip_cond1 and set_skip_sub_depth_ctrls.
+// The luma EOB sum bounds the coefficient count. Compare the standard
+// deviation with 250 in 8-bit units without a square root or floating point.
+[[nodiscard]] bool flat_reconstruction(
+    DecisionPicture const& picture,
+    PartitionNoneResult const& none
+) {
+    int const level = picture.speed.partition_flat_exit;
+    if (level == 0 || !none.quadrant_errors || none.eob_sum * 100 >= 256 * (level == 1 ? 15 : 25)) {
+        return false;
+    }
+    auto errors = (*none.quadrant_errors)();
+    int const scale = 1 << (2 * (bit_count(picture.bit_depth) - 8));
+    int64_t total = 0;
+    for (auto& error : errors) {
+        error /= scale;
+        total += error;
+    }
+    int64_t sum = 0;
+    for (auto const error : errors) {
+        int64_t const difference = 4 * error - total;
+        sum += difference * difference;
+    }
+    return sum < 64 * 250 * 250;
+}
+
 // Whether partition `p` of a block keeps to the window [thinnest, widest] of block sides.
 [[nodiscard]] bool within_window(BlockSize size, PartitionType p, int thinnest, int widest) {
     if (p == PartitionType::None) {
@@ -871,6 +897,9 @@ bool PresetPolicy::stop_after_none(
     DecisionPicture const& picture = *features.block.picture;
     int const level = picture.speed.partition_none_stop;
     BlockSize const size = features.block.rect.size;
+    if (size == BlockSize::Block16x16 && flat_reconstruction(picture, none)) {
+        return true;
+    }
     // avm-enc asks its model for blocks at least 32 samples wide and high.
     if (level == 0 || picture.learned.models == nullptr || block_width(size) < 32
         || block_height(size) < 32) {

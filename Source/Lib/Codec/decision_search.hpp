@@ -229,6 +229,7 @@ struct ModeDecisionScratch::Buffers {
         // (spec compute_tx_type): the first block's primary type, DCT_DCT when it codes no
         // coefficient. Set again each time the blocks are coded.
         TxType first_coded = TxType::DctDct;
+        uint16_t eob_sum = 0;
     };
 
     // use_refinemv of a compound (5.20.7.17). `Declined` is a NEAR_NEARMV block that reads the

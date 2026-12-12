@@ -452,11 +452,28 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         if (!leaf.has_coefficients && total <= exit_cost) {
             return true;
         }
-        stopped = decides
-                  && policy_.stop_after_none(
-                      features,
-                      {.cost = total, .has_coefficients = leaf.has_coefficients}
-                  );
+        auto const errors = [&] {
+            std::array<int64_t, 4> quadrants{};
+            auto const src = std::as_const(picture_.source).coded_plane(0);
+            auto const recon = std::as_const(*picture_.reconstruction).coded_plane(0);
+            for (size_t i = 0; i < quadrants.size(); ++i) {
+                int const x = block.mi_col * 4 + static_cast<int>(i % 2) * 8;
+                int const y = block.mi_row * 4 + static_cast<int>(i / 2) * 8;
+                quadrants[i] =
+                    sequence_.kernels->sse(src.subview(x, y, 8, 8), recon.subview(x, y, 8, 8));
+            }
+            return quadrants;
+        };
+        PartitionNoneResult none{
+            .cost = total,
+            .has_coefficients = leaf.has_coefficients,
+            .eob_sum = leaf.leaf.luma_tx.eob_sum
+        };
+        if (block.size == BlockSize::Block16x16 && block.mi_row + 4 <= sequence_.mi_rows
+            && block.mi_col + 4 <= sequence_.mi_cols) {
+            none.quadrant_errors.emplace(errors);
+        }
+        stopped = decides && policy_.stop_after_none(features, none);
         return stopped;
     };
     for (PartitionType const partition : candidates) {

@@ -24,7 +24,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <inplace_vector>
+#include <optional>
 #include <span>
 
 // The candidate policy: what mode decision asks before it searches. See "Learned and external
@@ -403,6 +405,10 @@ struct PartitionNoneResult {
     // Its cost with the partition symbol (`rd_cost`).
     RdCost cost = 0;
     bool has_coefficients = false;
+    // Sum of luma EOBs, an upper bound on the number of nonzero coefficients.
+    int eob_sum = 0;
+    // Luma reconstruction SSE in each 8x8 quadrant, on request only.
+    std::optional<std::function_ref<std::array<int64_t, 4>()>> quadrant_errors{};
 };
 
 struct LumaModeFeatures {
