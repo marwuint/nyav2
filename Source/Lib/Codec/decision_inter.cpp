@@ -233,14 +233,29 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
     };
 }
 
+SuperblockSearch::ReferencePrediction SuperblockSearch::skip_prediction(
+    PartitionBlock const& block,
+    std::array<int8_t, 2> const refs
+) const {
+    // Skip mode reads only the pair's stack, even for NEAR_NEARMV.
+    return {
+        .stack = find_mv_stack(
+            prediction_block(block, refs, true),
+            inter_->prediction,
+            motion_grid_,
+            coding_.motion_field,
+            motion_banks()
+        ),
+    };
+}
+
 SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
     PartitionBlock const& block,
     std::array<int8_t, 2> const refs,
     ReferencePrediction const& first,
-    ReferencePrediction const& second,
-    bool const skip_mode
+    ReferencePrediction const& second
 ) const {
-    MvPredBlock const target = prediction_block(block, refs, skip_mode);
+    MvPredBlock const target = prediction_block(block, refs, false);
     ReferencePrediction out{
         .stack = find_mv_stack(
             target,
@@ -267,12 +282,14 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::choice_prediction(
     if (!is_compound(choice)) {
         return reference_prediction(block, choice.refs[0]);
     }
+    if (choice.skip_mode) {
+        return skip_prediction(block, choice.refs);
+    }
     return pair_prediction(
         block,
         choice.refs,
         reference_prediction(block, choice.refs[0]),
-        reference_prediction(block, choice.refs[1]),
-        choice.skip_mode
+        reference_prediction(block, choice.refs[1])
     );
 }
 
@@ -1384,8 +1401,7 @@ void SuperblockSearch::search_compounds(
             block,
             pair_refs,
             buffers_.inter_predictions[pair.first],
-            buffers_.inter_predictions[pair.second],
-            false
+            buffers_.inter_predictions[pair.second]
         );
         add_compound_candidates(
             block.size,
@@ -1826,17 +1842,17 @@ void SuperblockSearch::search_inter(
     }
     if (two_lists && inter_->tools.skip_mode_present) {
         std::array<int8_t, 2> const pair = skip_mode_pair(block);
-        buffers_.inter_predictions[skip_mode_prediction] = pair_prediction(
-            block,
-            pair,
-            reference_prediction(block, pair[0]),
-            reference_prediction(block, pair[1]),
-            true
-        );
-        int const entries = std::min(
-            buffers_.inter_predictions[skip_mode_prediction].stack.count,
-            inter_->tools.max_drl_bits + 1
-        );
+        // Only same-reference pairs treat temporal candidates differently in skip mode.
+        auto const& candidates = buffers_.inter_candidates;
+        auto const match = std::ranges::find(candidates, pair, [](InterCandidate const& c) {
+            return c.choice.refs;
+        });
+        size_t const slot = match == candidates.end() ? skip_mode_prediction : match->prediction;
+        if (slot == skip_mode_prediction) {
+            buffers_.inter_predictions[slot] = skip_prediction(block, pair);
+        }
+        int const entries =
+            std::min(buffers_.inter_predictions[slot].stack.count, inter_->tools.max_drl_bits + 1);
         for (int drl = 0; drl < std::max(1, std::min(entries, predictors)); ++drl) {
             add_inter_candidate(
                 block.size,
@@ -1846,7 +1862,7 @@ void SuperblockSearch::search_inter(
                     .drl = {static_cast<uint8_t>(drl), 0},
                     .skip_mode = true,
                 },
-                skip_mode_prediction
+                slot
             );
         }
     }

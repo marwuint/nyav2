@@ -1522,14 +1522,17 @@ class SuperblockSearch {
         int ref
     ) const;
 
-    // The prediction of the pair `refs` (a skip mode pair may name one reference twice), from
-    // the predictions of each reference alone.
+    [[nodiscard]] ReferencePrediction skip_prediction(
+        PartitionBlock const& block,
+        std::array<int8_t, 2> refs
+    ) const;
+
+    // The pair's stack and each reference's own vectors for modes with two DRL indices.
     [[nodiscard]] ReferencePrediction pair_prediction(
         PartitionBlock const& block,
         std::array<int8_t, 2> refs,
         ReferencePrediction const& first,
-        ReferencePrediction const& second,
-        bool skip_mode
+        ReferencePrediction const& second
     ) const;
 
     // The prediction `choice` reads where the block lies now: of its reference or pair.
