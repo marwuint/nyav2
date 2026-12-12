@@ -300,7 +300,9 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
         }
         note.candidates(values, answer);
     }
-    Rate const luma_only = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+    IntraBlockSyntax syntax = mode_syntax(block, luma, UvPredictionMode::Dc, false);
+    Rate const luma_only = mode_info_rate(syntax);
+    syntax.is_chroma_ref = true;
     size_t const exact = stage_size(answer.exact_count, out.modes.size());
     auto const cfl_at = std::ranges::find(out.modes, UvPredictionMode::Cfl);
     if (cfl_at != out.modes.end()) {
@@ -308,10 +310,12 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
         cfl_shortlist(block, features, luma, exact < out.modes.size(), out.cfl, cfl_note);
     }
     for (size_t i = 0; i < out.modes.size(); ++i) {
-        out.rates[i] =
-            out.modes[i] == UvPredictionMode::Cfl
-                ? out.cfl.rates[out.cfl.order.front()]
-                : mode_info_rate(mode_syntax(block, luma, out.modes[i], true)) - luma_only;
+        if (out.modes[i] == UvPredictionMode::Cfl) {
+            out.rates[i] = out.cfl.rates[out.cfl.order.front()];
+        } else {
+            syntax.chroma = chroma_mode_syntax(out.modes[i], {});
+            out.rates[i] = mode_info_rate(syntax) - luma_only;
+        }
     }
     out.order.resize(out.modes.size());
     std::ranges::iota(out.order, size_t{0});
@@ -363,7 +367,9 @@ void SuperblockSearch::cfl_shortlist(
     CflShortlist& out,
     DecisionNote& note
 ) {
-    Rate const luma_only = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+    IntraBlockSyntax syntax = mode_syntax(block, luma, UvPredictionMode::Dc, false);
+    Rate const luma_only = mode_info_rate(syntax);
+    syntax.is_chroma_ref = true;
     CflBlock const& cfl = buffers_.cfl;
     CflCandidates const answer = policy_.cfl_choices({
         .block = features,
@@ -402,9 +408,8 @@ void SuperblockSearch::cfl_shortlist(
         note.candidates(values, answer);
     }
     for (size_t i = 0; i < out.choices.size(); ++i) {
-        out.rates[i] =
-            mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Cfl, true, out.choices[i]))
-            - luma_only;
+        syntax.chroma = chroma_mode_syntax(UvPredictionMode::Cfl, out.choices[i]);
+        out.rates[i] = mode_info_rate(syntax) - luma_only;
     }
     out.order.resize(out.choices.size());
     std::ranges::iota(out.order, size_t{0});

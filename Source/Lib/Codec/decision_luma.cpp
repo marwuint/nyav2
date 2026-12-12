@@ -322,9 +322,10 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         }
         note.candidates(values, answer);
     }
+    IntraBlockSyntax syntax = mode_syntax(block, {}, UvPredictionMode::Dc, false);
     for (size_t i = 0; i < out.modes.size(); ++i) {
-        out.rates[i] =
-            mode_info_rate(mode_syntax(block, out.modes[i], UvPredictionMode::Dc, false));
+        syntax.luma = luma_mode_syntax(out.modes[i], fsc_);
+        out.rates[i] = mode_info_rate(syntax);
     }
     out.order.resize(out.modes.size());
     std::ranges::iota(out.order, size_t{0});
