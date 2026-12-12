@@ -455,8 +455,9 @@ void rebuild(
         // A path starts in state 0, which is lane 0.
         int const before = from == start_mark ? 0 : from;
         int const coded = scratch.level[idx(c)][idx(lane)];
-        int32_t level = 0;
-        if (coded != 0) {
+        // Below both escape thresholds the coded part is the whole level.
+        int32_t level = coded;
+        if (coded >= std::min(escape_start, escape_start_lf)) {
             // The coded part keeps the parity of the level.
             uint32_t const u = scaled_at(args, scan[idx(c)]);
             level = candidate_levels(u)[idx((2 * (coded & 1)) + (before >> 2))];

@@ -740,6 +740,48 @@ inline void check_diagonal_starts() {
     }
 }
 
+// Trace the scalar scratch as before, recovering every nonzero level from
+// all four candidates, even when the coded part would have sufficed.
+inline void check_tcq_trace(
+    TcqBlockArgs const& args,
+    TcqBlockScratch const& scratch,
+    TcqBlockPath path,
+    int end
+) {
+    auto const best = std::ranges::min_element(scratch.cost);
+    auto lane = static_cast<size_t>(best - scratch.cost.begin());
+    if (*best >= tcq_block::dead_cost) {
+        CHECK(end == 0);
+        return;
+    }
+    for (size_t c = 0; std::cmp_less(c, args.end); ++c) {
+        auto const from = scratch.from[c][lane];
+        size_t const before = from == tcq_block::start_mark ? 0 : from;
+        int const coded = scratch.level[c][lane];
+        int32_t level = 0;
+        if (coded != 0) {
+            auto const pos = static_cast<size_t>(args.rate->scan.scan[c]);
+            auto const u =
+                static_cast<uint32_t>(std::min<int64_t>(args.scaled[pos], tcq_block::max_scaled));
+            std::array<int32_t, 4> const choices{
+                static_cast<int32_t>(2 * ((u + 512) / 1024)),
+                static_cast<int32_t>(2 * ((u + 768) / 1024)),
+                static_cast<int32_t>(2 * (u / 1024) + 1),
+                static_cast<int32_t>(2 * ((u + 256) / 1024) + 1),
+            };
+            size_t const i = static_cast<size_t>(2 * (coded % 2)) + (before / 4);
+            level = std::min(choices[i], tcq_block::largest_level[i]);
+        }
+        CHECK(path.level[c] == level && path.state[c] == tcq_block::lane_state[before]);
+        if (from == tcq_block::start_mark) {
+            CHECK(std::cmp_equal(end, c + 1));
+            return;
+        }
+        lane = from;
+    }
+    CHECK(false);
+}
+
 // The walk of the search, after the scalar candidates. The variant's scratch holds junk where
 // nothing has been written. It must give the scalar walk's cost in every lane a path reaches,
 // and the same path.
@@ -753,6 +795,7 @@ inline void check_tcq_block_walk(KernelTable const& table, std::mt19937& rng) {
         int const want = tcq_block_search(args, {}, *want_scratch, paths.path(0));
         int const got =
             tcq_block_search(args, {.walk = table.tcq_block_walk}, *got_scratch, paths.path(1));
+        check_tcq_trace(args, *want_scratch, paths.path(0), want);
         bool ok = want == got;
         for (size_t lane = 0; std::cmp_less(lane, tcq_block_lanes) && ok; ++lane) {
             int32_t const cost = want_scratch->cost[lane];
