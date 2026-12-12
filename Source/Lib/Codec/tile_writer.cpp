@@ -523,6 +523,33 @@ class TileWriter {
         return direction;
     }
 
+    void set_intra_neighbours(PartitionBlock const& block, IntraBlockSyntax& syntax) const {
+        int const r = block.mi_row;
+        int const c = block.mi_col;
+        syntax.neighbours = intra_mode_neighbours(
+            r,
+            c,
+            block.size,
+            sequence_.superblock_size,
+            bounds_,
+            [&](int row, int col) {
+                BlockModeInfo const* const neighbour =
+                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
+                NY_ASSERT(neighbour != nullptr);
+                return IntraNeighbour{
+                    .fsc_mode = neighbour->fsc_mode,
+                    .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
+                    .intrabc = tools_.allow_intrabc && neighbour->is_inter,
+                };
+            }
+        );
+        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
+        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
+        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
+        syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
+        syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+    }
+
     // AV2 spec 5.20.4.1, decode_block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
@@ -558,28 +585,7 @@ class TileWriter {
         syntax.luma.fsc_mode = !chroma_tree && info->fsc_mode;
         syntax.chroma =
             chroma_mode_syntax(static_cast<UvPredictionMode>(uv_info->uv_mode), uv_info->cfl);
-        syntax.neighbours = intra_mode_neighbours(
-            r,
-            c,
-            block.size,
-            sequence_.superblock_size,
-            bounds_,
-            [&](int row, int col) {
-                BlockModeInfo const* const neighbour =
-                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
-                NY_ASSERT(neighbour != nullptr);
-                return IntraNeighbour{
-                    .fsc_mode = neighbour->fsc_mode,
-                    .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
-                    .intrabc = tools_.allow_intrabc && neighbour->is_inter,
-                };
-            }
-        );
-        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
-        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
-        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
-        syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
-        syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+        set_intra_neighbours(block, syntax);
         PaletteDirection const direction =
             chroma_tree ? PaletteDirection::Rows : screen_syntax(block, *info, syntax);
         if (picture_.inter) {
