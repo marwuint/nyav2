@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Common/search_census.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -92,8 +93,11 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
         restore_checkpoint(saved);
         LeafOutcome intra;
         RdCost const limit = std::min(bound, best);
+        census<"inter_skipped">(0, out.leaf.skip);
         RdCost const cost = search_intra(block, features, best, limit, intra);
+        census<"intra_beats_skip">(0, out.leaf.skip && cost < limit);
         if (cost < limit) {
+            census<"intra_beats_inter">();
             best = cost;
             out = intra;
             keep_best(saved, block, 0, planes_);
@@ -424,6 +428,8 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         }
         first = false;
         LeafOutcome leaf;
+        census<"part_try">(to_index(block.size));
+        census<"part_type">(to_index(partition));
         RdCost const total = try_partition(
             block,
             partition,
@@ -478,6 +484,11 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         restore_checkpoint();
     }
     pop_checkpoint();
+    if (best_cost < infeasible_cost) {
+        census<"part_keep">(to_index(block.size));
+        census<"part_winner">(to_index(best.partition));
+        census<"part_first">(to_index(block.size), best.partition == candidates.front());
+    }
     cache(block, best);
     return best_cost;
 }

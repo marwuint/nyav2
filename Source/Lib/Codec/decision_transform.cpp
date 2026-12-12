@@ -1,5 +1,6 @@
 #include "Codec/decision_search.hpp"
 #include "Codec/frame_quantization.hpp"
+#include "Common/search_census.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -810,6 +811,9 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .rounded = {},
     };
     for (TxChoice const choice : search.types) {
+        if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
+            census<"tx_type">(to_index(choice.type));
+        }
         if (first_tx_pass(tx, choice)) {
             break;
         }
@@ -837,6 +841,14 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         }
     }
     TxOutcome& best = tx.best;
+    if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
+        census<"tx_size">(to_index(place.size));
+        if (best.cost < infeasible_cost) {
+            census<"tx_win">();
+            census<"tx_first">(0, best.choice == search.types.front());
+            census<"tx_trellis_win">(0, best.trellis);
+        }
+    }
     if (place.plane == 0 && !final_ && !tx.best_known && best.cost < infeasible_cost) {
         keep_quantized(block, place, best, tx.best_context, tx.type_context, tx.neighbours);
     }
