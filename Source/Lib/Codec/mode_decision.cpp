@@ -41,6 +41,10 @@ void prepare_mode_decision(
     prepare_intra_picture(sequence, picture);
     picture.lambda = lambda_factors(sequence.lambda, picture.type, picture.temporal_layer);
     picture.inter.reset();
+    if (picture.frame.allow_intrabc) {
+        picture.coding->copies.build(picture.source.coded_plane(0));
+        reset_motion_field(picture.coding->motion_field, sequence.mi_rows, sequence.mi_cols);
+    }
     if (!picture.is_intra()) {
         picture.inter = make_inter_frame(sequence, picture, scratch, picture.coding->motion_field);
     }

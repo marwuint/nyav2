@@ -5,8 +5,10 @@
 #include "Codec/decision_map.hpp"
 #include "Codec/delta_q.hpp"
 #include "Codec/first_pass.hpp"
+#include "Codec/intrabc.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
+#include "Codec/palette.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -183,6 +185,10 @@ struct InterFrameChoice {
 // frame the references the decoder derives (7.7, 7.8). The header itself follows from these,
 // the plan, the quantizer and the in-loop filters (`make_frame_header`).
 struct FrameSetup {
+    bool screen_sequence = false;
+    bool allow_intrabc = false;
+    DrlReorder copy_reorder = DrlReorder::Disabled;
+    int max_bvp_drl_bits = 1;
     FrameHeaderContext context;
     uint32_t order_hint = 0;
     InterFrameChoice inter;
@@ -210,6 +216,7 @@ struct SuperblockState {
     // prediction gave the search (the differences, NewMvContext), which the tile writer does
     // not derive again.
     std::vector<InterModeSyntax> inter_modes;
+    std::vector<IntrabcSyntax> copy_modes;
     // What mode decision measured: the cost of the chosen tree, its rate as the search
     // estimated it (with the entropy state the superblock started from), and its rate with the
     // entropy state adapting symbol by symbol, as the tile writer codes it, filter syntax
@@ -253,6 +260,11 @@ struct CodingState {
     void recycle();
 
     ModeInfoGrid mode_info;
+    // At the top-left 4x4 unit of each block, only in screen sequences.
+    CopyIndex copies;
+    std::vector<PaletteChoice> palettes;
+    [[nodiscard]] PaletteChoice const& palette_at(int row, int col) const;
+
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
@@ -332,6 +344,7 @@ struct PictureControl {
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
     PictureFeatures features;
+    bool screen_content = false;
 
     // Picture manager: the quantizer (later frame headers read it, so it is chosen in decode
     // order), the frame header setup, the entries of the references in reference order, this

@@ -5,6 +5,7 @@
 #include "Codec/rate_control.hpp"
 #include "Codec/rd_cost.hpp"
 #include "Codec/scene_detection.hpp"
+#include "Codec/screen_content.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -244,6 +245,11 @@ struct EncoderConfig {
     // Previous pass in display order, owned by the caller for the life of the encoder.
     std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
                                               // designated initializers may omit it.
+    // Screen coding tools are gated by picture classification.
+    ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
+    bool intrabc = false;
+    bool fsc = false;
     // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
     // met over the stream instead of over a moving window.
     int64_t picture_count = 0;
@@ -385,6 +391,10 @@ class SequenceControl {
     // Prediction structure, entropy state across frames and rate control.
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
+    ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
+    bool intrabc = false;
+    bool fsc = false;
     int lookahead = 0;
     LookaheadConfig lookahead_tools{};
     SceneConfig scene{};

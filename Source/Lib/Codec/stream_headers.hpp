@@ -18,13 +18,17 @@ namespace nyav2 {
 // layer, the in-loop filters of `sequence.filters`, and the partitions and intra tools of
 // `sequence`. The intra edge filter and IBP are on. CfL, MHCCP, MRL and intra IST follow
 // `sequence.intra_tools`; TCQ or parity hiding follows `sequence.decisions.coefficient_tool`.
-// These stay off: semi-decoupled partitions, DIP, screen content tools, forward skip coding,
+// Screen tools are selectable per picture where the closed key enabled them.
+// These stay off: semi-decoupled partitions, DIP, forward skip coding,
 // IDTX for intra, inter secondary transforms, cross-chroma transforms and film grain. Inter
 // frames name their references explicitly (explicit_ref_frame_map) in 8 slots, and these inter
 // tools are off: TIP (it needs motion between the references), global motion (a motion model
 // search), BRU (block-level reference updates), and frame size changes with reference scaling
 // (a resize decision). No frame is a bridge or RAS frame.
-[[nodiscard]] SequenceHeader make_sequence_header(SequenceControl const& sequence);
+[[nodiscard]] SequenceHeader make_sequence_header(
+    SequenceControl const& sequence,
+    bool screen_sequence = false
+);
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
 // the in-loop filter parameters of `filters`: one tile per tile of `sequence`,

@@ -122,7 +122,8 @@ struct BlockModeInfo {
     uint8_t segment_id = 0;
     // skip_flag, skip_mode and is_inter: an intra block has all three 0.
     bool skip = false;
-    bool skip_mode = false;
+    bool fsc_mode : 1 = false;
+    bool skip_mode : 1 = false;
     bool is_inter = false;
     std::array<int8_t, 2> ref_frame{-1, -1};
     std::array<Mv, 2> mv{};

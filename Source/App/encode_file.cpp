@@ -439,6 +439,48 @@ constexpr std::array structure_options{
                 "average of the tiles (default)",
     },
     StructureOption{
+        .name = "--screen-content",
+        .value = "<off|auto|force>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, ScreenContent>>({
+                    {"off", ScreenContent::Off},
+                    {"auto", ScreenContent::Auto},
+                    {"force", ScreenContent::Force},
+                });
+                return parse_name(text, names, config.screen_content);
+            },
+        .help = "screen tools (default off), auto detects per picture in sequences starting "
+                "with screen content, force enables every picture",
+    },
+    StructureOption{
+        .name = "--palette",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.palette);
+            },
+        .help = "search luma palettes on screen pictures (default 1, requires --screen-content)",
+    },
+    StructureOption{
+        .name = "--intrabc",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.intrabc);
+            },
+        .help = "block copy on screen key pictures (default 0, requires --screen-content)",
+    },
+    StructureOption{
+        .name = "--fsc",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.fsc);
+            },
+        .help = "forward skip coding and intra IDTX in screen sequences (default 0)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =
