@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(os.environ.get("MESON_SOURCE_ROOT", pathlib.Path(__file__).parent.parent))
 BUILD = pathlib.Path(os.environ.get("MESON_BUILD_ROOT", ROOT / "build"))
@@ -212,48 +213,104 @@ ANALYZER_OUTPUT = ["-Xclang", "-analyzer-output=text"]
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
+class LintCache:
+    """Cache successful checks by compiler input. Always run the real check on the original
+    files on a miss: both tools use macro origins and source locations in their diagnostics."""
+
+    def __init__(self, compiler: str):
+        self.directory = pathlib.Path.home() / ".cache" / "nyav2-lint" / "v1"
+        self.roots = {
+            os.fsencode(str(path) + os.sep): token
+            for root, token in ((BUILD, b"\0build/"), (ROOT, b"\0source/"))
+            for path in (root, root.resolve())
+        }
+        self.version = b""
+        if not os.environ.get("CTCACHE_DISABLE"):
+            version = subprocess.run([compiler, "--version"], capture_output=True, check=False)
+            if version.returncode == 0:
+                self.version = version.stdout
+
+    def portable(self, data: bytes) -> bytes:
+        # The build directory is usually inside the source directory.
+        for path, token in self.roots.items():
+            data = data.replace(path, token)
+        return data
+
+    def key(self, line: list[str], directory: str, flags: list[str]) -> str | None:
+        if not self.version:
+            return None
+        # Expand includes and evaluate conditionals but keep macro definitions, calls and
+        # comments. Plain -E can hide a change to the spelling of a diagnostic's source line.
+        probe = [line[0], "-E", "-fdirectives-only", "-CC", *flags]
+        source = subprocess.run(probe, cwd=directory, capture_output=True, check=False)
+        if source.returncode or source.stderr or any(
+            macro in source.stdout for macro in (b"__DATE__", b"__TIME__", b"__TIMESTAMP__")
+        ):
+            return None
+        digest = hashlib.sha256(self.version)
+        digest.update(self.portable(b"\0".join(map(os.fsencode, [*line, "", *probe, ""]))))
+        digest.update(self.portable(source.stdout))
+        return digest.hexdigest()
+
+    def run(self, line: list[str], directory: str, flags: list[str]) -> subprocess.CompletedProcess:
+        key = self.key(line, directory, flags)
+        path = self.directory / key if key else None
+        if path:
+            try:
+                output = path.read_bytes()
+                for root, token in self.roots.items():
+                    output = output.replace(token, root)
+                return subprocess.CompletedProcess(line, 0, "", output.decode())
+            except (OSError, UnicodeError):
+                pass
+
+        done = subprocess.run(line, cwd=directory, capture_output=True, text=True, check=False)
+        if path and done.returncode == 0:
+            try:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                # Other worktrees can read the same key while this process is writing.
+                with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
+                    output_file = pathlib.Path(tmp) / "diagnostics"
+                    output_file.write_bytes(self.portable(done.stderr.encode()))
+                    output_file.replace(path)
+            except OSError:
+                pass  # A read-only or full cache must not prevent a check.
+        return done
+
+
 def analyzer_commands(
-    files: list[str], checkers: tuple[str, ...], config: tuple[str, ...]
-) -> list[tuple[list[str], str]]:
-    """One `clang++ --analyze` command line and working directory for each file."""
-    clang = shutil.which("clang++")
-    if clang is None:
-        print("clang++ not found", file=sys.stderr)
-        sys.exit(1)
+    clang: str, files: list[str], checkers: tuple[str, ...], config: tuple[str, ...]
+) -> list[tuple[list[str], str, list[str]]]:
+    """Analyzer command, working directory and preprocessing flags for each file."""
     database = {
         os.path.normpath(os.path.join(e["directory"], e["file"])): e
         for e in json.loads((tidy_database() / "compile_commands.json").read_text("utf-8"))
     }
+    analyzer = ANALYZER_OUTPUT + ["-Xclang", "-analyzer-checker=" + ",".join(checkers)]
+    for option in config:
+        analyzer += ["-Xclang", "-analyzer-config", "-Xclang", option]
     commands = []
     for name in files:
         entry = database[os.path.normpath(name)]
-        words = shlex.split(entry["command"])
-        # Drop the launcher and compiler, then what only a compile needs.
-        words = words[next(i for i, w in enumerate(words) if w.endswith("c++")) + 1 :]
-        flags: list[str] = []
-        skip = False
-        for word in words:
-            if skip:
-                skip = False
-            elif word in ("-o", "-MQ", "-MF"):
-                skip = True
-            elif word not in ("-c", "-MD", entry["file"]):
-                flags.append(word)
-        analyzer = ANALYZER_OUTPUT + ["-Xclang", "-analyzer-checker=" + ",".join(checkers)]
-        for option in config:
-            analyzer += ["-Xclang", "-analyzer-config", "-Xclang", option]
-        line = [clang, "--analyze", "-Wno-unknown-warning-option", *analyzer, *flags, name]
-        commands.append((line, entry["directory"]))
+        flags = ["-Wno-unknown-warning-option", *compile_flags(entry), name]
+        line = [clang, "--analyze", *analyzer, *flags]
+        # Clang's --analyze sets __clang_analyzer__ and selects analyzer-specific headers.
+        commands.append((line, entry["directory"], ["-Xclang", "-setup-static-analyzer", *flags]))
     return commands
 
 
 def analyze_all(checkers: tuple[str, ...], config: tuple[str, ...]) -> list[str]:
     """Analyzer output of every checked file, ANSI colours removed, repeats dropped."""
-    commands = analyzer_commands(checked_sources(), checkers, config)
+    clang = shutil.which("clang++")
+    if clang is None:
+        sys.exit("clang++ not found")
+    commands = analyzer_commands(clang, checked_sources(), checkers, config)
+    cache = LintCache(clang)
 
-    def one(command: tuple[list[str], str]) -> str:
-        line, directory = command
-        done = subprocess.run(line, cwd=directory, capture_output=True, text=True, check=False)
+    def one(command: tuple[list[str], str, list[str]]) -> str:
+        done = cache.run(*command)
+        if done.returncode:
+            sys.exit(done.stderr or f"clang analysis failed with exit code {done.returncode}")
         return ANSI.sub("", done.stderr)
 
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
@@ -288,6 +345,9 @@ def analyze() -> int:
         text=True,
         check=False,
     )
+    if seed_run.returncode:
+        print(seed_run.stderr, file=sys.stderr)
+        return 1
     reported = set(re.findall(r"\[(alpha\.[^\]]+)\]", ANSI.sub("", seed_run.stderr)))
     silent = [c for c in ANALYZER_CHECKERS if c not in reported]
     for checker in silent:
@@ -574,6 +634,8 @@ def provenance() -> int:
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if mode == "selftest":
+        return run([sys.executable, str(pathlib.Path(__file__).with_name("lint_cache_test.py"))])
     if mode == "format":
         return format_files(write=True)
     if mode == "check-format":
