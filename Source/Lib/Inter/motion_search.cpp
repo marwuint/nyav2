@@ -849,6 +849,7 @@ struct SubpelEvaluator {
 struct SubpelSearch {
     SubpelEvaluator const& evaluator;
     MvCostsFn mv_costs;
+    SubpelMemo* memo;
     FullpelBounds bounds;
     Best<SubpelMatch> best{};
     std::inplace_vector<Mv, subpel_batch> batch;
@@ -885,13 +886,32 @@ struct SubpelSearch {
         batch.clear();
     }
 
+    void distortions(std::span<Mv const> mvs, std::span<MotionCost> costs) const {
+        if (memo == nullptr || mvs.size() != square_pattern.size()) {
+            evaluator.distortions(mvs, costs);
+            return;
+        }
+        for (SubpelStep const& step : *memo) {
+            if (std::ranges::equal(step.mvs, mvs)) {
+                std::ranges::copy(step.distortion, costs.begin());
+                return;
+            }
+        }
+        evaluator.distortions(mvs, costs);
+        if (memo->size() < SubpelMemo::capacity()) {
+            SubpelStep& step = memo->emplace_back();
+            std::ranges::copy(mvs, step.mvs.begin());
+            std::ranges::copy(costs, step.distortion.begin());
+        }
+    }
+
     // Offers `mvs` in order; `costs[i]` is the cost of `mvs[i]`.
     void offer(std::span<Mv const> const mvs, std::span<MotionCost> const costs) {
         if (mvs.empty()) {
             return;
         }
         std::array<MotionCost, subpel_batch> distortion{};
-        evaluator.distortions(mvs, std::span{distortion}.first(mvs.size()));
+        distortions(mvs, std::span{distortion}.first(mvs.size()));
         mv_costs(mvs, costs.first(mvs.size()));
         for (size_t i = 0; i < mvs.size(); ++i) {
             costs[i] += distortion[i];
@@ -1009,6 +1029,7 @@ SubpelMatch subpel_search(
     SubpelSearch search{
         .evaluator = evaluator,
         .mv_costs = mv_costs,
+        .memo = plan.memo,
         .bounds = bounds,
         .batch = {},
         .scored = {},

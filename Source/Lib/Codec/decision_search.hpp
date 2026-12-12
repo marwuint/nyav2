@@ -1668,7 +1668,8 @@ class SuperblockSearch {
         PartitionBlock const& block,
         int ref,
         Mv pred,
-        std::span<FullpelMv const> centres
+        std::span<FullpelMv const> centres,
+        SubpelMemo* memo
     );
 
     // Where a vector search starts and how far it steps: the whole-sample starts of the
@@ -1679,6 +1680,7 @@ class SuperblockSearch {
         std::span<int const> steps;
         Mv subpel_start{};
         int rate_scale = 1;
+        SubpelMemo* memo = nullptr;
     };
 
     // The vector of reference `ref` that predicts `target` best, coded around `pred` to the

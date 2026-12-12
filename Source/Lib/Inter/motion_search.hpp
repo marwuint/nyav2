@@ -449,6 +449,15 @@ enum class SubpelShape : uint8_t {
     Tree,
 };
 
+// Predictors of the same block against the same plane can share whole
+// square steps. Only the distortion is common: the vector rate can differ.
+struct SubpelStep {
+    std::array<Mv, square_pattern.size()> mvs;
+    std::array<MotionCost, square_pattern.size()> distortion{};
+};
+
+using SubpelMemo = std::inplace_vector<SubpelStep, 3>;
+
 // Every start (1/8 samples) is evaluated, after it is clamped into the bounds and lowered to
 // `precision`, and the best is the first centre. Then each step of 1/2, 1/4 and 1/8 sample
 // that `precision` allows evaluates the vectors of `shape` around the centre and moves to the
@@ -461,6 +470,8 @@ struct SubpelPlan {
     InterpFilter filter = InterpFilter::EightTap;
     SubpelMetric metric = SubpelMetric::Sad;
     SubpelShape shape = SubpelShape::Pattern;
+    // Valid only for one block, reference, depth, filter and metric.
+    SubpelMemo* memo = nullptr;
 };
 
 [[nodiscard]] constexpr bool subpel_plan_valid(SubpelPlan const& plan) {

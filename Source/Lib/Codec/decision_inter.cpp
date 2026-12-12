@@ -1071,6 +1071,7 @@ Mv SuperblockSearch::search_vector(
             .max_moves = refinement.max_moves,
             .filter = picture_.frame.inter.interpolation_filter,
             .shape = refinement.shape,
+            .memo = search.memo,
         },
         sequence_.bit_depth,
         each_mv_cost(mv_cost),
@@ -1084,7 +1085,8 @@ Mv SuperblockSearch::search_new_mv(
     PartitionBlock const& block,
     int ref,
     Mv pred,
-    std::span<FullpelMv const> centres
+    std::span<FullpelMv const> centres,
+    SubpelMemo* const memo
 ) {
     ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
     PlaneRect const area =
@@ -1110,7 +1112,12 @@ Mv SuperblockSearch::search_new_mv(
         target,
         ref,
         pred,
-        {.starts = starts, .steps = std::span{steps}.subspan(first), .subpel_start = pred}
+        {
+            .starts = starts,
+            .steps = std::span{steps}.subspan(first),
+            .subpel_start = pred,
+            .memo = memo,
+        }
     );
 }
 
@@ -1291,10 +1298,11 @@ Mv SuperblockSearch::add_reference_candidates(
     for (Mv const mv : answered) {
         centres.push_back(fullpel(mv));
     }
+    SubpelMemo memo;
     Mv first{};
     for (int drl = 0; drl < drls; ++drl) {
         Mv const pred = prediction.stack.candidates[static_cast<size_t>(drl)].mv[0];
-        Mv const refined = search_new_mv(block, ref, pred, centres);
+        Mv const refined = search_new_mv(block, ref, pred, centres, drls > 1 ? &memo : nullptr);
         if (drl == 0) {
             first = refined;
         }

@@ -967,7 +967,8 @@ void subpel_equals_one_by_one(std::mt19937& rng) {
                                 .col = whole.col + fraction(rng),
                             });
                         }
-                        nyav2::SubpelPlan const plan{
+                        nyav2::SubpelMemo memo;
+                        nyav2::SubpelPlan plan{
                             .starts = starts,
                             .pattern = pattern,
                             .precision = precisions[static_cast<size_t>(index) % 3],
@@ -986,6 +987,28 @@ void subpel_equals_one_by_one(std::mt19937& rng) {
                             kernels
                         );
                         CHECK(found == one_by_one(ref, plane, block, plan, depth));
+                        if (pattern.size() == nyav2::square_pattern.size()) {
+                            plan.memo = &memo;
+                            static_cast<void>(nyav2::subpel_search(
+                                block,
+                                plane,
+                                plan,
+                                depth,
+                                nyav2::each_mv_cost(zero_rate),
+                                kernels
+                            ));
+                            CHECK(
+                                nyav2::subpel_search(
+                                    block,
+                                    plane,
+                                    plan,
+                                    depth,
+                                    nyav2::each_mv_cost(length_rate),
+                                    kernels
+                                )
+                                == found
+                            );
+                        }
                     }
                 }
             }
