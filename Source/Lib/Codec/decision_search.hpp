@@ -1274,9 +1274,6 @@ class SuperblockSearch {
         RdCost bound
     );
 
-    // The legal transform partitions of the block being coded, as bits.
-    [[nodiscard]] uint16_t legal_tx_partitions(BlockSize size) const;
-
     struct LumaChoice {
         RdCost cost = infeasible_cost;
         LumaMode luma;
