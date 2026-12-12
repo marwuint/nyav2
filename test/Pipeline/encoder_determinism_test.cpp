@@ -828,6 +828,25 @@ void a_detected_scene_starts_with_a_key_picture() {
     }
 }
 
+// A forced key restarts the detector's distance even inside a mini-GOP. Only the very
+// next picture is barred from placing a key on a hard cut.
+void a_detected_cut_respects_a_forced_key() {
+    constexpr int forced = 4;
+    for (int const cut : {forced + 1, forced + 2}) {
+        Input const input{.picture_count = 9, .forced_key = forced, .second_scene = cut};
+        auto const packets = encode(hierarchical(), 1, input);
+        CHECK(packets.size() == 9);
+        for (Packet const& packet : packets) {
+            bool const detected = cut == forced + 2 && packet.display_order == cut;
+            CHECK(packet.scene_cut == detected);
+            CHECK(
+                (packet.type == FrameType::Key)
+                == (packet.display_order == 0 || packet.display_order == forced || detected)
+            );
+        }
+    }
+}
+
 // The rate control modes change the quantizer along the stream, and the stream follows the
 // target: twice the bitrate gives a larger stream.
 void a_target_bitrate_moves_the_quantizer() {
@@ -995,6 +1014,7 @@ int main() {
     decode_order_differs_from_display_order();
     a_scene_cut_is_a_key_picture();
     a_detected_scene_starts_with_a_key_picture();
+    a_detected_cut_respects_a_forced_key();
     a_target_bitrate_moves_the_quantizer();
     shutdown_is_clean();
     return check_result();

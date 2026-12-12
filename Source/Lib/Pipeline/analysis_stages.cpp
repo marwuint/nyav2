@@ -147,8 +147,15 @@ class PictureDecision final : public OrderedStage {
   private:
     // Hands `picture` to the structure. `next` is the picture after it, null for none.
     void plan(PicturePtr picture, PictureControl const* next, Emitter& out) {
-        SceneChange const change =
-            detector_.judge(picture->first_pass, next != nullptr ? &next->first_pass : nullptr);
+        SceneChange const change = detector_.judge(
+            picture->first_pass,
+            next != nullptr ? &next->first_pass : nullptr,
+            {
+                .distance = picture->display_order - planner_.last_key(),
+                .min_key_interval = sequence_.structure.min_key_interval,
+                .key_interval = sequence_.structure.key_interval,
+            }
+        );
         picture->scene_cut = sequence_.scene.enabled && change == SceneChange::Cut;
         FirstPassStats const& stats = picture->first_pass.stats;
         for (int64_t const value : {stats.intra_cost, stats.inter_cost}) {

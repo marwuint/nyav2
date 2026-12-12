@@ -15,6 +15,32 @@ constexpr int flash_level = 5;
 constexpr int fade_level = 3;
 constexpr int region_majority = scene_region_count / 2;
 
+// x264's scenecut_internal, in 1/256 of a percent. With no periodic keys, use a
+// nominal 250-picture GOP so that the test eventually reaches full sensitivity.
+// An unspecified minimum gives the ramp its first tenth, up to 25 pictures.
+// Neither point changes the planner's key intervals.
+constexpr int64_t percent = 256;
+
+[[nodiscard]] int64_t cost_threshold(int threshold, SceneTiming timing) {
+    int const end =
+        timing.key_interval > 0 ? timing.key_interval : std::max(250, timing.min_key_interval);
+    int const start = timing.min_key_interval > 0 ? std::min(timing.min_key_interval, end)
+                                                  : std::clamp(end / 10, 1, 25);
+    int64_t const full = threshold * percent;
+    int64_t const distance = timing.distance;
+    if (distance == 0 || distance >= end) {
+        return full;
+    }
+    int64_t const low = start == end ? full : full / 4;
+    if (distance <= start / 4) {
+        return low / 4;
+    }
+    if (start == end || distance <= start) {
+        return (low * distance) / start;
+    }
+    return low + (((full - low) * (distance - start)) / (end - start));
+}
+
 [[nodiscard]] uint32_t histogram_distance(
     std::array<uint32_t, scene_histogram_bins> const& a,
     std::array<uint32_t, scene_histogram_bins> const& b
@@ -51,7 +77,11 @@ void SceneDetector::remember(FirstPassPicture const& picture) {
     }
 }
 
-SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPicture const* next) {
+SceneChange SceneDetector::judge(
+    FirstPassPicture const& current,
+    FirstPassPicture const* next,
+    SceneTiming timing
+) {
     if (first_) {
         remember(current);
         first_ = false;
@@ -129,7 +159,20 @@ SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPictu
         return SceneChange::None;
     }
     bool const fading = std::max(rising, falling) >= (3 * scene_region_count) / 4;
-    return fading || still_regions >= region_majority ? SceneChange::Fade : SceneChange::Cut;
+    if (fading || still_regions >= region_majority) {
+        return SceneChange::Fade;
+    }
+    // Apply key spacing only to cuts. A flash still masks the picture that follows it.
+    if (timing.distance == 1) {
+        return SceneChange::None;
+    }
+    int64_t const savings = stats.intra_cost - stats.inter_cost;
+    if (!histogram_cut
+        && savings * (100 * percent)
+               > stats.intra_cost * cost_threshold(config_.threshold, timing)) {
+        return SceneChange::None;
+    }
+    return SceneChange::Cut;
 }
 
 } // namespace nyav2

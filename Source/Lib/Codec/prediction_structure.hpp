@@ -106,6 +106,11 @@ class StructurePlanner {
   public:
     explicit StructurePlanner(StructureConfig const& config) NY_PRE(is_valid(config));
 
+    // Display order of the last key actually placed, or -1 before the first picture.
+    [[nodiscard]] int64_t last_key() const {
+        return last_key_;
+    }
+
     // The next picture in display order. The key interval counts from a key the request
     // places. Appends the pictures that can now be planned to `out`.
     void push(
