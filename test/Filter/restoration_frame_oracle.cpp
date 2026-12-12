@@ -1,4 +1,5 @@
 #include "Common/picture.hpp"
+#include "Common/qindex.hpp"
 #include "Filter/restoration_frame.hpp"
 #include "Filter/restoration_kernels.hpp"
 #include "Quant/quantizer.hpp"
@@ -707,7 +708,7 @@ Config random_config(std::mt19937& rng) {
     constexpr std::array<int, 8> classes{1, 2, 3, 4, 6, 8, 12, 16};
     config.num_classes = classes[static_cast<size_t>(pick(8))];
     config.cfl_ds = pick(4);
-    config.base_q_idx = pick(256);
+    config.base_q_idx = pick(nyav2::max_qindex(config.depth) + 1);
     config.lossless = pick(4) == 0;
     config.content = static_cast<Content>(pick(5) < 3 ? 1 : pick(3));
     config.cdef_is_deblocked = pick(8) == 0;

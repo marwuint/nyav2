@@ -1,6 +1,7 @@
 #include "Filter/restoration_frame.hpp"
 
 #include "Common/bit_math.hpp"
+#include "Common/qindex.hpp"
 #include "Common/syntax_limits.hpp"
 
 #include <algorithm>
@@ -94,8 +95,8 @@ bool lr_frame_params_valid(
     if (std::ranges::find(class_counts, params.num_filter_classes) == class_counts.end()) {
         return false;
     }
-    if (params.base_q_idx < 0 || params.base_q_idx > 255 || params.ac_qstep <= 0
-        || params.cfl_ds_filter_index > 3) {
+    if (params.base_q_idx < min_qindex || params.base_q_idx > max_qindex(params.depth)
+        || params.ac_qstep <= 0 || params.cfl_ds_filter_index > 3) {
         return false;
     }
     if (mi_rows <= 0 || mi_cols <= 0 || mi_rows % 2 != 0 || mi_cols % 2 != 0) {
