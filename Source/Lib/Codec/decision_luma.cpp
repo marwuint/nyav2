@@ -72,6 +72,9 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             }
             out.cost += result.cost;
             out.tx.types[index] = result.choice;
+            if (place.row_off == 0 && place.col_off == 0) {
+                out.tx.first_coded = result.eob == 0 ? TxType::DctDct : result.choice.type;
+            }
             if (result.trellis) {
                 out.tx.trellis = static_cast<uint8_t>(out.tx.trellis | (1U << index));
             }

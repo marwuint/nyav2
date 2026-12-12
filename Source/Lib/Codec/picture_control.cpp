@@ -63,8 +63,10 @@ DecisionContexts::DecisionContexts(SequenceControl const& sequence)
           static_cast<size_t>(sequence.sb_rows) * static_cast<size_t>(sequence.superblock_size_mi)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
-    if (sequence.inter_tools.warp_mv || sequence.inter_tools.warp_delta) {
-        warp_banks.resize(entropy.size() / 2);
+    auto const& tools = sequence.inter_tools;
+    if (sequence.derived_tools.ref_mv_bank || tools.warp_mv || tools.warp_delta || tools.local_warp
+        || tools.warp_extend) {
+        banks.resize(entropy.size() / 2);
     }
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         above_coefficients[static_cast<size_t>(plane)].resize(above_sizes.size());
@@ -76,6 +78,7 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     : mode_info(sequence.mi_rows, sequence.mi_cols)
     , superblocks(static_cast<size_t>(sequence.superblock_count()))
     , tiles(sequence.tiles.size())
+    , tile_trial_bytes(sequence.tiles.size())
     , initial_cdfs(std::make_unique<FrameContext>())
     , tile_cdfs(saved_cdf_tiles(sequence))
     , filters(sequence, std::move(cdef_frame))

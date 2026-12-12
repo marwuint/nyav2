@@ -21,10 +21,11 @@ namespace nyav2 {
 // `sequence.intra_tools`. The closed key sets `screen_sequence`, allowing per-picture
 // screen tools and enabling FSC with intra IDTX when configured. TCQ or parity
 // hiding follows `sequence.decisions.coefficient_tool`. Inter secondary transforms,
-// inter DDT and CCTX follow their sequence switches. Semi-decoupled partitions
-// and film grain stay off.
-// Inter frames name their references explicitly in 8 slots. TIP, BRU and frame
-// size changes with reference scaling are off. No frame is a bridge or RAS frame.
+// inter DDT, chroma transform types and CCTX follow their sequence switches.
+// Semi-decoupled partitions and film grain stay off.
+// Inter frames name their references explicitly in 8 slots. Inter-intra and TIP
+// follow the inter tools. BRU and frame size changes with reference scaling are
+// off. No frame is a bridge or RAS frame.
 [[nodiscard]] SequenceHeader make_sequence_header(
     SequenceControl const& sequence,
     bool screen_sequence,

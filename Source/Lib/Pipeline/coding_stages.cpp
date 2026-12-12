@@ -1,6 +1,7 @@
 #include "Codec/adaptive_quantization.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/delta_q.hpp"
+#include "Codec/inter_frame.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
@@ -9,6 +10,7 @@
 #include "Codec/stream_headers.hpp"
 #include "Codec/temporal_filter.hpp"
 #include "Codec/tile_writer.hpp"
+#include "Codec/tip_prediction.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
@@ -17,6 +19,8 @@
 #include <algorithm>
 #include <concepts>
 #include <iterator>
+#include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 #include <variant>
@@ -126,15 +130,24 @@ class ModeDecisionConfiguration final : public ParallelStage {
         : sequence_(sequence)
         // One per worker, and one for a caller that helps.
         , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
-            return MotionFieldScratch();
+            return Scratch();
         }) {}
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
         load_frame_cdfs(sequence_, picture);
         {
-            PoolPtr<MotionFieldScratch> scratch = scratch_.try_acquire();
+            PoolPtr<Scratch> scratch = scratch_.try_acquire();
             NY_ASSERT(static_cast<bool>(scratch));
-            prepare_mode_decision(sequence_, picture, *scratch);
+            // The references are reconstructed: the frame's filter is chosen on them, before
+            // the frame's tools are derived from its header.
+            if (!picture.is_intra() && picture.features.inter_frame_filter != 0) {
+                if (!scratch->motion) {
+                    scratch->motion.emplace();
+                }
+                picture.frame.inter.interpolation_filter =
+                    choose_interpolation_filter(sequence_, picture, *scratch->motion);
+            }
+            prepare_mode_decision(sequence_, picture, scratch->field);
         }
         prepare_superblock_quantizers(sequence_, picture);
         choose_loop_filters(sequence_, picture);
@@ -159,9 +172,15 @@ class ModeDecisionConfiguration final : public ParallelStage {
     }
 
   private:
+    struct Scratch {
+        MotionFieldScratch field;
+        // Motion estimation for the frame's filter choice, made when a picture first asks.
+        std::optional<SuperblockMotion> motion;
+    };
+
     SequenceControl const& sequence_;
     // Taking a scratch is the only thing a unit shares with the others.
-    mutable ObjectPool<MotionFieldScratch> scratch_;
+    mutable ObjectPool<Scratch> scratch_;
 };
 
 // Mode decision and reconstruction, one superblock per unit, in wavefront order.
@@ -369,6 +388,9 @@ class Gdf final : public RowFilter {
         }
         // In an all-intra stream the filters change no bit of the stream, so the digest holds
         // their output for the determinism test.
+        if (sequence().inter_tools.tip && !picture.is_intra()) {
+            choose_tip_output(sequence(), picture);
+        }
         picture.digest = digest_samples(picture.digest, *picture.reconstruction);
         if (reconstructions_ != nullptr) {
             reconstructions_->push(copy_visible(picture));
@@ -424,11 +446,19 @@ class EntropyCoding final : public ParallelStage {
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
         write_tile(sequence_, picture, row);
+        auto const tile = static_cast<size_t>(row);
+        std::span const alternatives{picture.frame.primary_alternatives};
+        for (size_t i = 0; i < alternatives.size(); ++i) {
+            picture.coding->tile_trial_bytes[tile][i] = static_cast<uint32_t>(
+                tile_bytes(sequence_, picture, row, alternatives[i].cdf_sources)
+            );
+        }
     }
 
     // The picture is coded: it gives back the coding state, lets go of its references, and
     // then publishes its saved CDFs, which tells the picture manager it is finished.
     void finish(PictureControl& picture) const override {
+        choose_primary_reference(picture);
         write_temporal_unit(sequence_, picture);
         for (uint8_t const byte : picture.temporal_unit) {
             picture.digest = digest_mix(picture.digest, byte);
@@ -444,6 +474,42 @@ class EntropyCoding final : public ParallelStage {
     }
 
   private:
+    // The primary reference by comparison (AVM encoder.c, the primary_ref_frame loop): where
+    // the tiles take fewer bytes from an alternative's CDFs than from the derived reference's,
+    // the frame signals the best alternative and its tiles are coded again from those CDFs,
+    // which also become the ones it saves. A tie keeps the earlier candidate. From level 3 of
+    // `primary_ref_search` the best alternative is signalled whatever the derived one takes.
+    void choose_primary_reference(PictureControl& picture) const {
+        std::span const alternatives{picture.frame.primary_alternatives};
+        CodingState const& coding = *picture.coding;
+        size_t least = std::numeric_limits<size_t>::max();
+        if (picture.features.primary_ref_search < 3) {
+            least = 0;
+            for (std::vector<uint8_t> const& tile : coding.tiles) {
+                least += tile.size();
+            }
+        }
+        PrimaryAlternative const* best = nullptr;
+        for (size_t i = 0; i < alternatives.size(); ++i) {
+            size_t bytes = 0;
+            for (auto const& trials : coding.tile_trial_bytes) {
+                bytes += trials[i];
+            }
+            if (bytes < least) {
+                least = bytes;
+                best = &alternatives[i];
+            }
+        }
+        if (best == nullptr) {
+            return;
+        }
+        signal_primary_reference(picture, *best);
+        load_frame_cdfs(sequence_, picture);
+        for (int tile = 0; std::cmp_less(tile, coding.tiles.size()); ++tile) {
+            write_tile(sequence_, picture, tile);
+        }
+    }
+
     SequenceControl const& sequence_;
     Pipeline& pipeline_;
 };

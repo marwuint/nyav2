@@ -142,10 +142,9 @@ struct SuperblockSearch::ChromaPair {
         }
     }
 
-    ChromaOutcome code(ChromaPrediction const& prediction, RdCost bound) {
+    ChromaOutcome code(LumaMode luma, ChromaCoding const& prediction, RdCost bound) {
         best.cost = bound;
         places[1].plane = 2;
-        auto const& luma = prediction.luma;
         auto const uv = prediction.uv;
         auto const [mode, delta] = chroma_prediction(uv, luma);
         for (size_t p = 0; p < planes.size(); ++p) {
@@ -211,7 +210,8 @@ struct SuperblockSearch::ChromaPair {
 
 SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_pairs(
     PartitionBlock const& block,
-    ChromaPrediction const& prediction,
+    LumaMode luma,
+    ChromaCoding const& prediction,
     CctxContext const& context,
     RdCost bound
 ) {
@@ -232,10 +232,16 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_pairs(
                     .search = *this,
                     .block = block,
                     .context = context,
-                    .primary = prediction.primary,
+                    .primary = chroma_tx_type(
+                        u.size,
+                        inter_block_,
+                        !sequence_.derived_tools.chroma_tx_types,
+                        prediction.luma_type,
+                        chroma_intra_dir(prediction.uv, luma, u.size)
+                    ),
                     .places = {u, u},
                 };
-                ChromaOutcome const pair = search.code(prediction, bound - total);
+                ChromaOutcome const pair = search.code(luma, prediction, bound - total);
                 total = pair.cost >= infeasible_cost ? infeasible_cost : total + pair.cost;
                 out.has_coefficients |= pair.has_coefficients;
             }

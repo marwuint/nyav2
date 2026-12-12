@@ -123,19 +123,8 @@ SuperblockSearch::SuperblockSearch(
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
-        if (!coding_.decisions.warp_banks.empty()) {
-            warp_banks_ = &coding_.decisions.warp_banks[entropy_slot(sb_row_, false) / 2];
-            if (root_.mi_col == tile_.col_begin) {
-                clear_mv_banks(*warp_banks_);
-            }
-            reset_refmv_bank(
-                *warp_banks_,
-                motion_grid_,
-                inter_->prediction,
-                root_.mi_row,
-                root_.mi_col,
-                root_.mi_row == tile_.row_begin
-            );
+        if (!coding_.decisions.banks.empty()) {
+            banks_ = &coding_.decisions.banks[entropy_slot(sb_row_, false) / 2];
         }
     }
     auto const index = static_cast<size_t>(sb_index_);
@@ -168,6 +157,23 @@ void SuperblockSearch::run() {
     if (inter_ != nullptr) {
         estimate_motion();
         gather_area_motion();
+    }
+    if (banks_ != nullptr) {
+        // AV2 spec 5.20.2.1 decode_tile: clear_left_context empties the banks at the start of a
+        // superblock row, and reset_refmv_bank seeds them at each superblock from the row above,
+        // which the wavefront has finished.
+        bool const top = sb_row_ == tile_rect_.sb_row_begin;
+        if (sb_col_ == tile_rect_.sb_col_begin) {
+            clear_mv_banks(*banks_);
+        }
+        reset_refmv_bank(
+            *banks_,
+            motion_grid_,
+            inter_->prediction,
+            root_.mi_row,
+            root_.mi_col,
+            top
+        );
     }
     SuperblockPrior const prior = policy_.superblock(sb_features);
     record(
@@ -284,7 +290,8 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
     NY_ASSERT(info != nullptr);
     unsigned flags = flag_if(info->fsc_mode, CellFlag::Fsc) | flag_if(info->skip, CellFlag::Skip)
-                     | flag_if(info->skip_mode, CellFlag::SkipMode);
+                     | flag_if(info->skip_mode, CellFlag::SkipMode)
+                     | flag_if(info->wedge != no_wedge, CellFlag::MaskedCompound);
     if (!info->is_inter) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).
@@ -537,10 +544,14 @@ void SuperblockSearch::push_state(
         .context = stack.context.size(),
         .units = stack.units.size(),
         .motion = stack.motion.size(),
+        .banks = banks_ != nullptr && planes_begin == 0 && planes_end == planes_,
         .planes_begin = planes_begin,
         .planes_end = planes_end,
         .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
     };
+    if (checkpoint.banks) {
+        stack.banks.push_back(*banks_);
+    }
     if (inter_ != nullptr || tools_.allow_intrabc) {
         // The motion of the rectangle: its units, and the records of the blocks whose top-left
         // lies in it (a block coded inside the rectangle lies inside it).
@@ -575,24 +586,11 @@ void SuperblockSearch::push_state(
         used += run.size();
     });
     stack.context.resize_down(checkpoint.context + used);
-    if (warp_banks_ != nullptr) {
-        auto const& b = *warp_banks_;
-        stack.warp_banks.push_back(
-            {.models = b.warp, .size = b.warp_size, .start = b.warp_start, .hits = b.warp_hits}
-        );
-    }
     stack.checkpoints.push_back(checkpoint);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
-    if (warp_banks_ != nullptr) {
-        auto const& b = stack.warp_banks.back();
-        warp_banks_->warp = b.models;
-        warp_banks_->warp_size = b.size;
-        warp_banks_->warp_start = b.start;
-        warp_banks_->warp_hits = b.hits;
-    }
     std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
     for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
         for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
@@ -623,6 +621,9 @@ void SuperblockSearch::restore_state(StateStack const& stack) {
             grid.motion_block(stack.motion[i].cell) = stack.motion[i].block;
         }
     }
+    if (checkpoint.banks) {
+        *banks_ = stack.banks.back();
+    }
 }
 
 void SuperblockSearch::pop_state(StateStack& stack) {
@@ -631,8 +632,8 @@ void SuperblockSearch::pop_state(StateStack& stack) {
     stack.context.resize_down(checkpoint.context);
     stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
-    if (warp_banks_ != nullptr) {
-        stack.warp_banks.pop_back();
+    if (checkpoint.banks) {
+        stack.banks.pop_back();
     }
     stack.checkpoints.pop_back();
 }
@@ -960,8 +961,12 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
     if (inter_ != nullptr || tools_.allow_intrabc) {
         auto const motion = motion_record(block, leaf);
         coding_.mode_info.record_motion(motion);
-        if ((warp_banks_ != nullptr) && motion.is_warp) {
-            update_warp_param_bank(*warp_banks_, motion.ref_frame, {motion.warp, {}}, false);
+        // decode_block (5.20.4.1) updates the warp parameters before the vectors.
+        if (banks_ != nullptr && motion.is_warp) {
+            update_warp_param_bank(*banks_, motion.ref_frame, {motion.warp, {}}, false);
+        }
+        if (banks_ != nullptr && sequence_.derived_tools.ref_mv_bank) {
+            record_block_in_banks(*banks_, sequence_.superblock_size, motion);
         }
     }
 }
@@ -1009,6 +1014,9 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
         info.ref_frame = {static_cast<int8_t>(intra_frame), static_cast<int8_t>(no_ref_frame)};
         if (leaf.is_inter) {
             info.ref_frame = leaf.inter.refs;
+            if (leaf.inter.intra) {
+                info.ref_frame[1] = intra_frame;
+            }
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
             info.cwp = leaf.inter.cwp;
@@ -1071,10 +1079,9 @@ RdCost SuperblockSearch::code_intra_block(PartitionBlock const& block, LeafDecis
                  + code_chroma_blocks(
                        block,
                        leaf.luma,
-                       leaf.uv,
+                       {.uv = leaf.uv, .cfl = leaf.cfl},
                        infeasible_cost,
-                       leaf.chroma_trellis,
-                       leaf.cfl
+                       leaf.chroma_trellis
                  )
                        .cost;
     }

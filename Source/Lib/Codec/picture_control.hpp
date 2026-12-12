@@ -169,10 +169,9 @@ class ReferenceEntry {
 // (Codec/inter_frame.hpp derives them from the headers).
 struct InterFrame {
     InterFrameTools tools;
+    // The projected motion field is the coding state's `motion_field`, and the banks of recent
+    // vectors are mode decision's (`DecisionContexts::banks`).
     MvPredFrame prediction;
-    // The reference MV banks (empty without enable_refmvbank). The projected motion field is
-    // the coding state's `motion_field`.
-    MvBanks banks;
     // SkipModeFrame (skip_mode_params, 5.18.8.2): the references of a skip mode block whose
     // neighbours name no pair.
     std::array<int, 2> skip_mode_frame{0, 0};
@@ -180,8 +179,11 @@ struct InterFrame {
 
 // The frame-level choices of an inter frame's header that inter mode decision reads.
 struct InterFrameChoice {
-    // FrameMvPrecision: every vector of the frame is a multiple of its step.
+    // FrameMvPrecision bounds the precision of newly coded differences.
     MvPrecision mv_precision = MvPrecision::EighthPel;
+    // Frame filter, used for motion search even with switchable filters. Mode decision's
+    // setup chooses it once the references are reconstructed (`choose_interpolation_filter`).
+    InterpFilter interpolation_filter = InterpFilter::EightTap;
     // Whether blocks may predict from two references, and code skip mode.
     bool reference_select = false;
     bool skip_mode_present = false;
@@ -191,6 +193,18 @@ struct InterFrameChoice {
     // the default predictor, so later headers need no saved parameters.
     std::optional<GlobalMotionParams> global_motion;
     bool allow_bawp = false;
+    // primary_ref_frame: primary_ref_choose for the reference the decoder derives, or the
+    // reference entropy coding found cheaper (`PrimaryAlternative`).
+    uint8_t primary_ref_frame = primary_ref_choose;
+    std::optional<TipFrameMode> tip = std::nullopt;
+};
+
+// A reference an inter frame may signal as primary_ref_frame in place of the derived one, with
+// what set_primary_ref_frame_and_ctx then gives: the secondary reference and the CDF sources.
+struct PrimaryAlternative {
+    uint8_t ref = 0;
+    uint8_t secondary = primary_ref_none;
+    std::inplace_vector<uint8_t, 2> cdf_sources;
 };
 
 // What the picture manager sets up for a picture's frame header, in decode order: the decoder
@@ -210,6 +224,9 @@ struct FrameSetup {
     // frame_and_ctx), as indexes of `PictureControl::references`: none (the default CDFs), the
     // primary reference, or the primary reference and the one blended with it.
     std::inplace_vector<uint8_t, 2> cdf_sources;
+    // The primary references entropy coding compares with the derived one (the speed feature
+    // `primary_ref_search`); none when the frame takes the derived one.
+    std::inplace_vector<PrimaryAlternative, refs_per_frame> primary_alternatives;
 };
 
 // Per-superblock results that later stages of the same picture read.
@@ -262,8 +279,9 @@ struct DecisionContexts {
     // Two entropy states per superblock row and tile column: the one the row's next
     // superblock searches with, and the one the next row starts from.
     std::vector<FrameContext> entropy;
-    // One bank per tile column and superblock row, as for the running entropy state.
-    std::vector<MvBanks> warp_banks;
+    // RefMvBank and WarpBank share one decoder state per tile column and superblock row.
+    // The first superblock in the row clears it. Empty when neither bank is needed.
+    std::vector<MvBanks> banks;
 };
 
 // The state of a picture while it is being coded (SVT-AV1's child PictureControlSet): block
@@ -285,6 +303,8 @@ struct CodingState {
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
+    // Per tile, the bytes it takes from the CDFs of each of the frame's primary alternatives.
+    std::vector<std::array<uint32_t, refs_per_frame>> tile_trial_bytes;
     // The CDFs every tile starts from (set_primary_ref_frame_and_ctx and init_coeff_cdfs), and
     // the final CDFs of the tiles the frame's saved CDFs come from: the first tile (the
     // context_update_tile_id the encoder signals) or the first 1 << numLog2 tiles to average.

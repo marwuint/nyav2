@@ -817,6 +817,42 @@ TxSet tx_set(TxSize const size, bool const is_inter, int const reduced) {
     return TxSet::Intra1;
 }
 
+TxType chroma_tx_type(
+    TxSize const size,
+    bool const is_inter,
+    bool const chroma_dctonly,
+    TxType const luma_type,
+    PredictionMode const uv_dir
+) {
+    if (chroma_dctonly) {
+        return DctDct;
+    }
+    // Spec Mode_To_Txfm, by intra mode.
+    static constexpr std::array<TxType, intra_mode_count> mode_to_txfm{
+        DctDct, // DC_PRED
+        AdstDct, // V_PRED
+        DctAdst, // H_PRED
+        DctDct, // D45_PRED
+        AdstAdst, // D135_PRED
+        AdstDct, // D113_PRED
+        DctAdst, // D157_PRED
+        DctAdst, // D203_PRED
+        AdstDct, // D67_PRED
+        AdstAdst, // SMOOTH_PRED
+        AdstDct, // SMOOTH_V_PRED
+        DctAdst, // SMOOTH_H_PRED
+        AdstAdst, // PAETH_PRED
+    };
+    TxType const type = is_inter ? luma_type : mode_to_txfm[to_index(uv_dir)];
+    // Spec is_tx_type_in_set: Tx_Type_In_Set_Intra holds every type for the two intra sets,
+    // whatever the mode; every other row is the set's own types.
+    TxSet const set = tx_set(size, is_inter, 0);
+    uint16_t const in_set = set == TxSet::Intra1 || set == TxSet::Intra2
+                                ? uint16_t{0xFFFF}
+                                : set_types({.tx_size = size, .is_inter = is_inter}, set);
+    return (in_set & type_bit(type)) != 0 ? type : DctDct;
+}
+
 // AV2 spec 5.20.8.2: the primary types each branch of transform_type can produce.
 uint16_t allowed_tx_types(TxTypeContext const& ctx, int const eob) {
     if (ctx.fsc_mode) {
