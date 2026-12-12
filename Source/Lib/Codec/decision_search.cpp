@@ -511,8 +511,8 @@ void SuperblockSearch::for_each_sample_row(BlockRect const& rect, int plane, Vis
 
 namespace {
 
-// Copies a run of the context: `from` and `to` are as long. A run is a few bytes (a block's
-// units along one side), so the copy is two moves that overlap, without a call.
+// Most context runs fit in two overlapping moves. Palette rows and the largest
+// superblock edges can be longer.
 void copy_context_run(std::span<std::byte const> const from, std::span<std::byte> const to) {
     size_t const n = from.size();
     auto const ends = [&](size_t piece) {
@@ -523,18 +523,10 @@ void copy_context_run(std::span<std::byte const> const from, std::span<std::byte
             to.end() - static_cast<ptrdiff_t>(piece)
         );
     };
-    if (n >= 16) {
-        size_t i = 0;
-        for (; i + 16 <= n; i += 16) {
-            std::copy_n(
-                from.begin() + static_cast<ptrdiff_t>(i),
-                16,
-                to.begin() + static_cast<ptrdiff_t>(i)
-            );
-        }
-        if (i < n) {
-            std::copy_n(from.end() - 16, 16, to.end() - 16);
-        }
+    if (n > 32) {
+        std::ranges::copy(from, to.begin());
+    } else if (n >= 16) {
+        ends(16);
     } else if (n >= 8) {
         ends(8);
     } else if (n >= 4) {
