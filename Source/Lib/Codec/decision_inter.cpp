@@ -1085,6 +1085,9 @@ struct SuperblockSearch::JointSearch {
     };
 
     std::inplace_vector<Result, 8> results;
+    int8_t target_ref = no_ref_frame;
+    Mv target_mv{};
+    SearchBlock target;
 };
 
 Mv SuperblockSearch::search_joint_mv(
@@ -1108,36 +1111,41 @@ Mv SuperblockSearch::search_joint_mv(
         census<"joint_vector_hit">();
         return found->mv;
     }
-    ConstInterPredView const other =
-        luma_list_prediction(block, key.fixed, key.other, block_filter(false), other_list);
-    PlaneRect const area =
-        plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
     census<"joint_vectors">();
-    // The other reference's prediction as samples: its average with itself.
-    PlaneView const
-        rounded(buffers_.inter_prediction[0].data(), other.width, other.width, other.height);
-    sequence_.kernels->compound_average(other, other, cwp_equal, rounded, sequence_.bit_depth);
-    // The source this reference would have to predict for the average of the two to equal the
-    // source: 2 * source - other (VVenC's bi-prediction refinement). Clipping it to the sample
-    // range changes the SAD of every prediction by the same amount, so not the best vector.
-    ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
-    int const max = max_sample(sequence_.bit_depth);
-    PlaneView const wanted(buffers_.joint_target.data(), area.width, area.width, area.height);
-    for (int y = 0; y < area.height; ++y) {
-        std::span<Sample const> const src =
-            source.row(area.y + y).subspan(static_cast<size_t>(area.x));
-        std::span<Sample const> const fixed = std::as_const(rounded).row(y);
-        std::span<Sample> const out = wanted.row(y);
-        for (size_t x = 0; x < out.size(); ++x) {
-            out[x] = static_cast<Sample>(std::clamp((2 * int{src[x]}) - int{fixed[x]}, 0, max));
+    if (search.target_ref != key.fixed || search.target_mv != key.other) {
+        census<"joint_target">();
+        ConstInterPredView const other =
+            luma_list_prediction(block, key.fixed, key.other, block_filter(false), other_list);
+        PlaneRect const area =
+            plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
+        // The other reference's prediction as samples: its average with itself.
+        PlaneView const
+            rounded(buffers_.inter_prediction[0].data(), other.width, other.width, other.height);
+        sequence_.kernels->compound_average(other, other, cwp_equal, rounded, sequence_.bit_depth);
+        // The source this reference would have to predict for the average of the two to equal the
+        // source: 2 * source - other (VVenC's bi-prediction refinement). Clipping it to the sample
+        // range changes the SAD of every prediction by the same amount, so not the best vector.
+        ConstPlaneView const source = std::as_const(picture_.source).coded_plane(0);
+        int const max = max_sample(sequence_.bit_depth);
+        PlaneView const wanted(buffers_.joint_target.data(), area.width, area.width, area.height);
+        for (int y = 0; y < area.height; ++y) {
+            std::span<Sample const> const src =
+                source.row(area.y + y).subspan(static_cast<size_t>(area.x));
+            std::span<Sample const> const fixed = std::as_const(rounded).row(y);
+            std::span<Sample> const out = wanted.row(y);
+            for (size_t x = 0; x < out.size(); ++x) {
+                out[x] = static_cast<Sample>(std::clamp((2 * int{src[x]}) - int{fixed[x]}, 0, max));
+            }
         }
+        search.target = {.source = wanted, .x = area.x, .y = area.y};
+        search.target_ref = key.fixed;
+        search.target_mv = key.other;
     }
-    SearchBlock const target{.source = wanted, .x = area.x, .y = area.y};
     std::array<FullpelMv, 1> const starts{fullpel(key.start)};
     constexpr std::array<int, 2> steps{2, 1};
     // The SAD against the wanted source is twice the error of the average.
     Mv const mv = search_vector(
-        target,
+        search.target,
         key.ref,
         pred,
         {.starts = starts, .steps = steps, .subpel_start = key.start, .rate_scale = 2}
