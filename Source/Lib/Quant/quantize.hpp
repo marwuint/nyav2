@@ -283,6 +283,11 @@ void scale_coefficients(std::span<Coeff const> coeff, std::span<int32_t const> s
     bits >= 0 && bits <= max_scale_bits
 ) NY_PRE(step.size() == coeff.size() && out.size() == coeff.size());
 
+[[nodiscard]] CoeffError coeff_error(
+    std::span<Coeff const> coeff,
+    std::span<Coeff const> dqcoeff
+) NY_PRE(dqcoeff.size() == coeff.size());
+
 } // namespace avx512
 
 } // namespace nyav2

@@ -108,6 +108,7 @@ constexpr KernelTable avx512_table = [] {
     table.sad_grid_row = avx512::sad_grid_row;
     table.dequantize_block = avx512::dequantize_block;
     table.scale_coefficients = avx512::scale_coefficients;
+    table.coeff_error = avx512::coeff_error;
     table.scan_end_scaled = avx512::scan_end_scaled;
     table.round_tcq_levels = avx512::round_tcq_levels;
     table.tcq_block_candidates = avx512::tcq_block_candidates;
