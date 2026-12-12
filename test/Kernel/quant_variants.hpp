@@ -3,6 +3,7 @@
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/rate_estimator.hpp"
+#include "Entropy/scan.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
@@ -675,10 +676,33 @@ inline void check_tcq_block_candidates(KernelTable const& table, std::mt19937& r
     });
 }
 
+// Check every possible truncation of every 2D scan against a forward walk.
+inline void check_diagonal_starts() {
+    for (size_t s = 0; s < tx_size_count; ++s) {
+        auto const size = static_cast<TxSize>(s);
+        auto const scan = scan_order(size, TxType::DctDct).scan;
+        int const width = txb_width(size);
+        int const height = txb_height(size);
+        int previous = -1;
+        int low = 0;
+        for (size_t c = 0; c < scan.size(); ++c) {
+            int const diagonal = (scan[c] / width) + (scan[c] % width);
+            if (diagonal != previous) {
+                low = static_cast<int>(c);
+                previous = diagonal;
+            }
+            auto const start =
+                tcq_block::diagonal_start(static_cast<int>(c), scan[c], txb_bwl(size), height);
+            CHECK(start.diagonal == diagonal && start.low == low);
+        }
+    }
+}
+
 // The walk of the search, after the scalar candidates. The variant's scratch holds junk where
 // nothing has been written. It must give the scalar walk's cost in every lane a path reaches,
 // and the same path.
 inline void check_tcq_block_walk(KernelTable const& table, std::mt19937& rng) {
+    check_diagonal_starts();
     auto const want_scratch = std::make_unique<TcqBlockScratch>();
     auto const got_scratch = std::make_unique<TcqBlockScratch>();
     TcqBlockPaths paths;
