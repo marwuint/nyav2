@@ -358,6 +358,7 @@ struct PictureControl {
     // estimation: what it measured (Codec/tpl.hpp).
     std::inplace_vector<SourceReference, max_tpl_references> lookahead_sources;
     TplStats tpl;
+    std::array<FullpelMv, max_references> scroll{};
     // The temporal filter (Codec/temporal_filter.hpp): the neighbours of a picture it filters,
     // chosen by initial rate control, the noise level of its source, from source-based
     // operations, and the buffer the picture manager gives it to filter into.

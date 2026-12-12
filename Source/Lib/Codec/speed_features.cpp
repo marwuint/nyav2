@@ -99,6 +99,7 @@ constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> narrow_motion_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> screen_scroll_ladder{       1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0};
 // Subtracted from the search levels of pictures no other picture refers to, because their
 // quality does not propagate.
 constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
@@ -158,6 +159,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "tx_type_net_inter", .field = &PictureFeatures::tx_type_net_inter, .maximum = 255},
     {.name = "tx_type_net_intra", .field = &PictureFeatures::tx_type_net_intra, .maximum = 255},
     {.name = "intra_rank_level", .field = &PictureFeatures::intra_rank_level, .maximum = 2},
+    {.name = "screen_scroll", .field = &PictureFeatures::screen_scroll, .maximum = 1},
     {.name = "tcq_start_pruning", .field = &PictureFeatures::tcq_start_pruning, .maximum = 1},
     {.name = "inter_rank_level", .field = &PictureFeatures::inter_rank_level, .maximum = 1},
     {
@@ -363,6 +365,7 @@ PictureFeatures derive_picture_features(
         .restoration_level = restoration_ladder[p],
         .gdf_level = gdf_ladder[p],
         .motion_window_reduction = narrow_motion_ladder[p],
+        .screen_scroll = screen_scroll_ladder[p],
     };
     if (ext_partitions_ladder[p] == 0) {
         features.ext_partition_level = 0;

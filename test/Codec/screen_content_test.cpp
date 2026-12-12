@@ -60,10 +60,29 @@ void check_detector(BitDepth depth) {
     CHECK(!detect_screen_content(plane.subview(0, 0, 8, 8), depth));
 }
 
+void check_scroll() {
+    constexpr int side = 384;
+    std::array<Sample, area(side, side)> data{};
+    PlaneView const plane(data.data(), side, side, side);
+    uint32_t state = 1;
+    for (Sample& value : data) {
+        state = (state * 1664525U) + 1013904223U;
+        value = static_cast<Sample>(state >> 22U);
+    }
+    auto const origin = plane.subview(0, 0, 256, 256);
+    auto const across = plane.subview(117, 0, 256, 256);
+    auto const down = plane.subview(0, 81, 256, 256);
+    CHECK(screen_scroll(origin, origin) == FullpelMv{});
+    CHECK(screen_scroll(across, origin) == FullpelMv{.col = 117});
+    CHECK(screen_scroll(origin, down) == FullpelMv{.row = -81});
+    CHECK((screen_scroll(across, down) == FullpelMv{.row = -81, .col = 117}));
+}
+
 } // namespace
 
 int main() {
     check_detector(nyav2::BitDepth::Eight);
     check_detector(nyav2::BitDepth::Ten);
+    check_scroll();
     return check_result();
 }

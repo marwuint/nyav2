@@ -1096,11 +1096,16 @@ Mv SuperblockSearch::search_new_mv(
         .x = area.x,
         .y = area.y,
     };
-    std::inplace_vector<FullpelMv, max_motion_centres + 1> starts{fullpel(pred)};
+    std::inplace_vector<FullpelMv, max_motion_centres + 2> starts{fullpel(pred)};
     for (FullpelMv const centre : centres) {
         if (std::ranges::find(starts, centre) == starts.end()) {
             starts.push_back(centre);
         }
+    }
+    FullpelMv const scroll = picture_.scroll[static_cast<size_t>(ref)];
+    if (picture_.screen_content && scroll != FullpelMv{}
+        && std::ranges::find(starts, scroll) == starts.end()) {
+        starts.push_back(scroll);
     }
     constexpr std::array<int, 5> steps{16, 8, 4, 2, 1};
     int const radius = std::max<int>(1, picture_.features.motion_search_radius);

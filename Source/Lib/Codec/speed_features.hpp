@@ -313,6 +313,8 @@ struct PictureFeatures {
     uint8_t gdf_level = 0;
     // Narrow the finer hierarchical steps and halve the final open-loop radius.
     uint8_t motion_window_reduction = 0;
+    // 1 adds a shared integer scroll vector from each available lookahead source.
+    uint8_t screen_scroll = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };

@@ -40,6 +40,36 @@ def dots(scratch: Path, depth: int, width: int, height: int, background: int) ->
     return clip
 
 
+def check_scroll(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: int) -> None:
+    # Antialiased marks on a white page under a fixed header. Most tiles are unique.
+    width, height = 320, 192
+    fmt = conformance.FrameFormat(width, height, depth)
+    clip = scratch / "scroll.y4m"
+    tag = "420p10" if depth == 10 else "420"
+    with clip.open("wb") as out:
+        out.write(f"YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C{tag}\n".encode())
+        for frame in range(3):
+            out.write(b"FRAME\n")
+            dy = 16 * frame if depth == 10 else 0
+            samples = [
+                230 if y < 48 + dy or (x * 19 + y * 31 + x * y) % 97 >= 18 else 16 + (x * 7 + y * 13) % 150
+                for y in range(dy, height + dy) for x in range(76 * frame, width + 76 * frame)
+            ] + [128] * (width * height // 2)
+            out.write(bytes(samples) if depth == 8 else struct.pack(f"<{len(samples)}H", *(4 * v for v in samples)))
+    stream, recon = scratch / "scroll.ivf", scratch / "scroll.yuv"
+    trials = []
+    for mode, level, threads in (("auto", "0", 1), ("auto", "1", 1), ("force", "1", 4)):
+        encode(encoder, clip, stream, recon, 145, threads, [
+            "--screen-content", mode, "--preset", "8", "--speed-feature", f"screen_scroll={level}",
+        ])
+        trials.append((stream.read_bytes(), recon.read_bytes()))
+        errors = judge(stream, recon, fmt, decoders, scratch)
+        if errors:
+            raise AssertionError(errors)
+    if trials[1] != trials[2] or len(trials[1][0]) >= len(trials[0][0]):
+        raise AssertionError("scrolling screen detection or motion search failed")
+
+
 def check_idtx_scans(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: int) -> None:
     # Wide32 and High32 can signal IDTX without FSC. At the top left the ordinary
     # transform search has identical neighbours and residuals with either flag.
@@ -162,6 +192,7 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
         scratch = Path(temp)
         check_mixed_intra(encoder, decoders, scratch)
         for depth in (8, 10):
+            check_scroll(encoder, decoders, scratch, depth)
             check_idtx_scans(encoder, decoders, scratch, depth)
             check_fsc(encoder, decoders, scratch, depth)
             clip = scratch / "screen.y4m"

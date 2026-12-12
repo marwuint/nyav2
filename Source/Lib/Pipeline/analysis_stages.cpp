@@ -415,6 +415,19 @@ class MotionEstimation final : public ParallelStage {
     }
 
     void finish(PictureControl& picture) const override {
+        picture.scroll.fill({});
+        if (picture.screen_content && picture.features.screen_scroll != 0) {
+            for (SourceReference const& ref : picture.lookahead_sources) {
+                auto const& order = picture.plan.references;
+                auto const slot = std::ranges::find(order, ref.display_order) - order.begin();
+                NY_ASSERT(
+                    std::cmp_less(slot, order.size())
+                    && ref.picture->display_order == ref.display_order
+                );
+                picture.scroll[static_cast<size_t>(slot)] =
+                    screen_scroll(picture.source.plane(0), ref.picture->source.plane(0));
+            }
+        }
         picture.tpl.analysed = enabled_;
         if (enabled_) {
             for (TplBlock const& block : picture.tpl.blocks) {
