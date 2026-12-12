@@ -57,6 +57,13 @@ and with one, a cap on the constant quantizer, and a constant bitrate in low del
 buffer. Each must change the stream the constant quantizer gives. Forced key pictures stand in
 for scene cuts: inside a mini-GOP, two in a row, in an open GOP and in low delay.
 
+The tools the decoder derives get cases last: the bank of recent vectors in random access and
+low delay, in tiles, at presets that read two entries of a vector stack and in the full search;
+and chroma transform types in key frames and inter frames, at presets that search
+few, the networks' and every luma type. The choices a frame header signals follow: each
+interpolation filter for every inter frame and the filter chosen by comparison, then a signalled
+primary reference with each way of saving CDFs.
+
 All the other cases code every picture as a key frame (--keyint 1).
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
@@ -208,6 +215,9 @@ def cases() -> list[Case]:
     matrix += lookahead_cases(len(matrix))
     matrix += quantizer_cases(len(matrix))
     matrix += rate_cases(len(matrix))
+    street_off = len(matrix)
+    matrix += derived_tool_cases(street_off)
+    matrix += frame_choice_cases(street_off)
     matrix += filter_search_cases(len(matrix))
     # The searches must actually select a filter. Test each against an unfiltered
     # reconstruction and the full chain on tile boundaries.
@@ -234,6 +244,9 @@ def cases() -> list[Case]:
              clip=clip, origin=origin, chroma_from_luma="line", differs_from=control),
         Case((202, 118), 8, QPS[0], ["--speed-feature", "cctx_level=2", "--rate-model", "exact"],
              frames=5, clip=clip, origin=origin),
+        # A rotated pair must use the same derived primary type as independent U and V.
+        Case((176, 144), 10, QPS[0], ["--preset", "6", "--speed-feature", "cctx_level=2",
+              "--chroma-tx-types", "1", "--ref-mv-bank", "1"], frames=5, clip=clip, origin=origin),
     ]
     # Turn off intra IST so that only an inter block can choose a secondary kernel.
     inter_ist = ["--ist", "0", "--speed-feature", "inter_ist_level=1", "--decision-log", "{log}"]
@@ -589,6 +602,116 @@ def rate_cases(first: int) -> list[Case]:
     ]
 
 
+STREET = "old_town_cross_1080p50-48f-10b.y4m"
+# Every tool of derived_tool_cases and frame_choice_cases off, whatever the preset says. A case
+# that turns one on gives its option after these, and the last one given counts.
+TOOLS_OFF = ["--ref-mv-bank", "0", "--chroma-tx-types", "0", "--speed-feature", "inter_frame_filter=0",
+             "--speed-feature", "primary_ref_search=0"]
+
+
+def derived_tool_cases(first: int) -> list[Case]:
+    """The tools the decoder derives, each forced on; `first` is the index of the first. The
+    street cut codes compounds, skip mode and cached decisions next to other neighbours than the
+    search saw; each tool must change its stream."""
+    ra = ["--pred-structure", "ra"]
+    ld = ["--pred-structure", "ld"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+    street = [*ra, "--hierarchical-levels", "3", "--preset", "8", "--sb-size", "64"]
+    street_off = first
+    bank = ["--ref-mv-bank", "1"]
+    chroma = ["--chroma-tx-types", "1"]
+    clip, origin = TEXTURE
+    return [
+        Case((384, 256), 10, 145, [*street, *TOOLS_OFF], frames=9, clip=STREET, origin=(1280, 824)),
+        # The bank of recent vectors. It follows the decode order: across the superblocks of a
+        # row, from the row above at each superblock, and empty again at each row of each tile.
+        # Preset 8 reads two entries of a stack and the full policy every one.
+        Case((384, 256), 10, 145, [*street, *TOOLS_OFF, *bank], frames=9, clip=STREET, origin=(1280, 824),
+             differs_from=street_off),
+        Case((384, 256), 10, 145, [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *bank], frames=7,
+             clip=STREET, origin=(1280, 824)),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--preset", "6", "--sb-size", "64", *bank],
+             frames=9, pan=(12, 6)),
+        Case(small, 8, FILTER_QP, [*ld, "--hierarchical-levels", "2", *tiles, "--refs", "1", *bank], frames=7,
+             pan=(-10, 14)),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128", *bank],
+             frames=13, pan=(4, 2)),
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL, *bank], frames=2, pan=(2, 2)),
+        # Chroma transform types (enable_chroma_dctonly off). An inter block's chroma takes its
+        # first luma transform's type, so the cases run presets that search luma types: 8 two, 6
+        # and 4 the networks', and the full search every type of the set, which reaches the
+        # identity and the one-dimensional types and their scans. An intra block's takes the
+        # type of its chroma mode: key frames at both depths and sizes, in tiles and with chroma
+        # from luma.
+        Case((384, 256), 10, 145, [*street, *TOOLS_OFF, *chroma], frames=9, clip=STREET, origin=(1280, 824),
+             differs_from=street_off),
+        Case(small, 10, QPS[0], [*ra, "--hierarchical-levels", "2", "--preset", "4", "--sb-size", "64", *chroma],
+             frames=3, clip=STREET, origin=(1280, 824)),
+        Case(small, 8, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *chroma], frames=3,
+             clip=STREET, origin=(1280, 824)),
+        Case(odd, 10, FILTER_QP, [*ra, "--hierarchical-levels", "3", "--preset", "6", *chroma], frames=9, pan=(12, 6)),
+        *[Case(size, depth, qp, [*ALL_INTRA, *chroma]) for size in SIZES for depth in (8, 10) for qp in QPS],
+        Case(small, 10, QPS[0], [*ALL_INTRA, "--preset", "6", *tiles, *chroma], clip=clip, origin=origin),
+        Case(odd, 8, QPS[0], [*ALL_INTRA, "--cfl", "1", "--mhccp", "1", *chroma], clip=clip, origin=origin,
+             chroma_from_luma="curve"),
+        Case((72, 40), 10, QPS[0], [*ld, "--hierarchical-levels", "1", *FULL, *chroma], frames=2, pan=(2, 2)),
+    ]
+
+
+def frame_choice_cases(street_off: int) -> list[Case]:
+    """The choices an inter frame's header signals, each forced away from its default;
+    `street_off` is the case of the street cut with every one at its default."""
+    ra = ["--pred-structure", "ra"]
+    ld = ["--pred-structure", "ld"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+    street = [*ra, "--hierarchical-levels", "3", "--preset", "8", "--sb-size", "64", *TOOLS_OFF]
+    clip, origin = TEXTURE
+
+    def filt(level: int) -> list[str]:
+        return ["--speed-feature", f"inter_frame_filter={level}"]
+
+    def primary(level: int) -> list[str]:
+        return ["--speed-feature", f"primary_ref_search={level}"]
+
+    return [
+        # interpolation_filter. Levels 1 to 3 name EIGHTTAP_SMOOTH, EIGHTTAP_SHARP and BILINEAR
+        # for every inter frame, which must change the stream; 4 to 6 compare the first three
+        # on a sample of blocks. The cuts move by fractions of a sample, with compounds and skip
+        # mode (which keeps its own filter), in tiles and at 8 bits.
+        *[Case((384, 256), 10, 145, [*street, *filt(level)], frames=9, clip=STREET, origin=(1280, 824),
+               differs_from=street_off) for level in (1, 2, 3)],
+        Case((384, 256), 10, 145, [*street, *filt(6)], frames=9, clip=STREET, origin=(1280, 824)),
+        Case((384, 256), 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *filt(4)], frames=7,
+             clip=STREET, origin=(1280, 824)),
+        Case(small, 8, FILTER_QP, [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128", *filt(1)],
+             frames=13, clip=clip, origin=origin),
+        Case(odd, 10, QPS[0], [*ra, "--hierarchical-levels", "3", "--preset", "6", "--sb-size", "64", *filt(2)],
+             frames=5, clip=clip, origin=origin),
+        Case(small, 8, QPS[0], [*ld, "--hierarchical-levels", "2", "--preset", "6", *tiles, *filt(5)], frames=5,
+             clip=clip, origin=origin),
+        # primary_ref_frame. Level 3 signals another inter reference than the decoder derives in
+        # every frame that has one, which must change the stream: with the saved CDFs of one
+        # tile, of the averaged tiles and of two frames blended, where the signalled reference
+        # also changes the one blended with it. Levels 1 and 2 signal one only where its CDFs
+        # code the frame in fewer bytes.
+        Case((384, 256), 10, 145, [*street, *primary(3)], frames=9, clip=STREET, origin=(1280, 824),
+             differs_from=street_off),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "4", "--refs", "7", "--sb-size", "128",
+                                "--cdf-averaging", "frames", *primary(3)], frames=17, clip=clip, origin=origin),
+        Case(small, 10, FILTER_QP, [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "frames",
+                                    *primary(3)], frames=9, clip=clip, origin=origin),
+        Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", *tiles, "--cdf-averaging", "tiles", *primary(3)],
+             frames=9, clip=STREET, origin=(1280, 824)),
+        Case(odd, 8, QPS[0], [*ra, "--hierarchical-levels", "3", "--cdf-averaging", "off", *primary(3)], frames=9,
+             pan=(4, 2)),
+        Case(small, 8, QPS[0], [*ra, "--hierarchical-levels", "3", *tiles, "--cdf-averaging", "frames", *primary(2)],
+             frames=9, clip=clip, origin=origin),
+        Case(odd, 10, FILTER_QP, [*ld, "--hierarchical-levels", "2", *primary(1)], frames=7, pan=(12, 6)),
+    ]
+
+
 def filter_search_cases(first: int) -> list[Case]:
     """Streams whose deblocking offsets and CDEF parameters a search chooses; `first` is the
     index of the first. Each stream must differ from the one the configured parameters give."""
@@ -721,7 +844,6 @@ def inter_cases(first: int) -> list[Case]:
 
 
 # Street content whose blocks choose compounds, for the inter tools.
-STREET = ("old_town_cross_1080p50-48f-10b.y4m", (1280, 824))
 
 
 def inter_tool_cases(first: int) -> list[Case]:
@@ -729,7 +851,7 @@ def inter_tool_cases(first: int) -> list[Case]:
     without it; `first` is the index of the first."""
     ra = ["--pred-structure", "ra", "--hierarchical-levels", "3", "--preset", "8"]
     ld = ["--pred-structure", "ld", "--hierarchical-levels", "2", "--preset", "8"]
-    clip, origin = STREET
+    clip, origin = STREET, (1280, 824)
     size = (384, 256)
 
     def forced(structure: list[str], feature: str, plain: int, frames: int) -> Case:
@@ -742,6 +864,9 @@ def inter_tool_cases(first: int) -> list[Case]:
     cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
     wedge = ["--wedge", "1", "--speed-feature", "inter_wedge_level=3"]
     middle = ["--pred-structure", "ra", "--hierarchical-levels", "2", "--preset", "8", "--scd", "0"]
+    # Keep CDEF fixed so the projected references match the repeated picture closely
+    # enough to select header-only TIP output.
+    repeated = [*middle, "--tip", "1", "--speed-feature", "cdef_level=0"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
@@ -781,6 +906,39 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=5, clip=clip, origin=origin, brighten=True),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--tip", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--tip", "1"], frames=5),
+        # A repeated picture makes header-only TIP output cheaper than coding its tiles.
+        Case((176, 144), 10, 145, repeated, frames=5, fade=(0, 0, 0, 0, 0)),
+        Case((176, 144), 10, 145, [*repeated, "--tip-output", "1"],
+             frames=5, fade=(0, 0, 0, 0, 0), smaller_than=first + 26),
+        Case(size, 10, 145, [*ra, "--tip", "1", "--tip-output", "1", "--inter-intra", "1",
+                              "--switchable-filter", "1", "--flex-mvres", "1", "--jmvd", "1",
+                              "--adaptive-mvd", "1", "--mvd-sign-derive", "1"], frames=9, clip=clip, origin=origin),
+        Case(size, 10, 145, [*ra, "--inter-intra", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--inter-intra", "1"], frames=3, divided=True),
+        Case(size, 10, 145, [*ra, "--inter-intra", "1", "--switchable-filter", "1", "--jmvd", "1",
+                              "--flex-mvres", "1", "--adaptive-mvd", "1", "--mvd-sign-derive", "1"],
+             frames=9, clip=clip, origin=origin),
+        Case(size, 10, 145, [*ra, "--switchable-filter", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--switchable-filter", "1",
+                                   "--speed-feature", "inter_frame_filter=6"], frames=5),
+        Case(size, 10, 145, [*ra, "--jmvd", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--adaptive-mvd", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--jmvd", "1", "--adaptive-mvd", "1", "--flex-mvres", "1",
+                              "--mvd-sign-derive", "1"], frames=9, clip=clip, origin=origin),
+        Case((176, 144), 8, 125, ["--preset", "6", "--jmvd", "1", "--adaptive-mvd", "1"], frames=5),
+        Case(size, 10, 145, [*ra, "--flex-mvres", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case((176, 144), 8, 125, ["--preset", "6", "--flex-mvres", "1"], frames=5),
+        # Both banks share the row reset and the rollback of a trial partition. Exercise
+        # the tile boundary and the saved models on a zoom as well as a moving scene.
+        Case(size, 10, 125, [*ra, "--ref-mv-bank", "1", "--warp-mv", "1", "--warp-delta", "1",
+                              "--warp-extend", "1"], frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ra, "--ref-mv-bank", "1", "--warp-mv", "1", "--warp-delta", "1",
+                              "--warp-extend", "1", "--local-warp", "1", "--global-motion", "1", "--bawp", "1",
+                              "--tip", "1", "--inter-intra", "1", "--switchable-filter", "1", "--flex-mvres", "1",
+                              "--jmvd", "1", "--adaptive-mvd", "1", "--mvd-sign-derive", "1",
+                              "--tile-columns", "2", "--sb-size", "64"], frames=9, clip=clip, origin=origin),
     ]
 
 

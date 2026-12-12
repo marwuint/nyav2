@@ -164,7 +164,7 @@ void SuperblockSearch::add_warp_candidates(PartitionBlock const& block) {
     int tried = 0;
     for (size_t i = 0; i < plain && tried < 3; ++i) {
         InterCandidate const seed = candidates[i];
-        if (seed.choice.refs[1] != no_ref_frame) {
+        if (seed.choice.refs[0] == tip_frame || seed.choice.refs[1] != no_ref_frame) {
             continue;
         }
         auto const& prediction = buffers_.inter_predictions[seed.prediction];

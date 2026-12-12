@@ -749,6 +749,76 @@ constexpr std::array tool_options{
         },
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
+    ToolOption{
+        .name = "--tip-output",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.tip_output;
+        },
+        .help = "allow header-only TIP output with --tip 1",
+    },
+    ToolOption{
+        .name = "--tip",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.tip;
+        },
+        .help = "temporal interpolated prediction",
+    },
+    ToolOption{
+        .name = "--inter-intra",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.inter_intra;
+        },
+        .help = "blend inter prediction with an intra predictor using smooth masks or wedges",
+    },
+    ToolOption{
+        .name = "--switchable-filter",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.switchable_filter;
+        },
+        .help = "choose the interpolation filter per block",
+    },
+    ToolOption{
+        .name = "--mvd-sign-derive",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.mvd_sign_derive;
+        },
+        .help = "derive the final sign for coarse motion vector differences",
+    },
+    ToolOption{
+        .name = "--adaptive-mvd",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.adaptive_mvd;
+        },
+        .help = "adaptive motion vector differences (enable_adaptive_mvd)",
+    },
+    ToolOption{
+        .name = "--jmvd",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.jmvd;
+        },
+        .help = "project one coded difference onto the other compound reference",
+    },
+    ToolOption{
+        .name = "--flex-mvres",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.flex_mvres;
+        },
+        .help = "per-block motion vector precision (enable_flex_mvres)",
+    },
+    ToolOption{
+        .name = "--ref-mv-bank",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.derived_tools.ref_mv_bank;
+        },
+        .help = "the bank of recent motion vectors in the vector stacks (enable_refmvbank)",
+    },
+    ToolOption{
+        .name = "--chroma-tx-types",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.derived_tools.chroma_tx_types;
+        },
+        .help = "chroma transform types the decoder derives (enable_chroma_dctonly off)",
+    },
 };
 
 struct DecisionOption {
@@ -824,13 +894,10 @@ constexpr std::array decision_options{
                 return true;
             },
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
-                "intra or inter pictures only; repeatable. Features: partition_none_stop, "
-                "ccso_level, "
-                "restoration_level, "
-                "gdf_level, "
-                "cctx_level, "
-                "inter_ist_level, "
-                "inter_tx_partition_level, "
+                "intra or inter pictures only, repeatable. Features include ccso_level, "
+                "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
+                "inter_wedge_level, inter_joint_search, inter_frame_filter, partition_none_stop, "
+                "primary_ref_search, cctx_level, inter_ist_level, inter_tx_partition_level, "
                 "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{

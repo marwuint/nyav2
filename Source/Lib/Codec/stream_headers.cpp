@@ -4,6 +4,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/frame_quantization.hpp"
 #include "Codec/segmentation.hpp"
+#include "Codec/tip_prediction.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -106,8 +107,10 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
     tools.enable_idtx_intra = tools.enable_fsc;
     tools.enable_intra_ist = sequence.intra_tools.ist;
     tools.enable_inter_ist = sequence.enable_inter_ist;
-    // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
-    tools.enable_chroma_dctonly = true;
+    // Without the tool mode decision codes chroma with DCT_DCT only. A monochrome sequence
+    // infers the flag 0.
+    tools.enable_chroma_dctonly =
+        sequence.format != ChromaFormat::Yuv400 && !sequence.derived_tools.chroma_tx_types;
     tools.enable_inter_ddt = sequence.enable_inter_ddt;
     tools.reduced_tx_part_set = false;
     tools.enable_cctx = sequence.enable_cctx;
@@ -133,18 +136,14 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
         .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(sequence)),
     };
     header.film_grain_params_present = false;
-    // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
-    // translational and warped prediction from one reference or compounds of two, with one
-    // interpolation filter and one vector precision per frame, and the tools of the
-    // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
-    // syntax: TIP, BRU, inter-intra, the implicit
-    // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
-    // differences, per-block precision and the bank of recent vectors.
+    // The references are the planner's slots (`ref_frame_idx`).
+    // The sequence enables the inter tools the search can use. The bank of recent
+    // vectors has no block syntax. The vector stacks read it.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
     inter.enabled_motion_modes = {
-        .interintra = false,
+        .interintra = sequence.inter_tools.inter_intra,
         .local_warp = sequence.inter_tools.local_warp,
         // Single-reference LOCALWARP is a WARP_NEWMV, gated by DELTAWARP.
         .delta_warp = sequence.inter_tools.local_warp || sequence.inter_tools.warp_delta
@@ -153,18 +152,22 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
     };
     inter.enable_six_param_warp_delta = sequence.inter_tools.warp_delta;
     inter.enable_masked_compound = sequence.inter_tools.wedge;
-    inter.enable_refmvbank = false;
+    inter.enable_refmvbank = sequence.derived_tools.ref_mv_bank;
     inter.tip = TipMode::Disabled;
-    inter.enable_tip_hole_fill = false;
+    if (sequence.inter_tools.tip) {
+        inter.tip =
+            sequence.inter_tools.tip_output ? TipMode::Enabled : TipMode::EnabledWithoutOutput;
+    }
+    inter.enable_tip_hole_fill = sequence.inter_tools.tip;
     inter.enable_tip_refinemv = false;
     inter.enable_bawp = sequence.inter_tools.bawp;
     inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
     inter.enable_refinemv = false;
-    inter.enable_adaptive_mvd = false;
-    inter.enable_mvd_sign_derive = false;
-    inter.enable_flex_mvres = false;
+    inter.enable_adaptive_mvd = sequence.inter_tools.adaptive_mvd;
+    inter.enable_mvd_sign_derive = sequence.inter_tools.mvd_sign_derive;
+    inter.enable_flex_mvres = sequence.inter_tools.flex_mvres;
     inter.enable_global_motion = sequence.inter_tools.global_motion;
     inter.enable_bru = false;
     return header;
@@ -250,12 +253,22 @@ FrameHeader make_frame_header(
     frame.implicit_output = plan.implicit_output;
     frame.refresh_frame_flags = refresh;
     InterFrameParams& inter = frame.inter.emplace();
-    inter.primary_ref_frame = primary_ref_choose;
+    inter.primary_ref_frame = choice.primary_ref_frame;
     inter.ref_frame_idx.emplace(plan.reference_slots.begin(), plan.reference_slots.end());
     inter.use_ref_frame_mvs = choice.use_ref_frame_mvs;
     inter.opfl_refine = header.inter.opfl_refine;
+    if (choice.tip) {
+        inter.tip = TipParams{.mode = *choice.tip, .allow_hole_fill = true};
+        if (*choice.tip == TipFrameMode::AsOutput) {
+            set_tip_output_header(frame, picture);
+            return frame;
+        }
+    }
     inter.mv_precision = choice.mv_precision;
-    inter.interpolation_filter = InterpolationFilter::EightTap;
+    inter.interpolation_filter =
+        picture.features.switchable_filter
+            ? InterpolationFilter::Switchable
+            : static_cast<InterpolationFilter>(picture.frame.inter.interpolation_filter);
     inter.motion_modes = header.inter.enabled_motion_modes;
     inter.allow_warpmv_mode = inter.motion_modes.delta_warp;
     inter.global_motion = choice.global_motion;
@@ -273,6 +286,10 @@ void write_frame_temporal_unit(
     std::span<std::vector<uint8_t> const> tiles
 ) {
     write_obu(out, {.type = ObuType::TemporalDelimiter}, {});
+    if (frame.obu_type == ObuType::RegularTip || frame.obu_type == ObuType::LeadingTip) {
+        write_frame_header_obu(out, header, context, frame, {});
+        return;
+    }
     if (frame.frame_type == FrameType::Key) {
         write_sequence_header_obu(out, header, 0);
     }

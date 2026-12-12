@@ -48,8 +48,30 @@ struct InterToolSet {
     bool global_motion = false;
     bool bawp = false;
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
+    bool tip_output = false; // allow header-only TIP output with --tip 1
+    bool tip = false; // temporal interpolated prediction
+    bool inter_intra = false; // smooth and wedge inter-intra prediction
+    bool switchable_filter = false; // choose the interpolation filter per block
+    bool mvd_sign_derive = false; // derive the final sign for coarse motion vector differences
+    bool adaptive_mvd = false; // adaptive motion vector differences (enable_adaptive_mvd)
+    bool jmvd = false; // project one coded difference onto the other compound reference
+    bool flex_mvres = false; // per-block motion vector precision (enable_flex_mvres)
 
     friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;
+};
+
+// The tools the sequence header turns on that need no search of their own: the decoder derives
+// what they add from what the stream already codes.
+struct DerivedToolSet {
+    // enable_refmvbank: the bank of the vectors of recently coded blocks, which the vector
+    // stacks read after the spatial and temporal candidates.
+    bool ref_mv_bank = false;
+    // enable_chroma_dctonly off: a chroma transform takes the type the decoder derives, an inter
+    // block's from its first luma transform and an intra block's from its chroma mode. Off,
+    // every chroma transform is DCT_DCT.
+    bool chroma_tx_types = false;
+
+    friend constexpr bool operator==(DerivedToolSet const&, DerivedToolSet const&) = default;
 };
 
 // Choices that hold for the whole sequence.
@@ -66,6 +88,7 @@ struct SequenceFeatures {
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
     IntraToolSet intra_tools{};
     InterToolSet inter_tools{};
+    DerivedToolSet derived_tools{};
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the
@@ -237,6 +260,11 @@ struct PictureFeatures {
     // 1 the best pair and its best wedge; 2 the best two pairs, two wedges each; 3 every
     // pair, four wedges each.
     uint8_t inter_wedge_level = 0;
+    bool inter_intra = false;
+    bool switchable_filter = false;
+    bool adaptive_mvd = false;
+    bool jmvd = false;
+    bool flex_mvres = false;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
     // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the
@@ -244,6 +272,19 @@ struct PictureFeatures {
     uint8_t inter_ref_frame_mvs = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
+    // interpolation_filter of an inter frame. 0 to 3 are that value: EIGHTTAP, EIGHTTAP_SMOOTH,
+    // EIGHTTAP_SHARP, BILINEAR. From 4 it is the one of EIGHTTAP and EIGHTTAP_SHARP with the
+    // least motion-compensated error on a sample of blocks (`choose_interpolation_filter`):
+    // those of every fourth 64x64 area of every fourth row at 4, every second of every second
+    // row at 5 and every area at 6.
+    uint8_t inter_frame_filter = 0;
+    // primary_ref_frame of an inter frame, the reference whose saved CDFs it starts from: 0 the
+    // one the decoder derives; from 1 the one whose CDFs code the frame's tiles in the fewest
+    // bytes, among the derived one and the decoder's second choice at 1, and among every
+    // inter reference at 2. Each candidate costs one more pass of the tile writer. 3 signals
+    // the best of the other inter references even where the derived one is cheaper: it loses
+    // bytes, and exists so that tests reach the signalled header.
+    uint8_t primary_ref_search = 0;
     // The search of DfDeltaQ (`preset_deblock_plan` in Codec/filter_search.hpp): 0 the
     // configured offsets, 1 to 4 a search on more pictures, rows and offsets.
     uint8_t deblock_level = 0;
