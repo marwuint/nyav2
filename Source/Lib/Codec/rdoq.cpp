@@ -512,91 +512,48 @@ struct Evaluated {
     int64_t zero_distortion = 0; // the distortion of all-zero levels
 };
 
-// The quantizer of every raster position of a block, as `dequantize_levels` leaves it.
+// Bit 1 of the TCQ state at each raster position below the end of block.
 using Quantizers = std::array<uint8_t, rdoq_max_coeffs>;
 
-// `rdoq_dequantize` of levels that end at `eob`. With TCQ, `states` (by scan index, as
-// `SearchPath::states`) are the states the levels visit, when the caller has them, and
-// `quantizer` receives the quantizer (bit 1 of the state) of each position below `eob` in
-// scan order, which the rate of the levels reads too.
-int dequantize_levels(
+void dequantize_levels(
     RdoqBlock const& block,
     std::span<Coeff const> levels,
-    int const eob,
     std::span<Coeff> dqcoeff,
-    Quantizers& quantizer,
-    std::span<uint8_t const> states = {}
+    std::span<uint8_t const> quantizer
 ) {
-    CoeffRateContext const& ctx = *block.rate;
-    std::span<int16_t const> const scan = ctx.scan.scan;
     std::span<Coeff const> indices = levels;
     // Filled below for the block's positions.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<Coeff, rdoq_max_coeffs> tcq_indices;
     // NOLINTEND(cppcoreguidelines-pro-type-member-init)
-    if (ctx.use_tcq) {
-        // Spec 7.14.4: with TCQ the index is 2 * level - (state >> 1 & 1). The quantizer of a
-        // position that holds a level is set here; the kernel reads no other.
-        if (!states.empty()) {
-            for (int c = 0; c < eob; ++c) {
-                quantizer[as_index(scan[as_index(c)])] =
-                    static_cast<uint8_t>((states[as_index(c)] >> 1) & 1);
-            }
-        } else {
-            int state = 0;
-            for (int c = eob - 1; c >= 0; --c) {
-                auto const pos = as_index(scan[as_index(c)]);
-                quantizer[pos] = static_cast<uint8_t>((state >> 1) & 1);
-                int32_t const level = levels[pos];
-                state = tcq_step(tcq_transitions(level, level), state);
-            }
-        }
+    if (block.rate->use_tcq) {
         std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
-        block.kernels
-            ->tcq_indices(levels, std::span{quantizer}.first(levels.size()), signed_indices);
+        block.kernels->tcq_indices(levels, quantizer, signed_indices);
         indices = signed_indices;
     }
     block.kernels->dequantize_block(
         indices,
         block.quant.quantizer.dequant,
         block.quant.matrices.inverse,
-        block.quant.log_scale + static_cast<int>(ctx.use_tcq),
+        block.quant.log_scale + static_cast<int>(block.rate->use_tcq),
         block.depth,
         dqcoeff
     );
-    return eob;
 }
 
-// Fills `dqcoeff` from `levels` as the decoder does and returns the exact cost. `states`, when
-// given, holds the TCQ state the search chose before each scan index; the replay must agree.
+// The decoder and the rate estimator use the same quantizer at each position.
 Evaluated evaluate(
     RdoqBlock const& block,
     std::span<Coeff const> levels,
     std::span<Coeff> dqcoeff,
-    std::span<uint8_t const> states,
-    int const eob = -1 // the end of block of `levels` when the caller knows it
+    std::span<uint8_t const> quantizer,
+    int const eob
 ) {
     CoeffRateContext const& ctx = *block.rate;
     Evaluated e;
-    // Set by `dequantize_levels` for the positions the rate reads.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-    [[gnu::uninitialized]] Quantizers quantizer;
-    e.eob = dequantize_levels(
-        block,
-        levels,
-        eob >= 0 ? eob : end_of_block(levels, ctx.scan.scan),
-        dqcoeff,
-        quantizer,
-        states
-    );
-    NY_ASSERT(e.eob == end_of_block(levels, ctx.scan.scan));
-    if (!states.empty()) {
-        int state = 0;
-        for (int c = e.eob - 1; c >= 0; --c) {
-            NY_ASSERT(state == states[as_index(c)]);
-            state = tcq_next_state(state, std::abs(levels[as_index(ctx.scan.scan[as_index(c)])]));
-        }
-    }
+    e.eob = eob;
+    NY_ASSERT(eob == end_of_block(levels, ctx.scan.scan));
+    dequantize_levels(block, levels, dqcoeff, quantizer);
     // Errors scaled by 2^log_scale, squared.
     int const scale = 2 * block.quant.log_scale;
     CoeffError const sums =
@@ -611,8 +568,7 @@ Evaluated evaluate(
         with_levels(block, levels),
         {.first = 0, .end = e.eob},
         e.eob >= level_map_min_eob ? block.kernels->level_map_rate : nullptr,
-        ctx.use_tcq ? std::span<uint8_t const>{quantizer}.first(levels.size())
-                    : std::span<uint8_t const>{}
+        quantizer
     );
     e.cost = rd_cost(block.rdmult, e.rate.total(), e.distortion);
     return e;
@@ -632,12 +588,12 @@ Evaluated evaluate(
 
 // Writes `levels` (plain rounding of every coefficient, TCQ-aware) and returns the end of
 // block. With parity hiding the DC moves to the nearer level of the hidden parity. With TCQ,
-// `states` receives the state before each scan index below the end of block.
+// `quantizer` receives the quantizer of each coded position in raster order.
 int plain_rounding(
     RdoqBlock const& block,
     Facts const& facts,
     std::span<Coeff> levels,
-    std::span<uint8_t> states
+    Quantizers& quantizer
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
@@ -699,7 +655,7 @@ int plain_rounding(
             int32_t const l1 = level1[as_index(pos)];
             int32_t const level = ((state >> 1) & 1) != 0 ? l1 : l0;
             levels[as_index(pos)] = block.coeff[as_index(pos)] < 0 ? -level : level;
-            states[as_index(c)] = static_cast<uint8_t>(state);
+            quantizer[as_index(pos)] = static_cast<uint8_t>((state >> 1) & 1);
             state = tcq_step(tcq_transitions(l0, l1), state);
         }
         return eob;
@@ -734,13 +690,13 @@ int plain_rounding(
     return eob;
 }
 
-// A search's path: its TCQ states (empty without TCQ), the rate it accumulated and whether it
+// A search's path: its TCQ quantizers (empty without TCQ), the rate it accumulated and whether it
 // codes anything.
 struct SearchPath {
-    std::span<uint8_t const> states;
+    std::span<uint8_t const> quantizer;
     int32_t rate = 0;
     bool found = false;
-    int eob = -1; // the end of block of the levels, -1 when not known
+    int eob = 0;
 };
 
 // The final comparison of the searches: the search's levels (in `out`), plain rounding and the
@@ -759,7 +715,7 @@ RdoqResult pick_best(
     CoeffRateContext const& ctx = *block.rate;
     auto const n = static_cast<size_t>(ctx.seg_eob);
     NY_ASSERT(out.qcoeff.size() == n); // the search's `zero_distortion` covers the block
-    Evaluated const search = evaluate(block, out.qcoeff, out.dqcoeff, path.states, path.eob);
+    Evaluated const search = evaluate(block, out.qcoeff, out.dqcoeff, path.quantizer, path.eob);
     NY_ASSERT(search.cost != no_cost);
 
     Evaluated zero;
@@ -777,15 +733,14 @@ RdoqResult pick_best(
     } else {
         std::span<Coeff> const round_q = std::span{work.round_qcoeff}.first(n);
         std::span<Coeff> const round_dq = std::span{work.round_dqcoeff}.first(n);
-        std::span<uint8_t> const round_states = std::span{work.round_states}.first(n);
-        int const round_eob = plain_rounding(block, facts, round_q, round_states);
+        int const round_eob = plain_rounding(block, facts, round_q, work.quantizer);
         // Rounding to the search's own levels costs the same, which does not beat it.
         if (!std::ranges::equal(round_q, out.qcoeff)) {
             if (Evaluated const rounding = evaluate(
                     block,
                     round_q,
                     round_dq,
-                    ctx.use_tcq ? round_states.first(as_index(round_eob)) : std::span<uint8_t>{},
+                    ctx.use_tcq ? std::span{work.quantizer}.first(n) : std::span<uint8_t>{},
                     round_eob
                 );
                 rounding.cost < result.cost) {
@@ -1451,15 +1406,15 @@ RdoqResult round_levels_with(
     std::span<int64_t> const scaled
 ) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-    [[gnu::uninitialized]] std::array<uint8_t, rdoq_max_coeffs> states;
+    [[gnu::uninitialized]] Quantizers quantizer;
     bool const tcq = block.rate->use_tcq;
     int const eob =
-        plain_rounding(block, compute_facts(block, tcq, steps, scaled), out.qcoeff, states);
+        plain_rounding(block, compute_facts(block, tcq, steps, scaled), out.qcoeff, quantizer);
     Evaluated e = evaluate(
         block,
         out.qcoeff,
         out.dqcoeff,
-        tcq ? std::span{states}.first(as_index(eob)) : std::span<uint8_t>{},
+        tcq ? std::span{quantizer}.first(block.coeff.size()) : std::span<uint8_t>{},
         eob
     );
     if (e.cost == no_cost) {
@@ -1492,13 +1447,18 @@ int rdoq_dequantize(
 ) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] Quantizers quantizer;
-    return dequantize_levels(
-        block,
-        levels,
-        end_of_block(levels, block.rate->scan.scan),
-        dqcoeff,
-        quantizer
-    );
+    auto const scan = block.rate->scan.scan;
+    int const eob = end_of_block(levels, scan);
+    if (block.rate->use_tcq) {
+        int state = 0;
+        for (int c = eob - 1; c >= 0; --c) {
+            auto const pos = as_index(scan[as_index(c)]);
+            quantizer[pos] = static_cast<uint8_t>((state >> 1) & 1);
+            state = tcq_next_state(state, levels[pos]);
+        }
+    }
+    dequantize_levels(block, levels, dqcoeff, std::span{quantizer}.first(levels.size()));
+    return eob;
 }
 
 bool rdoq_codable(RdoqBlock const& block, std::span<Coeff const> levels) {
@@ -1524,7 +1484,7 @@ RdoqResult rdoq_quantize(
             facts,
             work,
             out,
-            {.states = {}, .rate = search.rate(), .found = found, .eob = search.eob()},
+            {.quantizer = {}, .rate = search.rate(), .found = found, .eob = search.eob()},
             known.rounding
         );
     }();
@@ -1660,24 +1620,29 @@ RdoqResult tcq_quantize(
         for (int c = 0; c < end; ++c) {
             int32_t const level = work.trellis.level[as_index(c)][as_index(state)];
             uint8_t const from = work.trellis.from[as_index(c)][as_index(state)];
-            bool const negative = block.coeff[as_index(scan[as_index(c)])] < 0;
-            out.qcoeff[as_index(scan[as_index(c)])] = negative ? -level : level;
+            auto const pos = as_index(scan[as_index(c)]);
+            out.qcoeff[pos] = block.coeff[pos] < 0 ? -level : level;
+            NY_ASSERT(tcq_next_state(from == tcq_path_start ? 0 : from, level) == state);
             if (from == tcq_path_start) {
-                work.states[as_index(c)] = 0;
+                work.quantizer[pos] = 0;
                 eob = c + 1;
                 break;
             }
-            work.states[as_index(c)] = from;
+            work.quantizer[pos] = static_cast<uint8_t>((from >> 1) & 1);
             state = from;
         }
     }
-    std::span<uint8_t const> const states = std::span{work.states}.first(static_cast<size_t>(eob));
     RdoqResult const result = pick_best(
         block,
         facts,
         work,
         out,
-        {.states = states, .rate = found.rate, .found = found.best_state >= 0, .eob = eob},
+        {
+            .quantizer = std::span{work.quantizer}.first(block.coeff.size()),
+            .rate = found.rate,
+            .found = found.best_state >= 0,
+            .eob = eob,
+        },
         known.rounding
     );
     if (sink != nullptr) {
@@ -1720,6 +1685,10 @@ RdoqResult tcq_block_quantize(
         auto const pos = as_index(scan[as_index(c)]);
         int32_t const level = work.alt_level[as_index(c)];
         out.qcoeff[pos] = block.coeff[pos] < 0 ? -level : level;
+        int const state = work.states[as_index(c)];
+        NY_ASSERT(c + 1 != eob || state == 0);
+        NY_ASSERT(c == 0 || tcq_next_state(state, level) == work.states[as_index(c - 1)]);
+        work.quantizer[pos] = static_cast<uint8_t>((state >> 1) & 1);
     }
     RdoqResult const result = pick_best(
         block,
@@ -1727,7 +1696,7 @@ RdoqResult tcq_block_quantize(
         work,
         out,
         {
-            .states = std::span<uint8_t const>{work.states}.first(as_index(eob)),
+            .quantizer = std::span{work.quantizer}.first(block.coeff.size()),
             .rate = 0,
             .found = false,
             .eob = eob,

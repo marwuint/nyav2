@@ -199,10 +199,10 @@ struct RdoqWorkspace {
     std::array<int32_t, rdoq_max_coeffs> alt_level;
     std::array<int64_t, rdoq_max_coeffs> alt_delta;
     std::array<int32_t, rdoq_max_coeffs> hr_in; // the escape predictor entering each position
-    // Per scan index: the TCQ state the decoder is in before the coefficient, on the searched
-    // path and on the rounding baseline.
+    // The block search's TCQ states in scan order, and the quantizer selected by each
+    // state in raster order for dequantization and the rate.
     std::array<uint8_t, rdoq_max_coeffs> states;
-    std::array<uint8_t, rdoq_max_coeffs> round_states;
+    std::array<uint8_t, rdoq_max_coeffs> quantizer;
     // Per raster position: the step and the value in 1/256 lattice units.
     std::array<int32_t, rdoq_max_coeffs> step;
     std::array<int64_t, rdoq_max_coeffs> scaled;
