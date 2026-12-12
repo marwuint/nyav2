@@ -27,7 +27,31 @@
 
 namespace nyav2 {
 
+// Sixteen adjacent whole-block SADs on the coarsest pyramid level. The source
+// is 16 columns wide even on the last, possibly shorter, row of areas.
+[[nodiscard]] constexpr bool sad_row_16_args_valid(ConstPlaneView src, ConstPlaneView ref) {
+    return src.width == 16 && src.height >= 1 && src.height <= 16 && ref.width >= 31
+           && ref.height == src.height;
+}
+
+void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads) NY_PRE(
+    sad_row_16_args_valid(src, ref)
+);
+
+namespace avx2 {
+void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads) NY_PRE(
+    sad_row_16_args_valid(src, ref)
+);
+} // namespace avx2
+
+namespace avx512 {
+void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads) NY_PRE(
+    sad_row_16_args_valid(src, ref)
+);
+} // namespace avx512
+
 struct MotionSearchKernels {
+    void (*sad_row_16)(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads);
     uint32_t (*sad)(ConstPlaneView a, ConstPlaneView b);
     int64_t (*sse)(ConstPlaneView a, ConstPlaneView b);
     void (*sad_grid)(
@@ -59,6 +83,7 @@ struct MotionSearchKernels {
 };
 
 inline constexpr MotionSearchKernels scalar_motion_search_kernels{
+    .sad_row_16 = sad_row_16,
     .sad = sad,
     .sse = sse,
     .sad_grid = sad_grid,

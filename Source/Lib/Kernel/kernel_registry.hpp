@@ -4,6 +4,7 @@
 // provides. Only the `Kernel/kernel_table*.cpp` files include this header.
 
 #include "Dsp/hadamard.hpp"
+#include "Inter/motion_search.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
 
@@ -23,6 +24,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .compute_residual_sse = compute_residual_sse,
     .residual_abs_sum = residual_abs_sum,
     .downsample_2x2 = downsample_2x2,
+    .sad_row_16 = sad_row_16,
     .sad_grid = sad_grid,
     .sad_grid_row = sad_grid_row,
     .dequantize_block = dequantize_block,

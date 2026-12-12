@@ -70,6 +70,7 @@ struct KernelTable {
     );
     uint32_t (*residual_abs_sum)(ConstResidualView residual);
     void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
+    void (*sad_row_16)(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads);
     void (*sad_grid)(
         ConstPlaneView src,
         ConstPlaneView ref,

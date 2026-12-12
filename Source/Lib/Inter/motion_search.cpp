@@ -174,6 +174,12 @@ MotionCost no_rate(Mv /*mv*/) {
 
 } // namespace
 
+void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads) {
+    for (int p = 0; p < 16; ++p) {
+        sads[static_cast<size_t>(p)] = sad(src, ref.subview(p, 0, 16, src.height));
+    }
+}
+
 SearchPlane search_plane(Picture const& picture, int const index) {
     ConstPlaneView const coded = picture.coded_plane(index);
     int const bx = picture.plane_border_x(index);
@@ -548,6 +554,19 @@ void score_row(
     SearchBlock const& block = evaluate.block;
     int const width = block.source.width;
     int const height = block.source.height;
+    if (evaluate.rows == SadRows::All && width == 16 && height <= 16) {
+        while (end - col >= 16) {
+            ConstPlaneView const ref =
+                padded_region(evaluate.ref, block.x + col, block.y + row, 31, height);
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+            [[gnu::uninitialized]] std::array<uint32_t, 16> sads;
+            evaluate.kernels.sad_row_16(block.source, ref, sads);
+            for (uint32_t const cost : sads) {
+                kept.offer({.mv = {.row = row, .col = col}, .cost = cost});
+                ++col;
+            }
+        }
+    }
     constexpr int side = 64;
     if (evaluate.rows == SadRows::All && width <= side && height <= side && width % 8 == 0
         && height % 8 == 0) {

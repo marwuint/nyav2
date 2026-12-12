@@ -25,6 +25,7 @@ namespace nyav2 {
 
 [[nodiscard]] inline MotionSearchKernels motion_kernels(KernelTable const& kernels) {
     return {
+        .sad_row_16 = kernels.sad_row_16,
         .sad = kernels.sad,
         .sse = kernels.sse,
         .sad_grid = kernels.sad_grid,

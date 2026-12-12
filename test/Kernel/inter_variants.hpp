@@ -5,6 +5,7 @@
 #include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
 #include "Inter/masks.hpp"
+#include "Inter/motion_search.hpp"
 #include "Inter/warp.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
@@ -30,6 +31,43 @@ inline constexpr std::array<BitDepth, 3> every_depth{
     BitDepth::Ten,
     BitDepth::Twelve,
 };
+
+inline void check_sad_row_16(KernelTable const& table, std::mt19937& rng) {
+    for (BitDepth const depth : every_depth) {
+        for (int height = 1; height <= 16; ++height) {
+            for (Flush const flush : {Flush::End, Flush::Start}) {
+                for (Fill const pattern : every_fill) {
+                    Guarded<Sample> const src(16, height, 3, flush, 0);
+                    Guarded<Sample> const ref(31, height, 1, flush, 0);
+                    fill(src, pattern, 0, max_sample(depth), rng);
+                    fill(
+                        ref,
+                        pattern == Fill::Max ? Fill::Zero : pattern,
+                        0,
+                        max_sample(depth),
+                        rng
+                    );
+                    std::array<uint32_t, 16> want{};
+                    sad_row_16(src.cview(), ref.cview(), want);
+                    for (uint32_t const guard : guard_values<uint32_t>) {
+                        Guarded<Sample> const x(16, height, 3, flush, static_cast<Sample>(guard));
+                        Guarded<Sample> const y(31, height, 1, flush, static_cast<Sample>(guard));
+                        x.copy_from(src);
+                        y.copy_from(ref);
+                        Guarded<uint32_t> const got(16, 1, 0, flush, guard);
+                        table.sad_row_16(
+                            x.cview(),
+                            y.cview(),
+                            std::span<uint32_t, 16>(got.view().data, 16)
+                        );
+                        CHECK(std::ranges::equal(want, got.cview().row(0)));
+                        CHECK(got.intact() && x.intact() && y.intact());
+                    }
+                }
+            }
+        }
+    }
+}
 
 inline constexpr std::array<InterpFilter, 4> every_interp_filter{
     InterpFilter::EightTap,

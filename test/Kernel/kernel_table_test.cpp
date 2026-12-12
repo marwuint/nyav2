@@ -113,6 +113,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.nn_conv_row != nullptr);
     CHECK(table.downsample_2x2 != nullptr);
     CHECK(table.sad_grid != nullptr);
+    CHECK(table.sad_row_16 != nullptr);
     CHECK(table.sad_grid_row != nullptr);
     CHECK(table.dequantize_block != nullptr);
     CHECK(table.scale_coefficients != nullptr);
@@ -361,6 +362,7 @@ constexpr std::array entries{
     entry<&KernelTable::residual_abs_sum>("residual_abs_sum", nyav2::test::check_residual_abs_sum),
     entry<&KernelTable::downsample_2x2>("downsample_2x2", nyav2::test::check_downsample_2x2),
     entry<&KernelTable::sad_grid>("sad_grid", nyav2::test::check_sad_grid),
+    entry<&KernelTable::sad_row_16>("sad_row_16", nyav2::test::check_sad_row_16),
     entry<&KernelTable::sad_grid_row>("sad_grid_row", nyav2::test::check_sad_grid_row),
     entry<&KernelTable::dequantize_block>("dequantize_block", nyav2::test::check_dequantize_block),
     entry<&KernelTable::scale_coefficients>(
