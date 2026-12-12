@@ -65,6 +65,14 @@
 
 namespace nyav2 {
 
+struct FilterLevels {
+    uint8_t gdf = 0;
+    uint8_t restoration = 0;
+    uint8_t ccso = 0;
+};
+
+[[nodiscard]] FilterLevels filter_levels(PictureFeatures const& features, bool reference);
+
 struct DecisionMap;
 class LearnedModels;
 struct LearnedScratch;
@@ -145,11 +153,12 @@ struct LumaMode {
            && (is_directional_mode(luma.mode) || luma.mrl_index == 0);
 }
 
-[[nodiscard]] constexpr LumaModeSyntax luma_mode_syntax(LumaMode luma) {
+[[nodiscard]] constexpr LumaModeSyntax luma_mode_syntax(LumaMode luma, bool fsc) {
     static_assert(dip_matrices == dip_mode_count);
     return {
         .mode = luma.mode,
         .angle_delta = luma.angle_delta,
+        .fsc_mode = fsc,
         .mrl_index = luma.mrl_index,
         .use_dip = luma.dip != 0,
         .dip_transpose = luma.dip > dip_matrices,
@@ -504,6 +513,100 @@ struct SubpelRefinement {
 };
 
 [[nodiscard]] SubpelRefinement subpel_refinement(PictureFeatures const& speed);
+
+// The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
+// none of the tools below is `Plain`: one reference, or two averaged with equal weights.
+// `Refined` has no candidates yet; warp and BAWP would each add a value (the table of tools
+// in Docs/architecture.md names where each tool that is still off enters the search).
+enum class InterTool : uint8_t {
+    Plain,
+    Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
+    Wedge, // COMPOUND_WEDGE
+    Warp,
+    Bawp,
+    Refined, // refine MV or optical flow refinement
+};
+
+inline constexpr size_t inter_tool_count = 6;
+
+// How the inter search of a picture treats the tools beyond the plain candidates
+// (`inter_tool_plan`). The search ranks the candidates of every tool together by prediction
+// cost; `exact_budget` then bounds how many of each tool reach the exact stage, so that the
+// variants of one tool (the weights or the masks on one pair of vectors) cannot crowd out the
+// rest. Plain candidates have no budget of their own.
+struct InterToolPlan {
+    std::array<uint8_t, inter_tool_count> exact_budget{
+        all_candidates,
+        all_candidates,
+        all_candidates,
+        all_candidates,
+        all_candidates,
+        all_candidates,
+    };
+
+    // Joint refinement of the vectors of a compound: the NEW_NEWMV candidates, cheapest first
+    // and within `joint_margin` percent of the cheapest candidate, whose vectors are searched
+    // again, each against the other's prediction (0: every pair keeps each reference's own
+    // NEWMV vector); the times each vector is searched; and whether NEW_NEARMV and NEAR_NEWMV
+    // count as well, the new vector searched against the near vector's prediction.
+    uint8_t joint_candidates = 0;
+    uint8_t joint_margin = no_margin;
+    uint8_t joint_rounds = 1;
+    bool joint_near = false;
+    // Compound weights: the NEAR_NEARMV candidates, cheapest first and within `cwp_margin`
+    // percent of the cheapest candidate, whose other weights are tried (0: none), and
+    // whether all four are, or three in the fast order (`add_weighted_candidates`).
+    uint8_t cwp_pairs = 0;
+    uint8_t cwp_margin = no_margin;
+    bool cwp_all_weights = false;
+    // Wedges: the compound candidates, cheapest first and within `wedge_margin` percent of
+    // the cheapest candidate, that try wedges (0: none), and the wedges of each, best first
+    // by the estimate of `add_wedge_candidates`, that are predicted and scored.
+    uint8_t wedge_pairs = 0;
+    uint8_t wedge_margin = no_margin;
+    uint8_t wedges_scored = 0;
+
+    [[nodiscard]] constexpr size_t budget(InterTool tool) const {
+        return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];
+    }
+
+    friend constexpr bool operator==(InterToolPlan const&, InterToolPlan const&) = default;
+};
+
+[[nodiscard]] InterToolPlan inter_tool_plan(PictureFeatures const& speed);
+
+// The candidates the exact stage takes from `sorted`, the candidates in ascending order of
+// prediction cost (`score`) with each one's `tool`: the first `keep` that lie within `margin`
+// of the least and inside their tool's budget. A candidate over its tool's budget is passed over
+// and does not count. Calls `take(index)` for each kept candidate, in order.
+template<typename Candidate, typename Take>
+void take_ranked(
+    std::span<Candidate const> sorted,
+    size_t keep,
+    uint8_t margin,
+    InterToolPlan const& plan,
+    Take take
+) {
+    if (sorted.empty()) {
+        return;
+    }
+    RdCost const best = sorted.front().score;
+    std::array<size_t, inter_tool_count> used{};
+    size_t kept = 0;
+    for (size_t i = 0; i < sorted.size() && kept < keep; ++i) {
+        Candidate const& candidate = sorted[i];
+        if (kept > 0 && !within_margin(candidate.score, best, margin)) {
+            break;
+        }
+        size_t& count = used[static_cast<size_t>(candidate.tool)];
+        if (count >= plan.budget(candidate.tool)) {
+            continue;
+        }
+        ++count;
+        ++kept;
+        take(i);
+    }
+}
 
 class CandidatePolicy {
   public:

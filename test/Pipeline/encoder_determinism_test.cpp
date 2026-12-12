@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <print>
 #include <span>
 #include <thread>
@@ -214,6 +215,8 @@ EncoderConfig every_filter() {
     config.tile_rows = 2;
     nyav2::LoopFilterConfig& filters = config.filters;
     filters.deblocking_delta_q = {2, -3, 4, -1};
+    filters.deblocking_search = false;
+    filters.cdef_search = false;
     filters.cdef_strengths = {
         {.y_pri = 6, .y_sec = 2, .uv_pri = 3, .uv_sec = 1},
         {.y_pri = 0, .y_sec = 0, .uv_pri = 0, .uv_sec = 0},
@@ -274,6 +277,26 @@ EncoderConfig decision_models(bool coarse) {
     return with_features(on, coarse);
 }
 
+// The inter tools at their widest levels, at a preset that tries compounds.
+EncoderConfig inter_tools() {
+    constexpr std::array<char const*, 3> on{
+        "inter_joint_search=3",
+        "inter_cwp_level=3",
+        "inter_wedge_level=3",
+    };
+    EncoderConfig config = with_features(on, false);
+    config.preset = 8;
+    config.inter_tools.cwp = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_mv = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_delta = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_extend = nyav2::ToolSwitch::On;
+    config.inter_tools.global_motion = nyav2::ToolSwitch::On;
+    config.inter_tools.bawp = nyav2::ToolSwitch::On;
+    config.inter_tools.local_warp = nyav2::ToolSwitch::On;
+    config.inter_tools.wedge = nyav2::ToolSwitch::On;
+    return config;
+}
+
 // Each model changes what the search codes: a rule that never reached its model would leave
 // the stream of the fixed rules.
 void the_decision_models_reach_the_search() {
@@ -313,11 +336,132 @@ void the_decision_models_reach_the_search() {
     }
 }
 
+// Each lambda factor and layer offset reaches the pictures of its class and no others: the key
+// is coded first, so a value of the inter pictures leaves its packet alone.
+void the_lambda_factors_reach_the_search() {
+    constexpr int count = 9;
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    EncoderConfig base = small();
+    base.hierarchical_levels = 3;
+    base.lookahead = 0;
+    Input const input{.picture_count = count, .noise = 6};
+    std::vector<Packet> const measured = encode(base, hardware, input);
+    check_stream(measured, count);
+    auto const inter_bytes = [](std::vector<Packet> const& packets) {
+        size_t total = 0;
+        for (Packet const& packet : packets) {
+            total += packet.type == FrameType::Key ? 0 : packet.data.size();
+        }
+        return total;
+    };
+    using Row = nyav2::PerPictureClass<std::optional<int>> nyav2::TuningConfig::*;
+
+    struct Case {
+        char const* name;
+        Row row;
+        int value;
+    };
+
+    for (Case const c : {
+             Case{.name = "mode", .row = &nyav2::TuningConfig::lambda_mode, .value = 512},
+             Case{.name = "motion", .row = &nyav2::TuningConfig::lambda_motion, .value = 1024},
+             Case{
+                 .name = "trellis luma",
+                 .row = &nyav2::TuningConfig::lambda_trellis_luma,
+                 .value = 512,
+             },
+             Case{
+                 .name = "trellis chroma",
+                 .row = &nyav2::TuningConfig::lambda_trellis_chroma,
+                 .value = 512,
+             },
+         }) {
+        // On the layers only.
+        EncoderConfig layers = base;
+        for (size_t i = 1; i < nyav2::picture_class_count; ++i) {
+            (layers.tuning.*c.row)[i] = c.value;
+        }
+        std::vector<Packet> const packets = encode(layers, hardware, input);
+        check_stream(packets, count);
+        bool const reached = !packets.empty() && !measured.empty()
+                             && same(packets.front(), measured.front())
+                             && !std::ranges::equal(packets, measured, same);
+        CHECK(reached);
+        if (!reached) {
+            std::println(stderr, "the {} factor of the layers", c.name);
+        }
+        // A larger lambda of mode decision or of the trellis codes fewer bits.
+        if (c.row != &nyav2::TuningConfig::lambda_motion) {
+            CHECK(inter_bytes(packets) < inter_bytes(measured));
+        }
+        // On the key only: the motion search has nothing to do there.
+        EncoderConfig key = base;
+        (key.tuning.*c.row)[0] = c.value;
+        std::vector<Packet> const keyed = encode(key, hardware, input);
+        bool const expect_change = c.row != &nyav2::TuningConfig::lambda_motion;
+        bool const changed =
+            !keyed.empty() && !measured.empty() && keyed.front().data != measured.front().data;
+        CHECK(changed == expect_change);
+        if (changed != expect_change) {
+            std::println(stderr, "the {} factor of the key", c.name);
+        }
+    }
+    // An offset moves the quantizer index of its class by as much.
+    EncoderConfig offsets = base;
+    nyav2::LayerOffsets const table = nyav2::layer_offsets({.levels = 3});
+    offsets.tuning.qp_offsets[0] = table.key - 6;
+    offsets.tuning.qp_offsets[3] = table.layers[2] + 9;
+    std::vector<Packet> const moved = encode(offsets, hardware, input);
+    CHECK(moved.size() == measured.size());
+    for (size_t i = 0; i < moved.size() && i < measured.size(); ++i) {
+        int delta = 0;
+        if (measured[i].type == FrameType::Key) {
+            delta = -6;
+        } else if (measured[i].temporal_layer == 2) {
+            delta = 9;
+        }
+        CHECK(moved[i].qindex == measured[i].qindex + delta);
+    }
+}
+
 EncoderConfig low_delay() {
     EncoderConfig config = small();
     config.hierarchical_levels = 1;
     config.format = nyav2::ChromaFormat::Yuv444;
     return config;
+}
+
+// `config` with the searches of the deblocking offsets and of the CDEF parameters at the given
+// levels (0: the configured parameters).
+EncoderConfig filter_searches(EncoderConfig config, int deblock_level, int cdef_level) {
+    config.decisions.feature_overrides.push_back({
+        .field = &nyav2::PictureFeatures::deblock_level,
+        .level = static_cast<uint8_t>(deblock_level),
+    });
+    config.decisions.feature_overrides.push_back({
+        .field = &nyav2::PictureFeatures::cdef_level,
+        .level = static_cast<uint8_t>(cdef_level),
+    });
+    return config;
+}
+
+// Each search chooses parameters that differ from the configured ones in some picture.
+void the_filter_searches_change_the_stream() {
+    int const count = 9;
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    for (EncoderConfig const& config : {all_intra(), hierarchical()}) {
+        std::vector<Packet> const fixed =
+            encode(filter_searches(config, 0, 0), hardware, {.picture_count = count});
+        for (auto const [deblock_level, cdef_level] : {std::pair(2, 0), std::pair(0, 2)}) {
+            std::vector<Packet> const searched = encode(
+                filter_searches(config, deblock_level, cdef_level),
+                hardware,
+                {.picture_count = count}
+            );
+            check_stream(searched, count);
+            CHECK(!std::ranges::equal(fixed, searched, same));
+        }
+    }
 }
 
 // The temporal dependency model with its superblock offsets and the temporal filter, over a
@@ -724,8 +868,50 @@ int main() {
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
     the_decision_models_reach_the_search();
+    the_lambda_factors_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);
+    identical_for_every_thread_count(
+        "ccso search",
+        with_features(std::array{"ccso_level=3"}, false),
+        9
+    );
+    identical_for_every_thread_count(
+        "restoration search",
+        with_features(std::array{"restoration_level=3"}, false),
+        9
+    );
+    identical_for_every_thread_count(
+        "gdf search",
+        with_features(std::array{"gdf_level=3"}, false),
+        9
+    );
+    identical_for_every_thread_count("inter tools", inter_tools(), 12);
+    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
+    // The filter searches: their statistics passes run rows of a picture at the same time, and
+    // an inter picture starts from the offsets of a reference.
+    identical_for_every_thread_count(
+        "filter searches, all intra",
+        filter_searches(all_intra(), 4, 5),
+        8
+    );
+    identical_for_every_thread_count(
+        "filter searches, 4 layers",
+        filter_searches(hierarchical(), 1, 1),
+        25
+    );
+    identical_for_every_thread_count(
+        "filter searches, tiles and key pictures",
+        filter_searches(tiled_with_key_pictures(), 2, 2),
+        21
+    );
+    identical_for_every_thread_count(
+        "filter searches, low delay 4:4:4",
+        filter_searches(low_delay(), 3, 3),
+        12
+    );
+    identical_for_every_cpu_level("filter searches", filter_searches(hierarchical(), 4, 5), 12);
+    the_filter_searches_change_the_stream();
     identical_for_every_thread_count(
         "every in-loop filter inside tiles",
         every_filter_inside_tiles(),

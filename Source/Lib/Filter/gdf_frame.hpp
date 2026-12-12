@@ -5,6 +5,7 @@
 #include "Globals/contracts.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <span>
 
 namespace nyav2 {
@@ -235,6 +236,20 @@ void gdf_filter_rows(
     int first_sb_row,
     int sb_row_count
 ) NY_PRE(gdf_rows_args_valid(params, picture, sb_size, first_sb_row, sb_row_count));
+
+// Classify a unit once, then visit the predicted residual of each requested network
+// without writing the reconstructed plane. qp_idx is the index for pic_qc_idx 0.
+struct GdfAnalysis {
+    int first_qc = 0;
+    int end_qc = 4;
+    std::function_ref<void(int qc, int x, int y, ConstResidualView error) const> observe;
+};
+
+void gdf_analyze_row(GdfFrameParams const& params, GdfPicture const& picture, int sb_size,
+                     int row, GdfAnalysis const& analysis)
+    NY_PRE(!params.per_block && gdf_rows_args_valid(params,picture,sb_size,row,1))
+    NY_PRE(analysis.first_qc >= 0 && analysis.first_qc < analysis.end_qc && analysis.end_qc <= 4)
+    NY_PRE(params.qp_idx + analysis.end_qc <= gdf_qp_count);
 
 // The whole picture.
 void gdf_filter_frame(GdfFrameParams const& params, GdfPicture const& picture, int sb_size) NY_PRE(

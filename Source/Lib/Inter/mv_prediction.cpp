@@ -1397,6 +1397,22 @@ void update_warp_param_bank(
     }
 }
 
+Mv warp_predictor_mv(WarpModel const& model, MvPredBlock const& block, MvPredFrame const& frame) {
+    return global_warp_mv(
+        model,
+        MvPrecision::EighthPel,
+        block,
+        {
+            .mi_row = block.mi_row,
+            .mi_col = block.mi_col,
+            .bh4 = block_height_mi(block.size),
+            .bw4 = block_width_mi(block.size),
+            .mi_rows = frame.mi_rows,
+            .mi_cols = frame.mi_cols,
+        }
+    );
+}
+
 MvStack find_mv_stack(
     MvPredBlock const& block,
     MvPredFrame const& frame,

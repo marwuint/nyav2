@@ -83,6 +83,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.sample_sums != nullptr);
     CHECK(table.cdef_find_dir != nullptr);
     CHECK(table.cdef_filter_block != nullptr);
+    CHECK(table.cdef_pair_totals != nullptr);
     CHECK(table.deblock_edge != nullptr);
     CHECK(table.ccso_filter_block != nullptr);
     CHECK(table.gdf_set_lap_and_cls_unit != nullptr);
@@ -443,6 +444,10 @@ constexpr std::array entries{
     entry<&KernelTable::cdef_filter_block>(
         "cdef_filter_block",
         nyav2::test::check_cdef_filter_block
+    ),
+    entry<&KernelTable::cdef_pair_totals>(
+        "cdef_pair_totals",
+        nyav2::test::check_cdef_pair_totals
     ),
     entry<&KernelTable::deblock_edge>("deblock_edge", nyav2::test::check_deblock_edge),
     entry<&KernelTable::ccso_filter_block>(

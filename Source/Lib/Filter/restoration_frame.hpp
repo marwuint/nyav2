@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -179,6 +180,42 @@ struct LrSbRows {
     int end = 0;
     RestorationKernels kernels = {};
 };
+
+struct RestorationScratch {
+    std::vector<Sample> source;
+    std::vector<Sample> luma;
+    std::vector<uint8_t> classes;
+};
+
+// The same padded inputs and pixel classification the filter will use. A visit covers
+// one stripe of a restoration unit, and the views live only for that call.
+struct LrRegion {
+    int plane = 0;
+    size_t unit = 0;
+    int x = 0;
+    int y = 0;
+    ConstPlaneView source;
+    ConstPlaneView luma;
+    ConstByteView classes;
+};
+
+struct LrAnalysis {
+    Picture const& cdef;
+    LrStripeBoundaries const& boundaries;
+    LrFrameParams const& params;
+    LrBlockInfo blocks;
+    RestorationKernels kernels;
+};
+
+// Assign complete unit rows to workers, so even the last unit absorbing a partial
+// superblock row has a single writer.
+void visit_lr_regions(
+    LrAnalysis const& input,
+    RestorationScratch& scratch,
+    int worker,
+    int workers,
+    std::function_ref<void(LrRegion const&) const> visit
+) NY_PRE(worker >= 0 && worker < workers);
 
 // Loop restoration of the stripes that end in the superblock rows `rows`:
 // writes `lr` (spec LrFrame) from `cdef` (spec CdefFrame) for luma rows [Y0 - 8, Y1 - 8) of

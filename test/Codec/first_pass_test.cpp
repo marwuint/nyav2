@@ -350,6 +350,7 @@ void a_repeated_picture_costs_nothing_to_predict() {
         CHECK(measured.stats.inter_cost == 0);
         CHECK(measured.stats.intra_blocks == 0);
         CHECK(measured.stats.blocks == first_pass_blocks(frame_width, frame_height));
+        CHECK(measured.fast_blocks == 0);
     }
 }
 
@@ -375,6 +376,7 @@ void a_moved_picture_is_found_by_the_search() {
             CHECK(measured.stats.intra_cost > 0);
             CHECK(measured.stats.inter_cost * 4 < measured.stats.intra_cost);
             CHECK(measured.stats.intra_blocks * 4 < measured.stats.blocks);
+            CHECK(measured.fast_blocks > 0);
         }
     }
 }

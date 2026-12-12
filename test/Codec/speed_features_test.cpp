@@ -3,6 +3,10 @@
 #include "check.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
 
 namespace {
 
@@ -15,10 +19,11 @@ constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
 constexpr nyav2::IntraToolSet
     all_tools{.cfl = true, .mhccp = true, .dip = true, .mrls = true, .ist = true};
+constexpr nyav2::InterToolSet all_inter_tools{.cwp = true, .wedge = true};
 
 // The features of a picture of a sequence with every intra tool on.
 PictureFeatures features(int preset, PictureTraits traits) {
-    return nyav2::derive_picture_features(Preset{preset}, traits, all_tools);
+    return nyav2::derive_picture_features(Preset{preset}, traits, all_tools, all_inter_tools);
 }
 
 void multiple_reference_lines_follow_the_best_direction() {
@@ -77,6 +82,7 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_gradient_pruning >= slow.intra_gradient_pruning);
             CHECK(fast.tx_type_early_exit >= slow.tx_type_early_exit);
             CHECK(fast.motion_search_level <= slow.motion_search_level);
+            CHECK(fast.deblock_level <= slow.deblock_level);
             CHECK(fast.cdef_level <= slow.cdef_level);
             CHECK(fast.ccso_level <= slow.ccso_level);
             CHECK(fast.restoration_level <= slow.restoration_level);
@@ -85,6 +91,9 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_mode_reduction >= slow.intra_mode_reduction);
             CHECK(fast.intra_refine_margin <= slow.intra_refine_margin);
             CHECK(fast.inter_exact_margin <= slow.inter_exact_margin);
+            CHECK(fast.inter_joint_search <= slow.inter_joint_search);
+            CHECK(fast.inter_cwp_level <= slow.inter_cwp_level);
+            CHECK(fast.inter_wedge_level <= slow.inter_wedge_level);
         }
     }
 }
@@ -164,8 +173,14 @@ void intra_rules_of_inter_pictures() {
 void sequence_tools_gate_the_levels() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
         for (PictureTraits const traits : {key, base, leaf}) {
-            PictureFeatures const off =
-                nyav2::derive_picture_features(Preset{preset}, traits, nyav2::IntraToolSet{});
+            PictureFeatures const off = nyav2::derive_picture_features(
+                Preset{preset},
+                traits,
+                nyav2::IntraToolSet{},
+                {}
+            );
+            CHECK(off.inter_cwp_level == 0);
+            CHECK(off.inter_wedge_level == 0);
             CHECK(off.intra_cfl_level == 0);
             CHECK(off.intra_mhccp_level == 0);
             CHECK(off.intra_dip_level == 0);
@@ -194,6 +209,105 @@ void subpel_levels_name_a_refinement() {
     for (size_t level = 0; level < expected.size(); ++level) {
         PictureFeatures const speed{.subpel_search_level = static_cast<uint8_t>(level)};
         CHECK(nyav2::subpel_refinement(speed) == expected[level]);
+    }
+}
+
+void joint_search_levels_name_a_plan() {
+    struct Expected {
+        uint8_t candidates;
+        uint8_t margin;
+        uint8_t rounds;
+        bool near;
+    };
+
+    constexpr uint8_t all = nyav2::all_candidates;
+    constexpr uint8_t any = nyav2::no_margin;
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.candidates = 0, .margin = any, .rounds = 1, .near = false},
+            {.candidates = 1, .margin = 10, .rounds = 1, .near = false},
+            {.candidates = 2, .margin = 25, .rounds = 1, .near = true},
+            {.candidates = all, .margin = any, .rounds = 2, .near = true},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_joint_search = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.joint_candidates == expected[level].candidates);
+        CHECK(plan.joint_margin == expected[level].margin);
+        CHECK(plan.joint_rounds == expected[level].rounds);
+        CHECK(plan.joint_near == expected[level].near);
+    }
+    // Intra pictures search no vectors.
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_joint_search == 0);
+    }
+}
+
+// The compound weight levels: none, the best pair, the best two, then every pair and weight.
+void cwp_levels_name_a_plan() {
+    using nyav2::InterTool;
+    auto const weighted = static_cast<size_t>(InterTool::Weighted);
+
+    struct Expected {
+        uint8_t pairs;
+        bool all_weights;
+        uint8_t budget;
+    };
+
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.pairs = 0, .all_weights = false, .budget = 0},
+            {.pairs = 1, .all_weights = false, .budget = 1},
+            {.pairs = 2, .all_weights = false, .budget = 1},
+            {.pairs = nyav2::all_candidates, .all_weights = true, .budget = 2},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_cwp_level = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.cwp_pairs == expected[level].pairs);
+        CHECK(plan.cwp_all_weights == expected[level].all_weights);
+        CHECK(plan.exact_budget[weighted] == expected[level].budget);
+    }
+    // The sequence's tool gates the level: at least 1 in inter pictures where it is on.
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_cwp_level == 0);
+        CHECK(features(preset, base).inter_cwp_level >= 1);
+        CHECK(features(preset, leaf).inter_cwp_level >= 1);
+    }
+}
+
+// The wedge levels: none, the best pair's best wedge, two pairs and two wedges each, then
+// every pair with four.
+void wedge_levels_name_a_plan() {
+    auto const wedge = static_cast<size_t>(nyav2::InterTool::Wedge);
+
+    struct Expected {
+        uint8_t pairs;
+        uint8_t scored;
+        uint8_t budget;
+    };
+
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.pairs = 0, .scored = 0, .budget = 0},
+            {.pairs = 1, .scored = 1, .budget = 1},
+            {.pairs = 2, .scored = 2, .budget = 1},
+            {.pairs = nyav2::all_candidates, .scored = 4, .budget = 2},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_wedge_level = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.wedge_pairs == expected[level].pairs);
+        CHECK(plan.wedges_scored == expected[level].scored);
+        CHECK(plan.exact_budget[wedge] == expected[level].budget);
+    }
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_wedge_level == 0);
+        CHECK(features(preset, base).inter_wedge_level >= 1);
+        CHECK(features(preset, leaf).inter_wedge_level >= 1);
     }
 }
 
@@ -256,12 +370,77 @@ void overrides_replace_levels() {
     }
 }
 
+// The exact stage takes the cheapest candidates within the count and the margin, and of each
+// tool no more than its budget; a candidate over its budget does not use up the count.
+void the_exact_stage_keeps_within_budgets() {
+    using nyav2::InterTool;
+    using nyav2::InterToolPlan;
+
+    struct Scored {
+        nyav2::RdCost score = 0;
+        InterTool tool = InterTool::Plain;
+    };
+
+    constexpr std::array<Scored, 7> sorted{
+        {
+            {.score = 100, .tool = InterTool::Weighted},
+            {.score = 101, .tool = InterTool::Weighted},
+            {.score = 102, .tool = InterTool::Plain},
+            {.score = 103, .tool = InterTool::Wedge},
+            {.score = 104, .tool = InterTool::Weighted},
+            {.score = 120, .tool = InterTool::Plain},
+            {.score = 200, .tool = InterTool::Plain},
+        },
+    };
+    auto const taken = [&](size_t keep, uint8_t margin, InterToolPlan const& plan) {
+        std::vector<size_t> out;
+        nyav2::take_ranked(std::span<Scored const>(sorted), keep, margin, plan, [&](size_t i) {
+            out.push_back(i);
+        });
+        return out;
+    };
+    using Indices = std::vector<size_t>;
+    // No budget and no margin: the first `keep`, as before the tools.
+    CHECK(taken(3, nyav2::no_margin, {}) == (Indices{0, 1, 2}));
+    CHECK(taken(99, nyav2::no_margin, {}) == (Indices{0, 1, 2, 3, 4, 5, 6}));
+    // One weighted candidate: the second and third are passed over without using the count.
+    InterToolPlan one_weighted;
+    one_weighted.exact_budget[static_cast<size_t>(InterTool::Weighted)] = 1;
+    CHECK(taken(4, nyav2::no_margin, one_weighted) == (Indices{0, 2, 3, 5}));
+    // The margin ends the list at the first candidate beyond it, whatever its tool.
+    CHECK(taken(99, 10, one_weighted) == (Indices{0, 2, 3}));
+    CHECK(taken(99, 0, {}) == (Indices{0}));
+    // A budget of 0 leaves a tool out; plain candidates have no budget.
+    InterToolPlan none;
+    none.exact_budget = {0, 0, 0, 0};
+    CHECK(taken(99, nyav2::no_margin, none) == (Indices{2, 5, 6}));
+    // No preset's plan limits the plain candidates.
+    constexpr std::array<Scored, 3> plain{{{.score = 1}, {.score = 2}, {.score = 3}}};
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        size_t count = 0;
+        nyav2::take_ranked(
+            std::span<Scored const>(plain),
+            3,
+            nyav2::no_margin,
+            nyav2::inter_tool_plan(features(preset, base)),
+            [&](size_t) {
+                ++count;
+            }
+        );
+        CHECK(count == 3);
+    }
+}
+
 } // namespace
 
 int main() {
+    the_exact_stage_keeps_within_budgets();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();
+    joint_search_levels_name_a_plan();
+    cwp_levels_name_a_plan();
+    wedge_levels_name_a_plan();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();

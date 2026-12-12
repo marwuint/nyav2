@@ -167,7 +167,8 @@ void run_case(Case const& c, int threads) {
         return;
     }
     SequenceControl const& seq = *sequence;
-    nyav2::SequenceHeader const header = nyav2::make_sequence_header(seq);
+    nyav2::SequenceHeader const header =
+        nyav2::make_sequence_header(seq, false, nyav2::CflFilter::Default, {});
     ObjectPool<ReferenceEntry> entries(seq.reference_entry_count, [&](size_t) {
         return ReferenceEntry(seq);
     });
@@ -182,7 +183,7 @@ void run_case(Case const& c, int threads) {
 
     auto const finish_front = [&] {
         PictureControl& picture = *in_flight.front();
-        picture.reference->publish_reconstruction(std::move(picture.reconstruction), 0);
+        picture.reference->publish_reconstruction(std::move(picture.reconstruction), 0, {});
         picture.references.clear();
         picture.reference->publish_entropy();
         picture.reference.reset();

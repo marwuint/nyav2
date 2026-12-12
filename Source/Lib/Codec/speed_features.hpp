@@ -38,6 +38,21 @@ struct IntraToolSet {
     friend constexpr bool operator==(IntraToolSet const&, IntraToolSet const&) = default;
 };
 
+// The inter coding tools the sequence header turns on. A tool that is off here is off for
+// every picture, whatever the picture features say.
+struct InterToolSet {
+    bool cwp = false; // enable_cwp: compound weights other than the plain average
+    bool local_warp = false;
+    bool warp_delta = false;
+    bool warp_mv = false;
+    bool warp_extend = false;
+    bool global_motion = false;
+    bool bawp = false;
+    bool wedge = false; // enable_masked_compound: compounds blended along a wedge
+
+    friend constexpr bool operator==(InterToolSet const&, InterToolSet const&) = default;
+};
+
 // Choices that hold for the whole sequence.
 struct SequenceFeatures {
     // Temporal layers of the prediction structure; the mini-GOP has 2^(levels-1) pictures.
@@ -51,6 +66,7 @@ struct SequenceFeatures {
     bool ext_partitions = false; // enable_ext_partitions: the 3-way and 4-way partitions
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
     IntraToolSet intra_tools{};
+    InterToolSet inter_tools{};
 };
 
 // What mode decision and the filter searches need to know about a picture's place in the
@@ -203,6 +219,21 @@ struct PictureFeatures {
     // Pairs of the ranked references the inter search tries as compounds (the plain average);
     // 0 turns reference_select off.
     uint8_t inter_compound_count = 2;
+    // Joint refinement of a compound's vectors (`inter_tool_plan`), in the prediction-cost
+    // stage: each new vector searched again against the other list's prediction. 0 none: the
+    // pair takes each reference's NEWMV vector; 1 the best NEW_NEWMV candidate within 10% of
+    // the best candidate; 2 the best two within 25%, NEW_NEARMV and NEAR_NEWMV as well;
+    // 3 every such candidate, NEW_NEWMV twice round.
+    uint8_t inter_joint_search = 0;
+    // Compound weights (cwp_idx, `inter_tool_plan`), tried in the prediction-cost stage on the
+    // NEAR_NEARMV candidates nearest the best: 0 none; 1 the best pair, the weights in the
+    // fast order; 2 the best two pairs; 3 every pair and every weight.
+    uint8_t inter_cwp_level = 0;
+    // Wedge compounds (COMPOUND_WEDGE, `inter_tool_plan`), tried in the prediction-cost stage
+    // on the compound candidates nearest the best, the wedges ranked by prefix sums: 0 none;
+    // 1 the best pair and its best wedge; 2 the best two pairs, two wedges each; 3 every
+    // pair, four wedges each.
+    uint8_t inter_wedge_level = 0;
     // 1: skip_mode_present, and the search tries skip mode for each block that can code it.
     uint8_t inter_skip_mode = 1;
     // 1: use_ref_frame_mvs, the references' saved motion projected onto the frame for the
@@ -210,10 +241,18 @@ struct PictureFeatures {
     uint8_t inter_ref_frame_mvs = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
-    uint8_t cdef_level = 1;
-    uint8_t ccso_level = 1;
-    uint8_t restoration_level = 1;
-    uint8_t gdf_level = 1;
+    // The search of DfDeltaQ (`preset_deblock_plan` in Codec/filter_search.hpp): 0 the
+    // configured offsets, 1 to 4 a search on more pictures, rows and offsets.
+    uint8_t deblock_level = 0;
+    // The search of the CDEF strengths (`preset_cdef_plan`): 0 the configured strengths, 1 to 5
+    // a search over more strengths.
+    uint8_t cdef_level = 0;
+    // CCSO search. 1 uses axial edges on references, 2 adds diagonals, 3 all supports.
+    uint8_t ccso_level = 0;
+    // Wiener search. 1 uses one class on references, 2 up to four, 3 up to sixteen.
+    uint8_t restoration_level = 0;
+    // GDF search. 1 uses two quantizer classes on references, 2 uses all four.
+    uint8_t gdf_level = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };
@@ -255,7 +294,8 @@ void apply_feature_overrides(
 [[nodiscard]] PictureFeatures derive_picture_features(
     Preset preset,
     PictureTraits traits,
-    IntraToolSet const& tools
+    IntraToolSet const& tools,
+    InterToolSet const& inter_tools
 ) NY_PRE(is_valid(preset));
 
 } // namespace nyav2

@@ -65,6 +65,16 @@ int64_t SuperblockSearch::predict(
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     PlaneView const prediction(buffers_.prediction.data(), width, width, height);
+    if (active_palette_.size != 0 && place.plane == 0) {
+        predict_palette(
+            prediction,
+            active_palette_,
+            buffers_.color_map,
+            place.x - (block.mi_col * 4),
+            place.y - (block.mi_row * 4)
+        );
+        return residual_sse(place, prediction);
+    }
     if (inter_block_) {
         // The transform block's part of the block's inter prediction.
         auto const p = static_cast<size_t>(place.plane);
@@ -232,6 +242,8 @@ CoeffBlock SuperblockSearch::coeff_block(
         .eob_u_nonzero = plane == 2 && search.eob_u_nonzero,
         .flags = {
             .is_inter = inter_block_,
+            .fsc_mode = fsc_,
+            .enable_fsc = tools_.enable_idtx_intra,
             .allow_tcq = coeff_flags_.allow_tcq,
             .allow_parity_hiding = coeff_flags_.allow_parity_hiding,
         },
@@ -258,7 +270,7 @@ RdoqResult SuperblockSearch::quantize(
         .depth = sequence_.bit_depth,
         .syntax = syntax,
         .rate = &rate_context,
-        .rdmult = trellis_rdmult_,
+        .rdmult = trellis_rdmult_[place.plane == 0 ? 0 : 1],
         .rounding = {.per_position = {}, .uniform = plain_rounding_offset},
         .kernels = sequence_.kernels,
     };
@@ -266,6 +278,23 @@ RdoqResult SuperblockSearch::quantize(
         .qcoeff = std::span{buffers_.qcoeff}.first(coded),
         .dqcoeff = std::span{buffers_.dqcoeff}.first(coded),
     };
+    // AV2 spec 5.20.7.27 and 7.14.4. Forward-scan IDTX never uses TCQ
+    // or hidden parity. The reverse-scan trellis cannot price these levels.
+    if (rate_context.use_fsc) {
+        static_cast<void>(quantize_b(coeffs, block.quant, rate_context.scan.scan, out));
+        sequence_.kernels->dequantize_block(
+            out.qcoeff,
+            block.quant.quantizer.dequant,
+            {},
+            block.quant.log_scale,
+            sequence_.bit_depth,
+            out.dqcoeff
+        );
+        RdoqResult result;
+        result.eob = coded_eob(syntax);
+        result.rate = coeff_rate(rate_context, syntax);
+        return result;
+    }
     RdoqWorkspace& work = *buffers_.rdoq;
     if (!trellis) {
         return round_levels(block, work, out);
@@ -344,6 +373,10 @@ int64_t SuperblockSearch::reconstruct(
     );
     if (eob > 0) {
         std::span<Coeff> const dqcoeff = std::span{buffers_.dqcoeff}.first(coded);
+        if (tools_.enable_idtx_intra && choice.type == TxType::Idtx) {
+            // FSC codes distance from the first nonzero to the end of the scan.
+            eob = static_cast<int>(coded);
+        }
         if (choice.sec_tx_type != 0) {
             // The primary inverse then reads the whole low-frequency corner the secondary one
             // fills, which `eob` does not bound.
@@ -772,6 +805,9 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
         for (size_t i = 0; i < survivors; ++i) {
             RoundedTx const& first = tx.rounded[i];
+            if (tools_.enable_idtx_intra && first.choice.type == TxType::Idtx) {
+                continue;
+            }
             TxTried const tried = try_tx_levels(tx, first.choice, true, &first);
             if (tried.costed && tried.cost < first.cost) {
                 note_tx_cost(search.note, search.ist_note, first.choice, tried.cost);

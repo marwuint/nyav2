@@ -36,7 +36,8 @@ void frames_each_tile_but_the_last_with_its_size() {
     if (!sequence) {
         return;
     }
-    nyav2::SequenceHeader const header = nyav2::make_sequence_header(*sequence);
+    nyav2::SequenceHeader const header =
+        nyav2::make_sequence_header(*sequence, false, nyav2::CflFilter::Default, {});
     nyav2::FrameHeader const frame =
         nyav2::make_key_frame_header(*sequence, header, 100, 0, {});
     auto const* const spacing = std::get_if<nyav2::ExplicitTileSpacing>(&frame.tile_info.spacing);
@@ -56,6 +57,41 @@ void frames_each_tile_but_the_last_with_its_size() {
     CHECK(std::ranges::ends_with(out, tail));
 }
 
+// Changing the closed key's screen decision preserves both first-picture choices.
+void screen_and_intra_settings_are_independent() {
+    EncoderConfig config = two_tile_columns();
+    config.screen_content = nyav2::ScreenContent::Auto;
+    config.fsc = true;
+    config.intra_tools.dip = nyav2::ToolSwitch::On;
+    config.intra_tools.mrls = nyav2::ToolSwitch::On;
+    config.cfl_filter.reset();
+    config.intra_edges.reset();
+    auto const sequence = SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    for (bool const screen : {false, true}) {
+        auto const header = nyav2::make_sequence_header(
+            *sequence,
+            screen,
+            nyav2::CflFilter::Colocated,
+            {.ibp = false}
+        );
+        CHECK(header.intra.cfl_ds_filter_index == 2);
+        CHECK(!header.intra.enable_ibp);
+        CHECK(header.intra.enable_intra_edge_filter);
+        CHECK(header.intra.enable_dip);
+        CHECK(header.intra.enable_mrls);
+        CHECK(header.transform_quant_entropy.enable_fsc == screen);
+        CHECK(header.transform_quant_entropy.enable_idtx_intra == screen);
+        CHECK(
+            header.screen_content.screen_content_tools
+            == (screen ? nyav2::SeqForce::PerFrame : nyav2::SeqForce::Off)
+        );
+    }
+}
+
 // The header signals the configured superblock size; intra frames of a 256x256 sequence are
 // coded in 128x128 superblocks all the same (SbSize, AV2 spec 5.18.2). Inter frames would use
 // 256x256 ones, and the encoder codes every frame with one size, so only an all-intra stream
@@ -71,7 +107,8 @@ void signals_the_configured_superblock_size() {
         return;
     }
     CHECK(sequence->superblock_size == nyav2::BlockSize::Block128x128);
-    nyav2::SequenceHeader const header = nyav2::make_sequence_header(*sequence);
+    nyav2::SequenceHeader const header =
+        nyav2::make_sequence_header(*sequence, false, nyav2::CflFilter::Default, {});
     CHECK(header.partition.sb_size == nyav2::SuperblockSize::Sb256);
 
     config.intra_period = 0;
@@ -87,5 +124,6 @@ void signals_the_configured_superblock_size() {
 int main() {
     frames_each_tile_but_the_last_with_its_size();
     signals_the_configured_superblock_size();
+    screen_and_intra_settings_are_independent();
     return check_result();
 }

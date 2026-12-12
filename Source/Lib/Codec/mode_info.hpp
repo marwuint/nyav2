@@ -107,6 +107,10 @@ inline constexpr size_t ist_choice_count = size_t{ist_set_count} * ist_kernel_co
 // the in-loop filters read it, and later blocks read it as neighbour context.
 //
 // The mode fields are raw numbers until the mode enums are ported.
+// `BlockModeInfo::wedge` of a block that is not a wedge compound, and the bit of wedge_sign.
+inline constexpr uint8_t no_wedge = 0x7F;
+inline constexpr uint8_t wedge_sign_bit = 0x80;
+
 struct BlockModeInfo {
     uint16_t mi_row = 0;
     uint16_t mi_col = 0;
@@ -122,15 +126,20 @@ struct BlockModeInfo {
     uint8_t segment_id = 0;
     // skip_flag, skip_mode and is_inter: an intra block has all three 0.
     bool skip = false;
-    bool skip_mode = false;
-    bool is_inter = false;
+    bool fsc_mode : 1 = false;
+    bool skip_mode : 1 = false;
+    bool is_inter : 1 = false;
+    uint8_t dip = 0; // As in LumaMode.
     std::array<int8_t, 2> ref_frame{-1, -1};
     std::array<Mv, 2> mv{};
     // YMode of an inter block (`mode` stays DC_PRED, as the intra mode contexts read it).
     PredictionMode inter_mode = PredictionMode::Dc;
+    // CwpIdx of a compound: the first reference's weight of 16 (CWP_EQUAL without one).
+    int8_t cwp = cwp_equal;
+    // WedgeIndex of a COMPOUND_WEDGE compound with wedge_sign in bit 7, or `no_wedge`.
+    uint8_t wedge = no_wedge;
     // mrl_index; mrl_sec_index is 0.
     uint8_t mrl_index = 0;
-    uint8_t dip = 0; // As in LumaMode.
     // With UV_CFL_PRED.
     CflChoice cfl{};
 };

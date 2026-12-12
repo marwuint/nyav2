@@ -6,6 +6,7 @@
 #include "Dsp/residual.hpp"
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
+#include "Filter/cdef_search.hpp"
 #include "Filter/deblock_kernels.hpp"
 #include "Filter/gdf_block.hpp"
 #include "Filter/restoration_kernels.hpp"
@@ -171,6 +172,15 @@ struct KernelTable {
         PlaneView dst,
         ConstPlaneView in,
         CdefFilterParams const& params
+    );
+    // The inner loop of the search for a frame's list of CDEF strengths.
+    void (*cdef_pair_totals)(
+        std::span<uint64_t const> luma,
+        std::span<uint64_t const> chroma,
+        std::span<uint64_t const> best,
+        size_t luma_count,
+        size_t chroma_count,
+        std::span<uint64_t> totals
     );
     void (*deblock_edge)(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& params);
     void (*ccso_filter_block)(
@@ -379,9 +389,18 @@ struct KernelTable {
     };
 }
 
-// The CDEF kernels of `table`, for `cdef_filter_unit_rows`.
+// The CDEF kernels of `table`, for `cdef_filter_unit_rows` and `cdef_search_unit`.
 [[nodiscard]] inline CdefKernels cdef_kernels(KernelTable const& table) {
-    return {.find_dir = table.cdef_find_dir, .filter_block = table.cdef_filter_block};
+    return {
+        .find_dir = table.cdef_find_dir,
+        .filter_block = table.cdef_filter_block,
+        .sse = table.sse,
+    };
+}
+
+// The kernel of `table` for `choose_cdef`.
+[[nodiscard]] inline CdefSearchKernels cdef_search_kernels(KernelTable const& table) {
+    return {.pair_totals = table.cdef_pair_totals};
 }
 
 // The deblocking kernel of `table`, for `DeblockFrameParams`.

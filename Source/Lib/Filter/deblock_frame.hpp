@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Common/block_size.hpp"
+#include "Common/qindex.hpp"
 #include "Common/sample.hpp"
 #include "Common/tx_size.hpp"
 #include "Filter/deblock_kernels.hpp"
@@ -291,5 +292,100 @@ struct DeblockThresholds {
 };
 
 [[nodiscard]] DeblockThresholds deblock_thresholds(int lvl, BitDepth depth);
+
+// --- Edge lists: the filter with the decision taken apart from the thresholds ------------------
+//
+// An encoder that searches DfDeltaQ filters the same edges many times. Everything spec 7.17.2
+// decides about an edge is independent of DfDeltaQ except the thresholds of its two sides, so
+// the edges are listed once (`deblock_collect_edges`) and each trial only looks up thresholds
+// and runs the kernel (`deblock_filter_edges`). Filtering a list gives the samples
+// `deblock_superblock_rows` gives for the same rows, plane and direction.
+
+// One four-sample edge segment that some DfDeltaQ may filter.
+struct DeblockEdgeRecord {
+    // The segment's first sample on the q side, in samples of the plane.
+    uint16_t x = 0;
+    uint16_t y = 0;
+    // qc of spec 7.17.6 on the two sides: lvlSeg is qc + DF_DELTA_SCALE * DfDeltaQ.
+    uint16_t level_curr = 0;
+    uint16_t level_prev = 0;
+    // The kernel's filter lengths, 2 * (width + 1).
+    uint8_t filt_width_neg = 0;
+    uint8_t filt_width_pos = 0;
+    // A subblock edge that is not a transform edge: its thresholds are divided by 8.
+    bool sub_pu_only = false;
+    bool lossless_neg = false;
+    bool lossless_pos = false;
+};
+
+// deblock_thresholds( qc + DF_DELTA_SCALE * DfDeltaQ ) for every qc of the bit depth.
+using DeblockLevelThresholds = std::array<DeblockThresholds, max_qindex_12bit + 1>;
+
+[[nodiscard]] DeblockLevelThresholds deblock_level_thresholds(int delta_q, BitDepth depth) NY_PRE(
+    delta_q >= -128 && delta_q <= 127
+);
+
+// The most segments `deblock_collect_edges` can write for `plane` in luma 4x4 rows
+// [mi_row_begin, mi_row_end): one per 4x4 unit of the plane.
+[[nodiscard]] constexpr size_t deblock_max_edges(
+    DeblockFrameParams const& params,
+    int plane,
+    int mi_row_begin,
+    int mi_row_end
+) {
+    int const sub_x = plane == 0 ? 0 : params.ss_x;
+    int const sub_y = plane == 0 ? 0 : params.ss_y;
+    return static_cast<size_t>(deblock_subsampled(params.mi_cols + sub_x, sub_x))
+           * static_cast<size_t>(deblock_subsampled(mi_row_end - mi_row_begin + sub_y, sub_y));
+}
+
+// The edges of one direction of a plane in luma 4x4 rows [mi_row_begin, mi_row_end).
+struct DeblockEdgeRange {
+    int plane = 0;
+    EdgeDirection edges = EdgeDirection::Vertical;
+    int mi_row_begin = 0;
+    int mi_row_end = 0;
+};
+
+[[nodiscard]] constexpr bool deblock_collect_args_valid(
+    DeblockFrameParams const& params,
+    DeblockLayout const& layout,
+    DeblockEdgeRange const& range,
+    std::span<DeblockEdgeRecord const> out
+) {
+    return deblock_layout_valid(params, layout) && range.plane >= 0
+           && range.plane < params.plane_count && range.mi_row_begin >= 0
+           && range.mi_row_begin <= range.mi_row_end && range.mi_row_end <= params.mi_rows
+           && range.mi_row_begin % 2 == 0
+           && out.size()
+                  >= deblock_max_edges(params, range.plane, range.mi_row_begin, range.mi_row_end);
+}
+
+// Writes to `out` the segments of `range` that the thresholds of some DfDeltaQ may filter, in
+// filtering order, and returns their number. `params.delta_q` and `params.apply` are not read.
+[[nodiscard]] size_t deblock_collect_edges(
+    DeblockFrameParams const& params,
+    DeblockLayout const& layout,
+    DeblockEdgeRange const& range,
+    std::span<DeblockEdgeRecord> out
+) NY_PRE(deblock_collect_args_valid(params, layout, range, out));
+
+// Rows [top, top + view.height) of a plane at its full width: a strip of the picture, or with
+// `top` 0 the plane itself.
+struct DeblockRows {
+    PlaneView view;
+    int top = 0;
+};
+
+// Filters `records` with the thresholds of one DfDeltaQ. Every record's reads, eight samples
+// on each side of its edge at most, must lie inside `rows`.
+void deblock_filter_edges(
+    std::span<DeblockEdgeRecord const> records,
+    DeblockRows const& rows,
+    EdgeDirection edges,
+    DeblockLevelThresholds const& thresholds,
+    BitDepth depth,
+    DeblockKernels const& kernels = {}
+) NY_PRE(rows.view.data != nullptr && rows.top >= 0);
 
 } // namespace nyav2

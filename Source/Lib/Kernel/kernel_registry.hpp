@@ -51,6 +51,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .sample_sums = sample_sums,
     .cdef_find_dir = cdef_find_dir,
     .cdef_filter_block = cdef_filter_block,
+    .cdef_pair_totals = cdef_pair_totals,
     .deblock_edge = deblock_edge,
     .ccso_filter_block = ccso_filter_block,
     .gdf_set_lap_and_cls_unit = gdf_set_lap_and_cls_unit,

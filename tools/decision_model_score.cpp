@@ -192,11 +192,17 @@ constexpr auto partition_rules = std::to_array<std::string_view>({
 [[nodiscard]] bool is_reference(
     PictureFeatures const& speed,
     bool is_intra,
-    IntraToolSet const& tools
+    IntraToolSet const& tools,
+    InterToolSet const& inter_tools
 ) {
     bool unreferenced = false;
     for (int p = min_preset; p <= max_preset; ++p) {
-        if (derive_picture_features(Preset{p}, {.is_intra = is_intra, .is_reference = true}, tools)
+        if (derive_picture_features(
+                Preset{p},
+                {.is_intra = is_intra, .is_reference = true},
+                tools,
+                inter_tools
+            )
             == speed) {
             return true;
         }
@@ -204,7 +210,8 @@ constexpr auto partition_rules = std::to_array<std::string_view>({
                        || derive_picture_features(
                               Preset{p},
                               {.is_intra = is_intra, .is_reference = false},
-                              tools
+                              tools,
+                              inter_tools
                           ) == speed;
     }
     return !unreferenced;
@@ -833,12 +840,16 @@ class ScoringPolicy final : public CandidatePolicy {
             .mrls = decision.speed.intra_mrl_level != 0,
             .ist = decision.speed.intra_ist_level != 0,
         };
+        InterToolSet const inter_tools{
+            .cwp = decision.speed.inter_cwp_level != 0,
+            .wedge = decision.speed.inter_wedge_level != 0,
+        };
         PictureTraits const traits{
             .is_intra = !picture.inter,
-            .is_reference = is_reference(decision.speed, !picture.inter, tools),
+            .is_reference = is_reference(decision.speed, !picture.inter, tools, inter_tools),
         };
         for (size_t i = 0; i < presets.size(); ++i) {
-            picture.speed[i] = derive_picture_features(Preset{presets[i]}, traits, tools);
+            picture.speed[i] = derive_picture_features(Preset{presets[i]}, traits, tools, inter_tools);
         }
         uint64_t const hash = mix(s.options.seed ^ mix(static_cast<uint64_t>(s.picture_count)));
         ++s.picture_count;

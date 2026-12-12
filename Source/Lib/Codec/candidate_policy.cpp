@@ -19,6 +19,18 @@
 
 namespace nyav2 {
 
+FilterLevels filter_levels(PictureFeatures const& features, bool reference) {
+    // At the fastest search level the top layer spends no bits on filters.
+    auto const level = [reference](uint8_t value) -> uint8_t {
+        return !reference && value == 1 ? 0 : std::min<uint8_t>(value, 3);
+    };
+    FilterLevels levels;
+    levels.gdf = level(features.gdf_level);
+    levels.restoration = level(features.restoration_level);
+    levels.ccso = level(features.ccso_level);
+    return levels;
+}
+
 namespace {
 
 constexpr std::array non_directional{
@@ -1026,6 +1038,75 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
     default:
         return {.shape = SubpelShape::Tree, .max_moves = 1};
     }
+}
+
+InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
+    InterToolPlan plan;
+    plan.exact_budget[static_cast<size_t>(InterTool::Warp)] = 2;
+    plan.exact_budget[static_cast<size_t>(InterTool::Bawp)] = 2;
+    switch (speed.inter_joint_search) {
+    case 0:
+        break;
+    case 1:
+        plan.joint_candidates = 1;
+        plan.joint_margin = 10;
+        break;
+    case 2:
+        plan.joint_candidates = 2;
+        plan.joint_margin = 25;
+        plan.joint_near = true;
+        break;
+    default:
+        plan.joint_candidates = all_candidates;
+        plan.joint_rounds = 2;
+        plan.joint_near = true;
+        break;
+    }
+    auto& weighted = plan.exact_budget[static_cast<size_t>(InterTool::Weighted)];
+    switch (speed.inter_cwp_level) {
+    case 0:
+        weighted = 0;
+        break;
+    case 1:
+        plan.cwp_pairs = 1;
+        plan.cwp_margin = 5;
+        weighted = 1;
+        break;
+    case 2:
+        plan.cwp_pairs = 2;
+        plan.cwp_margin = 10;
+        weighted = 1;
+        break;
+    default:
+        plan.cwp_pairs = all_candidates;
+        plan.cwp_all_weights = true;
+        weighted = 2;
+        break;
+    }
+    auto& wedges = plan.exact_budget[static_cast<size_t>(InterTool::Wedge)];
+    switch (speed.inter_wedge_level) {
+    case 0:
+        wedges = 0;
+        break;
+    case 1:
+        plan.wedge_pairs = 1;
+        plan.wedge_margin = 10;
+        plan.wedges_scored = 1;
+        wedges = 1;
+        break;
+    case 2:
+        plan.wedge_pairs = 2;
+        plan.wedge_margin = 20;
+        plan.wedges_scored = 2;
+        wedges = 1;
+        break;
+    default:
+        plan.wedge_pairs = all_candidates;
+        plan.wedges_scored = 4;
+        wedges = 2;
+        break;
+    }
+    return plan;
 }
 
 MotionCentres PresetPolicy::motion_centres(MotionFeatures const& features) const {

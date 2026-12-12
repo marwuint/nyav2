@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace nyav2 {
 
@@ -65,6 +66,32 @@ enum class WedgeBoundary : uint8_t {
 // so this computes them directly and keeps no table.
 void wedge_mask(BlockSize size, int wedge_index, int sign, MaskView out) NY_PRE(
     wedge_mask_args_valid(size, wedge_index, sign, out)
+);
+
+// The `out.width` x `out.height` weights of the block's wedge mask from column `x` and row
+// `y` of the block.
+void wedge_mask_at(BlockSize size, int wedge_index, int sign, int x, int y, MaskView out) NY_PRE(
+    is_valid(size) && wedge_allowed(size) && wedge_index >= 0 && wedge_index < wedge_count
+    && (sign == 0 || sign == 1) && x >= 0 && y >= 0 && out.width >= 1 && out.height >= 1
+    && x + out.width <= block_width(size) && y + out.height <= block_height(size)
+);
+
+// The columns [begin, end) of one row of a wedge mask whose weights exceed half
+// (`mask_weight_max / 2`) with sign 0: the samples that take most of the first prediction. A
+// wedge divides the block along a line, so they are one run that touches an edge of the row,
+// or none.
+struct WedgeRun {
+    uint8_t begin = 0;
+    uint8_t end = 0;
+
+    friend constexpr bool operator==(WedgeRun const&, WedgeRun const&) = default;
+};
+
+// The runs of the rows of the block's wedge mask, top first: `block_height(size)` of them.
+// From a table of 64 KB built on first use; the search estimates a wedge's cost from them
+// with one prefix-sum lookup per row.
+[[nodiscard]] std::span<WedgeRun const> wedge_runs(BlockSize size, int wedge_index) NY_PRE(
+    is_valid(size) && wedge_allowed(size) && wedge_index >= 0 && wedge_index < wedge_count
 );
 
 // ----- Difference weight mask -----

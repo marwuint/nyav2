@@ -30,6 +30,13 @@ constexpr int region_majority = scene_region_count / 2;
     return std::abs(int{a} - int{b});
 }
 
+// A brightness ramp keeps its direction and roughly its speed. The bound prevents
+// two large cuts in the same direction from looking like a fade.
+[[nodiscard]] bool ramp(int step, int neighbour) {
+    return step * neighbour > 0 && std::max(std::abs(step), std::abs(neighbour)) <= 24
+           && std::abs(step - neighbour) <= std::min(std::abs(step), std::abs(neighbour));
+}
+
 } // namespace
 
 SceneDetector::SceneDetector(SceneConfig const& config)
@@ -37,6 +44,8 @@ SceneDetector::SceneDetector(SceneConfig const& config)
 
 void SceneDetector::remember(FirstPassPicture const& picture) {
     for (size_t region = 0; region < previous_.size(); ++region) {
+        previous_[region].previous_step =
+            first_ ? 0 : int{picture.regions[region].mean} - int{previous_[region].mean};
         previous_[region].bins = picture.regions[region].bins;
         previous_[region].mean = picture.regions[region].mean;
     }
@@ -44,13 +53,15 @@ void SceneDetector::remember(FirstPassPicture const& picture) {
 
 SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPicture const* next) {
     if (first_) {
-        first_ = false;
         remember(current);
+        first_ = false;
         return SceneChange::None;
     }
     int abrupt_regions = 0;
     int flash_regions = 0;
     int still_regions = 0;
+    int rising = 0;
+    int falling = 0;
     for (size_t index = 0; index < previous_.size(); ++index) {
         Region& before = previous_[index];
         RegionHistogram const& region = current.regions[index];
@@ -70,6 +81,20 @@ SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPictu
             before.running_distance = ((3 * before.running_distance) + distance) / 4;
         }
         int const to_before = level_distance(region.mean, before.mean);
+        if (config_.transitions) {
+            // At the last step of a fade (including at end of stream), use the step
+            // before it. At the first step we have only the step after it.
+            int const step = int{region.mean} - int{before.mean};
+            if (ramp(step, before.previous_step)
+                || (next != nullptr
+                    && ramp(step, int{next->regions[index].mean} - int{region.mean}))) {
+                if (step > 0) {
+                    ++rising;
+                } else {
+                    ++falling;
+                }
+            }
+        }
         if (next != nullptr) {
             uint8_t const after = next->regions[index].mean;
             int const to_after = level_distance(region.mean, after);
@@ -93,17 +118,18 @@ SceneChange SceneDetector::judge(FirstPassPicture const& current, FirstPassPictu
     bool const histogram_cut = abrupt_regions >= region_majority;
     bool const judged = !after_flash_;
     after_flash_ = false;
-    if (!judged || (!cost_cut && !histogram_cut)) {
-        remember(current);
-        return SceneChange::None;
-    }
-    if (flash_regions >= region_majority) {
+    bool const candidate = cost_cut || histogram_cut;
+    if (judged && flash_regions >= region_majority && (candidate || config_.transitions)) {
         // The next picture is compared with the one before the flash.
         after_flash_ = true;
         return SceneChange::Flash;
     }
     remember(current);
-    return still_regions >= region_majority ? SceneChange::Fade : SceneChange::Cut;
+    if (!judged || !candidate) {
+        return SceneChange::None;
+    }
+    bool const fading = std::max(rising, falling) >= (3 * scene_region_count) / 4;
+    return fading || still_regions >= region_majority ? SceneChange::Fade : SceneChange::Cut;
 }
 
 } // namespace nyav2

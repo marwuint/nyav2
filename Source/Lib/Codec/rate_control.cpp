@@ -1,5 +1,6 @@
 #include "Codec/rate_control.hpp"
 
+#include "Bitstream/obu.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/tpl.hpp"
 
@@ -213,7 +214,169 @@ template<typename Bits>
     return low;
 }
 
+// Only pad a deficit after the whole stream so far, so a large key is repaid before
+// padding resumes. Carry fractional bytes and a one-byte gap to the next tick.
+[[nodiscard]] int64_t padding_bytes(
+    RateControlConfig const& config,
+    int64_t count,
+    int64_t coded_bits
+) {
+    if (!config.buffer.padding) {
+        return 0;
+    }
+    __int128_t const budget =
+        (__int128_t{config.bitrate} * count * config.frame_rate_den) / config.frame_rate_num;
+    __int128_t const bytes = (budget - coded_bits) / 8;
+    return bytes < 2 ? 0 : static_cast<int64_t>(std::min<__int128_t>(bytes, UINT32_MAX));
+}
+
 } // namespace
+
+void pad_cbr(
+    RateControlConfig const& config,
+    int64_t decode_order,
+    int64_t bits_before,
+    std::vector<uint8_t>& unit
+) {
+    auto size = static_cast<size_t>(
+        padding_bytes(config, decode_order + 1, bits_before + (8 * std::ssize(unit)))
+    );
+    if (size == 0) {
+        return;
+    }
+    // AV2 5.16 and 6.15. Layer zero, one-byte header. Empty payloads are legal.
+    // When leb128 grows by one byte (e.g. 129 bytes total), no single OBU has
+    // exactly that length. Split off a two-byte empty OBU.
+    static uint8_t const header = [] {
+        BitWriter writer;
+        write_obu_header(writer, {.type = ObuType::Padding, .xlayer_id = 0});
+        return writer.bytes().front();
+    }();
+    auto const body_size = [](size_t bytes) {
+        size_t const minimum = bytes - leb128_size(bytes - 1);
+        return bytes - leb128_size(minimum);
+    };
+    size_t body = body_size(size);
+    if (body + leb128_size(body) != size) {
+        write_leb128(unit, 1);
+        unit.push_back(header);
+        size -= 2;
+        body = body_size(size);
+    }
+    write_leb128(unit, body);
+    unit.push_back(header);
+    if (body > 1) {
+        unit.resize(unit.size() + body - 1, 0);
+        unit.back() = 0x80;
+    }
+}
+
+bool valid_first_pass(RateControlConfig const& config, BitDepth depth) {
+    auto const records = config.first_pass;
+    if (records.empty()) {
+        return true;
+    }
+    if (config.mode != RateControlMode::Vbr || std::ssize(records) != config.picture_count
+        || records.size() > INT32_MAX || records.front().frame_type != 0
+        || records.front().display_order != 0) {
+        return false;
+    }
+    int64_t display = 0;
+    for (PassRecord const& record : records) {
+        if (record.display_order != display++ || record.qindex <= min_qindex
+            || record.qindex > max_qindex(depth) || record.bits <= 0 || record.bits % 8 != 0
+            || record.temporal_layer < 0 || record.temporal_layer >= max_hierarchical_levels
+            || (record.frame_type != 0 && record.frame_type != 1)
+            || (record.frame_type == 0 && record.temporal_layer != 0)
+            || record.stats.blocks != config.first_pass_blocks || record.stats.inter_cost < 0
+            || record.stats.intra_cost < record.stats.inter_cost) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The first pass measured this picture at its actual quantizer, including layer and TPL
+// offsets. Move only the content along the class slope. A bounded weight keeps even a clip
+// of INT32_MAX pictures representable, including during the search at very fine quantizers.
+int64_t RateController::Estimate::bits(int index, int64_t correction_q16) const {
+    int64_t const slope = class_models[rate_class].slope_q16;
+    int64_t const content = exp2_q16(content_q16 + correction_q16 + (slope * (qindex - index)));
+    return std::min<int64_t>(UINT32_MAX, overhead + content);
+}
+
+// Search the whole clip once for a common quality (x265's analyseABR2Pass). At that quality
+// the sum of a scene's weights gives it its share of the clip, and a mini-GOP's sum gives
+// it its share of the scene. The intermediate scene totals cancel in the ratio below.
+void RateController::allocate_pass() {
+    estimates_.resize(config_.first_pass.size());
+    int64_t const overhead = config_.first_pass_blocks / overhead_blocks;
+    for (PassRecord const& record : config_.first_pass) {
+        int64_t const fixed = std::min(record.bits - 1, overhead);
+        estimates_[static_cast<size_t>(record.display_order)] = {
+            .rate_class =
+                record.frame_type == 0 ? 0 : static_cast<size_t>(1 + record.temporal_layer),
+            .qindex = record.qindex,
+            .content_q16 = log2_q16(static_cast<uint64_t>(record.bits - fixed)),
+            .overhead = fixed,
+        };
+    }
+    auto const weight = [&](Estimate const& estimate, int base) {
+        RatePicture const picture{
+            .type = estimate.rate_class == 0 ? FrameType::Key : FrameType::Inter,
+            .temporal_layer =
+                static_cast<uint8_t>(estimate.rate_class == 0 ? 0 : estimate.rate_class - 1),
+        };
+        return estimate.bits(planned_qindex(base, picture));
+    };
+    int const common = lowest_qp(0, max_base_qp, budget(config_.picture_count), [&](int base) {
+        int64_t sum = 0;
+        for (Estimate const& estimate : estimates_) {
+            sum += weight(estimate, base);
+        }
+        return sum;
+    });
+    for (Estimate& estimate : estimates_) {
+        estimate.weight = weight(estimate, common);
+        remaining_weight_ += estimate.weight;
+    }
+}
+
+// As in SVT-AV1's calculate_total_gf_group_bits, divide the bits left by the complexity
+// left. Revisit the unstarted part of this mini-GOP at each decision, so an error in the
+// size of its anchor need not wait for the next one.
+int RateController::two_pass_qp(
+    std::span<RatePicture const> horizon,
+    std::optional<int> retained_q16
+) const {
+    size_t count = 1;
+    while (count < horizon.size() && horizon[count].temporal_layer > 0
+           && config_.structure.kind != StructureKind::LowDelay) {
+        ++count;
+    }
+    auto const group = horizon.first(count);
+    int64_t weight = 0;
+    for (RatePicture const& picture : group) {
+        weight += estimates_[static_cast<size_t>(picture.display_order)].weight;
+    }
+    int64_t const left = std::max<int64_t>(0, budget(config_.picture_count) - status_.bits);
+    auto const target = static_cast<int64_t>((__int128_t{left} * weight) / remaining_weight_);
+    int const floor = decisions_ > 0 ? std::max(base_qp_ - max_base_drop, 0) : 0;
+    return lowest_qp(floor, max_base_qp, target, [&](int base) {
+        int64_t sum = 0;
+        for (RatePicture const& picture : group) {
+            int const index = picture.decode_order == started_
+                                  ? exact_qindex(base, picture, retained_q16)
+                                  : planned_qindex(base, picture);
+            Estimate const& estimate = estimates_[static_cast<size_t>(picture.display_order)];
+            // With a different hierarchy the first pass can have coded a leaf as a base.
+            sum += class_of(picture) == estimate.rate_class
+                       ? estimate.bits(index, pass_correction_q16_[estimate.rate_class])
+                       : predicted_bits(picture, index);
+        }
+        return sum;
+    });
+}
 
 RateController::RateController(RateControlConfig const& config, BitDepth depth)
     : config_(config)
@@ -221,11 +384,16 @@ RateController::RateController(RateControlConfig const& config, BitDepth depth)
     , base_qp_(config.qp) {
     // The picture manager admits a bounded number of pictures at once.
     pending_.reserve(32);
+    if (!config_.first_pass.empty()) {
+        allocate_pass();
+    }
     group_.reserve(size_t{1} << (max_hierarchical_levels - 1));
-    if (config_.mode == RateControlMode::Cbr) {
-        buffer_size_ = (config_.bitrate * config_.buffer.size_ms) / 1000;
-        buffer_optimal_ = (config_.bitrate * config_.buffer.optimal_ms) / 1000;
-        status_.buffer_level = (config_.bitrate * config_.buffer.initial_ms) / 1000;
+    channel_rate_ =
+        config_.mode == RateControlMode::Vbr ? config_.buffer.max_rate : config_.bitrate;
+    if (channel_rate_ > 0) {
+        buffer_size_ = (channel_rate_ * config_.buffer.size_ms) / 1000;
+        buffer_optimal_ = (channel_rate_ * config_.buffer.optimal_ms) / 1000;
+        status_.buffer_level = (channel_rate_ * config_.buffer.initial_ms) / 1000;
     }
 }
 
@@ -415,6 +583,43 @@ int RateController::planned_qp(
     return lowest_qp(std::max(capped ? config_.qp : 0, floor), max_base_qp, target, bits);
 }
 
+// Carry fractional bits across ticks, including at rates such as 30000/1001. The
+// difference of the cumulative floors is independent of when the packet was reported.
+int64_t RateController::refill(int64_t tick) const {
+    __int128_t const per_tick = __int128_t{channel_rate_} * config_.frame_rate_den;
+    __int128_t const before = per_tick * tick;
+    return static_cast<int64_t>(
+        ((before + per_tick) / config_.frame_rate_num) - (before / config_.frame_rate_num)
+    );
+}
+
+int RateController::vbv_qp(
+    std::span<RatePicture const> horizon,
+    std::optional<int> retained_q16
+) const {
+    // All the pictures that share this decision must fit before we can react. Reserve
+    // extra room for a class whose first size has yet to arrive.
+    auto const exceeds = [&](int base) {
+        int64_t level = status_.buffer_level;
+        for (RatePicture const& picture : horizon) {
+            bool const first = picture.decode_order == started_;
+            if (!first && rate_decision_at(config_, picture.temporal_layer)) {
+                break;
+            }
+            int const index =
+                first ? exact_qindex(base, picture, retained_q16) : planned_qindex(base, picture);
+            int64_t const bits = predicted_bits(picture, index);
+            int64_t const margin = classes_[class_of(picture)].observations > 0 ? 2 : 4;
+            if (bits > level / margin) {
+                return 1;
+            }
+            level = std::min(buffer_size_, level - bits + refill(picture.decode_order));
+        }
+        return 0;
+    };
+    return lowest_qp(base_qp_, max_base_qp, 0, exceeds);
+}
+
 int RateController::buffered_qp(RatePicture const& picture, std::optional<int> retained_q16) const {
     int64_t const share = budget(1);
     int64_t const level = std::max<int64_t>(status_.buffer_level, 0);
@@ -465,10 +670,21 @@ std::optional<int> RateController::start(
             // What the scene before taught the model is about other content: the new scene
             // starts as a stream does.
             classes_ = {};
+            pass_correction_q16_ = {};
             decisions_ = 0;
         }
-        base_qp_ = config_.mode == RateControlMode::Cbr ? buffered_qp(picture, retained_q16)
-                                                        : planned_qp(horizon, retained_q16);
+        if (config_.mode == RateControlMode::Cbr) {
+            base_qp_ = buffered_qp(picture, retained_q16);
+        } else if (!estimates_.empty() && std::ranges::all_of(horizon, [&](RatePicture const& at) {
+                       return std::cmp_less(at.display_order, estimates_.size());
+                   })) {
+            base_qp_ = two_pass_qp(horizon, retained_q16);
+        } else {
+            base_qp_ = planned_qp(horizon, retained_q16);
+        }
+        if (channel_rate_ > 0 && config_.mode != RateControlMode::Cbr) {
+            base_qp_ = vbv_qp(horizon, retained_q16);
+        }
         ++decisions_;
     }
     int const qindex = exact_qindex(base_qp_, picture, retained_q16);
@@ -480,6 +696,13 @@ std::optional<int> RateController::start(
         .tpl_offset = qindex - exact_qindex(base_qp_, picture, std::nullopt),
         .has_tpl = retained_q16.has_value(),
     });
+    if (std::cmp_less(picture.display_order, estimates_.size())) {
+        Estimate const& estimate = estimates_[static_cast<size_t>(picture.display_order)];
+        remaining_weight_ -= estimate.weight;
+        if (estimate.rate_class == class_of(picture)) {
+            pending_.back().pass_prediction = estimate.bits(qindex);
+        }
+    }
     ++started_;
     since_key_ = picture.type == FrameType::Key ? 1 : since_key_ + 1;
     if (picture.temporal_layer == 0) {
@@ -493,7 +716,9 @@ std::optional<int> RateController::start(
 
 void RateController::finish(int64_t bits) {
     ++status_.pictures;
-    status_.bits += bits;
+    int64_t const padding = 8 * padding_bytes(config_, status_.pictures, status_.bits + bits);
+    status_.bits += bits + padding;
+    status_.padding_bits += padding;
     if (config_.mode == RateControlMode::Crf) {
         return;
     }
@@ -501,6 +726,13 @@ void RateController::finish(int64_t bits) {
     Pending const done = pending_.front();
     pending_.erase(pending_.begin());
     ClassState& state = classes_[done.rate_class];
+    if (done.pass_prediction > 0) {
+        // Learn the cost of switching presets per layer, within this scene.
+        int64_t const error = log2_q16(static_cast<uint64_t>(std::max<int64_t>(bits, 1)))
+                              - log2_q16(static_cast<uint64_t>(done.pass_prediction));
+        int64_t& correction = pass_correction_q16_[done.rate_class];
+        correction = (correction + std::clamp(error, -max_innovation_q16, max_innovation_q16)) / 2;
+    }
     // A picture that is little more than its overhead says only that its content costs less
     // than a share of the overhead. Both sides of the comparison stop at that share, so a
     // picture predicted to cost nothing that costs nothing teaches nothing.
@@ -564,13 +796,13 @@ void RateController::finish(int64_t bits) {
     if (done.has_tpl) {
         state.tpl_offset_q4 = ((3 * state.tpl_offset_q4) + (16 * done.tpl_offset)) / 4;
     }
-    if (config_.mode == RateControlMode::Cbr) {
+    if (channel_rate_ > 0) {
         // The decoder takes the picture out, then the channel delivers until the next one.
-        status_.buffer_level -= bits;
+        status_.buffer_level -= bits + padding;
         if (status_.buffer_level < 0) {
             ++status_.underflows;
         }
-        status_.buffer_level += budget(1);
+        status_.buffer_level += refill(status_.pictures - 1);
         if (status_.buffer_level > buffer_size_) {
             status_.buffer_level = buffer_size_;
             ++status_.overflows;

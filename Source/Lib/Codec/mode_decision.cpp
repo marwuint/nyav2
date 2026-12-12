@@ -1,6 +1,8 @@
 #include "Codec/mode_decision.hpp"
 
+#include "Codec/bawp_search.hpp"
 #include "Codec/decision_search.hpp"
+#include "Codec/global_motion.hpp"
 #include "Codec/inter_frame.hpp"
 
 #include <algorithm>
@@ -39,9 +41,29 @@ void prepare_mode_decision(
     MotionFieldScratch& scratch
 ) {
     prepare_intra_picture(sequence, picture);
-    picture.rdmult = rd_multiplier(picture.qindex, sequence.bit_depth);
+    picture.lambda = lambda_factors(sequence.lambda, picture.type, picture.temporal_layer);
+    picture.rdmult =
+        apply_lambda_factor(rd_multiplier(picture.qindex, sequence.bit_depth), picture.lambda.mode);
     picture.inter.reset();
+    if (picture.frame.allow_intrabc) {
+        picture.coding->copies.build(picture.source.coded_plane(0));
+        reset_motion_field(picture.coding->motion_field, sequence.mi_rows, sequence.mi_cols);
+    }
     if (!picture.is_intra()) {
+        if (sequence.inter_tools.bawp) {
+            ConstPlaneView const current = std::as_const(picture.source).coded_plane(0);
+            picture.frame.inter.allow_bawp =
+                std::ranges::any_of(picture.references, [&](auto const& ref) {
+                    return brightness_change(
+                        current,
+                        ref->reconstruction().coded_plane(0),
+                        sequence.bit_depth
+                    );
+                });
+        }
+        if (sequence.inter_tools.global_motion) {
+            choose_global_motion(picture);
+        }
         picture.inter = make_inter_frame(sequence, picture, scratch, picture.coding->motion_field);
     }
     DecisionConfig const& config = sequence.decisions;
