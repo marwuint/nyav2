@@ -372,12 +372,6 @@ void rebuild(
     }
 }
 
-[[nodiscard]] int diagonal_at(int16_t const* const scan, int const bwl, int const c) {
-    int const pos = scan[idx(c)];
-    int const row = pos >> bwl;
-    return row + (pos - (row << bwl));
-}
-
 } // namespace
 
 void tcq_block_walk(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
@@ -412,12 +406,9 @@ void tcq_block_walk(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
         .beyond = views[1],
     };
     while (true) {
-        int const diagonal = diagonal_at(stretch.scan, stretch.bwl, stretch.high);
-        stretch.low = stretch.high;
-        while (stretch.low > 0
-               && diagonal_at(stretch.scan, stretch.bwl, stretch.low - 1) == diagonal) {
-            --stretch.low;
-        }
+        auto const [diagonal, low] =
+            diagonal_start(stretch.high, stretch.scan[idx(stretch.high)], stretch.bwl, ctx.height);
+        stretch.low = low;
         Diagonal const d = diagonal_of(tables, region_of(diagonal));
         walk_diagonal(d, scratch, stretch, lanes);
         if (stretch.low == 0) {

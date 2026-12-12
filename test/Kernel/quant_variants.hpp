@@ -3,6 +3,7 @@
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/rate_estimator.hpp"
+#include "Entropy/scan.hpp"
 #include "Entropy/txb_context.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Kernel/variant_check.hpp"
@@ -464,6 +465,14 @@ inline void randomize_tcq_block_rates(
     randomize(tables.br);
     randomize(tables.br_lf);
     randomize(tables.dc_sign);
+    randomize(tables.eob_extra);
+    randomize(tables.eob_flag16);
+    randomize(tables.eob_flag32);
+    randomize(tables.eob_flag64);
+    randomize(tables.eob_flag128);
+    randomize(tables.eob_flag256);
+    randomize(tables.eob_flag512);
+    randomize(tables.eob_flag1024);
 }
 
 // A coefficient's magnitude in 1/256 of a half step, for a position whose levels reach `top`.
@@ -645,6 +654,39 @@ inline void report_tcq_block(
     );
 }
 
+// The original start calculation, separately for every coefficient and parity.
+// Compare even the starts discarded by the walk, including forbidden DC.
+inline void check_tcq_starts(TcqBlockArgs const& args, TcqBlockScratch const& scratch) {
+    auto const& ctx = *args.rate;
+    auto const& t = *ctx.tables;
+    auto const txs = static_cast<size_t>(ctx.txs_ctx);
+    for (int c = 0; c < args.end; ++c) {
+        auto const at = static_cast<size_t>(c);
+        int const pos = ctx.scan.scan[at];
+        auto const p = static_cast<size_t>(pos);
+        int const width = ctx.seg_eob / ctx.height;
+        auto const region = tcq_block::region_of((pos / width) + (pos % width));
+        auto const e = static_cast<size_t>(base_ctx_eob(ctx.bwl, ctx.height, c));
+        auto const* base = region.lf ? t.base_lf_eob[txs][e].data() : t.base_eob[txs][e].data();
+        auto const br = static_cast<size_t>(br_ctx_lf_eob(pos, TxClass::Class2d));
+        auto const* range = region.lf ? t.br_lf[br].data() : t.br[0].data();
+        for (size_t parity = 0; parity < 2; ++parity) {
+            int const coded = scratch.coded[p][2 * parity];
+            int32_t want = tcq_block::dead_cost;
+            if (coded != 0 && (c != 0 || args.dc_only)) {
+                int64_t rate =
+                    eob_rate(ctx, c + 1).value + base[std::min(coded, region.base_cap) - 1];
+                if (coded >= region.base_cap) {
+                    rate += range[coded - region.base_cap];
+                }
+                want = scratch.fixed[p][2 * parity]
+                       + static_cast<int32_t>(((rate * scratch.setup.lambda) + 16384) / 32768);
+            }
+            CHECK(scratch.start[at][parity] == want);
+        }
+    }
+}
+
 // The candidates of the search: with the variant in place of the scalar kernel, a search
 // leaves the same bytes in a scratch that held the same junk, so the variant writes what the
 // scalar kernel writes and nothing else.
@@ -662,6 +704,7 @@ inline void check_tcq_block_candidates(KernelTable const& table, std::mt19937& r
             *got_scratch,
             paths.path(1)
         );
+        check_tcq_starts(args, *got_scratch);
         bool const ok = want == got
                         && std::memcmp(
                                static_cast<void const*>(want_scratch.get()),
@@ -675,10 +718,77 @@ inline void check_tcq_block_candidates(KernelTable const& table, std::mt19937& r
     });
 }
 
+// Check every possible truncation of every 2D scan against a forward walk.
+inline void check_diagonal_starts() {
+    for (size_t s = 0; s < tx_size_count; ++s) {
+        auto const size = static_cast<TxSize>(s);
+        auto const scan = scan_order(size, TxType::DctDct).scan;
+        int const width = txb_width(size);
+        int const height = txb_height(size);
+        int previous = -1;
+        int low = 0;
+        for (size_t c = 0; c < scan.size(); ++c) {
+            int const diagonal = (scan[c] / width) + (scan[c] % width);
+            if (diagonal != previous) {
+                low = static_cast<int>(c);
+                previous = diagonal;
+            }
+            auto const start =
+                tcq_block::diagonal_start(static_cast<int>(c), scan[c], txb_bwl(size), height);
+            CHECK(start.diagonal == diagonal);
+            CHECK(start.low == low);
+        }
+    }
+}
+
+// Trace the scalar scratch as before, recovering every nonzero level from
+// all four candidates, even when the coded part would have sufficed.
+inline void check_tcq_trace(
+    TcqBlockArgs const& args,
+    TcqBlockScratch const& scratch,
+    TcqBlockPath path,
+    int end
+) {
+    auto const* const best = std::ranges::min_element(scratch.cost);
+    auto lane = static_cast<size_t>(best - scratch.cost.begin());
+    if (*best >= tcq_block::dead_cost) {
+        CHECK(end == 0);
+        return;
+    }
+    for (size_t c = 0; std::cmp_less(c, args.end); ++c) {
+        auto const from = scratch.from[c][lane];
+        size_t const before = from == tcq_block::start_mark ? 0 : from;
+        int const coded = scratch.level[c][lane];
+        int32_t level = 0;
+        if (coded != 0) {
+            auto const pos = static_cast<size_t>(args.rate->scan.scan[c]);
+            auto const u =
+                static_cast<uint32_t>(std::min<int64_t>(args.scaled[pos], tcq_block::max_scaled));
+            std::array<int32_t, 4> const choices{
+                static_cast<int32_t>(2 * ((u + 512) / 1024)),
+                static_cast<int32_t>(2 * ((u + 768) / 1024)),
+                static_cast<int32_t>((2 * (u / 1024)) + 1),
+                static_cast<int32_t>((2 * ((u + 256) / 1024)) + 1),
+            };
+            size_t const i = static_cast<size_t>(2 * (coded % 2)) + (before / 4);
+            level = std::min(choices[i], tcq_block::largest_level[i]);
+        }
+        CHECK(path.level[c] == level);
+        CHECK(path.state[c] == tcq_block::lane_state[before]);
+        if (from == tcq_block::start_mark) {
+            CHECK(std::cmp_equal(end, c + 1));
+            return;
+        }
+        lane = from;
+    }
+    CHECK(false);
+}
+
 // The walk of the search, after the scalar candidates. The variant's scratch holds junk where
 // nothing has been written. It must give the scalar walk's cost in every lane a path reaches,
 // and the same path.
 inline void check_tcq_block_walk(KernelTable const& table, std::mt19937& rng) {
+    check_diagonal_starts();
     auto const want_scratch = std::make_unique<TcqBlockScratch>();
     auto const got_scratch = std::make_unique<TcqBlockScratch>();
     TcqBlockPaths paths;
@@ -687,6 +797,7 @@ inline void check_tcq_block_walk(KernelTable const& table, std::mt19937& rng) {
         int const want = tcq_block_search(args, {}, *want_scratch, paths.path(0));
         int const got =
             tcq_block_search(args, {.walk = table.tcq_block_walk}, *got_scratch, paths.path(1));
+        check_tcq_trace(args, *want_scratch, paths.path(0), want);
         bool ok = want == got;
         for (size_t lane = 0; std::cmp_less(lane, tcq_block_lanes) && ok; ++lane) {
             int32_t const cost = want_scratch->cost[lane];

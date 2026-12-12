@@ -207,6 +207,45 @@ GridBlocks aligned_grid_blocks(int const cols, int const rows, bool const halves
 
 namespace {
 
+// The full 64x64 areas of SuperblockMotion ask for just the aligned squares. Each
+// parent SAD is the sum of its four children at the same vector, as in SVT-AV1's
+// svt_ext_eight_sad_calculation_32x32_64x64_c, here in raster order at each size.
+// Even 4096 differences of 65535 fit uint32_t. Alternate rows have one common
+// positive weight, so apply it only to the winners.
+struct SquareSearch {
+    static constexpr size_t count = 64 + 16 + 4 + 1;
+    std::array<uint32_t, count> costs{};
+    std::array<FullpelMv, count> vectors{};
+
+    template<size_t Side, size_t Offset = 0>
+    void consider(FullpelMv const mv, uint32_t const* grid) {
+        static_assert(Offset + (Side * Side) <= count);
+        for (size_t i = 0; i < Side * Side; ++i) {
+            if (grid[i] < costs[Offset + i]) {
+                costs[Offset + i] = grid[i];
+                vectors[Offset + i] = mv;
+            }
+        }
+        if constexpr (Side > 1) {
+            constexpr size_t half = Side / 2;
+            std::array<uint32_t, half * half> parent{};
+            for (size_t r = 0; r < half; ++r) {
+                for (size_t c = 0; c < half; ++c) {
+                    size_t const i = 2 * ((r * Side) + c);
+                    parent[(r * half) + c] =
+                        grid[i] + grid[i + 1] + grid[i + Side] + grid[i + Side + 1];
+                }
+            }
+            consider<half, Offset + (Side * Side)>(mv, parent.data());
+        }
+    }
+};
+
+[[nodiscard]] bool full_squares(int cols, int rows, std::span<GridBlock const> blocks) {
+    static GridBlocks const squares = aligned_grid_blocks(8, 8, false);
+    return cols == 8 && rows == 8 && std::ranges::equal(blocks, squares);
+}
+
 // Summed-area table of a grid of cell SADs: sums[(r * (cols + 1)) + c] is the sum of the cells
 // above and left of (r, c).
 constexpr int grid_sum_side = (sad_grid_max_side / 8) + 1;
@@ -272,9 +311,17 @@ GridMatches multi_size_search(
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<uint32_t, cell_slots> cells;
     GridSums sums;
+    bool const squares = full_squares(cols, rows, blocks);
+    SquareSearch search{};
+    search.costs.fill(UINT32_MAX);
     bool any = false;
     int const cell_count = cols * rows;
     auto const consider = [&](FullpelMv const mv, std::span<uint32_t const> grid) {
+        any = true;
+        if (squares) {
+            search.consider<8>(mv, grid.data());
+            return;
+        }
         sums.build(grid, cols, rows);
         for (size_t i = 0; i < blocks.size(); ++i) {
             MotionCost const cost = MotionCost{sums.block(blocks[i])} * row_weight;
@@ -282,7 +329,6 @@ GridMatches multi_size_search(
                 best[i] = {.mv = mv, .cost = cost};
             }
         }
-        any = true;
     };
     // `n` candidates starting at `col` are inside the clipped window, so the reference from the
     // leftmost through the rightmost block's last sample stays inside the padded plane. The
@@ -327,6 +373,11 @@ GridMatches multi_size_search(
     if (!any) {
         FullpelMv const centre = clamp_to(bounds, plan.windows.front().centre);
         score_run(centre.row, centre.col, 1);
+    }
+    if (squares) {
+        for (size_t i = 0; i < SquareSearch::count; ++i) {
+            best[i] = {.mv = search.vectors[i], .cost = search.costs[i] * row_weight};
+        }
     }
     return best;
 }

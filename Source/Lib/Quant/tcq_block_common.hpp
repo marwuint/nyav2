@@ -3,6 +3,7 @@
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/txb_context.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -39,6 +40,20 @@ inline constexpr int lf_diagonals = 4;
 
 [[nodiscard]] constexpr size_t idx(int const i) {
     return static_cast<size_t>(i);
+}
+
+// The 2D scan visits a diagonal from bottom left to top right (Entropy/scan.cpp).
+// From any position, including a partial diagonal's last, there is one earlier
+// position per row down to the bottom edge or the left edge, whichever comes first.
+struct DiagonalStart {
+    int diagonal;
+    int low;
+};
+
+[[nodiscard]] constexpr DiagonalStart diagonal_start(int high, int pos, int bwl, int height) {
+    int const row = pos >> bwl;
+    int const col = pos - (row << bwl);
+    return {.diagonal = row + col, .low = high - std::min(col, height - 1 - row)};
 }
 
 // What the candidates of a raster position are costed with (`tcq_block_candidates`).
