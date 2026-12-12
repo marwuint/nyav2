@@ -132,7 +132,10 @@ struct LambdaTable {
     rdmult >= 0 && factor >= min_lambda_factor && factor <= max_lambda_factor
 ) {
     constexpr int64_t limit = (int64_t{1} << 32) - 1;
-    return rdmult < limit / 4 ? std::min(apply_lambda_factor(rdmult * 4, factor), limit) : limit;
+    // A plane factor below unity can bring 4 * rdmult back into range.
+    // Only saturate early when even the smallest factor would reach the limit.
+    constexpr int64_t saturates = (limit * lambda_factor_one) / (int64_t{4} * min_lambda_factor);
+    return rdmult >= saturates ? limit : std::min(apply_lambda_factor(rdmult * 4, factor), limit);
 }
 
 // avm-enc's D of a pixel-domain sum of squared errors.

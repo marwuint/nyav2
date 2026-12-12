@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <concepts>
 #include <inplace_vector>
 #include <numeric>
 #include <span>
@@ -709,6 +710,9 @@ void deblock_search_row(
 void decide_deblocking(SequenceControl const& sequence, PictureControl& picture) {
     LoopFilterState& state = picture.coding->filters;
     FilterSearchState const& search = state.search;
+    if (!search.deblock_plan.search) {
+        return;
+    }
     DeblockSearchPlan const& plan = search.deblock_plan;
     size_t const stats_size = deblock_stats_size(search.deblock_candidates);
     std::array<int64_t, 3 + max_deblock_luma_candidates + (2 * max_deblock_chroma_candidates)>
@@ -767,7 +771,7 @@ int cdef_search_units(SequenceControl const& sequence, PictureControl const& pic
 void cdef_search_row(
     SequenceControl const& sequence,
     PictureControl& picture,
-    FilterSearchScratch& /*scratch*/,
+    std::monostate& /*scratch*/,
     int sb_row
 ) {
     LoopFilterState& state = picture.coding->filters;
@@ -836,6 +840,9 @@ void cdef_unit_layout(SequenceControl const& sequence, LoopFilterState& state) {
 void decide_cdef(SequenceControl const& sequence, PictureControl& picture) {
     LoopFilterState& state = picture.coding->filters;
     FilterSearchState& search = state.search;
+    if (!search.cdef_plan.search) {
+        return;
+    }
     CdefSearchPlan const& plan = search.cdef_plan;
     cdef_unit_layout(sequence, state);
     CdefDecisionInput const input{
@@ -859,15 +866,45 @@ void decide_cdef(SequenceControl const& sequence, PictureControl& picture) {
     state.params.cdef = choose_cdef(input, search.cdef_scratch, state.params.cdef_idx);
 }
 
+// CCSO, restoration and GDF keep their plan and statistics together. Each
+// enabled search assigns one unit per superblock row of the picture's grid.
+template<auto Member, class Scratch = std::monostate>
+constexpr FilterSearchPass<Scratch> row_search_pass{
+    .units =
+        [](SequenceControl const& grid, PictureControl const& picture) {
+            return (picture.coding->filters.*Member).level == 0 ? 0 : grid.sb_rows;
+        },
+    .measure =
+        [](SequenceControl const& grid, PictureControl& picture, Scratch& scratch, int row) {
+            auto& search = picture.coding->filters.*Member;
+            if constexpr (std::same_as<Scratch, std::monostate>) {
+                search.measure(grid, picture, row);
+            } else {
+                search.measure(grid, picture, row, scratch);
+            }
+        },
+    .decide =
+        [](SequenceControl const& grid, PictureControl& picture) {
+            (picture.coding->filters.*Member).decide(grid, picture);
+        },
+};
+
 } // namespace
 
-FilterSearchPass const deblock_search_pass{
+FilterSearchPass<std::monostate> const ccso_search_pass =
+    row_search_pass<&LoopFilterState::ccso_search>;
+FilterSearchPass<RestorationScratch> const restoration_search_pass =
+    row_search_pass<&LoopFilterState::restoration_search, RestorationScratch>;
+FilterSearchPass<std::monostate> const gdf_search_pass =
+    row_search_pass<&LoopFilterState::gdf_search>;
+
+FilterSearchPass<FilterSearchScratch> const deblock_search_pass{
     .units = deblock_search_units,
     .measure = deblock_search_row,
     .decide = decide_deblocking,
 };
 
-FilterSearchPass const cdef_search_pass{
+FilterSearchPass<std::monostate> const cdef_search_pass{
     .units = cdef_search_units,
     .measure = cdef_search_row,
     .decide = decide_cdef,

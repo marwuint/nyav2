@@ -179,6 +179,33 @@ void neighbouring_units_differ() {
     nyav2::choose_loop_filters(*sequence, picture);
     LoopFilterParams const& params = picture.coding->filters.params;
 
+    // A pass with no work still finishes. Fixed parameters must survive,
+    // and the next picture must see the new reference tables on all planes.
+    ObjectPool<nyav2::ReferenceEntry> references(1, [&](size_t) {
+        return nyav2::ReferenceEntry(*sequence);
+    });
+    picture.reference = references.try_acquire().share();
+    for (auto& plane : picture.reference->saved_wiener) {
+        plane.emplace();
+    }
+    auto const finish = [&](auto const& pass) {
+        CHECK(pass.units(*sequence, picture) == 0);
+        pass.decide(*sequence, picture);
+    };
+    finish(nyav2::deblock_search_pass);
+    finish(nyav2::cdef_search_pass);
+    finish(nyav2::ccso_search_pass);
+    finish(nyav2::restoration_search_pass);
+    finish(nyav2::gdf_search_pass);
+    for (size_t p = 0; p < picture.reference->saved_ccso.size(); ++p) {
+        CHECK(picture.reference->saved_ccso[p].has_value());
+        CHECK(
+            picture.reference->saved_wiener[p].has_value()
+            == params.restoration.frame_filters[p].has_value()
+        );
+    }
+    picture.reference.reset();
+
     std::array<int8_t, 4> const delta_q{2, -3, 4, -1};
     CHECK(params.deblocking.delta_q == delta_q);
     CHECK(params.cdef.has_value());
@@ -226,7 +253,6 @@ using nyav2::BlockSize;
 using nyav2::ConstPlaneView;
 using nyav2::DeblockingParams;
 using nyav2::EdgeDirection;
-using nyav2::FilterSearchScratch;
 using nyav2::FilterSearchState;
 using nyav2::LoopFilterState;
 using nyav2::PlaneView;
@@ -350,8 +376,9 @@ struct SearchedPicture {
         nyav2::choose_loop_filters(sequence, picture);
     }
 
-    void run(nyav2::FilterSearchPass const& pass) {
-        FilterSearchScratch scratch;
+    template<class Scratch>
+    void run(nyav2::FilterSearchPass<Scratch> const& pass) {
+        Scratch scratch;
         int const units = pass.units(sequence, picture);
         CHECK(units > 0);
         for (int unit = 0; unit < units; ++unit) {

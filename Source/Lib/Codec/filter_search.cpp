@@ -398,6 +398,9 @@ DeblockingParams choose_deblocking(
     RdCost with_luma = luma.cost;
     RdCost without_luma = luma_off;
     if (plane_count > 1) {
+        // AV2 5.18.5.2 codes both chroma apply flags whenever either
+        // luma direction is on, even if neither chroma plane is filtered.
+        with_luma += rd_cost(rdmult, Rate::bits(2), 0);
         for (size_t plane = 0; plane < 2; ++plane) {
             with_luma += chroma_on[plane] ? chroma[plane].cost : chroma_off[plane];
             without_luma += chroma_off[plane];

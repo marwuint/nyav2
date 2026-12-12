@@ -447,6 +447,35 @@ void a_scene_cut_starts_the_model_again() {
     }
 }
 
+// Inside the minimum key interval the first displayed picture of a scene
+// can be a leaf. Restart at its mini-GOP's first decode, exactly once.
+void a_reordered_cut_restarts_at_the_anchor() {
+    for (int levels = 2; levels <= max_hierarchical_levels; ++levels) {
+        StructureConfig const structure{.levels = levels, .min_key_interval = 100};
+        auto const size = static_cast<size_t>(mini_gop_size(structure));
+        size_t const anchor = size + 1;
+        std::array<int64_t, 1> const cuts{static_cast<int64_t>(anchor)};
+        int64_t const count = (2 * cuts.front()) - 1;
+        ModelStream stream = model_stream(structure, count, 300, 60, {}, cuts);
+        auto const cut = std::ranges::find(stream.pictures, true, &RatePicture::scene_cut);
+        CHECK(cut != stream.pictures.end());
+        if (cut == stream.pictures.end()) {
+            continue;
+        }
+        CHECK(stream.pictures[anchor].temporal_layer == 0);
+        CHECK(cut->temporal_layer == levels - 1);
+        auto const config = model_config(RateControlMode::Vbr, structure, 3'000'000, count);
+        ModelCoder const coder{.inter_level = 2.5};
+        auto const actual = code(config, stream, coder);
+        cut->scene_cut = false;
+        auto const continuous = code(config, stream, coder);
+        stream.pictures[anchor].scene_cut = true;
+        auto const expected = code(config, stream, coder);
+        CHECK(expected.bases[anchor] != continuous.bases[anchor]);
+        CHECK(actual.bases == expected.bases);
+    }
+}
+
 // Even when the lookahead sees only the cheap scene, the expensive one changes the first
 // decision. A target equal to the first pass should reproduce its split between scenes.
 void two_pass_divides_by_complexity() {
@@ -681,6 +710,7 @@ int main() {
     vbr_meets_its_target();
     vbr_holds_its_target_without_a_length();
     a_scene_cut_starts_the_model_again();
+    a_reordered_cut_restarts_at_the_anchor();
     two_pass_divides_by_complexity();
     decisions_do_not_depend_on_when_sizes_arrive();
     a_cap_only_coarsens();

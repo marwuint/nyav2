@@ -1,6 +1,8 @@
 #include "Codec/rd_cost.hpp"
+#include "Common/qindex.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace {
@@ -25,6 +27,24 @@ void a_factor_scales_a_lambda() {
     CHECK(nyav2::rdoq_multiplier(limit, 128) == limit);
     CHECK(nyav2::rdoq_multiplier(limit / 4, 1024) == limit);
     CHECK(nyav2::rdoq_multiplier(1000, 16) == 500);
+    CHECK(nyav2::rdoq_multiplier(limit / 4, 128) == (limit / 4) * 4);
+    CHECK(nyav2::rdoq_multiplier(INT64_MAX, 16) == limit);
+}
+
+// A plane weight below unity can bring an otherwise saturated multiplier
+// back into range. Check all stream quantizers and every allowed plane factor.
+void trellis_scales_before_clipping() {
+    using nyav2::BitDepth;
+    for (BitDepth depth : {BitDepth::Eight, BitDepth::Ten}) {
+        for (int q = 1; q <= nyav2::max_qindex(depth); ++q) {
+            int64_t const multiplier = nyav2::rd_multiplier(q, depth);
+            for (int f = nyav2::min_lambda_factor; f <= nyav2::max_lambda_factor; ++f) {
+                int64_t const scaled = ((4 * multiplier * f) + 64) / 128;
+                int64_t const expected = std::clamp<int64_t>(scaled, 1, UINT32_MAX);
+                CHECK(nyav2::rdoq_multiplier(multiplier, f) == expected);
+            }
+        }
+    }
 }
 
 // A key takes the first entry of each row and an inter picture the entry of its layer.
@@ -56,6 +76,7 @@ void a_picture_takes_the_factors_of_its_class() {
 
 int main() {
     a_factor_scales_a_lambda();
+    trellis_scales_before_clipping();
     a_picture_takes_the_factors_of_its_class();
     return check_result();
 }
