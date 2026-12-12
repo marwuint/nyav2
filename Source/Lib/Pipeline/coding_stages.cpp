@@ -25,9 +25,8 @@
 #include <utility>
 #include <variant>
 
-// The stages that code a picture, from rate control to packetization: every block is coded as
-// an intra block, in key and inter frames alike, and filtered by the in-loop filters
-// `Codec/loop_filter.hpp` describes.
+// The stages that code a picture, from rate control through block decisions,
+// in-loop filtering and entropy coding to packetization.
 
 namespace nyav2 {
 
@@ -461,7 +460,7 @@ class EntropyCoding final : public ParallelStage {
                 least += tile.size();
             }
         }
-        PrimaryAlternative const* best = nullptr;
+        size_t best = alternatives.size();
         for (size_t i = 0; i < alternatives.size(); ++i) {
             size_t bytes = 0;
             for (auto const& trials : coding.tile_trial_bytes) {
@@ -469,16 +468,18 @@ class EntropyCoding final : public ParallelStage {
             }
             if (bytes < least) {
                 least = bytes;
-                best = &alternatives[i];
+                best = i;
             }
         }
-        if (best == nullptr) {
+        if (best == alternatives.size()) {
             return;
         }
-        signal_primary_reference(picture, *best);
+        signal_primary_reference(picture, alternatives[best]);
         load_frame_cdfs(grid, picture);
-        for (int tile = 0; std::cmp_less(tile, coding.tiles.size()); ++tile) {
-            write_tile(grid, picture, tile);
+        for (size_t tile = 0; tile < coding.tiles.size(); ++tile) {
+            write_tile(grid, picture, static_cast<int>(tile));
+            // Every syntax choice affected by the primary must match the trial.
+            NY_ASSERT(coding.tiles[tile].size() == coding.tile_trial_bytes[tile][best]);
         }
     }
 

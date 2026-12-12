@@ -351,6 +351,7 @@ enum class ConfigError : uint8_t {
     TileCount,
     LoopFilter,
     Decisions,
+    SpeedFeature,
     DecisionModels,
     Tuning,
     OutOfMemory,

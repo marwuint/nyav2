@@ -7,9 +7,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <format>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
+#include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -221,6 +225,26 @@ void writes_the_pass_statistics(std::string const& dir) {
     CHECK(!nyav2::encode_file(second).has_value());
     second.stats_path.clear();
     CHECK(nyav2::encode_file(second).has_value());
+    // Every output must protect the first pass, even through another name for the file.
+    auto const original = read_file(stats_path);
+    for (auto const output : {
+             &EncodeOptions::output_path,
+             &EncodeOptions::reconstruction_path,
+             &EncodeOptions::stats_path,
+             &EncodeOptions::decision_map_output,
+             &EncodeOptions::decision_log_path,
+         }) {
+        EncodeOptions collision = second;
+        collision.*output = dir + "/./encode_file_test.stats";
+        auto const result = nyav2::encode_file(collision);
+        CHECK(!result);
+        CHECK(read_file(stats_path) == original);
+        if (result) {
+            std::ofstream{stats_path} << text;
+        } else {
+            CHECK(result.error() == "--stats-in needs a path separate from the outputs");
+        }
+    }
     second.frame_limit = frames - 1;
     CHECK(!nyav2::encode_file(second).has_value());
     second.stats_input = stats_path + ".missing";
@@ -313,6 +337,227 @@ void parses_the_command_line() {
 
 std::expected<EncodeOptions, std::string> parse(std::vector<char const*> const& arguments) {
     return nyav2::parse_options(arguments);
+}
+
+// Each check supplies a non-default value on a fresh command line. The set
+// comparison catches a new option without a check or an option missing from help.
+struct OptionChecks {
+    std::set<std::string> checked;
+
+    EncodeOptions operator()(
+        char const* name,
+        char const* value,
+        std::initializer_list<char const*> setup = {}
+    ) {
+        std::vector<char const*> arguments{"-i", "clip.y4m"};
+        arguments.insert(arguments.end(), setup.begin(), setup.end());
+        arguments.push_back(name);
+        if (value != nullptr) {
+            arguments.push_back(value);
+        }
+        checked.insert(name);
+        auto const result = parse(arguments);
+        CHECK(result.has_value());
+        return result.value_or(EncodeOptions{});
+    }
+};
+
+void check_filter_options(OptionChecks& read) {
+    CHECK(!read("--deblock", "0").config.filters.deblocking);
+    CHECK(read("--deblock-delta-q", "3,2,1,0").config.filters.deblocking_delta_q[0] == 3);
+    CHECK(!read("--cdef", "0").config.filters.cdef);
+    CHECK(read("--cdef-damping", "5").config.filters.cdef_damping == 5);
+    auto const filters = read("--cdef-strengths", "9.2.3.1").config.filters;
+    CHECK(filters.cdef_strengths.size() == 1);
+    if (!filters.cdef_strengths.empty()) {
+        CHECK(filters.cdef_strengths.front().y_pri == 9);
+    }
+    CHECK(read("--ccso", "1").config.filters.ccso);
+    CHECK(
+        read("--ccso-modes", "band,off,off").config.filters.ccso_modes[0] == nyav2::CcsoMode::Band
+    );
+    CHECK(read("--gdf", "1").config.filters.gdf);
+    CHECK(read("--gdf-per-block", "1").config.filters.gdf_per_block);
+    CHECK(read("--gdf-qc", "2").config.filters.gdf_qc == 2);
+    CHECK(read("--gdf-scale", "3").config.filters.gdf_scale == 3);
+    CHECK(read("--lr", "1").config.filters.restoration);
+    CHECK(
+        read("--lr-types", "none,none,none").config.filters.restoration_types[0]
+        == nyav2::RestorationType::None
+    );
+    CHECK(read("--independent-tiles", "1").config.filters.independent_tiles);
+}
+
+void check_structure_options(OptionChecks& read) {
+    CHECK(!read("--intra-edges", "auto").config.intra_edges);
+    CHECK(!read("--cfl-filter", "auto").config.cfl_filter);
+    CHECK(
+        read("--pred-structure", "ld").config.prediction_structure
+        == nyav2::StructureKind::LowDelay
+    );
+    CHECK(read("--open-gop", "1").config.open_gop);
+    CHECK(read("--cdf-averaging", "frames").config.cdf_averaging == nyav2::CdfAveraging::Frames);
+    CHECK(read("--screen-content", "force").config.screen_content == nyav2::ScreenContent::Force);
+    CHECK(!read("--palette", "0").config.palette);
+    CHECK(read("--intrabc", "1").config.intrabc);
+    CHECK(read("--fsc", "1").config.fsc);
+    CHECK(read("--inter-ddt", "1").config.enable_inter_ddt);
+    CHECK(!read("--delta-q", "0").config.lookahead_tools.delta_q);
+    CHECK(read("--aq", "1").config.lookahead_tools.aq);
+    CHECK(read("--tpl-bounded", "1").config.lookahead_tools.tpl_bounded);
+    CHECK(
+        read("--aq-segments", "on").config.lookahead_tools.aq_segments == nyav2::AqSegments::On
+    );
+    CHECK(read("--chroma-q", "-6").config.decisions.offsets.v_ac == -6);
+    CHECK(read("--q-deltas", "3,2,1,0,-1").config.decisions.offsets.y_dc == 3);
+    CHECK(read("--qm", "1").config.decisions.qm);
+    CHECK(!read("--tpl", "0").config.lookahead_tools.tpl);
+    CHECK(read("--tpl-sb", "1").config.lookahead_tools.tpl_superblocks);
+    CHECK(!read("--tf", "0").config.lookahead_tools.temporal_filter);
+}
+
+void check_rate_options(OptionChecks& read) {
+    CHECK(
+        read("--rc", "vbr", {"--tbr", "500"}).config.rate_control_mode
+        == nyav2::RateControlMode::Vbr
+    );
+    CHECK(read("--tbr", "500", {"--rc", "vbr"}).config.bitrate == 500'000);
+    CHECK(read("--mbr", "900").config.bitrate == 900'000);
+    CHECK(read("--cbr-padding", "1", {"--rc", "cbr", "--tbr", "500"}).config.buffer.padding);
+    CHECK(read("--buf-sz", "1300").config.buffer.size_ms == 1300);
+    CHECK(read("--buf-initial-sz", "300").config.buffer.initial_ms == 300);
+    CHECK(read("--buf-optimal-sz", "400").config.buffer.optimal_ms == 400);
+    CHECK(read("--adaptive-mini-gop", "1").config.adaptive_mini_gop);
+    CHECK(!read("--scd", "0").config.scene.enabled);
+    CHECK(read("--scene-transitions", "1").config.scene.transitions);
+    CHECK(read("--scd-threshold", "35").config.scene.threshold == 35);
+    CHECK(read("--scd-horizon", "7").config.scene.horizon == 7);
+    CHECK(read("--min-keyint", "12").config.min_key_interval == 12);
+    CHECK(read("--force-key", "5").forced_keys == std::vector<int64_t>{5});
+    CHECK(read("--stats-in", "pass", {"--rc", "vbr", "--tbr", "500"}).stats_input == "pass");
+    CHECK(read("--stats", "out").stats_path == "out");
+}
+
+void check_tool_options(OptionChecks& read) {
+    using nyav2::ToolSwitch;
+    CHECK(read("--cfl", "1").config.intra_tools.cfl == ToolSwitch::On);
+    CHECK(read("--mhccp", "1").config.intra_tools.mhccp == ToolSwitch::On);
+    CHECK(read("--dip", "1").config.intra_tools.dip == ToolSwitch::On);
+    CHECK(read("--mrls", "1").config.intra_tools.mrls == ToolSwitch::On);
+    CHECK(read("--ist", "1").config.intra_tools.ist == ToolSwitch::On);
+    CHECK(read("--cwp", "1").config.inter_tools.cwp == ToolSwitch::On);
+    CHECK(read("--local-warp", "1").config.inter_tools.local_warp == ToolSwitch::On);
+    CHECK(read("--warp-delta", "1").config.inter_tools.warp_delta == ToolSwitch::On);
+    CHECK(read("--warp-mv", "1").config.inter_tools.warp_mv == ToolSwitch::On);
+    CHECK(read("--warp-extend", "1").config.inter_tools.warp_extend == ToolSwitch::On);
+    CHECK(read("--global-motion", "1").config.inter_tools.global_motion == ToolSwitch::On);
+    CHECK(read("--bawp", "1").config.inter_tools.bawp == ToolSwitch::On);
+    CHECK(read("--wedge", "1").config.inter_tools.wedge == ToolSwitch::On);
+    CHECK(read("--refinemv", "1").config.inter_tools.refinemv == ToolSwitch::On);
+    CHECK(read("--tip-output", "1").config.inter_tools.tip_output == ToolSwitch::On);
+    CHECK(read("--tip", "1").config.inter_tools.tip == ToolSwitch::On);
+    CHECK(read("--inter-intra", "1").config.inter_tools.inter_intra == ToolSwitch::On);
+    CHECK(read("--switchable-filter", "1").config.inter_tools.switchable_filter == ToolSwitch::On);
+    CHECK(read("--mvd-sign-derive", "1").config.inter_tools.mvd_sign_derive == ToolSwitch::On);
+    CHECK(read("--adaptive-mvd", "1").config.inter_tools.adaptive_mvd == ToolSwitch::On);
+    CHECK(read("--jmvd", "1").config.inter_tools.jmvd == ToolSwitch::On);
+    CHECK(read("--flex-mvres", "1").config.inter_tools.flex_mvres == ToolSwitch::On);
+    CHECK(read("--ref-mv-bank", "1").config.derived_tools.ref_mv_bank == ToolSwitch::On);
+    CHECK(read("--chroma-tx-types", "1").config.derived_tools.chroma_tx_types == ToolSwitch::On);
+}
+
+void check_decision_options(OptionChecks& read) {
+    CHECK(read("--layer-qp-offsets", "-12").config.tuning.qp_offsets[0] == -12);
+    CHECK(read("--lambda-mode", "180").config.tuning.lambda_mode[0] == 180);
+    CHECK(read("--lambda-motion", "180").config.tuning.lambda_motion[0] == 180);
+    CHECK(read("--lambda-trellis-luma", "180").config.tuning.lambda_trellis_luma[0] == 180);
+    CHECK(read("--lambda-trellis-chroma", "180").config.tuning.lambda_trellis_chroma[0] == 180);
+    CHECK(read("--policy", "full").config.decisions.policy == nyav2::PolicyKind::Full);
+    CHECK(
+        read("--map-fallback", "full").config.decisions.map_fallback == nyav2::PolicyKind::Full
+    );
+    CHECK(
+        read("--rate-model", "exact").config.decisions.rate_model == nyav2::RateModelKind::Exact
+    );
+    CHECK(
+        read("--coefficient-tool", "none").config.decisions.coefficient_tool
+        == nyav2::CoefficientTool::None
+    );
+    CHECK(
+        read("--quantizer", "trellis").config.decisions.quantizer
+        == nyav2::QuantizerChoice::Trellis
+    );
+    CHECK(read("--decision-map-in", "in").decision_map_input == "in");
+    CHECK(read("--decision-map-out", "out").decision_map_output == "out");
+    CHECK(read("--decision-log", "log").decision_log_path == "log");
+    CHECK(read("--full-search-per-mille", "90").config.decisions.full_search_per_mille == 90);
+    CHECK(read("--full-search-seed", "42").config.decisions.full_search_seed == 42);
+    auto const help = nyav2::usage();
+    for (auto const& option : nyav2::feature_options()) {
+        CHECK(help.contains(std::format("  {:<25} 0 to {}\n", option.name, option.maximum)));
+        auto const text = std::format("{}={}", option.name, option.maximum);
+        auto const overrides =
+            read("--speed-feature", text.c_str()).config.decisions.feature_overrides;
+        CHECK(overrides.size() == 1);
+        if (!overrides.empty()) {
+            CHECK(overrides.front().field == option.field);
+            CHECK(overrides.front().level == option.maximum);
+        }
+    }
+}
+
+// Conditions that can make a requested tool inactive belong on its own help line.
+void help_names_the_dependencies() {
+    auto const help = nyav2::usage();
+    auto const explains = [&](std::string_view name, std::string_view condition) {
+        size_t const start = help.find(std::format("  {} ", name));
+        return start != std::string::npos
+               && help.substr(start, help.find('\n', start) - start).contains(condition);
+    };
+    CHECK(explains("--keyint", "--scd"));
+    CHECK(explains("--scd", "--min-keyint"));
+    CHECK(explains("--intrabc", "--screen-content"));
+    CHECK(explains("--intrabc", "--sb-size"));
+    CHECK(explains("--palette", "--screen-content"));
+    CHECK(explains("--tpl-bounded", "--delta-q"));
+    CHECK(explains("--tpl-bounded", "--lookahead"));
+    CHECK(explains("--tpl-sb", "--tpl"));
+    CHECK(explains("--tip", "16"));
+    CHECK(explains("--tip-output", "--tip"));
+    CHECK(explains("--scene-transitions", "--scd"));
+}
+
+void every_option_reaches_its_field() {
+    OptionChecks read;
+    CHECK(read("-i", "input").input_path == "input");
+    CHECK(read("-o", "stream").output_path == "stream");
+    CHECK(read("--recon", "pixels").reconstruction_path == "pixels");
+    CHECK(read("--verbose", nullptr).verbose);
+    CHECK(read("--frames", "5").frame_limit == 5);
+    CHECK(read("--preset", "12").config.preset == 12);
+    CHECK(read("--qp", "145").config.qp == 145);
+    CHECK(read("--threads", "2").config.thread_count == 2);
+    CHECK(read("--keyint", "2").config.intra_period == 2);
+    CHECK(read("--hierarchical-levels", "2").config.hierarchical_levels == 2);
+    CHECK(read("--refs", "2").config.max_references == 2);
+    CHECK(read("--lookahead", "2").config.lookahead == 2);
+    CHECK(read("--sb-size", "256").config.superblock_size == 256);
+    CHECK(read("--sdp", "2").config.sdp == 2);
+    CHECK(read("--tile-columns", "2").config.tile_columns == 2);
+    CHECK(read("--tile-rows", "2").config.tile_rows == 2);
+    check_filter_options(read);
+    check_structure_options(read);
+    check_rate_options(read);
+    check_tool_options(read);
+    check_decision_options(read);
+    read.checked.insert("--help"); // main handles it, tested by encoder_conformance.py.
+    std::istringstream help(nyav2::usage());
+    for (std::string line; std::getline(help, line);) {
+        if (line.starts_with("  -")) {
+            CHECK(read.checked.erase(line.substr(2, line.find(' ', 2) - 2)) == 1);
+        }
+    }
+    CHECK(read.checked.empty());
 }
 
 // The rate control, scene detection and key picture options land in their own fields; without
@@ -614,6 +859,8 @@ int main(int argc, char** argv) {
     writes_the_pass_statistics(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
+    help_names_the_dependencies();
+    every_option_reaches_its_field();
     parses_the_rate_control_options();
     rejects_bad_rate_control_options();
     parses_the_tuning_options();
