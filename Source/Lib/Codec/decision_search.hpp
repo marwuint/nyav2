@@ -1943,6 +1943,21 @@ class SuperblockSearch {
     CoeffCodingFlags coeff_flags_;
     std::vector<DecisionRecord>* log_ = nullptr;
     std::vector<DecisionEntry>* answers_ = nullptr;
+#ifdef NYAV2_SEARCH_CENSUS
+    struct CompoundSearch {
+        BlockRect rect;
+        std::array<int8_t, 2> refs;
+        MvPair mvs;
+        bool keep_centre = false;
+
+        friend bool operator==(CompoundSearch const&, CompoundSearch const&) = default;
+    };
+
+    std::vector<CompoundSearch> refined_searches_;
+    std::vector<CompoundSearch> joint_searches_;
+    // 0 rank, 1 exact, 2 replay, 3 final.
+    size_t prediction_stage_ = 2;
+#endif
     // The final pass: code the chosen tree, record it and commit its symbols.
     bool final_ = false;
     // Whether `buffers_.area_motion` holds the superblock's motion estimation.

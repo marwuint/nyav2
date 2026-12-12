@@ -684,6 +684,26 @@ void SuperblockSearch::predict_refined_block(
     InterChoice const& choice,
     int const planes
 ) {
+#ifdef NYAV2_SEARCH_CENSUS
+    size_t const stage = final_ ? 3 : prediction_stage_;
+    CompoundSearch const key{
+        .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
+        .refs = choice.refs,
+        .mvs = choice.mv,
+        .keep_centre = choice.mode == PredictionMode::NearNearMv,
+    };
+    census<"refine_search">(stage);
+    census<"refine_tiles">(
+        stage,
+        ((block_width(block.size) + 15) / 16) * ((block_height(block.size) + 15) / 16)
+    );
+    census<"refine_switchable">(stage, !key.keep_centre);
+    if (std::ranges::contains(refined_searches_, key)) {
+        census<"refine_repeat">(stage);
+    } else {
+        refined_searches_.push_back(key);
+    }
+#endif
     if (!buffers_.refined_mvs) {
         buffers_.refined_mvs = std::make_unique<RefinedMvs>();
     }
@@ -1053,6 +1073,7 @@ Mv SuperblockSearch::search_joint_mv(
 ) {
     PlaneRect const area =
         plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
+    census<"joint_vectors">();
     // The other reference's prediction as samples: its average with itself.
     PlaneView const
         rounded(buffers_.inter_prediction[0].data(), other.width, other.width, other.height);
@@ -1350,6 +1371,19 @@ bool SuperblockSearch::refine_joint_candidates(
             continue;
         }
         ++searched;
+#ifdef NYAV2_SEARCH_CENSUS
+        CompoundSearch const key{
+            .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
+            .refs = choice.refs,
+            .mvs = choice.mv,
+        };
+        census<"joint_search">(prediction_stage_);
+        if (std::ranges::contains(joint_searches_, key)) {
+            census<"joint_repeat">(prediction_stage_);
+        } else {
+            joint_searches_.push_back(key);
+        }
+#endif
         ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
         std::array<Mv, 2> const& stack = prediction.stack.candidates[choice.drl[0]].mv;
         InterCandidate joint = candidate;
@@ -1749,7 +1783,13 @@ void SuperblockSearch::search_inter(
     census<"inter_blocks">();
     census<"refs">(0, chosen.size());
     census<"inter_modes">(0, buffers_.inter_candidates.size());
+#ifdef NYAV2_SEARCH_CENSUS
+    prediction_stage_ = 0;
+#endif
     rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
+#ifdef NYAV2_SEARCH_CENSUS
+    prediction_stage_ = 1;
+#endif
 
     // The exact stage: each candidate skipped, then with its residual coded (skip mode only
     // skipped).
@@ -1778,6 +1818,9 @@ void SuperblockSearch::search_inter(
             break;
         }
     }
+#ifdef NYAV2_SEARCH_CENSUS
+    prediction_stage_ = 2;
+#endif
     if (out.leaf.is_inter && best < infeasible_cost) {
         census<"inter_win">();
         census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
