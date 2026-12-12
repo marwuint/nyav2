@@ -84,6 +84,9 @@ struct Coverage {
     long read_above_needed = 0; // replacing the row above a range changed the result
     long read_below_needed = 0; // replacing the row below a range changed the result
     long cross_row_chunks = 0; // chunks that start below the first unit row
+    long frames = 0; // frames checked
+    long searched_sums = 0; // sums of a strength search compared with the filter's error
+    long searched_skip_sums = 0; // of those, sums over all-skip blocks that are not zero
     std::array<long, 4> luma_kinds{};
     std::array<long, 4> chroma_kinds{};
     std::array<std::array<std::array<long, 4>, 16>, 2> strength_hits{}; // [uv][pri][sec index]
@@ -767,6 +770,160 @@ void count_edge_reads(
     }
 }
 
+constexpr std::array<int, 4> sec_values{0, 1, 2, 4};
+
+CdefStrengths random_strength(std::mt19937& rng) {
+    auto const pri = [&] {
+        return rng() % 4U == 0 ? 0 : static_cast<int>(rng() % 16U);
+    };
+    auto const sec = [&] {
+        return sec_values[rng() % 4U];
+    };
+    return {.y_pri = pri(), .y_sec = sec(), .uv_pri = pri(), .uv_sec = sec()};
+}
+
+// The squared error of a `width` by `height` block at (x, y) of two planes.
+[[nodiscard]] uint64_t block_error(
+    Plane const& a,
+    Plane const& b,
+    int x,
+    int y,
+    int width,
+    int height
+) {
+    uint64_t sum = 0;
+    for (int i = 0; i < height; ++i) {
+        for (int j = 0; j < width; ++j) {
+            int const diff = a.at(x + j, y + i) - b.at(x + j, y + i);
+            sum += static_cast<uint64_t>(diff * diff);
+        }
+    }
+    return sum;
+}
+
+// A strength search measures what the filter would leave. For each candidate strength, the sums
+// `cdef_search_unit` writes for a unit are the squared errors, against a second picture, of the
+// frame filtered with that one strength in every unit and on skipped blocks too, added up over
+// the unit's blocks of each class. The direction search it saves gives the filter the output
+// it has without it (`whole`).
+void check_search(
+    Spec const& spec,
+    ModeInfo const& mode,
+    Ours const& ours,
+    std::array<Plane, 3> const& src,
+    std::array<Plane, 3> const& whole,
+    Coverage& cov
+) {
+    for (size_t i = 0; i < mode.skip.size(); ++i) {
+        if (lossless_luma(mode, i) || lossless_chroma(mode, i)) {
+            return;
+        }
+    }
+    // A generator of its own, so that the frames the other checks see stay what they were.
+    std::mt19937 rng(static_cast<uint32_t>((mode.mi_rows * 977) + mode.mi_cols + src[0].at(0, 0)));
+    std::array<Plane, 3> const target = make_planes(rng, spec, mode);
+    std::vector<nyav2::CdefStrengthPair> luma(1);
+    std::vector<nyav2::CdefStrengthPair> chroma(1);
+    for (int i = 0; i < 3; ++i) {
+        CdefStrengths const s = random_strength(rng);
+        luma.push_back({static_cast<uint8_t>(s.y_pri), static_cast<uint8_t>(s.y_sec)});
+        if (i < 2) {
+            chroma.push_back({static_cast<uint8_t>(s.uv_pri), static_cast<uint8_t>(s.uv_sec)});
+        }
+    }
+    bool const has_chroma = spec.format.num_planes > 1;
+    nyav2::CdefSearchInput const search{
+        .params = ours.input.params,
+        .deblocked = source_of(src),
+        .source = source_of(target),
+        .mi = ours.facts,
+        .luma = luma,
+        .chroma = has_chroma ? std::span<nyav2::CdefStrengthPair const>(chroma)
+                             : std::span<nyav2::CdefStrengthPair const>(),
+        .block_step = 1,
+    };
+    int const unit_rows = nyav2::cdef_unit_rows(mode.mi_rows);
+    int const unit_cols = nyav2::cdef_unit_cols(mode.mi_cols);
+    size_t const units = static_cast<size_t>(unit_rows) * static_cast<size_t>(unit_cols);
+    size_t const class_size = luma.size() + search.chroma.size();
+    size_t const size = nyav2::cdef_unit_stats_size(luma.size(), search.chroma.size());
+    std::vector<nyav2::CdefBlockAnalysis> analysis(
+        nyav2::cdef_block_count(mode.mi_rows, mode.mi_cols)
+    );
+    std::vector<uint64_t> stats(units * size, ~uint64_t{0});
+    for (int row = 0; row < unit_rows; ++row) {
+        for (int col = 0; col < unit_cols; ++col) {
+            size_t const unit = (static_cast<size_t>(row) * static_cast<size_t>(unit_cols))
+                                + static_cast<size_t>(col);
+            nyav2::cdef_search_unit(
+                search,
+                row,
+                col,
+                analysis,
+                std::span(stats).subspan(unit * size, size)
+            );
+        }
+    }
+
+    CdefFrameInput reusing = ours.input;
+    reusing.analysis = analysis;
+    std::array<Plane, 3> reused{src[0], src[1], src[2]};
+    nyav2::cdef_filter_unit_rows(reusing, source_of(src), destination_of(reused), 0, unit_rows);
+    for (int plane = 0; plane < spec.format.num_planes; ++plane) {
+        auto const i = static_cast<size_t>(plane);
+        CHECK(rows_equal(reused[i], whole[i], {0, whole[i].height}));
+    }
+
+    std::vector<int8_t> const first(units, 0);
+    for (size_t j = 0; j < luma.size(); ++j) {
+        size_t const k = j % chroma.size();
+        CdefFrameInput one = ours.input;
+        one.params.on_skip_txfm = true;
+        one.params.strength_count = 1;
+        one.params.strengths[0] = {
+            .y_pri = luma[j].primary,
+            .y_sec = luma[j].secondary,
+            .uv_pri = chroma[k].primary,
+            .uv_sec = chroma[k].secondary,
+        };
+        one.unit_idx = first;
+        std::array<Plane, 3> filtered{src[0], src[1], src[2]};
+        nyav2::cdef_filter_unit_rows(one, source_of(src), destination_of(filtered), 0, unit_rows);
+        std::vector<uint64_t> want_luma(units * nyav2::cdef_block_classes, 0);
+        std::vector<uint64_t> want_chroma(units * nyav2::cdef_block_classes, 0);
+        for (int r = 0; r < mode.mi_rows; r += 2) {
+            for (int c = 0; c < mode.mi_cols; c += 2) {
+                size_t const unit = (static_cast<size_t>(r / nyav2::cdef_unit_mi)
+                                     * static_cast<size_t>(unit_cols))
+                                    + static_cast<size_t>(c / nyav2::cdef_unit_mi);
+                size_t const slot = (unit * nyav2::cdef_block_classes)
+                                    + (block_facts(mode, r, c).all_skip ? 1U : 0U);
+                want_luma[slot] += block_error(filtered[0], target[0], c * 4, r * 4, 8, 8);
+                for (size_t plane = 1; has_chroma && plane < 3; ++plane) {
+                    want_chroma[slot] += block_error(
+                        filtered[plane],
+                        target[plane],
+                        (c * 4) >> spec.format.sub_x,
+                        (r * 4) >> spec.format.sub_y,
+                        8 >> spec.format.sub_x,
+                        8 >> spec.format.sub_y
+                    );
+                }
+            }
+        }
+        for (size_t slot = 0; slot < want_luma.size(); ++slot) {
+            size_t const base = ((slot / nyav2::cdef_block_classes) * size)
+                                + ((slot % nyav2::cdef_block_classes) * class_size);
+            CHECK(stats[base + j] == want_luma[slot]);
+            if (has_chroma) {
+                CHECK(stats[base + luma.size() + k] == want_chroma[slot]);
+            }
+            ++cov.searched_sums;
+            cov.searched_skip_sums += slot % 2 == 1 && want_luma[slot] != 0 ? 1 : 0;
+        }
+    }
+}
+
 void check_frame(std::mt19937& rng, Spec const& spec, Coverage& cov) {
     ModeInfo const mode = make_mode_info(rng, spec);
     std::array<Plane, 3> const src = make_planes(rng, spec, mode);
@@ -789,6 +946,10 @@ void check_frame(std::mt19937& rng, Spec const& spec, Coverage& cov) {
     for (int plane = 0; plane < spec.format.num_planes; ++plane) {
         auto const i = static_cast<size_t>(plane);
         CHECK(rows_equal(whole[i], expected[i], {0, whole[i].height}));
+    }
+    // One frame in three: the check filters the frame once per candidate strength.
+    if (cov.frames++ % 3 == 0) {
+        check_search(spec, mode, ours, src, whole, cov);
     }
 
     // Chunks of unit rows: written rows match, nothing else is written, nothing but the read
@@ -820,18 +981,6 @@ void check_frame(std::mt19937& rng, Spec const& spec, Coverage& cov) {
 }
 
 // ----- Frame generators ---------------------------------------------------------------------
-
-constexpr std::array<int, 4> sec_values{0, 1, 2, 4};
-
-CdefStrengths random_strength(std::mt19937& rng) {
-    auto const pri = [&] {
-        return rng() % 4U == 0 ? 0 : static_cast<int>(rng() % 16U);
-    };
-    auto const sec = [&] {
-        return sec_values[rng() % 4U];
-    };
-    return {.y_pri = pri(), .y_sec = sec(), .uv_pri = pri(), .uv_sec = sec()};
-}
 
 // A frame of random size with random strengths and mode info. With `tiles`, it is large enough
 // for several superblocks and carries a random tile layout.
@@ -972,6 +1121,8 @@ void check_coverage(Coverage const& cov) {
     hit(cov.read_above_needed, "row above a range changes the result");
     hit(cov.read_below_needed, "row below a range changes the result");
     hit(cov.cross_row_chunks, "chunk that does not start at the top");
+    hit(cov.searched_sums, "sum of a strength search");
+    hit(cov.searched_skip_sums, "sum of a strength search over all-skip blocks");
     for (size_t k = 0; k < 4; ++k) {
         hit(cov.luma_kinds[k], "luma filter kind");
         hit(cov.chroma_kinds[k], "chroma filter kind");

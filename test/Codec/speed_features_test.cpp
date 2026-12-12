@@ -58,6 +58,7 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_gradient_pruning >= slow.intra_gradient_pruning);
             CHECK(fast.tx_type_early_exit >= slow.tx_type_early_exit);
             CHECK(fast.motion_search_level <= slow.motion_search_level);
+            CHECK(fast.deblock_level <= slow.deblock_level);
             CHECK(fast.cdef_level <= slow.cdef_level);
             CHECK(fast.ccso_level <= slow.ccso_level);
             CHECK(fast.restoration_level <= slow.restoration_level);

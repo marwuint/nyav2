@@ -5,8 +5,10 @@
 #include "Codec/decision_map.hpp"
 #include "Codec/delta_q.hpp"
 #include "Codec/first_pass.hpp"
+#include "Codec/intrabc.hpp"
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_info.hpp"
+#include "Codec/palette.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -51,12 +53,16 @@ class ReferenceEntry {
         return motion_field_;
     }
 
-    // Hands over the finished reconstruction. Called once per use, by the owning picture.
-    void publish_reconstruction(PoolPtr<Picture> reconstruction, uint64_t digest) NY_PRE(
-        !reconstruction_ready()
-    ) NY_PRE(static_cast<bool>(reconstruction)) {
+    // Hands over the finished reconstruction with what the owner's filter searches chose.
+    // Called once per use, by the owning picture.
+    void publish_reconstruction(
+        PoolPtr<Picture> reconstruction,
+        uint64_t digest,
+        FilterMemory const& filters
+    ) NY_PRE(!reconstruction_ready()) NY_PRE(static_cast<bool>(reconstruction)) {
         reconstruction_ = std::move(reconstruction);
         digest_ = digest;
+        filter_memory_ = filters;
         reconstruction_ready_.store(true, std::memory_order_release);
     }
 
@@ -66,6 +72,10 @@ class ReferenceEntry {
 
     [[nodiscard]] Picture const& reconstruction() const NY_PRE(reconstruction_ready()) {
         return *reconstruction_;
+    }
+
+    [[nodiscard]] FilterMemory const& filter_memory() const NY_PRE(reconstruction_ready()) {
+        return filter_memory_;
     }
 
     [[nodiscard]] SavedMotionField const& saved_motion_field() const NY_PRE(
@@ -127,6 +137,11 @@ class ReferenceEntry {
         display_order = -1;
     }
 
+    // The owner sets these before publishing its reconstruction. The frame setup
+    // created in decode order cannot yet know the results of the filter searches.
+    std::array<std::optional<CcsoPlaneParams>, 3> saved_ccso;
+    std::array<std::optional<WienerNsFrameFilters>, 3> saved_wiener;
+
     int64_t display_order = -1;
 
   private:
@@ -136,6 +151,7 @@ class ReferenceEntry {
     uint64_t digest_ = 0;
     int64_t coded_bits_ = 0;
     SavedMotionField motion_field_;
+    FilterMemory filter_memory_;
     MotionPyramid pyramid_;
     std::unique_ptr<FrameContext> cdfs_;
 };
@@ -164,6 +180,10 @@ struct InterFrameChoice {
     bool skip_mode_present = false;
     // Whether the frame projects the references' saved motion (use_ref_frame_mvs).
     bool use_ref_frame_mvs = false;
+    // Chosen after the references are reconstructed. The models always use
+    // the default predictor, so later headers need no saved parameters.
+    std::optional<GlobalMotionParams> global_motion;
+    bool allow_bawp = false;
     // primary_ref_frame: primary_ref_choose for the reference the decoder derives, or the
     // reference entropy coding found cheaper (`PrimaryAlternative`).
     uint8_t primary_ref_frame = primary_ref_choose;
@@ -183,6 +203,10 @@ struct PrimaryAlternative {
 // frame the references the decoder derives (7.7, 7.8). The header itself follows from these,
 // the plan, the quantizer and the in-loop filters (`make_frame_header`).
 struct FrameSetup {
+    bool screen_sequence = false;
+    bool allow_intrabc = false;
+    DrlReorder copy_reorder = DrlReorder::Disabled;
+    int max_bvp_drl_bits = 1;
     FrameHeaderContext context;
     uint32_t order_hint = 0;
     InterFrameChoice inter;
@@ -213,6 +237,7 @@ struct SuperblockState {
     // prediction gave the search (the differences, NewMvContext), which the tile writer does
     // not derive again.
     std::vector<InterModeSyntax> inter_modes;
+    std::vector<IntrabcSyntax> copy_modes;
     // What mode decision measured: the cost of the chosen tree, its rate as the search
     // estimated it (with the entropy state the superblock started from), and its rate with the
     // entropy state adapting symbol by symbol, as the tile writer codes it, filter syntax
@@ -243,9 +268,8 @@ struct DecisionContexts {
     // Two entropy states per superblock row and tile column: the one the row's next
     // superblock searches with, and the one the next row starts from.
     std::vector<FrameContext> entropy;
-    // The banks of recent vectors per superblock row and tile column, as the decoder holds them
-    // after the row's last finished superblock (spec RefMvBank*). The first superblock of a row
-    // clears its row's, so nothing carries over from another picture.
+    // RefMvBank and WarpBank share one decoder state per tile column and superblock row.
+    // The first superblock in the row clears it. Empty when neither bank is needed.
     std::vector<MvBanks> banks;
 };
 
@@ -260,6 +284,11 @@ struct CodingState {
     void recycle();
 
     ModeInfoGrid mode_info;
+    // At the top-left 4x4 unit of each block, only in screen sequences.
+    CopyIndex copies;
+    std::vector<PaletteChoice> palettes;
+    [[nodiscard]] PaletteChoice const& palette_at(int row, int col) const;
+
     std::vector<SuperblockState> superblocks;
     // The coded data of each tile, in tile order (AV2 spec 5.20.1 tile data without the size).
     std::vector<std::vector<uint8_t>> tiles;
@@ -341,6 +370,7 @@ struct PictureControl {
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
     PictureFeatures features;
+    bool screen_content = false;
 
     // Picture manager: the quantizer (later frame headers read it, so it is chosen in decode
     // order), the frame header setup, the entries of the references in reference order, this
@@ -353,10 +383,10 @@ struct PictureControl {
     // The reconstruction while this picture writes it.
     PoolPtr<Picture> reconstruction;
 
-    // Mode decision configuration: the quantizer and lambda of `qindex`, and the picture's
-    // decision map, null for none.
+    // Mode decision configuration: the quantizer of `qindex`, the lambda factors of the
+    // picture's type and layer, and the picture's decision map, null for none.
     QuantizerTables quantizer;
-    int64_t rdmult = 0;
+    LambdaFactors lambda;
     DecisionMap const* decision_map = nullptr;
     // Delta q (Codec/delta_q.hpp): delta_q_res when the frame codes superblock quantizers, and
     // what each superblock is coded with, its quantizer index the frame's without delta q.

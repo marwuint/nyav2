@@ -3,6 +3,7 @@
 #include "Common/sample.hpp"
 #include "Filter/ccso_block.hpp"
 #include "Filter/cdef_block.hpp"
+#include "Filter/cdef_search.hpp"
 #include "Filter/deblock_kernels.hpp"
 #include "Filter/gdf_block.hpp"
 #include "Filter/restoration_kernels.hpp"
@@ -741,6 +742,78 @@ inline int deblock_window_sample(DeblockTexture const& texture, int across, std:
         break;
     }
     return std::clamp(value, 0, texture.max);
+}
+
+// One row of 64-bit sums as the span a kernel takes.
+template<typename T>
+[[nodiscard]] std::span<T> row_span(Guarded<T> const& row) {
+    return {&row.at(0, 0), row.size()};
+}
+
+inline void check_cdef_pair_totals(KernelTable const& table, std::mt19937& rng) {
+    // Every number of chroma candidates, so that every length of the last partial register
+    // occurs, with the buffers against the page on either side.
+    for (int chroma_count = 1; chroma_count <= 64; ++chroma_count) {
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            int const luma_count = 1 + static_cast<int>(rng() % 64U);
+            int const units = static_cast<int>(rng() % 12U);
+            Guarded<uint64_t> const luma(units * luma_count, 1, 0, flush, 0);
+            Guarded<uint64_t> const chroma(units * chroma_count, 1, 0, flush, 0);
+            Guarded<uint64_t> const best(units, 1, 0, flush, 0);
+            // Costs of every size the contract allows (below 2^62), and a `best` that is
+            // sometimes above every sum, sometimes below, sometimes equal to one.
+            auto const cost = [&] {
+                return (uint64_t{rng()} << (rng() % 29U))
+                       | (rng() % 4U == 0 ? uint64_t{1} << 60U : 0U);
+            };
+            for (size_t i = 0; i < luma.size(); ++i) {
+                luma[i] = cost();
+            }
+            for (size_t i = 0; i < chroma.size(); ++i) {
+                chroma[i] = cost();
+            }
+            for (size_t unit = 0; unit < best.size(); ++unit) {
+                switch (rng() % 4U) {
+                case 0:
+                    best[unit] = uint64_t{1} << 62U;
+                    break;
+                case 1:
+                    best[unit] = luma[unit * static_cast<size_t>(luma_count)]
+                                 + chroma[unit * static_cast<size_t>(chroma_count)];
+                    break;
+                default:
+                    best[unit] = 2 * cost();
+                    break;
+                }
+            }
+            Guarded<uint64_t> const want(luma_count * chroma_count, 1, 0, flush, 0);
+            Guarded<uint64_t> const got(luma_count * chroma_count, 1, 0, flush, 0);
+            for (size_t i = 0; i < want.size(); ++i) {
+                want[i] = rng();
+                got[i] = want[i];
+            }
+            auto const counts =
+                std::pair(static_cast<size_t>(luma_count), static_cast<size_t>(chroma_count));
+            cdef_pair_totals(
+                row_span(luma),
+                row_span(chroma),
+                row_span(best),
+                counts.first,
+                counts.second,
+                row_span(want)
+            );
+            table.cdef_pair_totals(
+                row_span(luma),
+                row_span(chroma),
+                row_span(best),
+                counts.first,
+                counts.second,
+                row_span(got)
+            );
+            CHECK(got.same_samples(want));
+            CHECK(got.intact());
+        }
+    }
 }
 
 inline void check_deblock_edge(KernelTable const& table, std::mt19937& rng) {

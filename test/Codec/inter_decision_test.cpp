@@ -525,6 +525,56 @@ void a_divided_picture_takes_wedges() {
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
 }
 
+// A zoom of 1/32 per picture. Bilinear samples give the warp filter a
+// measurable advantage over translating the complete block.
+void zoom_uses_warp(nyav2::InterToolConfig tools, PredictionMode expected) {
+    EncoderConfig config = low_delay(256, 192);
+    config.inter_tools = tools;
+    auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
+        int const u = x * (32 - frame);
+        int const v = y * (32 - frame);
+        auto const horizontal = [&](int row) {
+            return (texture(plane, u / 32, row) * (32 - (u % 32)))
+                   + (texture(plane, (u / 32) + 1, row) * (u % 32));
+        };
+        return ((horizontal(v / 32) * (32 - (v % 32))) + (horizontal((v / 32) + 1) * (v % 32))
+                + 512)
+               / 1024;
+    });
+    int warped = 0;
+    for (auto const& picture : pictures) {
+        for (auto const& block : picture.blocks) {
+            if (block.inter_mode == expected
+                && (expected != PredictionMode::GlobalMv || block.mv[0] != Mv{})) {
+                ++warped;
+            }
+        }
+        for (auto const& sb : picture.superblocks) {
+            CHECK(within(sb.written.value, sb.committed.value, sb.committed.value, 10, 48));
+        }
+    }
+    std::println("zoom mode {} uses {} warped blocks", static_cast<int>(expected), warped);
+    CHECK(warped > 0);
+}
+
+void brightness_ramp() {
+    std::array<int64_t, 2> cost{};
+    for (size_t on = 0; on < 2; ++on) {
+        auto config = low_delay(192, 128);
+        config.inter_tools.bawp = on == 0 ? nyav2::ToolSwitch::Off : nyav2::ToolSwitch::On;
+        auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
+            return texture(plane, x, y) + (frame * 48);
+        });
+        for (auto const& picture : pictures) {
+            for (auto const& sb : picture.superblocks) {
+                cost[on] += sb.cost;
+                CHECK(within(sb.written.value, sb.committed.value, sb.committed.value, 10, 48));
+            }
+        }
+    }
+    CHECK(cost[1] < cost[0]);
+}
+
 // The rates of inter superblocks: what the search estimated, what the final pass committed and
 // what the tile writer wrote, as mode_decision_test checks them for intra pictures, on a
 // moving texture in random access. The estimate of an inter picture is allowed 14% where the
@@ -608,6 +658,13 @@ int main() {
     a_cross_fade_takes_both_references();
     an_uneven_cross_fade_takes_a_weight();
     a_divided_picture_takes_wedges();
+    constexpr auto on = nyav2::ToolSwitch::On;
+    zoom_uses_warp({.local_warp = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_delta = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_extend = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_mv = on}, PredictionMode::WarpMv);
+    zoom_uses_warp({.global_motion = on}, PredictionMode::GlobalMv);
+    brightness_ramp();
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

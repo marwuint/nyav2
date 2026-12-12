@@ -381,10 +381,34 @@ void a_null_next_picture_does_not_stop_the_detector() {
     CHECK(detector.judge(c, nullptr) == none);
 }
 
+void ramps_and_early_flashes() {
+    SceneConfig const config{.transitions = true};
+    // The last step has no successor. The cut between the ramps must survive.
+    CHECK(
+        judge_all(
+            config,
+            {flat(10),
+             flat(19, dear_inter),
+             flat(30, dear_inter),
+             flat(200, dear_inter),
+             flat(190, dear_inter),
+             flat(179, dear_inter)}
+        )
+        == Changes({none, fade, fade, cut, fade, fade})
+    );
+    // The second picture has no running histogram distance yet. Flat pictures
+    // can also have zero SATD.
+    CHECK(
+        judge_all(config, {quiet(80), quiet(200), quiet(80), quiet(80)})
+        == Changes({none, flash, none, none})
+    );
+}
+
 } // namespace
 
 int main() {
     the_threshold_is_a_percentage();
+    ramps_and_early_flashes();
     the_first_picture_is_no_change();
     steady_content_is_no_change();
     well_predicted_content_is_no_change_even_when_the_costs_vary();

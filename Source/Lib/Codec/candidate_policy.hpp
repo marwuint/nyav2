@@ -64,6 +64,14 @@
 
 namespace nyav2 {
 
+struct FilterLevels {
+    uint8_t gdf = 0;
+    uint8_t restoration = 0;
+    uint8_t ccso = 0;
+};
+
+[[nodiscard]] FilterLevels filter_levels(PictureFeatures const& features, bool reference);
+
 struct DecisionMap;
 class LearnedModels;
 struct LearnedScratch;
@@ -491,19 +499,20 @@ struct SubpelRefinement {
 
 // The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
 // none of the tools below is `Plain`: one reference, or two averaged with equal weights.
-// `Refined` has no candidates yet; warp and BAWP would each add a value (the table of tools
-// in Docs/architecture.md names where each tool that is still off enters the search).
+// `Refined` is reserved for refine MV and optical flow.
 enum class InterTool : uint8_t {
     Plain,
     Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
     Wedge, // COMPOUND_WEDGE
+    Warp,
+    Bawp,
     Refined, // refine MV or optical flow refinement
     InterIntra,
     Difference,
     Precision,
 };
 
-inline constexpr size_t inter_tool_count = 7;
+inline constexpr size_t inter_tool_count = 9;
 
 // How the inter search of a picture treats the tools beyond the plain candidates
 // (`inter_tool_plan`). The search ranks the candidates of every tool together by prediction
@@ -512,6 +521,8 @@ inline constexpr size_t inter_tool_count = 7;
 // rest. Plain candidates have no budget of their own.
 struct InterToolPlan {
     std::array<uint8_t, inter_tool_count> exact_budget{
+        all_candidates,
+        all_candidates,
         all_candidates,
         all_candidates,
         all_candidates,

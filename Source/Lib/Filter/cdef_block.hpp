@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Common/sample.hpp"
+#include "Dsp/distortion.hpp"
 #include "Globals/contracts.hpp"
 
 #include <array>
@@ -148,13 +149,14 @@ void cdef_filter_block(
 
 } // namespace avx512
 
-// The kernels `cdef_filter_unit_rows` runs: the scalar ones by default, the encoder's dispatch
-// table's when it passes them (`cdef_kernels` in Kernel/kernel_table.hpp; Filter cannot
-// include Kernel).
+// The kernels `cdef_filter_unit_rows` and `cdef_search_unit` run: the scalar ones by default,
+// the encoder's dispatch table's when it passes them (`cdef_kernels` in
+// Kernel/kernel_table.hpp; Filter cannot include Kernel). Only the search measures `sse`.
 struct CdefKernels {
     CdefDirection (*find_dir)(ConstPlaneView, BitDepth) = cdef_find_dir;
     void (*filter_block)(CdefFilterKind, PlaneView, ConstPlaneView, CdefFilterParams const&) =
         cdef_filter_block;
+    int64_t (*sse)(ConstPlaneView, ConstPlaneView) = nyav2::sse;
 };
 
 } // namespace nyav2

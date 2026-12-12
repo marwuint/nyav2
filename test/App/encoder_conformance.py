@@ -48,6 +48,10 @@ any offset, clipped at quantizer index 1 and at MaxQ; and with every in-loop fil
 deblocking reads each block's quantizer index. Such a map must change the stream, and with
 --delta-q 0 must not.
 
+The filter searches get cases: the search of the deblocking offsets and the search of the CDEF
+strengths, each alone and both at every level, in key frames and in inter frames, in tiles and
+with the other filters on. Each stream must differ from the one the configured parameters give.
+
 Rate control gets a case for each mode: a target bitrate in random access, without a lookahead
 and with one, a cap on the constant quantizer, and a constant bitrate in low delay with a small
 buffer. Each must change the stream the constant quantizer gives. Forced key pictures stand in
@@ -167,6 +171,8 @@ class Case:
     # The cut's chroma replaced by a function of its luma, "line" or "curve" (see
     # chroma_from_luma).
     chroma_from_luma: str = ""
+    # Replace one picture with white and repeat its predecessor directly after it.
+    flash: int | None = None
     # Decision kinds of the log, each with values one of which some decision of that kind must
     # choose.
     chooses: tuple[tuple[str, range], ...] = ()
@@ -182,6 +188,8 @@ class Case:
     # slanted line and the last picture, which is the first upside down, on the other (see
     # divided).
     divided: bool = False
+    zoom: bool = False
+    brighten: bool = False
     # The case whose stream this one's must be smaller than.
     smaller_than: int | None = None
 
@@ -210,6 +218,20 @@ def cases() -> list[Case]:
     street_off = len(matrix)
     matrix += derived_tool_cases(street_off)
     matrix += frame_choice_cases(street_off)
+    matrix += filter_search_cases(len(matrix))
+    # The searches must actually select a filter. Test each against an unfiltered
+    # reconstruction and the full chain on tile boundaries.
+    for depth in (8, 10):
+        off = len(matrix)
+        matrix.append(Case((176, 144), depth, FILTER_QP, NO_FILTER, frames=5))
+        for feature in ("ccso_level=3", "restoration_level=3", "gdf_level=2"):
+            matrix.append(Case((176, 144), depth, FILTER_QP, [*NO_FILTER, "--speed-feature", feature],
+                               frames=5, unfiltered=off))
+    searches = ["--speed-feature", "ccso_level=2", "--speed-feature", "restoration_level=2",
+                "--speed-feature", "gdf_level=2"]
+    matrix.append(Case((202, 118), 10, FILTER_QP, [*TILINGS[1], *searches], frames=9, pan=(6, 2)))
+    matrix.append(Case((176, 144), 8, FILTER_QP, [*TILINGS[1], *searches, "--independent-tiles", "1"],
+                       frames=5, judges=("avmdec",)))
     return matrix
 
 
@@ -329,6 +351,27 @@ def faded(fmt: conformance.FrameFormat, frames: list[bytes], weights: tuple[int,
         struct.pack(f"<{len(first)}H", *(((16 - w) * a + w * b + 8) >> 4 for a, b in zip(first, flipped)))
         for w in weights
     ]
+
+
+def zoomed(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
+    """Bilinear zoom into the first 10-bit picture by 1/64 per frame."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    out = [frames[0]]
+    for index in range(1, len(frames)):
+        samples = []
+        origin = 0
+        for width, height in fmt.planes:
+            for y in range(height):
+                row, v = divmod(y * (64 - index), 64)
+                for x in range(width):
+                    col, u = divmod(x * (64 - index), 64)
+                    i = origin + row * width + col
+                    top = first[i] * (64 - u) + first[i + 1] * u
+                    bottom = first[i + width] * (64 - u) + first[i + width + 1] * u
+                    samples.append((top * (64 - v) + bottom * v + 2048) >> 12)
+            origin += width * height
+        out.append(struct.pack(f"<{len(first)}H", *samples))
+    return out
 
 
 def divided(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
@@ -465,11 +508,21 @@ def rate_cases(first: int) -> list[Case]:
         Case(odd, 10, QPS[0], ld2, frames=13, pan=(6, 2)),
         Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "200", "--buf-sz", "200", "--buf-initial-sz", "100",
                                "--buf-optimal-sz", "100"], frames=13, pan=(6, 2), differs_from=ld_crf),
+        Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "5000", "--cbr-padding", "1"],
+             frames=13, pan=(6, 2)),
         # Key pictures where a scene cut would place them: inside a mini-GOP, which ends before
         # the key; two in a row; as an open GOP's key, with leading pictures; and in low delay.
         Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),
         Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
         Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
+        Case(small, 10, QPS[0], [*ra3, "--scene-transitions", "1", "--keyint", "4"],
+             frames=9, pan=(4, 2), flash=4),
+        Case(small, 8, QPS[0], ["--hierarchical-levels", "4", "--adaptive-mini-gop", "1"],
+             frames=17, pan=(12, 4)),
+        Case(odd, 10, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "400", "--mbr", "500", "--buf-sz", "160"],
+             frames=19, pan=(6, 2), differs_from=first + 3),
+        Case(small, 8, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "150", "--stats-in", "{stats}"],
+             frames=17, pan=(4, 2), differs_from=ra_crf),
     ]
 
 
@@ -581,6 +634,43 @@ def frame_choice_cases(street_off: int) -> list[Case]:
              frames=9, clip=clip, origin=origin),
         Case(odd, 10, FILTER_QP, [*ld, "--hierarchical-levels", "2", *primary(1)], frames=7, pan=(12, 6)),
     ]
+
+
+def filter_search_cases(first: int) -> list[Case]:
+    """Streams whose deblocking offsets and CDEF parameters a search chooses; `first` is the
+    index of the first. Each stream must differ from the one the configured parameters give."""
+    ra3 = ["--pred-structure", "ra", "--hierarchical-levels", "3"]
+    ld2 = ["--pred-structure", "ld", "--hierarchical-levels", "2"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
+    small, odd = (176, 144), (202, 118)
+
+    def levels(deblock: int, cdef: int) -> list[str]:
+        return ["--speed-feature", f"deblock_level={deblock}", "--speed-feature", f"cdef_level={cdef}"]
+
+    matrix: list[Case] = []
+
+    def group(size: tuple[int, int], depth: int, qp: int, options: list[str], searches: list[tuple[int, int]],
+              **more: object) -> None:
+        fixed = first + len(matrix)
+        matrix.append(Case(size, depth, qp, [*options, *levels(0, 0)], **more))
+        matrix.extend(Case(size, depth, qp, [*options, *levels(*search)], differs_from=fixed, **more)
+                      for search in searches)
+
+    # Key frames: each search alone at its widest, and every level of the two together.
+    group(odd, 10, FILTER_QP, ALL_INTRA, [(4, 0), (0, 5), (1, 1), (2, 2), (3, 3), (4, 4), (4, 5)])
+    group(small, 8, QPS[0], [*ALL_INTRA, *tiles], [(4, 5)])
+    # Inter frames, which start from their references' offsets and have skipped blocks: at a
+    # high qp whole 64x64 units are skipped and code no cdef_idx without CDEF on skipped blocks.
+    group(odd, 10, FILTER_QP, ra3, [(1, 1), (2, 2), (4, 5)], frames=9, pan=(6, 4))
+    group(small, 8, QPS[1], [*ld2, "--sb-size", "64"], [(1, 1), (3, 3)], frames=7, pan=(4, 2))
+    group(small, 10, 200, [*ra3, *tiles], [(2, 2), (3, 4)], frames=9)
+    # A window with sky, most of whose 64x64 units are skipped in the top layer: one picture
+    # turns CDEF on skipped blocks off and codes a cdef_idx for 5 of its 28 units only (seen in
+    # a trace of the decisions; nothing here asserts it).
+    group((416, 240), 10, FILTER_QP, ra3, [(2, 3)], frames=9)
+    # With the filters that come after CDEF, which read what the searched ones leave.
+    group(odd, 8, FILTER_QP, [*ra3, "--ccso", "1", "--gdf", "1", "--lr", "1"], [(3, 3)], frames=5, pan=(6, 2))
+    return matrix
 
 
 def qindex_map(target: Path, frames: int, size: tuple[int, int], spec: tuple[int, int, int], seed: int) -> None:
@@ -722,6 +812,19 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case((176, 144), 10, 145, [*middle, *wedge], frames=3, divided=True, smaller_than=first + 11),
         Case((202, 118), 8, QPS[0], [*ra, *wedge, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
              frames=9, pan=(12, 6)),
+        Case(size, 10, 145, [*ra, "--local-warp", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--warp-delta", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, "--warp-extend", "1"], frames=7, clip=clip, origin=origin, differs_from=first+1),
+        Case(size, 10, 145, [*ra, "--warp-mv", "1", "--warp-delta", "1", "--warp-extend", "1",
+                             "--local-warp", "1", "--tile-columns", "2", "--sb-size", "64"], frames=9,
+             clip=clip, origin=origin),
+        Case(size, 10, 125, [*ra, "--warp-mv", "1", "--warp-delta", "1", "--warp-extend", "1"],
+             frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ra, "--global-motion", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 125, [*ra, "--global-motion", "1"], frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ld, "--bawp", "1", "--scd", "0"], frames=5, clip=clip, origin=origin, brighten=True),
+        Case(size, 8, 125, [*ra, "--bawp", "1", "--scd", "0", "--sb-size", "64", "--tile-columns", "2"],
+             frames=5, clip=clip, origin=origin, brighten=True),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
         Case(size, 10, 145, [*ra, "--tip", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
@@ -729,7 +832,7 @@ def inter_tool_cases(first: int) -> list[Case]:
         # A repeated picture makes header-only TIP output cheaper than coding its tiles.
         Case((176, 144), 10, 145, [*middle, "--tip", "1"], frames=5, fade=(0, 0, 0, 0, 0)),
         Case((176, 144), 10, 145, [*middle, "--tip", "1", "--tip-output", "1"],
-             frames=5, fade=(0, 0, 0, 0, 0), smaller_than=first + 17),
+             frames=5, fade=(0, 0, 0, 0, 0), smaller_than=first + 26),
         Case(size, 10, 145, [*ra, "--tip", "1", "--tip-output", "1", "--inter-intra", "1",
                               "--switchable-filter", "1", "--flex-mvres", "1", "--jmvd", "1",
                               "--adaptive-mvd", "1", "--mvd-sign-derive", "1"], frames=9, clip=clip, origin=origin),
@@ -954,11 +1057,23 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = chroma_from_luma(cut_fmt, cut_frames, case.chroma_from_luma)
         label += f" chroma a {case.chroma_from_luma} of luma"
+    if case.flash is not None:
+        cut_frames[case.flash + 1] = cut_frames[case.flash - 1]
+        pixels = cut_fmt.width * cut_fmt.height
+        cut_frames[case.flash] = b"\xff\x03" * pixels + b"\x00\x02" * (pixels // 2)
     if case.fade:
         if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
         cut_frames = faded(cut_fmt, cut_frames, case.fade)
         label += f" faded by {','.join(map(str, case.fade))}"
+    if case.brighten:
+        samples = struct.unpack(f"<{len(cut_frames[0]) // 2}H", cut_frames[0])
+        cut_frames = [struct.pack(f"<{len(samples)}H", *(min(1023, s + i * 32) for s in samples))
+                      for i in range(case.frames)]
+        label += " with a brightness ramp"
+    if case.zoom:
+        cut_frames = zoomed(cut_fmt, cut_frames)
+        label += " with a zoom"
     if case.divided:
         if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
@@ -975,6 +1090,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
     if case.qindex_map is not None:
         map_in = scratch / "qindex.bin"
         qindex_map(map_in, case.frames, size, case.qindex_map, index)
+    if "{stats}" in case.extra:
+        conformance.run([setup["encoder"], "-i", cut, "--preset", "12", "--threads", "1",
+                         "--stats", scratch / "pass.stats"], "fast first pass")
     streams = []
     outputs = []
     for threads in THREADS:
@@ -983,6 +1101,7 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         files = {
             "{map_out}": scratch / f"map-{threads}.bin",
             "{map_in}": map_in,
+            "{stats}": scratch / "pass.stats",
             "{log}": scratch / f"log-{threads}.tsv",
         }
         extra = [str(files.get(option, option)) for option in case.extra]

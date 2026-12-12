@@ -111,6 +111,9 @@ class TileWriter {
         PictureControl const& picture
     ) {
         IntraFrameTools tools = intra_frame_tools(sequence, picture.is_intra());
+        tools.allow_screen_content_tools = picture.screen_content;
+        tools.enable_idtx_intra = sequence.fsc && picture.frame.screen_sequence;
+        tools.allow_intrabc = picture.frame.allow_intrabc;
         tools.delta_q_present = picture.delta_q_res.has_value();
         if (filters.gdf) {
             tools.gdf_per_block = filters.gdf->per_block;
@@ -119,8 +122,7 @@ class TileWriter {
         if (filters.cdef) {
             tools.cdef_frame_enable = true;
             tools.cdef_strengths = filters.cdef->strength_count;
-            // cdef_on_skip_txfm_frame_enable (stream_headers.cpp).
-            tools.cdef_on_skip = true;
+            tools.cdef_on_skip = filters.cdef->on_skip_txfm;
         }
         if (filters.ccso) {
             tools.enable_ccso = true;
@@ -132,9 +134,11 @@ class TileWriter {
         return tools;
     }
 
-    [[nodiscard]] CoeffCodingFlags coefficient_flags(bool is_inter) const {
+    [[nodiscard]] CoeffCodingFlags coefficient_flags(bool is_inter, bool fsc) const {
         CoeffCodingFlags flags = intra_coefficient_flags(sequence_.decisions.coefficient_tool);
         flags.is_inter = is_inter;
+        flags.fsc_mode = fsc;
+        flags.enable_fsc = tools_.enable_idtx_intra;
         return flags;
     }
 
@@ -164,7 +168,7 @@ class TileWriter {
                     LrUnit const& unit = units.unit(row, col);
                     RestorationUnitSyntax const syntax{
                         .frame_type = units.frame_type,
-                        .frame_filters_on = false,
+                        .frame_filters_on = units.frame_filters_on,
                         .type = unit.type,
                         .coeffs = std::span{unit.filter}.first(coeff_count),
                         .reference = bank_.find(plane, unit.filter).value_or(0),
@@ -197,9 +201,9 @@ class TileWriter {
         }
     }
 
-    // The filter syntax of a block (AV2 spec 5.20.10.1 to 5.20.10.3) from the picture's
-    // per-unit choices, updating the decoder state the contexts read.
-    [[nodiscard]] BlockFilterSyntax block_filters(PartitionBlock const& block) {
+    // The filter syntax of a block (AV2 spec 5.20.10.1 to 5.20.10.3) with skip_flag `skip` from
+    // the picture's per-unit choices, updating the decoder state the contexts read.
+    [[nodiscard]] BlockFilterSyntax block_filters(PartitionBlock const& block, bool skip) {
         BlockFilterSyntax syntax;
         int const r = block.mi_row;
         int const c = block.mi_col;
@@ -211,7 +215,8 @@ class TileWriter {
                                   + static_cast<size_t>(c / block_mi)]
                              != 0;
         }
-        if (filters_.cdef) {
+        // Without CDEF on skipped blocks a skipped block leaves the unit's index to a later one.
+        if (filters_.cdef && (filters_.cdef->on_skip_txfm || !skip)) {
             int const unit_row = r / cdef_unit_mi;
             int const unit_col = c / cdef_unit_mi;
             int8_t const chosen =
@@ -219,6 +224,7 @@ class TileWriter {
                     [(static_cast<size_t>(unit_row) * static_cast<size_t>(cdef_cols_))
                      + static_cast<size_t>(unit_col)];
             if (cdef_state(unit_row, unit_col) == -1) {
+                NY_ASSERT(chosen >= 0);
                 syntax.cdef_index = chosen;
                 if ((unit_col - 1) * cdef_unit_mi >= bounds_.col_begin) {
                     syntax.cdef_left = cdef_state(unit_row, unit_col - 1);
@@ -309,6 +315,7 @@ class TileWriter {
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
         inter_modes_ = superblock.inter_modes;
+        copy_modes_ = superblock.copy_modes;
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
             PartitionNeighbours const neighbours = partition_neighbours(
@@ -338,7 +345,7 @@ class TileWriter {
             leaf
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
-        NY_ASSERT(tx_types_.empty() && inter_modes_.empty());
+        NY_ASSERT(tx_types_.empty() && inter_modes_.empty() && copy_modes_.empty());
         if (!trial_) {
             superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
         }
@@ -419,6 +426,31 @@ class TileWriter {
         }
     }
 
+    void write_color_map(IntraBlockSyntax const& syntax, PaletteDirection direction) {
+        int const r = syntax.mi_row;
+        int const c = syntax.mi_col;
+        if (syntax.palette.size != 0) {
+            // Rebuild the same nearest-colour map from the coding source.
+            OnscreenSize const visible =
+                onscreen_size(syntax.size, r, c, sequence_.mi_rows, sequence_.mi_cols);
+            auto const source = std::as_const(picture_.source)
+                                    .coded_plane(0)
+                                    .subview(c * 4, r * 4, visible.width, visible.height);
+            static_cast<void>(palette_map(source, syntax.size, syntax.palette, color_map_));
+            write_palette_tokens(
+                encoder_,
+                *fc_,
+                {
+                    .size = syntax.size,
+                    .palette_size = syntax.palette.size,
+                    .onscreen = visible,
+                    .direction = direction,
+                },
+                color_map_
+            );
+        }
+    }
+
     // AV2 spec 5.20.4.1, decode_block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
@@ -432,19 +464,18 @@ class TileWriter {
             .mrl_index = info->mrl_index,
         };
         auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
-        // No block uses forward skip coding, DIP, intra block copy or a palette, so of the
-        // neighbour values their contexts read only UsesMrls is set.
         IntraBlockSyntax syntax;
         syntax.tools = tools_;
         syntax.size = block.size;
         syntax.mi_row = r;
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
-        syntax.filters = block_filters(block);
+        syntax.filters = block_filters(block, info->skip);
         syntax.skip = info->skip;
         write_delta_q(syntax);
         syntax.luma =
             {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
+        syntax.luma.fsc_mode = info->fsc_mode;
         syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
         syntax.neighbours = intra_mode_neighbours(
             r,
@@ -456,7 +487,11 @@ class TileWriter {
                 BlockModeInfo const* const neighbour =
                     picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
                 NY_ASSERT(neighbour != nullptr);
-                return IntraNeighbour{.uses_mrl = neighbour->mrl_index > 0 ? 1 : 0};
+                return IntraNeighbour{
+                    .fsc_mode = neighbour->fsc_mode,
+                    .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
+                    .intrabc = tools_.allow_intrabc && neighbour->is_inter,
+                };
             }
         );
         // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
@@ -464,6 +499,30 @@ class TileWriter {
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+        if (tools_.allow_intrabc && info->is_inter) {
+            syntax.use_intrabc = true;
+            NY_ASSERT(!copy_modes_.empty());
+            syntax.intrabc = copy_modes_.front();
+            copy_modes_ = copy_modes_.subspan(1);
+            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
+            syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
+        }
+        PaletteDirection direction = PaletteDirection::Rows;
+        if (tools_.allow_screen_content_tools && !info->is_inter) {
+            // AV2 spec 5.20.8.1. The cache reads the final neighbours.
+            auto const& coding = *picture_.coding;
+            PaletteChoice const& choice = coding.palette_at(r, c);
+            syntax.palette = choice.palette;
+            direction = choice.direction;
+            if (syntax.palette.size != 0) {
+                if (bounds_.contains(r - 1, c)) {
+                    syntax.above_palette = coding.palette_at(r - 1, c).palette;
+                }
+                if (bounds_.contains(r, c - 1)) {
+                    syntax.left_palette = coding.palette_at(r, c - 1).palette;
+                }
+            }
+        }
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
@@ -489,6 +548,7 @@ class TileWriter {
         } else {
             write_intra_frame_mode_info(encoder_, *fc_, syntax);
         }
+        write_color_map(syntax, direction);
         write_block_tx_size(
             encoder_,
             *fc_,
@@ -496,6 +556,7 @@ class TileWriter {
                 .block_size = block.size,
                 .is_inter = info->is_inter,
                 .skip = info->skip,
+                .fsc_mode = info->fsc_mode,
                 .tx_mode_select = true,
                 .partition = tx_partition,
             }
@@ -512,7 +573,7 @@ class TileWriter {
         int eob_u = 0;
         auto const uv = static_cast<UvPredictionMode>(info->uv_mode);
         for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, uv, info->is_inter, place, eob_u);
+            eob_u = write_tx_block(block, luma, uv, info->is_inter, info->fsc_mode, place, eob_u);
         });
     }
 
@@ -523,6 +584,7 @@ class TileWriter {
         LumaMode luma,
         UvPredictionMode uv,
         bool is_inter,
+        bool fsc,
         TxBlockPlace const& place,
         int eob_u
     ) {
@@ -573,7 +635,7 @@ class TileWriter {
             .plane_bsize = subsampled_size(block.size, ss_x, ss_y),
             .neighbours = {.above = above, .left = left},
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
-            .flags = coefficient_flags(is_inter),
+            .flags = coefficient_flags(is_inter, fsc),
         };
         auto const write_type = [&](int const coded) {
             if (place.plane == 0) {
@@ -581,7 +643,8 @@ class TileWriter {
                     .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
                                         : TxTypeContext{
                                               .tx_size = place.size,
-                                              .enable_intra_ist = sequence_.intra_tools.ist,
+                                              .fsc_mode = fsc,
+                                              .enable_intra_ist = sequence_.intra_tools.ist && !fsc,
                                               .intra_mode = intra_dir(luma, place.size),
                                           },
                     .tx_type = tx_type,
@@ -608,6 +671,7 @@ class TileWriter {
     IntraFrameTools tools_;
     size_t tile_index_;
     RangeEncoder encoder_;
+    ColorMap color_map_;
     // AboveMiSizes[0] by 4x4 column of the frame and LeftMiSizes[0] by 4x4 row of the
     // superblock row (spec 5.20.4.1).
     std::vector<BlockSize> above_sizes_;
@@ -636,6 +700,7 @@ class TileWriter {
     // Whether the run is a trial, which writes nothing in the picture.
     bool trial_ = false;
     std::span<InterModeSyntax const> inter_modes_;
+    std::span<IntrabcSyntax const> copy_modes_;
 };
 
 } // namespace

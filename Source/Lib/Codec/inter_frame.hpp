@@ -37,8 +37,7 @@ namespace nyav2 {
 );
 
 // 7.11.2 find_mode_ctx: NewMvContext of `block` (single prediction when `ref_frame[1]` is None),
-// from the decoded blocks `grid` holds. WarpMvCount and WarpSampleFound are not derived: the
-// encoder codes no warp syntax.
+// from the decoded blocks `grid` holds. Warp contexts are derived by warp_context.
 [[nodiscard]] int new_mv_context(
     MvPredBlock const& block,
     MvPredFrame const& frame,

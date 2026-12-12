@@ -6,6 +6,7 @@
 #include "Codec/stream_headers.hpp"
 #include "Codec/tip_field.hpp"
 #include "Codec/tpl.hpp"
+#include "Codec/warp_search.hpp"
 #include "Common/inter_mode.hpp"
 #include "Common/order_hint.hpp"
 #include "Entropy/frame_context.hpp"
@@ -16,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <optional>
 #include <utility>
 
 namespace nyav2 {
@@ -45,6 +47,13 @@ ReferenceManager::ReferenceManager(SequenceControl const& sequence)
 void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> entry) {
     PicturePlan const& plan = picture.plan;
     if (plan.kind == PictureKind::ClosedKey) {
+        // AV2 spec 5.4.7 and 5.18.3.3. Keep the sequence header unchanged on
+        // camera clips. Only a new coded video sequence can change the choice.
+        header_.screen_content.screen_content_tools =
+            picture.screen_content ? SeqForce::PerFrame : SeqForce::Off;
+        auto& transform = header_.transform_quant_entropy;
+        transform.enable_fsc = picture.screen_content && sequence_.fsc;
+        transform.enable_idtx_intra = transform.enable_fsc;
         // startCVS: no slot stays valid.
         entries_ = {};
         context_.slots = {};
@@ -78,6 +87,12 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
     )
                          .qindex;
     FrameSetup& frame = picture.frame;
+    frame.screen_sequence = header_.screen_content.screen_content_tools == SeqForce::PerFrame;
+    picture.screen_content &= frame.screen_sequence;
+    frame.allow_intrabc = sequence_.intrabc && picture.screen_content && picture.is_intra()
+                          && sequence_.sequence_superblock_size != BlockSize::Block256x256;
+    frame.copy_reorder = header_.inter.drl_reorder;
+    frame.max_bvp_drl_bits = header_.inter.max_bvp_drl_bits;
     frame.context = context_;
     // get_disp_order_hint recovers it from its low bits and the slots' order hints.
     frame.order_hint =
@@ -89,6 +104,7 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         // The header derives the TIP pair with it, so it is set before the header is made.
         .use_ref_frame_mvs =
             picture.features.inter_ref_frame_mvs != 0 && header_.inter.enable_ref_frame_mvs,
+        .global_motion = std::nullopt,
     };
     FrameHeader const header = make_frame_header(sequence_, header_, picture, LoopFilterParams{});
     if (header.inter) {
@@ -252,10 +268,6 @@ namespace {
 // REFMVS_LIMIT: the largest vector component 7.22 saves.
 constexpr int32_t refmvs_limit = 2047;
 
-// AV2 spec 7.22 for one 8x8 position and the block it saves: the block's vectors (the encoder
-// codes no wedge, warp, global motion, optical flow, refinement or TIP, so they are its own)
-// within REFMVS_LIMIT, a single list copied to the other, a pair ordered as the process
-// orders it, compressed.
 // allowList of 7.22 for the 8x8 position at (`x`, `y`) of a wedge compound: a list is left
 // out where the other has nearly all of the position's 64 weights.
 [[nodiscard]] std::array<bool, 2> wedge_lists(
@@ -285,7 +297,13 @@ constexpr int32_t refmvs_limit = 2047;
 }
 
 // The motion 7.22 saves for the 8x8 position at luma sample (`x`, `y`), which `block` covers.
-SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame, int const x, int const y) {
+SavedMv saved_mv(
+    MvRefGrid const& grid,
+    BlockModeInfo const& block,
+    FrameSetup const& frame,
+    int const x,
+    int const y
+) {
     std::array<int, 2> refs{no_ref_frame, no_ref_frame};
     std::array<Mv, 2> mvs{};
     std::array<bool, 2> allowed{true, true};
@@ -294,7 +312,19 @@ SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame, int const 
     }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
-        Mv const mv = block.mv[list];
+        Mv mv = (block.inter_mode == PredictionMode::WarpNewMv
+                 || block.inter_mode == PredictionMode::WarpMv)
+                    ? grid.unit(y / 4, x / 4).sub_mv[list]
+                    : block.mv[list];
+        // 7.22 projects GLOBALMV at the 8x8 centre. Spatial SubMvs
+        // still hold the block vector (7.13.3.19 only writes useWarp=1).
+        if (block.inter_mode == PredictionMode::GlobalMv && frame.inter.global_motion
+            && is_inter_ref_frame(ref)) {
+            auto const& model = frame.inter.global_motion->models[static_cast<size_t>(ref)];
+            if (model.type != GlobalMotionType::Identity) {
+                mv = warp_sub_mv(WarpModel{model.params}, x, y);
+            }
+        }
         if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit
             && std::abs(mv.col) <= refmvs_limit) {
             refs[list] = ref;
@@ -398,7 +428,8 @@ void save_block_motion(
             }
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
-                 + static_cast<size_t>(x8)] = saved_mv(*block, frame, x8 * 8, y8 * 8);
+                 + static_cast<size_t>(x8)] =
+                saved_mv(grid.mv_ref_grid(), *block, frame, x8 * 8, y8 * 8);
         }
     }
 }

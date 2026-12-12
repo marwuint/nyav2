@@ -37,3 +37,11 @@ test(
   suite: 'App',
   timeout: 900,
 )
+
+test(
+  'screen_conformance',
+  find_program('python3'),
+  args: ['-I', files('screen_conformance.py'), nyav2enc_exe, avm_dir, dav2d],
+  suite: 'App',
+  timeout: 180,
+)

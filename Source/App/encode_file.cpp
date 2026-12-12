@@ -215,6 +215,7 @@ constexpr std::array filter_options{
         .value = "<a,b,c,d>",
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
+                config.deblocking_search = false;
                 return parse_array(
                     text,
                     config.deblocking_delta_q,
@@ -223,7 +224,8 @@ constexpr std::array filter_options{
                     }
                 );
             },
-        .help = "deblocking DfDeltaQ: luma vertical, luma horizontal, U, V; -16 to 15",
+        .help = "deblocking DfDeltaQ: luma vertical, luma horizontal, U, V; -16 to 15. "
+                "Turns the preset's search of them off",
     },
     FilterOption{
         .name = "--cdef",
@@ -239,9 +241,10 @@ constexpr std::array filter_options{
         .value = "<n>",
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
+                config.cdef_search = false;
                 return parse_number(text, config.cdef_damping);
             },
-        .help = "CDEF damping, 3 to 6",
+        .help = "CDEF damping, 3 to 6. Turns the preset's search of the CDEF parameters off",
     },
     FilterOption{
         .name = "--cdef-strengths",
@@ -249,6 +252,7 @@ constexpr std::array filter_options{
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
                 config.cdef_strengths.clear();
+                config.cdef_search = false;
                 return parse_list(text, ',', [&](std::string_view item) {
                     CdefStrengths strengths;
                     if (std::cmp_equal(config.cdef_strengths.size(), max_cdef_strengths)
@@ -260,7 +264,7 @@ constexpr std::array filter_options{
                 });
             },
         .help = "1 to 8 CDEF strengths, luma and chroma primary (0 to 15) and secondary (0, 1, "
-                "2, 4); the 64x64 units take them in turn",
+                "2, 4); the 64x64 units take them in turn. Turns the preset's search off",
     },
     FilterOption{
         .name = "--ccso",
@@ -435,6 +439,48 @@ constexpr std::array structure_options{
                 "average of the tiles (default)",
     },
     StructureOption{
+        .name = "--screen-content",
+        .value = "<off|auto|force>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names = std::to_array<std::pair<std::string_view, ScreenContent>>({
+                    {"off", ScreenContent::Off},
+                    {"auto", ScreenContent::Auto},
+                    {"force", ScreenContent::Force},
+                });
+                return parse_name(text, names, config.screen_content);
+            },
+        .help = "screen tools (default off), auto detects per picture in sequences starting "
+                "with screen content, force enables every picture",
+    },
+    StructureOption{
+        .name = "--palette",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.palette);
+            },
+        .help = "search luma palettes on screen pictures (default 1, requires --screen-content)",
+    },
+    StructureOption{
+        .name = "--intrabc",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.intrabc);
+            },
+        .help = "block copy on screen key pictures (default 0, requires --screen-content)",
+    },
+    StructureOption{
+        .name = "--fsc",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.fsc);
+            },
+        .help = "forward skip coding and intra IDTX in screen sequences (default 0)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =
@@ -470,6 +516,58 @@ constexpr std::array structure_options{
                 return parse_switch(text, config.lookahead_tools.temporal_filter);
             },
         .help = "filter key, base-layer and layer 1 pictures with their neighbours (default 1)",
+    },
+};
+
+// A list for the classes of pictures, key first and then the layers from 0: each entry a number
+// or empty for the table's value, and classes past the list's end keep the table's.
+[[nodiscard]] bool parse_per_class(
+    std::string_view text,
+    PerPictureClass<std::optional<int>>& row
+) {
+    size_t count = 0;
+    return std::ranges::all_of(std::views::split(text, ','), [&](auto const part) {
+        std::string_view const item(part.begin(), part.end());
+        if (count == row.size()) {
+            return false;
+        }
+        std::optional<int>& value = row[count];
+        ++count;
+        return item.empty() || parse_number(item, value.emplace());
+    });
+}
+
+struct TuningOption {
+    std::string_view name;
+    PerPictureClass<std::optional<int>> TuningConfig::* field;
+    std::string_view help;
+};
+
+constexpr std::array tuning_options{
+    TuningOption{
+        .name = "--layer-qp-offsets",
+        .field = &TuningConfig::qp_offsets,
+        .help = "quantizer index offsets from --qp, -128 to 127",
+    },
+    TuningOption{
+        .name = "--lambda-mode",
+        .field = &TuningConfig::lambda_mode,
+        .help = "mode decision's lambda in 1/128 of the quantizer's, 16 to 1024",
+    },
+    TuningOption{
+        .name = "--lambda-motion",
+        .field = &TuningConfig::lambda_motion,
+        .help = "the motion search's lambda in 1/128 of mode decision's",
+    },
+    TuningOption{
+        .name = "--lambda-trellis-luma",
+        .field = &TuningConfig::lambda_trellis_luma,
+        .help = "the trellis's lambda for luma in 1/128 of mode decision's",
+    },
+    TuningOption{
+        .name = "--lambda-trellis-chroma",
+        .field = &TuningConfig::lambda_trellis_chroma,
+        .help = "the trellis's lambda for chroma in 1/128 of mode decision's",
     },
 };
 
@@ -515,6 +613,48 @@ constexpr std::array tool_options{
             return c.inter_tools.cwp;
         },
         .help = "compound weights other than the plain average (enable_cwp)",
+    },
+    ToolOption{
+        .name = "--local-warp",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.local_warp;
+        },
+        .help = "fit a local warp to neighbouring vectors",
+    },
+    ToolOption{
+        .name = "--warp-delta",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.warp_delta;
+        },
+        .help = "refine warp parameters with a gradient solve",
+    },
+    ToolOption{
+        .name = "--warp-mv",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.warp_mv;
+        },
+        .help = "predict directly from the warp reference list",
+    },
+    ToolOption{
+        .name = "--warp-extend",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.warp_extend;
+        },
+        .help = "extend a neighbouring model across a block edge",
+    },
+    ToolOption{
+        .name = "--global-motion",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.global_motion;
+        },
+        .help = "estimate reference rotation, zoom and affine motion",
+    },
+    ToolOption{
+        .name = "--bawp",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.bawp;
+        },
+        .help = "adapt block weights on pictures with brightness changes",
     },
     ToolOption{
         .name = "--wedge",
@@ -674,9 +814,11 @@ constexpr std::array decision_options{
                 return true;
             },
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
-                "intra or inter pictures only; repeatable. Features: inter_frame_filter, "
-                "partition_none_stop, primary_ref_search, subpel_search_level, tx_type_level, "
-                "tx_type_net_inter, tx_type_net_intra",
+                "intra or inter pictures only, repeatable. Features include ccso_level, "
+                "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
+                "inter_wedge_level, inter_joint_search, inter_frame_filter, partition_none_stop, "
+                "primary_ref_search, subpel_search_level, tx_type_level, tx_type_net_inter, "
+                "tx_type_net_intra",
     },
     DecisionOption{
         .name = "--decision-map-in",
@@ -780,7 +922,16 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_kbps(text, options.max_bitrate);
             },
-        .help = "maximum bitrate of --rc crf: constant quality, coarser where it would exceed it",
+        .help = "maximum bitrate for capped CRF or VBR (at least --tbr)",
+    },
+    RateOption{
+        .name = "--cbr-padding",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.buffer.padding);
+            },
+        .help = "fill unused CBR bandwidth with padding OBUs (default 0)",
     },
     RateOption{
         .name = "--buf-sz",
@@ -789,13 +940,14 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_number(text, options.config.buffer.size_ms);
             },
-        .help = "decoder buffer of --rc cbr, 20 to 10000 ms of the bitrate (default 1000)",
+        .help = "decoder buffer for --mbr or CBR, 20 to 10000 ms of channel rate (default 1000)",
     },
     RateOption{
         .name = "--buf-initial-sz",
         .value = "<ms>",
         .parse =
             [](std::string_view text, EncodeOptions& options) {
+                options.initial_buffer_set = true;
                 return parse_number(text, options.config.buffer.initial_ms);
             },
         .help = "level of the buffer when decoding starts (default 600)",
@@ -810,6 +962,15 @@ constexpr std::array rate_options{
         .help = "level of the buffer the controller steers to (default 600)",
     },
     RateOption{
+        .name = "--adaptive-mini-gop",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.adaptive_mini_gop);
+            },
+        .help = "shorten random-access mini-GOPs on fast motion (default 0)",
+    },
+    RateOption{
         .name = "--scd",
         .value = "<0|1>",
         .parse =
@@ -817,6 +978,15 @@ constexpr std::array rate_options{
                 return parse_switch(text, options.config.scene.enabled);
             },
         .help = "detect scene cuts and start each scene with a key picture (default 1)",
+    },
+    RateOption{
+        .name = "--scene-transitions",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.scene.transitions);
+            },
+        .help = "with --scd, track fades and exclude flashes from references (default 0)",
     },
     RateOption{
         .name = "--scd-threshold",
@@ -853,6 +1023,16 @@ constexpr std::array rate_options{
                 });
             },
         .help = "pictures, counted from 0, to code as key pictures",
+    },
+    RateOption{
+        .name = "--stats-in",
+        .value = "<path>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.stats_input = text;
+                return !text.empty();
+            },
+        .help = "two-pass VBR: read --stats from the same clip (a faster preset is fine)",
     },
     RateOption{
         .name = "--stats",
@@ -1017,11 +1197,31 @@ void print_packet(Packet const& packet) {
 [[nodiscard]] std::expected<void, std::string> settle_rate_control(EncodeOptions& options) {
     bool const targets = options.config.rate_control_mode == RateControlMode::Vbr
                          || options.config.rate_control_mode == RateControlMode::Cbr;
+    if (options.config.buffer.padding && options.config.rate_control_mode != RateControlMode::Cbr) {
+        return std::unexpected("--cbr-padding needs --rc cbr");
+    }
+    if (!options.stats_input.empty() && options.config.rate_control_mode != RateControlMode::Vbr) {
+        return std::unexpected("--stats-in needs --rc vbr");
+    }
     if (targets && options.target_bitrate == 0) {
         return std::unexpected("--rc vbr and --rc cbr need a target bitrate; give one with --tbr");
     }
-    if (targets && options.max_bitrate != 0) {
-        return std::unexpected("--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+    if (options.max_bitrate != 0) {
+        if (options.config.rate_control_mode == RateControlMode::Cbr) {
+            return std::unexpected("--rc cbr takes --tbr only");
+        }
+        if (options.max_bitrate < options.target_bitrate) {
+            return std::unexpected("--mbr must be at least --tbr");
+        }
+        BufferConfig& buffer = options.config.buffer;
+        if (!options.initial_buffer_set) {
+            buffer.initial_ms = std::min(buffer.initial_ms, buffer.size_ms);
+        }
+        // Only CBR steers to an optimal level.
+        buffer.optimal_ms = std::min(buffer.optimal_ms, buffer.size_ms);
+        if (targets) {
+            buffer.max_rate = options.max_bitrate;
+        }
     }
     if (!targets && options.target_bitrate != 0) {
         return std::unexpected("--tbr needs --rc vbr or --rc cbr");
@@ -1042,6 +1242,55 @@ void print_packet(Packet const& packet) {
         return in_file;
     }
     return in_file == 0 ? limit : std::min(in_file, limit);
+}
+
+// Decode order may change between passes. Index the previous encode by display order.
+[[nodiscard]] std::expected<void, std::string> configure_input(
+    EncodeOptions const& options,
+    Y4mReader const& reader,
+    EncoderConfig& config,
+    std::vector<PassRecord>& records
+) {
+    Y4mInfo const& info = reader.info();
+    config.width = info.width;
+    config.height = info.height;
+    config.format = info.chroma_format;
+    config.bit_depth = info.bit_depth;
+    config.frame_rate_num = info.frame_rate_num;
+    config.frame_rate_den = info.frame_rate_den;
+    config.picture_count = picture_count(reader.frame_count(), options.frame_limit);
+
+    if (options.stats_input.empty()) {
+        return {};
+    }
+    if (options.stats_input == options.stats_path || options.stats_input == options.output_path
+        || options.stats_input == options.reconstruction_path) {
+        return std::unexpected("--stats-in needs a path separate from the outputs");
+    }
+    std::ifstream input(options.stats_input);
+    if (!input) {
+        return std::unexpected(options.stats_input + ": cannot open the pass statistics");
+    }
+    std::string const text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    auto parsed = parse_pass_file(text);
+    if (!parsed) {
+        return std::unexpected(options.stats_input + ": " + parsed.error());
+    }
+    records = std::move(*parsed);
+    if (records.empty()
+        || (config.picture_count != 0 && std::ssize(records) != config.picture_count)) {
+        return std::unexpected("--stats-in: expected one record per input picture");
+    }
+    int64_t decode = 0;
+    for (PassRecord const& record : records) {
+        if (record.decode_order != decode++) {
+            return std::unexpected("--stats-in: expected consecutive decode order");
+        }
+    }
+    std::ranges::sort(records, {}, &PassRecord::display_order);
+    config.picture_count = std::ssize(records);
+    config.first_pass = records;
+    return {};
 }
 
 // The file of `--stats`: a record per packet. Without a path it does nothing.
@@ -1180,6 +1429,14 @@ std::string usage() {
             option.help
         );
     }
+    for (TuningOption const& option : tuning_options) {
+        text += std::format(
+            "  {:<25} {}: for key pictures, then layer 0 and up; an empty or missing entry "
+            "keeps the measured value\n",
+            std::format("{} <k,l0,..>", option.name),
+            option.help
+        );
+    }
     for (DecisionOption const& option : decision_options) {
         text += std::format(
             "  {:<25} {}\n",
@@ -1281,6 +1538,17 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                 parsed = true;
             }
         }
+        for (TuningOption const& option : tuning_options) {
+            if (name == option.name) {
+                if (!parse_per_class(value, options.config.tuning.*option.field)) {
+                    return std::unexpected(
+                        std::format("{}: '{}' is not a list of at most 7 numbers", name, value)
+                    );
+                }
+                known = true;
+                parsed = true;
+            }
+        }
         for (DecisionOption const& option : decision_options) {
             if (name == option.name) {
                 if (!option.parse(value, options)) {
@@ -1318,14 +1586,10 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     }
     Y4mInfo const& info = reader->info();
     EncoderConfig config = options.config;
-    config.width = info.width;
-    config.height = info.height;
-    config.format = info.chroma_format;
-    config.bit_depth = info.bit_depth;
-    config.frame_rate_num = info.frame_rate_num;
-    config.frame_rate_den = info.frame_rate_den;
-    config.picture_count = picture_count(reader->frame_count(), options.frame_limit);
-
+    std::vector<PassRecord> records;
+    if (auto const done = configure_input(options, *reader, config, records); !done) {
+        return std::unexpected(done.error());
+    }
     auto decision_io = open_decision_io(options, config.decisions);
     if (!decision_io) {
         return std::unexpected(decision_io.error());
@@ -1379,6 +1643,9 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         }
     }
     encoder->finish();
+    if (!records.empty() && submitted != std::ssize(records)) {
+        return std::unexpected("--stats-in: input length differs from the first pass");
+    }
 
     EncodeSummary summary{
         .thread_count = encoder->sequence().thread_count,
@@ -1387,6 +1654,10 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     while (auto const packet = encoder->next_packet()) {
         if (options.verbose) {
             print_packet(*packet);
+        }
+        if (!records.empty()
+            && records[static_cast<size_t>(packet->display_order)].stats != packet->first_pass) {
+            return std::unexpected("--stats-in: input pictures differ from the first pass");
         }
         stats.add(*packet);
         ++summary.pictures;

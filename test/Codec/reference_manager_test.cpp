@@ -182,7 +182,7 @@ void run_case(Case const& c, int threads) {
 
     auto const finish_front = [&] {
         PictureControl& picture = *in_flight.front();
-        picture.reference->publish_reconstruction(std::move(picture.reconstruction), 0);
+        picture.reference->publish_reconstruction(std::move(picture.reconstruction), 0, {});
         picture.references.clear();
         picture.reference->publish_entropy();
         picture.reference.reset();

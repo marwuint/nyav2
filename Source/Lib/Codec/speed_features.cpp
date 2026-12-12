@@ -81,10 +81,14 @@ constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> inter_frame_filter_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> primary_ref_search_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
-constexpr Ladder<uint8_t> cdef_ladder{                 3,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   0};
-constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
-constexpr Ladder<uint8_t> restoration_ladder{          3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
-constexpr Ladder<uint8_t> gdf_ladder{                  2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
+// The filter searches, measured on four 1080p clips at presets 12, 8 and 6 (ticket 97). The
+// deblocking search gains PSNR and loses a little SSIMULACRA2 and XPSNR at each of them, so it
+// stays off. CDEF level 1 gains at each; higher levels gained nothing that is confirmed.
+constexpr Ladder<uint8_t> deblock_ladder{              0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> cdef_ladder{                 1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 // Subtracted from the search levels of pictures no other picture refers to, because their
 // quality does not propagate.
 constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
@@ -95,8 +99,13 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 10> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 15> settable{
     {
+        {"ccso_level", &PictureFeatures::ccso_level},
+        {"cdef_level", &PictureFeatures::cdef_level},
+        {"deblock_level", &PictureFeatures::deblock_level},
+        {"gdf_level", &PictureFeatures::gdf_level},
+        {"restoration_level", &PictureFeatures::restoration_level},
         {"inter_cwp_level", &PictureFeatures::inter_cwp_level},
         {"inter_wedge_level", &PictureFeatures::inter_wedge_level},
         {"inter_joint_search", &PictureFeatures::inter_joint_search},
@@ -241,6 +250,7 @@ PictureFeatures derive_picture_features(
         .inter_mv_precision = inter_precision_ladder[p],
         .inter_frame_filter = inter_frame_filter_ladder[p],
         .primary_ref_search = primary_ref_search_ladder[p],
+        .deblock_level = deblock_ladder[p],
         .cdef_level = cdef_ladder[p],
         .ccso_level = ccso_ladder[p],
         .restoration_level = restoration_ladder[p],

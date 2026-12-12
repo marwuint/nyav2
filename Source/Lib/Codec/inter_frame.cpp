@@ -20,6 +20,29 @@ namespace {
     return index < 0 ? RefFrame::None : inter_ref(index);
 }
 
+void set_motion_models(InterFrame& frame, InterFrameParams const& params) {
+    frame.tools.enabled_motion_modes = {
+        false,
+        params.motion_modes.interintra,
+        params.motion_modes.local_warp,
+        params.motion_modes.delta_warp,
+        params.motion_modes.extend_warp,
+    };
+    if (!params.global_motion) {
+        return;
+    }
+    for (size_t i = 0; std::cmp_less(i, frame.tools.num_total_refs); ++i) {
+        auto const& model = params.global_motion->models[i];
+        if (model.type != GlobalMotionType::Identity) {
+            frame.tools.global_motion[i] = true;
+            frame.prediction.gm_type[i] = model.type == GlobalMotionType::RotZoom
+                                              ? WarpModelType::RotZoom
+                                              : WarpModelType::Affine;
+            frame.prediction.gm_params[i].params = model.params;
+        }
+    }
+}
+
 } // namespace
 
 InterFrame make_inter_frame(
@@ -28,7 +51,7 @@ InterFrame make_inter_frame(
     MotionFieldScratch& scratch,
     MotionField& field
 ) {
-    SequenceHeader const header = make_sequence_header(sequence);
+    SequenceHeader const header = make_sequence_header(sequence, picture.frame.screen_sequence);
     FrameHeader const frame =
         make_frame_header(sequence, header, picture, picture.coding->filters.params);
     // An inter frame's header has inter parameters. Not a contract: the optional access
@@ -55,9 +78,7 @@ InterFrame make_inter_frame(
     tools.skip_mode_present = params.skip_mode_present;
     tools.allow_warpmv_mode = params.allow_warpmv_mode;
     tools.enable_six_param_warp_delta = seq.enable_six_param_warp_delta;
-    tools.enabled_motion_modes = {};
-    tools.enabled_motion_modes[static_cast<size_t>(MotionMode::InterIntra)] =
-        params.motion_modes.interintra;
+    set_motion_models(out, params);
     tools.opfl_refine = params.opfl_refine;
     tools.enable_refinemv = seq.enable_refinemv;
     tools.enable_cwp = seq.enable_cwp;
@@ -166,8 +187,7 @@ InterNeighbour inter_neighbour(
         .use_amvd = is_inter && motion.use_amvd,
         .comp_group_idx = masked_compound ? 1 : 0,
         .interp_filter = is_inter ? motion.filter : frame_filter,
-        .motion_mode =
-            ref_frame[1] == RefFrame::Intra ? MotionMode::InterIntra : MotionMode::Simple,
+        .motion_mode = motion.motion_mode,
         .use_most_probable_precision = is_inter && motion.precision == frame_precision,
         .precision = is_inter ? motion.precision : frame_precision,
     };

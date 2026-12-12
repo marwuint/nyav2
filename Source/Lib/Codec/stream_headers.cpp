@@ -1,6 +1,7 @@
 #include "Codec/stream_headers.hpp"
 
 #include "Bitstream/obu.hpp"
+#include "Codec/candidate_policy.hpp"
 #include "Codec/tip_prediction.hpp"
 
 #include <algorithm>
@@ -64,7 +65,7 @@ namespace {
 
 } // namespace
 
-SequenceHeader make_sequence_header(SequenceControl const& sequence) {
+SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen_sequence) {
     SequenceHeader header;
     header.profile = profile_of(sequence.format);
     header.chroma_format = sequence.format;
@@ -91,12 +92,13 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
         .enable_ibp = true,
     };
     header.screen_content = {
-        .screen_content_tools = SeqForce::Off,
+        .screen_content_tools = screen_sequence ? SeqForce::PerFrame : SeqForce::Off,
         .integer_mv = SeqForce::PerFrame,
     };
     TransformQuantEntropyTools& tools = header.transform_quant_entropy;
-    tools.enable_fsc = false;
-    tools.enable_idtx_intra = false;
+    // AV2 spec 5.4.8: enabling FSC implies intra IDTX.
+    tools.enable_fsc = screen_sequence && sequence.fsc;
+    tools.enable_idtx_intra = tools.enable_fsc;
     tools.enable_intra_ist = sequence.intra_tools.ist;
     tools.enable_inter_ist = false;
     // Without the tool mode decision codes chroma with DCT_DCT only. A monochrome sequence
@@ -111,20 +113,24 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_parity_hiding = coefficient_tool == CoefficientTool::ParityHiding;
     tools.cdf_averaging = sequence.cdf_averaging;
     LoopFilterConfig const& filters = sequence.filters;
+    auto const intra_filters = filter_levels(sequence.picture_features({}), true);
+    auto const inter_filters = filter_levels(sequence.picture_features({.is_intra = false}), true);
     header.filter = {
         .disable_loopfilters_across_tiles = filters.independent_tiles,
         .enable_cdef = filters.cdef,
-        .enable_gdf = filters.gdf,
+        .enable_gdf = filters.gdf || intra_filters.gdf != 0 || inter_filters.gdf != 0,
         .gdf_unit_matches_sb_size = false,
-        .restoration = filters.restoration ? std::optional(LoopRestorationTools{}) : std::nullopt,
-        .enable_ccso = filters.ccso,
+        .restoration = (filters.restoration || intra_filters.restoration != 0
+                        || inter_filters.restoration != 0)
+                           ? std::optional(LoopRestorationTools{})
+                           : std::nullopt,
+        .enable_ccso = filters.ccso || intra_filters.ccso != 0 || inter_filters.ccso != 0,
         .ccso_unit_matches_sb_size = false,
-        // So cdef_on_skip_txfm_frame_enable is 1 (`choose_loop_filters`).
-        .cdef_on_skip_txfm = CdefOnSkipTxfm::AlwaysOn,
-        .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(filters)),
+        .cdef_on_skip_txfm = cdef_on_skip_mode(sequence),
+        .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(sequence)),
     };
     header.film_grain_params_present = false;
-    // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
+    // The references are the planner's slots (`ref_frame_idx`).
     // The sequence enables the inter tools the search can use. The bank of recent
     // vectors has no block syntax. The vector stacks read it.
     InterTools& inter = header.inter;
@@ -132,11 +138,13 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.num_ref_frames = reference_slot_count;
     inter.enabled_motion_modes = {
         .interintra = sequence.inter_tools.inter_intra,
-        .local_warp = false,
-        .delta_warp = false,
-        .extend_warp = false,
+        .local_warp = sequence.inter_tools.local_warp,
+        // Single-reference LOCALWARP is a WARP_NEWMV, gated by DELTAWARP.
+        .delta_warp = sequence.inter_tools.local_warp || sequence.inter_tools.warp_delta
+                      || sequence.inter_tools.warp_mv || sequence.inter_tools.warp_extend,
+        .extend_warp = sequence.inter_tools.warp_extend,
     };
-    inter.enable_six_param_warp_delta = false;
+    inter.enable_six_param_warp_delta = sequence.inter_tools.warp_delta;
     inter.enable_masked_compound = sequence.inter_tools.wedge;
     inter.enable_refmvbank = sequence.derived_tools.ref_mv_bank;
     inter.tip = TipMode::Disabled;
@@ -146,7 +154,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     }
     inter.enable_tip_hole_fill = sequence.inter_tools.tip;
     inter.enable_tip_refinemv = false;
-    inter.enable_bawp = false;
+    inter.enable_bawp = sequence.inter_tools.bawp;
     inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
@@ -154,7 +162,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.enable_adaptive_mvd = sequence.inter_tools.adaptive_mvd;
     inter.enable_mvd_sign_derive = sequence.inter_tools.mvd_sign_derive;
     inter.enable_flex_mvres = sequence.inter_tools.flex_mvres;
-    inter.enable_global_motion = false;
+    inter.enable_global_motion = sequence.inter_tools.global_motion;
     inter.enable_bru = false;
     return header;
 }
@@ -206,6 +214,13 @@ FrameHeader make_frame_header(
     InterFrameChoice const& choice = picture.frame.inter;
     FrameHeader frame =
         make_key_frame_header(sequence, header, picture.qindex, plan.display_order, filters);
+    frame.allow_screen_content_tools = picture.screen_content;
+    if (picture.frame.allow_intrabc) {
+        // AV2 spec 5.18.3.4 and Annex A. Copy from the pre-filter reconstruction.
+        // Global copy with filters enabled counts as two decodes.
+        frame.force_integer_mv = true;
+        frame.intrabc = IntraBcParams{.allow_global = true, .allow_local = true};
+    }
     frame.order_hint = picture.frame.order_hint;
     frame.delta_q_res = picture.delta_q_res;
     uint32_t const refresh =
@@ -245,6 +260,9 @@ FrameHeader make_frame_header(
             ? InterpolationFilter::Switchable
             : static_cast<InterpolationFilter>(picture.frame.inter.interpolation_filter);
     inter.motion_modes = header.inter.enabled_motion_modes;
+    inter.allow_warpmv_mode = inter.motion_modes.delta_warp;
+    inter.global_motion = choice.global_motion;
+    inter.allow_bawp = choice.allow_bawp;
     inter.reference_select = choice.reference_select;
     inter.skip_mode_present = choice.skip_mode_present;
     return frame;
@@ -284,7 +302,7 @@ void write_frame_temporal_unit(
 }
 
 void write_temporal_unit(SequenceControl const& sequence, PictureControl& picture) {
-    SequenceHeader const header = make_sequence_header(sequence);
+    SequenceHeader const header = make_sequence_header(sequence, picture.frame.screen_sequence);
     write_frame_temporal_unit(
         picture.temporal_unit,
         header,

@@ -78,6 +78,7 @@ struct MvRefBlock {
     PredictionMode mode = PredictionMode::Dc; // YModes
     bool is_inter = false; // IsInters; 1 for intra block copy
     bool is_warp = false; // MotionModes >= LOCALWARP
+    MotionMode motion_mode = MotionMode::Simple;
     bool tip_16x16 = false; // TipSizes16x16
     uint8_t cwp_idx = cwp_equal; // CwpIdxs
     MvPrecision precision = MvPrecision::EighthPel; // MvPrecisions
@@ -388,6 +389,13 @@ struct MvStack {
            && frame.max_bvp_drl_bits_minus_1 >= 0
            && frame.max_bvp_drl_bits_minus_1 + 2 <= max_ref_mv_stack_size;
 }
+
+// AV2 spec 7.12.2.2, WARPMV without a coded difference.
+[[nodiscard]] Mv warp_predictor_mv(
+    WarpModel const& model,
+    MvPredBlock const& block,
+    MvPredFrame const& frame
+) NY_PRE(mv_pred_block_valid(block, frame));
 
 // AV2 spec 7.12.2, find_mv_stack for `block` (isCompound is `ref_frame[ 1 ]` being a
 // reference). `field` is read when use_ref_frame_mvs is set, or for a TIP neighbour.

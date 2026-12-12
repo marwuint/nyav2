@@ -41,6 +41,12 @@ struct IntraToolSet {
 // every picture, whatever the picture features say.
 struct InterToolSet {
     bool cwp = false; // enable_cwp: compound weights other than the plain average
+    bool local_warp = false;
+    bool warp_delta = false;
+    bool warp_mv = false;
+    bool warp_extend = false;
+    bool global_motion = false;
+    bool bawp = false;
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
     bool tip_output = false; // allow header-only TIP output with --tip 1
     bool tip = false; // temporal interpolated prediction
@@ -273,10 +279,18 @@ struct PictureFeatures {
     // the best of the other inter references even where the derived one is cheaper: it loses
     // bytes, and exists so that tests reach the signalled header.
     uint8_t primary_ref_search = 0;
-    uint8_t cdef_level = 1;
-    uint8_t ccso_level = 1;
-    uint8_t restoration_level = 1;
-    uint8_t gdf_level = 1;
+    // The search of DfDeltaQ (`preset_deblock_plan` in Codec/filter_search.hpp): 0 the
+    // configured offsets, 1 to 4 a search on more pictures, rows and offsets.
+    uint8_t deblock_level = 0;
+    // The search of the CDEF strengths (`preset_cdef_plan`): 0 the configured strengths, 1 to 5
+    // a search over more strengths.
+    uint8_t cdef_level = 0;
+    // CCSO search. 1 uses axial edges on references, 2 adds diagonals, 3 all supports.
+    uint8_t ccso_level = 0;
+    // Wiener search. 1 uses one class on references, 2 up to four, 3 up to sixteen.
+    uint8_t restoration_level = 0;
+    // GDF search. 1 uses two quantizer classes on references, 2 uses all four.
+    uint8_t gdf_level = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };

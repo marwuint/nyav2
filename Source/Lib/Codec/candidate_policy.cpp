@@ -19,6 +19,18 @@
 
 namespace nyav2 {
 
+FilterLevels filter_levels(PictureFeatures const& features, bool reference) {
+    // At the fastest search level the top layer spends no bits on filters.
+    auto const level = [reference](uint8_t value) -> uint8_t {
+        return !reference && value == 1 ? 0 : std::min<uint8_t>(value, 3);
+    };
+    FilterLevels levels;
+    levels.gdf = level(features.gdf_level);
+    levels.restoration = level(features.restoration_level);
+    levels.ccso = level(features.ccso_level);
+    return levels;
+}
+
 namespace {
 
 constexpr std::array non_directional{
@@ -1009,6 +1021,8 @@ InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     plan.exact_budget[static_cast<size_t>(InterTool::Difference)] = 1;
     plan.flex_mvres = speed.flex_mvres ? 2 : 0;
     plan.exact_budget[static_cast<size_t>(InterTool::Precision)] = 1;
+    plan.exact_budget[static_cast<size_t>(InterTool::Warp)] = 2;
+    plan.exact_budget[static_cast<size_t>(InterTool::Bawp)] = 2;
     switch (speed.inter_joint_search) {
     case 0:
         break;

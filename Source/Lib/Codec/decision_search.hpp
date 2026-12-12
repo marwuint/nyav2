@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Codec/bawp_search.hpp"
 #include "Codec/block_walk.hpp"
 #include "Codec/candidate_policy.hpp"
 #include "Codec/decision_map.hpp"
@@ -13,6 +14,7 @@
 #include "Codec/rate_model.hpp"
 #include "Codec/rd_cost.hpp"
 #include "Codec/rdoq.hpp"
+#include "Codec/warp_delta.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/syntax_limits.hpp"
 #include "Common/tx_size.hpp"
@@ -111,7 +113,8 @@ enum class CellFlag : uint8_t {
     UsesMrl = 1U << 3U, // UsesMrls
     Skip = 1U << 4U, // Skips
     SkipMode = 1U << 5U, // SkipModes
-    MaskedCompound = 1U << 6U, // CompGroupIdxs
+    Fsc = 1U << 6U, // FscModes
+    MaskedCompound = 1U << 7U, // CompGroupIdxs
 };
 
 [[nodiscard]] constexpr unsigned flag_if(bool on, CellFlag flag) {
@@ -194,6 +197,10 @@ struct ModeDecisionScratch::Buffers {
         std::optional<InterIntraMode> intra = std::nullopt;
         int8_t intra_wedge = -1;
         InterpFilter filter = InterpFilter::EightTap;
+        MotionMode motion = MotionMode::Simple;
+        WarpModel model{};
+        WarpDelta delta{};
+        BawpChoice bawp = BawpChoice::Off;
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -204,6 +211,7 @@ struct ModeDecisionScratch::Buffers {
     struct ReferencePrediction {
         MvStack stack;
         int new_mv_context = 0;
+        WarpContext warp{};
         std::array<std::array<Mv, max_ref_mv_stack_size>, 2> list_mvs{};
         std::array<int, 2> list_counts{};
     };
@@ -236,6 +244,8 @@ struct ModeDecisionScratch::Buffers {
         CflChoice cfl{};
         TxPartition tx_partition = TxPartition::None;
         LumaTx luma_tx{};
+        PaletteChoice palette{};
+        bool fsc = false;
         // The chroma transform blocks, U's then V's, whose levels came from the trellis.
         uint8_t chroma_trellis = 0;
         bool is_inter = false;
@@ -255,6 +265,8 @@ struct ModeDecisionScratch::Buffers {
         // AboveMiSizes and LeftMiSizes of the superblock's columns and rows.
         std::array<BlockSize, decision::max_sb_mi> above_sizes{};
         std::array<BlockSize, decision::max_sb_mi> left_sizes{};
+        std::array<Palette, decision::max_sb_mi> above_palettes{};
+        std::array<Palette, decision::max_sb_mi> left_palettes{};
         // Coefficient context bytes per plane, in 4x4 units of the plane.
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
@@ -292,17 +304,6 @@ struct ModeDecisionScratch::Buffers {
         int planes_begin = 0;
         int planes_end = 0;
         BlockRect rect;
-    };
-
-    // The banks of recent vectors as a checkpoint keeps them: the vector banks and the hit
-    // counters. The warp banks stay empty, because the encoder codes no warp.
-    struct SavedBanks {
-        decltype(MvBanks::ref_mv) ref_mv;
-        decltype(MvBanks::ref_mv_size) ref_mv_size;
-        decltype(MvBanks::ref_mv_start) ref_mv_start;
-        int ref_mv_hits = 0;
-        int ref_mv_remain_hits = 0;
-        int ref_mv_unit_hits = 0;
     };
 
     // A last in, first out run of values that are written before they are read, so growing
@@ -356,7 +357,7 @@ struct ModeDecisionScratch::Buffers {
         CopyStack<std::byte> context;
         CopyStack<MvRefUnit> units;
         std::vector<SavedMotion> motion;
-        std::vector<SavedBanks> banks;
+        std::vector<MvBanks> banks;
 
         void clear() {
             checkpoints.clear();
@@ -523,6 +524,7 @@ struct ModeDecisionScratch::Buffers {
     CflBlock cfl;
     // One transform block's work.
     std::array<Sample, decision::max_tx_samples> prediction{};
+    ColorMap color_map;
     std::array<Sample, decision::max_tx_samples> reconstruction{};
     std::array<Sample, decision::max_tx_samples> best_reconstruction{};
     std::array<Residual, decision::max_tx_samples> residual{};
@@ -808,7 +810,7 @@ class SuperblockSearch {
 
     void restore_state(StateStack const& stack);
 
-    static void pop_state(StateStack& stack);
+    void pop_state(StateStack& stack);
 
     // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
     // as writable bytes, always in the same order: the partition and coefficient contexts over
@@ -875,9 +877,7 @@ class SuperblockSearch {
 
     [[nodiscard]] Rate partition_rate(PartitionSyntax const& syntax);
 
-    // The tools the search codes with (`tools_`) leave out every per-block flag that depends on
-    // the block's position (filters, delta q, segmentation, palette), so the mode info rate is
-    // a function of the block size, the modes and the neighbours' modes.
+    // A palette reads the neighbouring colours and bypasses the mode memo.
     [[nodiscard]] Rate mode_info_estimate(IntraBlockSyntax const& syntax);
 
     [[nodiscard]] Rate mode_info_rate(IntraBlockSyntax const& syntax);
@@ -1224,7 +1224,23 @@ class SuperblockSearch {
         TxPartition partition = TxPartition::None;
         LumaTx tx{};
         bool has_coefficients = false;
+        PaletteChoice palette{};
+        bool fsc = false;
     };
+
+    [[nodiscard]] PaletteTokensSyntax palette_tokens(
+        PartitionBlock const& block,
+        PaletteChoice const& choice
+    ) const;
+    [[nodiscard]] ConstPlaneView palette_source(PartitionBlock const& block) const;
+    [[nodiscard]] Rate map_rate(PaletteTokensSyntax const& tokens);
+    void search_palette(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound,
+        LumaChoice& best,
+        BestState& saved
+    );
 
     // Searches the transform partitions and types of one luma mode, from the state before the
     // block's luma; leaves the luma area in an unspecified state. Every result below `bound`
@@ -1424,6 +1440,16 @@ class SuperblockSearch {
         LeafDecision leaf;
         bool has_coefficients = true;
     };
+
+    [[nodiscard]] IntrabcSyntax copy_syntax(PartitionBlock const& block, Mv mv) const;
+    [[nodiscard]] Mv find_copy(PartitionBlock const& block) const;
+    RdCost code_copy(PartitionBlock const& block, LeafDecision const& leaf);
+    RdCost search_copy(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        RdCost bound,
+        LeafOutcome& out
+    );
 
     // Searches the modes of a block; leaves it coded with the best. In an inter picture with
     // `intra_after_inter` the inter candidates come first.
@@ -1711,6 +1737,15 @@ class SuperblockSearch {
     // of prediction cost), the candidates with the other compound weights, each with its
     // prediction cost. The two list predictions are the pair's: a weight costs one average
     // and one SATD.
+    [[nodiscard]] bool derive_warp(
+        PartitionBlock const& block,
+        InterChoice& choice,
+        ReferencePrediction const& prediction
+    ) const;
+    [[nodiscard]] BawpBlock illumination_block(PartitionBlock const& block, Mv mv, int plane) const;
+    [[nodiscard]] bool can_weight(PartitionBlock const& block, InterChoice const& choice) const;
+    void add_bawp_candidates(PartitionBlock const& block);
+    void add_warp_candidates(PartitionBlock const& block);
     void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
 
     // Adds, for the compound candidates nearest the best (`candidates` in ascending order of
@@ -1850,25 +1885,31 @@ class SuperblockSearch {
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
     MvRefGrid motion_grid_;
-    // The banks of recent vectors the vector stacks read: with enable_refmvbank (`bank_on_`)
-    // the superblock row's, which follow the decode order as the reconstruction does (the
-    // checkpoints carry them); else banks nothing writes.
-    MvBanks& banks_;
-    bool bank_on_ = false;
+    // Both banks follow the decode order. When neither is in use, the stacks
+    // read a shared empty state and there is nothing to checkpoint.
+    MvBanks* banks_ = nullptr;
+    [[nodiscard]] MvBanks const& motion_banks() const {
+        static constexpr MvBanks empty{};
+        return banks_ != nullptr ? *banks_ : empty;
+    }
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;
+    Palette active_palette_{};
+    bool fsc_ = false;
     // The superblock's quantizer (Codec/delta_q.hpp) and lambda.
     SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;
     int64_t satd_multiplier_ = 1;
+    // The motion search's sqrt(lambda), in 1/256 (`LambdaFactors::motion`).
+    int64_t motion_multiplier_ = 1;
     // The trellis: 0 off, 1 the block search, 2 fast, 3 full
     // (`PictureFeatures::quantizer_level`), its options
-    // without and with TCQ, and its multiplier (`rdoq_multiplier`).
+    // without and with TCQ, and its multiplier (`rdoq_multiplier`) for luma and for chroma.
     uint8_t quantizer_level_ = 0;
     RdoqOptions rdoq_options_;
     RdoqOptions tcq_options_;
-    int64_t trellis_rdmult_ = 1;
+    std::array<int64_t, 2> trellis_rdmult_{1, 1};
     CoeffCodingFlags coeff_flags_;
     std::vector<DecisionRecord>* log_ = nullptr;
     std::vector<DecisionEntry>* answers_ = nullptr;

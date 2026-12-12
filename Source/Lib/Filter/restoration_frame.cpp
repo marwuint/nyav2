@@ -272,12 +272,6 @@ struct Plane {
     PlaneView lr;
 };
 
-struct RestorationScratch {
-    std::vector<Sample> source;
-    std::vector<Sample> luma;
-    std::vector<uint8_t> classes;
-};
-
 struct RestorationFrameContext {
     LrFrameParams const& params;
     LrBlockInfo const& blocks;
@@ -515,15 +509,15 @@ void restore_region(
 
 // The stripes of tile row `tile_row` that lie in luma rows [row_begin, row_end), each split
 // into the units of every tile column.
-void restore_tile_row(
-    RestorationFrameContext const& frame,
-    RestorationScratch& scratch,
+template<typename Visit>
+void visit_tile_row(
+    LrFrameParams const& params,
     Plane const& plane,
     int tile_row,
-    std::pair<int, int> rows
+    std::pair<int, int> rows,
+    Visit const& visit
 ) {
     auto const [row_begin, row_end] = rows;
-    LrFrameParams const& params = frame.params;
     LrPlaneParams const& plane_params = params.planes[static_cast<size_t>(plane.index)];
     int const unit_size = plane_params.unit_size;
     bool const within_tile = params.disable_loopfilters_across_tiles;
@@ -573,20 +567,76 @@ void restore_tile_row(
             for (int j = 0; j < tile_unit_cols; ++j) {
                 int const x0 = x_begin + (j * unit_size);
                 int const x1 = j == tile_unit_cols - 1 ? x_end : x0 + unit_size;
-                restore_region(
-                    frame,
-                    scratch,
-                    plane,
-                    plane_params.unit(unit_row, unit_col_offset + j),
-                    extent,
-                    {x0, y0, x1 - x0, height}
-                );
+                visit(unit_row, unit_col_offset + j, extent, std::array{x0, y0, x1 - x0, height});
             }
         }
     }
 }
 
 } // namespace
+
+void visit_lr_regions(
+    LrAnalysis const& input,
+    RestorationScratch& scratch,
+    int worker,
+    int workers,
+    std::function_ref<void(LrRegion const&) const> visit
+) {
+    auto const& params = input.params;
+    auto const format = input.cdef.format();
+    auto const lut = make_pc_wiener_qval_lut(params.ac_qstep, params.depth);
+    RestorationFrameContext const frame{
+        .params = params,
+        .blocks = input.blocks,
+        .boundaries = input.boundaries,
+        .luma_cdef = input.cdef.coded_plane(0),
+        .lut = lut,
+        .set_index = pc_wiener_filter_set_index(params.base_q_idx),
+        .kernels = input.kernels,
+    };
+    for (int index = 0; index < input.cdef.plane_count(); ++index) {
+        auto const& units = params.planes[static_cast<size_t>(index)];
+        if (units.frame_type == RestorationType::None) {
+            continue;
+        }
+        Plane const plane{
+            .index = index,
+            .sub_x = plane_sub_x(format, index),
+            .sub_y = plane_sub_y(format, index),
+            .cdef = input.cdef.coded_plane(index),
+            .lr = {},
+        };
+        auto const region =
+            [&](int row, int col, RestorationExtent const& extent, std::array<int, 4> rect) {
+                if (row % workers != worker) {
+                    return;
+                }
+                auto const [x, y, w, h] = rect;
+                auto const source = padded_view(scratch.source, w, h, region_border);
+                fetch_region(source, plane, input.boundaries, extent, x, y);
+                ByteView classes;
+                PlaneView luma;
+                if (index == 0) {
+                    classes = classify_region(frame, scratch, source, {x, y});
+                } else {
+                    luma = padded_view(scratch.luma, w, h, region_border);
+                    fetch_luma(luma, frame, plane, extent, {x, y});
+                }
+                visit({
+                    .plane = index,
+                    .unit = area(row, units.unit_cols) + static_cast<size_t>(col),
+                    .x = x,
+                    .y = y,
+                    .source = source,
+                    .luma = luma,
+                    .classes = classes,
+                });
+            };
+        for (size_t t = 0; t + 1 < params.tile_mi_row_starts.size(); ++t) {
+            visit_tile_row(params, plane, static_cast<int>(t), {0, frame.luma_cdef.height}, region);
+        }
+    }
+}
 
 void loop_restore_sb_rows(
     Picture& lr,
@@ -642,12 +692,15 @@ void loop_restore_sb_rows(
             continue;
         }
         for (size_t tile_row = 0; tile_row + 1 < params.tile_mi_row_starts.size(); ++tile_row) {
-            restore_tile_row(
-                frame,
-                scratch,
+            visit_tile_row(
+                params,
                 plane,
                 static_cast<int>(tile_row),
-                {row_begin, row_end}
+                {row_begin, row_end},
+                [&](int row, int col, RestorationExtent const& extent, std::array<int, 4> rect) {
+                    auto const& unit = params.planes[static_cast<size_t>(index)].unit(row, col);
+                    restore_region(frame, scratch, plane, unit, extent, rect);
+                }
             );
         }
     }
