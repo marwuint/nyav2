@@ -221,6 +221,22 @@ void writes_the_pass_statistics(std::string const& dir) {
     CHECK(!nyav2::encode_file(second).has_value());
     second.stats_path.clear();
     CHECK(nyav2::encode_file(second).has_value());
+    // Every output must protect the first pass, even through another name for the file.
+    auto const original = read_file(stats_path);
+    for (auto const output : {&EncodeOptions::output_path,
+                              &EncodeOptions::reconstruction_path,
+                              &EncodeOptions::stats_path,
+                              &EncodeOptions::decision_map_output,
+                              &EncodeOptions::decision_log_path}) {
+        EncodeOptions collision = second;
+        collision.*output = dir + "/./encode_file_test.stats";
+        auto const result = nyav2::encode_file(collision);
+        CHECK(!result && result.error() == "--stats-in needs a path separate from the outputs");
+        CHECK(read_file(stats_path) == original);
+        if (result) {
+            std::ofstream{stats_path} << text;
+        }
+    }
     second.frame_limit = frames - 1;
     CHECK(!nyav2::encode_file(second).has_value());
     second.stats_input = stats_path + ".missing";

@@ -14,6 +14,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -1397,9 +1398,16 @@ void print_packet(Packet const& packet) {
     if (options.stats_input.empty()) {
         return {};
     }
-    if (options.stats_input == options.stats_path || options.stats_input == options.output_path
-        || options.stats_input == options.reconstruction_path) {
-        return std::unexpected("--stats-in needs a path separate from the outputs");
+    for (auto const* output : {&options.output_path,
+                               &options.reconstruction_path,
+                               &options.stats_path,
+                               &options.decision_map_output,
+                               &options.decision_log_path}) {
+        std::error_code error;
+        if (*output == options.stats_input
+            || (!output->empty() && std::filesystem::equivalent(options.stats_input, *output, error))) {
+            return std::unexpected("--stats-in needs a path separate from the outputs");
+        }
     }
     std::ifstream input(options.stats_input);
     if (!input) {
