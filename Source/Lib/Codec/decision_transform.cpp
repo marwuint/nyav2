@@ -314,7 +314,9 @@ RdoqResult SuperblockSearch::quantize(
     }
     if (rate_context.use_tcq) {
         if (quantizer_level_ == 1) {
-            return tcq_block_quantize(block, work, out, nullptr, known);
+            TcqStart const start = picture_.features.tcq_start_pruning != 0 ? TcqStart::HalfStep
+                                                                            : TcqStart::QuarterStep;
+            return tcq_block_quantize(block, work, out, nullptr, known, start);
         }
         return tcq_quantize(block, tcq_options_, work, out, nullptr, known);
     }

@@ -986,12 +986,11 @@ struct HidingStatus {
     return s;
 }
 
-// End of the search: 1 + the last scan index whose coefficient is at least a quarter of a
-// level step (with TCQ a path can start on such a coefficient to steer the states after it).
+// End the search at the last coefficient reaching the threshold. In TCQ, one unit
+// of the scaled lattice is half a level step. A smaller start can steer later states.
 // A block that cannot end at its DC alone may need a level at scan index 1.
-[[nodiscard]] int search_end(RdoqBlock const& block, Facts const& facts, bool const tcq) {
+[[nodiscard]] int search_end(RdoqBlock const& block, Facts const& facts, int64_t const threshold) {
     CoeffRateContext const& ctx = *block.rate;
-    int64_t const threshold = lattice_unit >> (tcq ? 1 : 2);
     int end = block.kernels->scan_end_scaled(facts.scaled, ctx.scan.iscan, threshold);
     if (end == 1 && !dc_only_allowed(block.syntax) && ctx.seg_eob > 1) {
         end = 2;
@@ -1474,7 +1473,7 @@ RdoqResult rdoq_quantize(
     RdoqKnown const& known
 ) {
     Facts const facts = workspace_facts(block, false, work, known.facts);
-    int const end = search_end(block, facts, false);
+    int const end = search_end(block, facts, lattice_unit / 4);
     // The search clears its levels buffer when it ends, before the log reuses it.
     RdoqResult const result = [&] {
         Greedy search(block, facts, options, work, out);
@@ -1595,7 +1594,7 @@ RdoqResult tcq_quantize(
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::ranges::fill(out.qcoeff, 0);
     Facts const facts = workspace_facts(block, true, work, known.facts);
-    int const end = search_end(block, facts, true);
+    int const end = search_end(block, facts, lattice_unit / 2);
     std::span<TcqCoefficient> const coeffs = std::span{work.tcq_coeffs}.first(as_index(end));
     fill_tcq_coefficients(
         block,
@@ -1656,12 +1655,14 @@ RdoqResult tcq_block_quantize(
     RdoqWorkspace& work,
     QuantOutput const& out,
     RdoqSink* const sink,
-    RdoqKnown const& known
+    RdoqKnown const& known,
+    TcqStart const start
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
     Facts const facts = workspace_facts(block, true, work, known.facts);
-    int const end = search_end(block, facts, true);
+    int64_t const threshold = start == TcqStart::HalfStep ? lattice_unit : lattice_unit / 2;
+    int const end = search_end(block, facts, threshold);
     TcqBlockArgs const args{
         .rate = &ctx,
         .coeff = block.coeff,

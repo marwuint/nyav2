@@ -143,6 +143,7 @@ void sequence_features_are_valid() {
             CHECK(picture.inter_refinemv_level == (refine && !traits.is_intra ? 2 : 0));
             CHECK(picture.inter_frame_filter == 0);
             CHECK(picture.primary_ref_search == 0);
+            CHECK(picture.tcq_start_pruning == (preset >= 6 ? 1 : 0));
         }
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;

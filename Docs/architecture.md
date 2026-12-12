@@ -136,6 +136,8 @@ The rate model is `EstimatedRateModel` unless `--rate-model exact`. Every query 
 
 `quantizer_level` is 0 rounding, 1 the block search, 2 the fast trellis and 3 the full trellis. The ladder is 3 at presets 0 to 3 and 1 at presets 4 to 13. `--quantizer` overrides it. `--coefficient-tool` is `tcq` by default, or `parity-hiding`, or `none`. The syntax allows one coefficient tool.
 
+For each transform block the search ranks types by their cost with rounded levels, including pixel reconstruction. At preset 8 it refines the best type. With TCQ enabled, 2D luma uses the TCQ state machine even for rounding. Other reverse-scan blocks use ordinary RDOQ for refinement. At presets 6 to 13, `tcq_start_pruning` starts the level-1 TCQ search at the last coefficient reaching half a quantizer step, up from a quarter step. The search and final pass use the same threshold.
+
 A cached inter leaf is coded again where the neighbours may differ from the search. `settle_inter` derives the skip-mode pair and the motion-vector stacks again, and the mode info, the motion record, the prediction and the syntax all take that settled choice. A stale mode info there desynchronises the decoder.
 
 At refine-MV levels 1 and 2, the rank stage scores implicit `NEAR_NEARMV` refinement with the two cached list predictions. It still charges the coded mode's rate. Explicit refinement candidates, exact evaluation and recoding use the decoder's prediction. A worker reuses the refined vectors of a luma tile only within one superblock, for the same tile rectangle, reference planes, starting vectors and centre rule.

@@ -222,6 +222,9 @@ struct PictureFeatures {
     // search for TCQ blocks and the trellis with its fast options for the others; 2 the
     // trellis with its fast options; 3 with its full options.
     uint8_t quantizer_level = 3;
+    // Whole-block TCQ starts at the last coefficient reaching a quarter step at level 0
+    // or half a step at level 1.
+    uint8_t tcq_start_pruning = 0;
     // Motion estimation ahead of mode decision (Codec/motion_estimation.hpp): 0 none (intra
     // pictures); from 1 the hierarchical search and the window search of every aligned block,
     // with the window radius `motion_search_radius` around each of the hierarchical search's

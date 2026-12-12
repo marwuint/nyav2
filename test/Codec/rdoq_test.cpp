@@ -1241,6 +1241,34 @@ struct CollectingSink final : RdoqSink {
     }
 };
 
+void check_tcq_start() {
+    Case k;
+    k.allow_tcq = true;
+    k.prepare();
+    auto const work = std::make_unique<RdoqWorkspace>();
+    auto const pos = static_cast<size_t>(k.ctx.scan.scan.back());
+    k.coeff[pos] = static_cast<Coeff>(k.step_at(static_cast<int>(pos)) * 0.375);
+    CollectingSink full;
+    static_cast<void>(run_block_search(k, *work, &full));
+    CHECK(full.samples.size() == k.coeff.size());
+
+    Outputs out;
+    out.q.resize(k.coeff.size());
+    out.dq.resize(k.coeff.size());
+    CollectingSink pruned;
+    out.result = tcq_block_quantize(
+        k.block(),
+        *work,
+        {.qcoeff = out.q, .dqcoeff = out.dq},
+        &pruned,
+        {},
+        TcqStart::HalfStep
+    );
+    CHECK(pruned.samples.empty());
+    CHECK(out.result.eob == 0);
+    static_cast<void>(check_result(k, out));
+}
+
 void check_log() {
     Rng rng(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     auto work = std::make_unique<RdoqWorkspace>();
@@ -1389,6 +1417,7 @@ int main() {
     check_block_search();
     check_known_rounding();
     check_determinism_and_allocation();
+    check_tcq_start();
     check_log();
     check_sweep_digest();
     return check_result();

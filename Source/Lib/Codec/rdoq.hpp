@@ -271,11 +271,17 @@ RdoqResult tcq_quantize(
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
     NY_PRE(sink == nullptr || !known.rounding);
 
+// Smallest coefficient magnitude, in level steps, that can start a block search.
+enum class TcqStart : uint8_t {
+    QuarterStep,
+    HalfStep,
+};
+
 // Whole-block TCQ (`Quant/tcq_block_search.hpp`): two candidates, on 16-bit integer costs, with
-// no options. Returns the cheapest of its result, `round_levels` and the all-zero block. Scratch
-// is `RdoqWorkspace::tcq_block`, `alt_level` and `states`; it allocates nothing.
+// an adjustable start. Returns the cheapest of its result, `round_levels` and zero. Scratch
+// comes from `RdoqWorkspace`. The search allocates nothing.
 RdoqResult
-tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, RdoqKnown const& known = {}) NY_PRE(
+tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, RdoqKnown const& known = {}, TcqStart start = TcqStart::QuarterStep) NY_PRE(
     rdoq_block_valid(block) && block.rate->use_tcq
 ) NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size()) NY_PRE(sink == nullptr || !known.rounding);
 
