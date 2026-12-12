@@ -519,6 +519,7 @@ struct ModeDecisionScratch::Buffers {
         // Every reference, every pair, the skip mode pair and TIP.
         inter_predictions.resize(refs_per_frame + max_compound_pairs + 2);
         list_predictions.resize(list_slots * list_slot_samples);
+        single_predictions.resize(single_slots * list_slot_samples);
         joint_target.resize(list_slot_samples);
         wedge_mask.resize(list_slot_samples);
         wedge_prefix.resize(size_t{64} * 65);
@@ -684,6 +685,10 @@ struct ModeDecisionScratch::Buffers {
     static constexpr size_t list_slot_samples = size_t{64} * 64;
     std::inplace_vector<ListKey, list_slots> list_keys;
     std::vector<InterPred> list_predictions;
+    // Final samples of the single-reference translations scored during ranking.
+    static constexpr size_t single_slots = 8;
+    std::inplace_vector<ListKey, single_slots> single_keys;
+    std::vector<Sample> single_predictions;
     // The source a compound's vector is searched against in joint refinement
     // (`search_joint_mv`), a block of at most 64x64 samples.
     std::vector<Sample> joint_target;
@@ -2012,9 +2017,13 @@ class SuperblockSearch {
 
     std::vector<CompoundSearch> refined_searches_;
     std::vector<CompoundSearch> joint_searches_;
-    // 0 rank, 1 exact, 2 replay, 3 final.
-    size_t prediction_stage_ = 2;
 #endif
+    enum class PredictionStage : uint8_t {
+        Rank,
+        Exact,
+        Replay,
+    };
+    PredictionStage prediction_stage_ = PredictionStage::Replay;
     // The final pass: code the chosen tree, record it and commit its symbols.
     bool final_ = false;
     // Whether `buffers_.area_motion` holds the superblock's motion estimation.

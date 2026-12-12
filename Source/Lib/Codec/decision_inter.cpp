@@ -614,6 +614,38 @@ void SuperblockSearch::predict_inter_block(
         predict_tip_block(block, choice, planes);
         return;
     }
+    auto& keys = buffers_.single_keys;
+    if (prediction_stage_ != PredictionStage::Replay && !is_compound(choice)
+        && choice.motion == MotionMode::Simple && choice.bawp == BawpChoice::Off && !choice.intra
+        && (choice.mode != PredictionMode::GlobalMv
+            || !inter_->tools.global_motion[static_cast<uint8_t>(choice.refs[0])])) {
+        using Scratch = ModeDecisionScratch::Buffers;
+        Scratch::ListKey const key{
+            .mv = choice.mv[0],
+            .ref = choice.refs[0],
+            .filter = choice.prediction_filter(),
+        };
+        size_t const samples = area(block_width(block.size), block_height(block.size));
+        auto* const luma = buffers_.inter_prediction[0].data();
+        auto const slot = [&](size_t i) {
+            return buffers_.single_predictions.data() + (i * Scratch::list_slot_samples);
+        };
+        if (prediction_stage_ == PredictionStage::Rank && keys.size() < Scratch::single_slots
+            && samples <= Scratch::list_slot_samples) {
+            predict_inter_planes(block, choice, 0, planes);
+            std::copy_n(luma, samples, slot(keys.size()));
+            keys.push_back(key);
+            return;
+        }
+        auto const match = std::ranges::find(keys, key);
+        if (match != keys.end()) {
+            std::copy_n(slot(static_cast<size_t>(match - keys.begin())), samples, luma);
+            if (planes > 1) {
+                predict_inter_planes(block, choice, 1, planes);
+            }
+            return;
+        }
+    }
     predict_inter_planes(block, choice, 0, planes);
 }
 
@@ -743,7 +775,7 @@ void SuperblockSearch::predict_refined_block(
     int const planes
 ) {
 #ifdef NYAV2_SEARCH_CENSUS
-    size_t const stage = final_ ? 3 : prediction_stage_;
+    size_t const stage = final_ ? size_t{3} : std::to_underlying(prediction_stage_);
     CompoundSearch const key{
         .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
         .refs = choice.refs,
@@ -1662,9 +1694,9 @@ bool SuperblockSearch::refine_joint_candidates(
             .refs = choice.refs,
             .mvs = choice.mv,
         };
-        census<"joint_search">(prediction_stage_);
+        census<"joint_search">(std::to_underlying(prediction_stage_));
         if (std::ranges::contains(joint_searches_, key)) {
-            census<"joint_repeat">(prediction_stage_);
+            census<"joint_repeat">(std::to_underlying(prediction_stage_));
         } else {
             joint_searches_.push_back(key);
         }
@@ -2106,13 +2138,10 @@ void SuperblockSearch::search_inter(
     census<"inter_blocks">();
     census<"refs">(0, chosen.size());
     census<"inter_modes">(0, buffers_.inter_candidates.size());
-#ifdef NYAV2_SEARCH_CENSUS
-    prediction_stage_ = 0;
-#endif
+    buffers_.single_keys.clear();
+    prediction_stage_ = PredictionStage::Rank;
     rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
-#ifdef NYAV2_SEARCH_CENSUS
-    prediction_stage_ = 1;
-#endif
+    prediction_stage_ = PredictionStage::Exact;
 
     for (InterCandidate const& candidate : buffers_.inter_candidates) {
         census<"inter_exact">();
@@ -2133,9 +2162,7 @@ void SuperblockSearch::search_inter(
             break;
         }
     }
-#ifdef NYAV2_SEARCH_CENSUS
-    prediction_stage_ = 2;
-#endif
+    prediction_stage_ = PredictionStage::Replay;
     if (out.leaf.is_inter && best < infeasible_cost) {
         census<"inter_win">();
         census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
