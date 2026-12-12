@@ -28,8 +28,7 @@
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 // The implementation sits in the family namespace of `transform_avx512.hpp`, in its anonymous
-// namespace: a name here cannot meet one of another variant file (the lint builds them as one
-// translation unit).
+// namespace, so a name here cannot meet one from another variant file.
 namespace nyav2::avx512::txfm {
 
 namespace {

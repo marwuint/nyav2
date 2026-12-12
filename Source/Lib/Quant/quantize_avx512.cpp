@@ -22,7 +22,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx512 {
 
@@ -48,8 +47,6 @@ void dequantize_block(
     __m512i const high = _mm512_set1_epi32(limit - 1);
     __m128i const shift_count = _mm_cvtsi32_si128(shift);
     bool const weighted = !inverse_matrix.empty();
-    // The levels and weights of positions i to i + 15 (the first `count` of them) to the
-    // dequantized values.
     auto const run = [&](size_t i, size_t count) {
         __mmask16 const live = lanes_mask_32(count);
         __m512i const level = _mm512_maskz_loadu_epi32(live, levels.data() + i);
@@ -100,7 +97,6 @@ void scale_coefficients(
     size_t const n = coeff.size();
     __m128i const shift_count = _mm_cvtsi32_si128(bits);
     __m256i const one = _mm256_set1_epi32(1);
-    // Eight coefficients and their steps to the eight quotients.
     auto const run = [&](__m256i values, __m256i steps) {
         // |INT32_MIN| is 2^31 when read as unsigned; |coeff| << bits is below 2^52, where the
         // conversions to double and back are exact.

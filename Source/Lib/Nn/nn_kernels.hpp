@@ -15,12 +15,10 @@ namespace nyav2 {
 // Data range: activations and weights are int16, and |a[i] * b[i]| summed over a call fits
 // int32 for every model that loaded.
 
-// True when `nn_dot` accepts these lengths: two vectors of the same length.
 [[nodiscard]] constexpr bool nn_dot_args_valid(size_t a_length, size_t b_length) {
     return a_length == b_length;
 }
 
-// Sum of a[i] * b[i].
 [[nodiscard]] int32_t nn_dot(std::span<int16_t const> a, std::span<int16_t const> b) NY_PRE(
     nn_dot_args_valid(a.size(), b.size())
 );

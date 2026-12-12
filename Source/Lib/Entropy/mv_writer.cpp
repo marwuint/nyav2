@@ -572,7 +572,6 @@ void write_intrabc_info(Encoder& encoder, FrameContext& fc, IntrabcSyntax const&
     }
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_mv_magnitudes<RangeEncoder>(RangeEncoder&, NmvContext&, Mv, MvPrecision, bool);
 template void write_mv_magnitudes<CostCounter>(CostCounter&, NmvContext&, Mv, MvPrecision, bool);
 template void write_mv_differences<RangeEncoder>(RangeEncoder&, FrameContext&, MvdSyntax const&);

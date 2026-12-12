@@ -49,7 +49,6 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -288,9 +287,6 @@ void filter_blocks(
         filter_block<0>(plan, dst, src, src2, depth);
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Classifier
 
 constexpr std::array<int32_t, 5> normalizer = pc_wiener_normalizer;
 

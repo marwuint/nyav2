@@ -9,32 +9,19 @@
 #include <span>
 #include <utility>
 
-// The rate of the levels of a whole block at once, as a kernel. The rate of a block's levels
-// (`coeff_rate`, Entropy/rate_estimator.hpp) needs, for every coded coefficient, the
-// `coeff_base` and `coeff_br` contexts, which read the levels to its right and below. When all
-// levels are known (the rate of a finished block, not the trellis that chooses them) those
-// neighbours are final, and so is everything else a coefficient's rate reads: its own level and,
-// with TCQ, the quantizer of the state the decoder is in. So nothing links one position to the
-// next. The kernel writes the level map, then takes the contexts of a row of positions from
-// shifted loads of the map, turns context, quantizer and level into table indices, looks the
-// rates up and adds them, a register of positions at a time.
-//
-// Approach of SVT-AV1's `svt_av1_get_nz_map_contexts` (the levels as bytes in a padded map, the
-// contexts of a row from shifted loads of the rows below) and of its `svt_av1_cost_coeffs_txb`
-// (the rate as look-ups by context and clamped level), ported to the contexts of AV2 (spec
-// 8.3.2: five neighbours for luma, three for chroma, the diagonal offset, the base range sums
-// with their caps) and joined into one pass, since AV2's rate tables are small enough to sit in
-// registers.
-//
-// A luma block's low-frequency region (the ten positions of its first four anti-diagonals) has
-// neighbours, caps and tables of its own; the kernel adds its rates too, from the first rows of
-// the same map. What stays outside the kernel is what is not a look-up by position: the last
-// coefficient, a first coefficient whose parity is hidden, the first coefficient of a chroma
-// block, the signs (a count) and the escapes (a chain along the scan, over the few positions
-// that have one). `coeff_rate` adds those.
-//
-// The kernel itself (the dispatch table's `level_map_rate`) is Quant/level_map_rate.hpp; this
-// header holds what `coeff_rate` and the kernel share.
+// Level rates of a finished block, in one kernel. Contexts read only levels to the right and
+// below, so a finished map makes each position independent. With TCQ the quantizer is bit 1 of
+// the state the decoder is in.
+// SVT-AV1 `svt_av1_get_nz_map_contexts` (levels as bytes in a padded map, a row of contexts from
+// shifted loads) and `svt_av1_cost_coeffs_txb` (rate by context and clamped level), ported to
+// AV2 spec 8.3.2 (five luma neighbours, three chroma, the diagonal offset, capped base-range
+// sums) and joined into one pass because the rate tables fit in registers.
+// The luma low-frequency region (ten positions on the first four anti-diagonals) has its own
+// neighbours and tables. Outside the kernel, `coeff_rate` adds the last coefficient, a
+// hidden-parity first coefficient, the first coefficient of a chroma block, the signs and the
+// escapes.
+// The kernel (`level_map_rate`) is Quant/level_map_rate.hpp; this header is what it shares with
+// `coeff_rate`.
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
@@ -62,7 +49,7 @@ inline constexpr int level_map_lf_br_contexts = 14;
 struct LevelMapArgs {
     // The levels (signed) of the whole block in raster order.
     std::span<int32_t const> coeff;
-    // The block's scan (the diagonal one) and its inverse.
+    // The diagonal scan.
     ScanOrder scan;
     // With TCQ, per raster position: the quantizer (bit 1 of the state the decoder is in
     // before the coefficient, 0 or 1) of the positions with a scan index below `last`. The
@@ -135,7 +122,6 @@ struct LevelMapArgs {
            && std::cmp_greater_equal(escapes.size(), a.rows);
 }
 
-// What the kernel returns.
 struct LevelMapRate {
     // The `coeff_base` and `coeff_br` rates of the positions whose scan index is at least
     // `LevelMapArgs::first` and below `LevelMapArgs::last`; of a chroma block, those of them

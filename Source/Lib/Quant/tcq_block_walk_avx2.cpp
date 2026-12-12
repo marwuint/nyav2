@@ -7,8 +7,6 @@
 // the next lanes by a permutation of the two costs each lane ends with. The rate tables are
 // scaled to cost units once per block, with the rounding of the scalar `scaled_rate`
 // (`pmulhrsw`).
-//
-// Written for this codebase.
 
 #include "Dsp/synonyms_avx2.hpp"
 #include "Entropy/rate_estimator.hpp"
@@ -23,7 +21,6 @@
 #include <cstring>
 #include <utility>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 

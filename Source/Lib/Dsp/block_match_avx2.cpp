@@ -8,13 +8,8 @@
 // AVX2 variants of the block-matching kernels in block_match.cpp, which are their
 // specification. Samples are below 2^12.
 //
-// Written here, not ported: SVT-AV1 has no 16-bit counterpart that fits. Its grid SADs
-// (`svt_ext_all_sad_calculation_8x8_16x16_avx2` and kin) take 8-bit samples through
-// `_mm256_sad_epu8`, and calling its 16-bit `sad_kernel_8xm_16bit_avx2` once per cell
-// reduces every cell on its own, which ran at half this speed (nyav2-kernel-bench
-// `sad_grid_64x64_rows8`: 2.5 times scalar against 4.7). Its `svt_aom_downsample_2d_avx2`
-// is 8-bit as well, and widened to 16 bits its `hadd` sums ran at 3.7 times scalar against
-// 4.8 for the `madd` pairs below (ticket 67's report).
+// Written here, not ported: SVT-AV1's grid SADs and downsample are 8-bit, and a 16-bit
+// per-cell kernel or a widened hadd is slower than the madd pairs below.
 //
 // `sad_grid` sums the absolute differences of a cell's rows in 16-bit lanes (at most eight rows
 // of values below 2^12 fit), then pairs them into 32 bits with `madd` and adds across each half
@@ -38,7 +33,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(modernize-avoid-c-arrays, portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
@@ -75,7 +69,7 @@ __m128i cell(Sample const* a, ptrdiff_t a_stride, Sample const* b, ptrdiff_t b_s
     return sum;
 }
 
-// The pointers of one cell-row group. A helper stays under the six-parameter limit.
+// One cell-row group's pointers, so the helper stays within the parameter limit.
 struct RowGroup {
     Sample const* src = nullptr;
     ptrdiff_t src_stride = 0;
@@ -272,7 +266,6 @@ void sad_grid_row(
         sad_grid_row_n<8>(src, ref, cell_rows, sads);
         return;
     default:
-        // Contracts are off in the timing build. The search only passes 1..8.
         nyav2::sad_grid_row(src, ref, cell_rows, positions, sads);
         return;
     }

@@ -24,7 +24,6 @@ LevelMapRate level_map_rate(
     int const bwl = args.bwl;
     bool const luma = args.plane == 0;
     LevelMapRate out;
-    // The map, and what it shows of each level: whether it is zero and whether it escapes.
     for (int row = 0; row < args.rows; ++row) {
         uint32_t escaped = 0;
         for (int col = 0; col < args.cols; ++col) {
@@ -42,7 +41,6 @@ LevelMapRate level_map_rate(
         escapes[static_cast<size_t>(row)] = escaped;
         out.escapes += std::popcount(escaped);
     }
-    // The rates. In scan order, which visits no position after the last.
     constexpr int symbols = level_map_symbols;
     for (int c = args.first; c < args.last; ++c) {
         int const pos = args.scan.scan[static_cast<size_t>(c)];

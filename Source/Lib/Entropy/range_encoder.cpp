@@ -36,7 +36,6 @@ void RangeEncoder::normalize(uint64_t low, unsigned const rng, int const n_bypas
         d = 0;
     } else {
         c = cnt_;
-        // Leading zeros in the 16-bit representation of rng.
         d = static_cast<unsigned>(std::countl_zero(static_cast<uint16_t>(rng)));
     }
     int s = c + static_cast<int>(d);

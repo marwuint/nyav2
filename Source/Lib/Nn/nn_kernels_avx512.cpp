@@ -26,7 +26,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx512 {
 
@@ -39,8 +38,7 @@ namespace {
 
 // Fewer than 32 values, the length of most dense layers' inputs: whole loads of 16, 8 and 4
 // values and the last three by themselves, as the AVX2 variant ends. A masked load cannot
-// take the values the layer before has just stored one by one out of the store buffer, and a
-// transform type network of four inputs then ran at half the scalar speed.
+// take the values the layer before has just stored one by one out of the store buffer.
 [[nodiscard]] int32_t dot_short(int16_t const* a, int16_t const* b, size_t n) {
     size_t i = 0;
     __m128i sum = _mm_setzero_si128();

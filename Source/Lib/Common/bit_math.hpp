@@ -6,7 +6,6 @@
 
 namespace nyav2 {
 
-// 2^k for 0 <= k < 31.
 [[nodiscard]] constexpr int pow2(int const k) NY_PRE(k >= 0 && k < 31) {
     return static_cast<int>(1U << static_cast<unsigned>(k));
 }
@@ -32,7 +31,6 @@ namespace nyav2 {
     return value < 0 ? -round_shift(-value, bits) : round_shift(value, bits);
 }
 
-// True when `value` is 2^log2.
 [[nodiscard]] constexpr bool is_power_of_two(int const value, int const log2) {
     return value > 0 && std::has_single_bit(static_cast<unsigned>(value))
            && std::countr_zero(static_cast<unsigned>(value)) == log2;

@@ -9,9 +9,8 @@
 // What the AVX-512 transforms (`forward_avx512.cpp`, `inverse_avx512.cpp`) share: the 32-bit
 // lane arithmetic of `transform_avx2.hpp` on two register types, `__m512i` (sixteen lines of a
 // pass) and `__m256i` (eight lines, for a block side of 8), and the transposes between the
-// passes. A pass whose side is 4 is not here: those blocks run the AVX2 variant. Include it
-// only from a file built with the AVX-512 flags (Source/Lib/meson.build); it repeats the
-// helpers of the AVX2 header in this level's namespace, because that header included here
+// passes. A pass whose side is 4 is not here: those blocks run the AVX2 variant. The helpers
+// of the AVX2 header are repeated in this namespace, because including that header here
 // would emit its inline functions, compiled for AVX-512, under the AVX2 level's names.
 //
 // What changes from the AVX2 header: the 512-bit overloads, the 16x16 transpose (four stages
@@ -79,7 +78,6 @@ constexpr std::array<TxType1d, tx_type_count> horizontal_kernels = [] {
 template<class R>
 inline constexpr bool is_zmm = sizeof(R) == sizeof(__m512i);
 
-// Number of 32-bit lanes of a register type.
 template<class R>
 inline constexpr int lane_count = is_zmm<R> ? 16 : 8;
 

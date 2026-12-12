@@ -273,13 +273,11 @@ void cdef_filter_unit_rows(
     CdefKernels const& kernels = {}
 ) NY_PRE(cdef_args_valid(input, src, dst, first_unit_row, unit_row_count));
 
-// --- Strength search statistics -----------------------------------------------------------------
-//
-// An encoder that searches the strengths needs, for each unit, the distortion each candidate
-// strength would leave. `cdef_search_unit` measures it for one unit: the direction search and
-// the padded window of each block are made once, and each candidate costs one kernel call and
-// one sum of squared errors on the block. Luma and chroma are measured apart, since a cdef_idx
-// names a luma and a chroma strength and any pair may be signalled.
+// `cdef_search_unit` measures, for one unit, the distortion each candidate strength would
+// leave. The direction search and the padded window of each block are made once, and each
+// candidate costs one kernel call and one sum of squared errors on the block. Luma and chroma
+// are measured apart, since a cdef_idx names a luma and a chroma strength and any pair may be
+// signalled.
 
 // A primary and a secondary strength as the frame header codes them (the secondary 0, 1, 2
 // or 4).

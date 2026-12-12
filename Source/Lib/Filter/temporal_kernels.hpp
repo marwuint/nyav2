@@ -6,8 +6,7 @@
 #include <cstdint>
 
 // The sample loops of the temporal filter (Codec/temporal_filter.hpp): the per-sample weights
-// of a moved block, and the weighted mean of an area's sums. They are kernels of the dispatch
-// table (Kernel/kernel_table.hpp).
+// of a moved block, and the weighted mean of an area's sums.
 
 namespace nyav2 {
 

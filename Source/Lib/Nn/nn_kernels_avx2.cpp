@@ -29,13 +29,11 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
 namespace {
 
-// The sum of the four 32-bit lanes.
 [[nodiscard]] int32_t sum_lanes(__m128i v) {
     v = _mm_add_epi32(v, _mm_shuffle_epi32(v, _MM_SHUFFLE(1, 0, 3, 2)));
     v = _mm_add_epi32(v, _mm_shuffle_epi32(v, _MM_SHUFFLE(2, 3, 0, 1)));

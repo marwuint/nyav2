@@ -5,7 +5,7 @@
 //
 // Row `r` of an NxN matrix is `table[r * N .. r * N + N)`. AVM stores a forward and an
 // inverse copy of every matrix and they are identical, so only one copy is kept.
-// Generated from the AVM build's own data (USE_TUNED_ADST* = 1), not retyped.
+// Generated from the AVM build's own data (USE_TUNED_ADST* = 1).
 
 #pragma once
 

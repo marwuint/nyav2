@@ -26,7 +26,6 @@ using namespace tcq_block;
 constexpr int min_shift = 4;
 constexpr int max_shift = 22;
 
-// The units of a block: `TcqBlockSetup::lambda`, `multiplier` and `down`.
 void set_units(int64_t const rdmult, int32_t const step_ac, TcqBlockSetup& setup) {
     uint64_t const step = static_cast<uint64_t>(std::max(step_ac, 1));
     uint64_t const w2 = step * step;
@@ -56,7 +55,6 @@ void set_units(int64_t const rdmult, int32_t const step_ac, TcqBlockSetup& setup
     return ((int64_t{rate} * lambda) + (1 << 14)) >> 15;
 }
 
-// The raster place of a scan index.
 struct Place {
     int pos = 0;
     int row = 0;
@@ -84,7 +82,6 @@ struct Place {
     return static_cast<uint32_t>(std::min<int64_t>(args.scaled[idx(pos)], max_scaled));
 }
 
-// What does not depend on the block's coefficients.
 void set_up(TcqBlockArgs const& args, TcqBlockSetup& setup) {
     CoeffRateContext const& ctx = *args.rate;
     set_units(args.rdmult, args.dequant[1], setup);
@@ -433,7 +430,6 @@ void rebuild(
     lanes.near = 1 - lanes.near;
 }
 
-// The cheapest path of the walk, read back.
 [[nodiscard]] int trace(
     TcqBlockArgs const& args,
     TcqBlockScratch const& scratch,
@@ -518,7 +514,6 @@ void tcq_block_walk(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
     }
     int c = args.end - 1;
     while (true) {
-        // One anti-diagonal.
         int const high = c;
         int const diagonal = place_of(ctx, c).diagonal;
         walk.region = region_of(diagonal);

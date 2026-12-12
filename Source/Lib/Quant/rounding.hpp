@@ -7,17 +7,13 @@
 #include <cstdint>
 #include <span>
 
-// The vector passes of plain rounding, the quantizer the searches never lose to
-// (`round_levels` in Codec/rdoq.hpp): where the block ends, the rounded level of every
-// coefficient, and the TCQ indices of a block. The scalar kernels are the specification;
-// `avx2::` gives the same results, and `avx512::` for the two passes that gain from 512-bit
-// registers (`scan_end_scaled`, `round_tcq_levels`); the other two keep the AVX2 entry at the
-// AVX-512 level (kernel bench: not faster there).
+// Plain rounding: where the block ends, the rounded level of every coefficient, and the TCQ
+// indices of a block. The scalar kernels are the specification; `avx2::` gives the same
+// results. `avx512::` covers `scan_end_scaled` and `round_tcq_levels`. The other two stay on
+// the AVX2 entry; 512-bit registers do not help them.
 //
-// Encoder-only code, written for this codebase: neither SVT-AV1 (no TCQ, and its
-// `svt_av1_highbd_quantize_fp` rounds with a table of reciprocals instead of the lattice
-// distance) nor AVM has a counterpart. The AVX2 variants follow the structure of
-// `quantize_avx2.cpp` (64-bit lanes for the scaled values, the tail of a span in scalar code).
+// No AVM counterpart. SVT-AV1 `svt_av1_highbd_quantize_fp` rounds with a reciprocal table
+// instead of the lattice distance. The AVX2 passes use 64-bit lanes and a scalar tail.
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
@@ -31,8 +27,7 @@ inline constexpr uint8_t round_to_nearest = 1 << (rounding_bits - 1);
 // between the two reconstructions around the coefficient: the upper one is chosen when the
 // coefficient is at least `256 - offset` 256ths of the way to it. 128 rounds to the nearest,
 // smaller values widen the dead zone. `per_position` is empty (every coefficient uses
-// `uniform`) or holds one offset per coded coefficient in raster order. A rounding table or
-// a model predicting the offsets plugs in here.
+// `uniform`) or holds one offset per coded coefficient in raster order.
 struct RoundingOffsets {
     std::span<uint8_t const> per_position;
     uint8_t uniform = round_to_nearest;

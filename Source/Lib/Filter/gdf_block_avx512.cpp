@@ -5,9 +5,9 @@
 // gdf_inference_unit_avx2, gdf_compensation_unit_avx2); neither AVM nor SVT-AV1 has an AVX-512
 // routine for GDF.
 //
-// AVX-512 variants of two of the three GDF kernels (`gdf_compensation_unit` stays on AVX2: it
-// ran as fast there, 42 ns against 43 ns for a 64x16 unit, since it does a handful of
-// operations on each vector it loads); the scalar ones in gdf_block.cpp are their
+// AVX-512 variants of two of the three GDF kernels (`gdf_compensation_unit` stays on AVX2
+// because a 512-bit path is no faster: each vector does only a handful of operations); the
+// scalar ones in gdf_block.cpp are their
 // specification and gdf_block_avx2.cpp, which this file widens, has the changes from AVM that
 // both share (the spec's class order for the weights, the 4x4 curvature sums by shifted sums of
 // rows). What 512 bits change:
@@ -24,8 +24,8 @@
 //   permutes; classes are compares into mask registers and a narrowing move.
 // - A sample's class selects its alpha with a byte shuffle, and its weights and bias with a
 //   permute of a table of four 32-bit entries, as in AVX2.
-// - A gather of 512 bits is slow on the machine measured, so the error table is read by
-//   256-bit gathers, as AVX2 does, two for each half of a vector.
+// - A 512-bit gather is slower, so the error table is read by 256-bit gathers, as AVX2 does,
+//   two for each half of a vector.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -38,7 +38,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {
@@ -82,8 +81,6 @@ struct Gdf512Lanes {
     };
     return _mm512_permutexvar_epi16(zz_loadu_512(twice.data()), _mm512_castsi256_si512(words));
 }
-
-// --- Curvature sums and classes -------------------------------------------------------------
 
 // |2 * s - a - c| of 32 samples, the neighbours `before` and `after` the sample away.
 [[nodiscard]] __m512i gdf512_curvature(
@@ -212,8 +209,6 @@ void gdf_set_lap_and_cls_unit(
 }
 
 namespace {
-
-// --- Inference ------------------------------------------------------------------------------
 
 constexpr std::array<std::array<int, 2>, gdf_rec_inputs> gdf512_coordinates_before{
     {

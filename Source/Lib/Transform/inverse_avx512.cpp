@@ -16,9 +16,9 @@
 // - The sixteen results of a column pass narrow to 16-bit with one `vpmovsdw`, and a 64-wide
 //   block repeats them twice along the row with one `vpermw`.
 // - No `vpmaddwd` form: the operands of both passes have bd + 8 bits, which fit 16 only at 8
-//   bits, and the kernel bench runs 10-bit blocks.
-// - A block with a coded side of 4, or 8 by 8, has no pass with sixteen lines to gain from and
-//   runs the AVX2 variant, which costs one call; so does the lossless 4x4 block.
+//   bits.
+// - A block with a coded side of 4, or 8 by 8, has no pass with sixteen lines and runs the
+//   AVX2 variant; so does the lossless 4x4 block.
 // - No 4-point kernel is instantiated, as the passes of those blocks are never run here.
 
 #include "Common/sample.hpp"
@@ -40,8 +40,7 @@
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 // The implementation sits in the family namespace of `transform_avx512.hpp`, in its anonymous
-// namespace: a name here cannot meet one of another variant file (the lint builds them as one
-// translation unit).
+// namespace, so a name here cannot meet one from another variant file.
 namespace nyav2::avx512::txfm {
 
 namespace {
@@ -80,7 +79,6 @@ template<size_t size>
     }
 }
 
-// The matrix of a 4, 8 or 16 point kernel.
 template<size_t size>
 [[nodiscard]] constexpr int const* by_size(int const* four, int const* eight, int const* sixteen) {
     if constexpr (size == 4) {
@@ -92,7 +90,6 @@ template<size_t size>
     }
 }
 
-// The scale of the identity kernel of `length` points.
 [[nodiscard]] constexpr int idtx_scale(size_t const length) {
     if (length == 4) {
         return 128;
@@ -209,7 +206,6 @@ struct MatrixKernel {
     }
 };
 
-// Calls `f` with the kernel type of `kernel` at `size`.
 template<class F>
 void with_kernel(Kernel1d const kernel, int const size, F const& f) {
     switch (kernel) {

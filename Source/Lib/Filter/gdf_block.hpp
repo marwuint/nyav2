@@ -10,11 +10,7 @@
 //   gdf_set_lap_and_cls_unit  curvature sums and filter class of every 2x2 sample group
 //   gdf_inference_unit        expected coding error of every sample
 //   gdf_compensation_unit     adds the scaled error to the samples
-//
-// The frame and stripe driver (`gdf_filter_frame` in AVM's gdf.c) is not ported here. It
-// walks tiles, GDF blocks and units, copies the stripe boundary lines into the border of the
-// source frame, and for every unit that is switched on calls the three kernels in the order
-// above, once for the picture's quantizer index.
+// The frame and stripe driver is `gdf_filter_frame` (gdf_frame.cpp), not these kernels.
 #pragma once
 
 #include "Common/sample.hpp"
@@ -102,7 +98,7 @@ inline constexpr auto gdf_coordinates_bwd = std::to_array<std::array<int, 2>>({
 });
 
 // Which inputs belong to the vertical, horizontal and mixed groups. AVM defines these next to
-// the network and the encoder uses them; the kernels here do not.
+// the network. The kernels here do not read them.
 inline constexpr std::array<int, gdf_inputs> gdf_vertical_masks{
     1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0,
 };
@@ -300,9 +296,6 @@ void gdf_inference_unit(
 
 } // namespace avx512
 
-// The kernels `gdf_filter_rows` runs: the scalar ones by default, the encoder's dispatch
-// table's when it passes them (`gdf_kernels` in Kernel/kernel_table.hpp; Filter cannot include
-// Kernel).
 struct GdfKernels {
     void (*lap_and_cls)(ConstPlaneView, BitDepth, GdfFeatures const&) = gdf_set_lap_and_cls_unit;
     void (*inference)(ConstPlaneView, BitDepth, int, int, ConstGdfFeatures const&, ResidualView) =

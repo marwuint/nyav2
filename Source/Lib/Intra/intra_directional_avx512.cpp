@@ -40,7 +40,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {
@@ -159,8 +158,6 @@ template<bool Masked>
     return edge.data + edge.lead;
 }
 
-// ---- Zone 1
-
 // AVM: highbd_dr_prediction_z1_*xN_idif_avx2. `above[max_base_x]` repeated from the first row
 // whose base is past it, and in every lane past it before that.
 void dir512_z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDepth depth) {
@@ -193,8 +190,6 @@ void dir512_z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, 
         }
     }
 }
-
-// ---- Zone 3
 
 // AVM: highbd_transpose8x8_sse2 (lpf_common_sse2.h), on each 128-bit lane of the registers.
 void dir512_transpose_8x8(__m512i const* x, __m512i* d) {
@@ -279,8 +274,6 @@ void dir512_z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, B
         }
     }
 }
-
-// ---- Zone 2
 
 // The first column of row r that the above edge predicts. AVM: `base_min_diff` (the lanes below
 // it come from the left).
@@ -435,8 +428,6 @@ void dir512_z2_idif(
         }
     }
 }
-
-// ---- IBP blends
 
 // AVM: the band of a row or column in the IBP weight table (intra_directional.cpp's ibp_band):
 // samples are grouped by 1, 2 or 4 for sizes up to 16, 32 and 64.

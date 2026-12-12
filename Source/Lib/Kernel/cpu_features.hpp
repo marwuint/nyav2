@@ -47,7 +47,6 @@ enum class CpuFeature : uint8_t {
     Rvv,
 };
 
-// A set of `CpuFeature`s.
 struct CpuFeatures {
     uint32_t bits = 0;
 
@@ -70,7 +69,7 @@ struct CpuFeatures {
     friend constexpr bool operator==(CpuFeatures, CpuFeatures) = default;
 };
 
-// The vendors a tuning can name. Add one when a tuning needs it, with its detection.
+// The vendors a tuning can name.
 enum class CpuVendor : uint8_t {
     Unknown,
     Intel,
@@ -80,7 +79,7 @@ enum class CpuVendor : uint8_t {
 };
 
 // The CPU the encoder runs on: what selects the level and the tuning (`choose_kernels` in
-// `Kernel/kernel_table.hpp`). Tests build one by hand to force a level or a tuning.
+// `Kernel/kernel_table.hpp`).
 struct CpuDescription {
     CpuArch arch = CpuArch::None;
     // GCC's -Wmissing-field-initializers wants the initializer: designated initializers leave
@@ -114,8 +113,7 @@ enum class CpuLevel : uint8_t {
 // One level. Its name is everything the build calls it by: the `NYAV2_CPU_LEVEL` value, the
 // variants' namespace `nyav2::<name>`, their files `<file>_<name>.cpp`, the source list
 // `nyav2_<name>_sources` and the library `nyav2_<name>` with the compiler flags that
-// `simd_levels` in `Source/Lib/meson.build` gives it (`kernel_table_test` checks that the two
-// lists agree).
+// `simd_levels` in `Source/Lib/meson.build` gives it.
 struct CpuLevelInfo {
     CpuLevel level;
     std::string_view name;
@@ -258,8 +256,7 @@ static_assert([] {
     return true;
 }
 
-// The environment variable that caps the level for the whole process: a level name. Tests run
-// with `NYAV2_CPU_LEVEL=scalar` to force every SIMD variant off.
+// The environment variable that caps the level for the whole process: a level name.
 inline constexpr char const* cpu_level_variable = "NYAV2_CPU_LEVEL";
 
 // The cap a value of `cpu_level_variable` sets: none when the variable is unset (null) or

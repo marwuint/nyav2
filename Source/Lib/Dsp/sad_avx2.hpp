@@ -19,7 +19,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
@@ -35,11 +34,11 @@ inline uint32_t sad_final_8_val_avx2(__m256i const sad) {
 
 // Requirement: height % 4 = 0 and width == 4 (`width` is there as upstream has it).
 inline uint32_t sad_kernel_4xm_16bit_avx2(
-    Sample const* src, // input parameter, source samples Ptr
-    ptrdiff_t src_stride, // input parameter, source stride
-    Sample const* ref, // input parameter, reference samples Ptr
-    ptrdiff_t ref_stride, // input parameter, reference stride
-    int height, // input parameter, block height (M)
+    Sample const* src,
+    ptrdiff_t src_stride,
+    Sample const* ref,
+    ptrdiff_t ref_stride,
+    int height,
     [[maybe_unused]] int width
 ) {
     __m256i sad_acc = _mm256_setzero_si256();

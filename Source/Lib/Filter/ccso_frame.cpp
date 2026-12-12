@@ -26,7 +26,6 @@ std::array<int, 2> ccso_tile_span(std::span<int const> starts, int mi, int mi_co
     return {starts[tile], starts[tile + 1]};
 }
 
-// True when `view` is `columns` by `rows`.
 template<typename T>
 bool has_size(BasicPlaneView<T> const& view, int columns, int rows) {
     return view.width == columns && view.height == rows && view.data != nullptr;

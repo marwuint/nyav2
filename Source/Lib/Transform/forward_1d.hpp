@@ -14,8 +14,7 @@
 
 namespace nyav2 {
 
-// Transform lengths each forward kernel family is defined for. Unlike the inverse, DCT2 has
-// a 64-point kernel; IDTX stops at 32 and the other families at 16.
+// Unlike the inverse, DCT2 has a 64-point kernel; IDTX stops at 32 and the other families at 16.
 [[nodiscard]] constexpr bool forward_kernel_supports_size(Kernel1d const kernel, int const size) {
     bool const power_of_two_up_to_16 = size == 4 || size == 8 || size == 16;
     switch (kernel) {
@@ -50,7 +49,6 @@ struct Forward1dParams {
     int zero_line;
 };
 
-// True when `p` and the span lengths describe a call every kernel accepts.
 [[nodiscard]] constexpr bool forward_args_valid(
     int const size,
     size_t const src_length,
@@ -105,7 +103,7 @@ void forward_fddt(int size, std::span<Coeff const> src, std::span<Coeff> dst, Fo
     forward_kernel_supports_size(Kernel1d::Fddt, size)
 ) NY_PRE(forward_args_valid(size, src.size(), dst.size(), p));
 
-// Upstream: fwd_transform_1d_c, with the family and size given directly.
+// Upstream: fwd_transform_1d_c.
 void forward_transform_1d(
     Kernel1d kernel,
     int size,

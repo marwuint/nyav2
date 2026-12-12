@@ -594,7 +594,6 @@ uint8_t write_coeff_levels(Encoder& enc, FrameContext& fc, CoeffBlock const& blo
     return static_cast<uint8_t>(with_dc_sign(std::min(sum, coeff_context_mask), block.coeffs[0]));
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_all_zero_and_eob<RangeEncoder>(
     RangeEncoder&,
     FrameContext&,

@@ -49,9 +49,9 @@ namespace nyav2 {
 // filters and CCSO parameters. Not covered: bridge frames, RAS frames, multi-frame headers and
 // sequence-level tile info.
 //
-// The reference buffer a header reads is a FrameHeaderContext the caller fills: the state after
-// the reference frame update process (7.23) of every earlier frame, and after the start of the
-// temporal unit was handled (startCVS and the open loop key flush of 5.18.2).
+// The reference buffer a header reads is a FrameHeaderContext: the state after the reference
+// frame update process (7.23) of every earlier frame, and after the start of the temporal unit
+// was handled (startCVS and the open loop key flush of 5.18.2).
 
 inline constexpr int max_qm_count = 4; // pic_qm_num_minus_1 + 1
 inline constexpr int max_tile_cols = 64; // MAX_TILE_COLS
@@ -371,7 +371,7 @@ struct FrameHeader {
     FrameType frame_type = FrameType::Key;
     std::optional<uint8_t> long_term_id; // LongTermId of a KEY_FRAME, < 2^bits - 1
     // ref_long_term_id of an open loop key, at most 7. AVM's decoder also rejects an id that no
-    // frame in the DPB carries (see Docs/avm-spec-divergences.md); that is the caller's to keep.
+    // frame in the DPB carries (see Docs/avm-spec-divergences.md). This field does not check that.
     std::vector<uint8_t> ref_long_term_ids;
     bool immediate_output = true; // immediate_output_frame; 0 for an open loop key
     bool implicit_output = false; // implicit_output_frame
@@ -493,7 +493,7 @@ struct FrameHeaderContext {
 // reconstructs exactly `frame` and the result meets the bitstream conformance requirements of
 // spec 6.17 that the headers and the reference state decide. Otherwise names the first rule
 // `frame` breaks. Cross-OBU requirements (film grain model and quantizer matrix availability,
-// level limits) are the caller's.
+// level limits) are not checked here.
 [[nodiscard]] std::expected<void, std::string_view> validate(
     SequenceHeader const& sequence,
     FrameHeaderContext const& context,
@@ -542,9 +542,8 @@ void write_frame_header(
 // Appends the OBU of `frame.obu_type` that starts the frame, on `context.layers`. A tile group
 // OBU (spec 5.19) holds is_first_tile_group, the frame header, then for a frame with tile data
 // tile_start_and_end_present_flag = 0 when the frame has more than one tile, bru_tile_active,
-// byte alignment and `tile_group_payload` verbatim (the tile data of every tile, which the
-// caller codes). A TIP OBU and a tile group OBU with bru_inactive end with trailing bits
-// instead and carry no payload.
+// byte alignment and `tile_group_payload` verbatim (the tile data of every tile). A TIP OBU and
+// a tile group OBU with bru_inactive end with trailing bits instead and carry no payload.
 void write_frame_header_obu(
     std::vector<uint8_t>& out,
     SequenceHeader const& sequence,

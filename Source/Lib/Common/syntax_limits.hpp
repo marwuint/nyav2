@@ -1,8 +1,5 @@
 #pragma once
 
-// Limits of the AV2 syntax that the headers (Bitstream) and the block syntax (Entropy) share.
-// Each is defined once here, so a file may include both modules.
-
 namespace nyav2 {
 
 // MAX_SEGMENTS (AV2 spec, section 3).
@@ -25,7 +22,6 @@ inline constexpr int restoration_tilesize_max = 512;
 inline constexpr int ccso_input_interval = 3;
 // QUANT_TABLE_BITS.
 inline constexpr int quant_table_bits = 3;
-// The size of the CfL alpha alphabet.
 inline constexpr int cfl_alphabet_size = 8;
 // The intra secondary transform: DCT_DCT sets and 4x4 ADST_ADST sets, 8x8 ADST_ADST sets, and
 // the heights of the kernels (IST_SET_SIZE, IST_REDUCED_SET_SIZE, IST_4x4_HEIGHT, IST_8x8_HEIGHT,

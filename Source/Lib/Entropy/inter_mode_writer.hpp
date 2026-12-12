@@ -27,10 +27,8 @@
 // SDP (5.20.3.1), with the CDF selection of 8.3.2. Intra blocks reuse `intra_mode_writer.hpp`,
 // motion vector differences and intra block copy `mv_writer.hpp`.
 //
-// The writer takes the block's decisions, the frame values and the neighbour values the contexts
-// read as plain data. Motion vector prediction is the caller's: the syntax reads the results of
-// find_mode_ctx (NewMvContext, WarpMvCount, WarpSampleFound) and the caller passes the
-// differences from its predicted vectors.
+// Reads NewMvContext, WarpMvCount and WarpSampleFound, and the differences from the predicted
+// vectors.
 //
 // The order of an inter block (5.20.7.1 and 5.20.7.6): segment id before skip (SegIdPreSkip),
 // skip_mode, is_inter, use_intrabc, skip_flag, segment id after skip, the filter signalling,
@@ -152,8 +150,8 @@ struct InterModeSyntax {
     // RefMvIdx, or RefMvIdx0 and RefMvIdx1 for a mode with two DRL indices (has_second_drl).
     std::array<int, 2> ref_mv_idx{};
     MvPrecision precision = MvPrecision::EighthPel; // MvPrecision
-    // diffMvs of the lists that read a difference (mvdRead), from the caller's predicted
-    // vectors (see `mv_difference`); nullopt for the others.
+    // diffMvs of the lists that read a difference (mvdRead), from `mv_difference`; nullopt
+    // for the others.
     std::array<std::optional<Mv>, 2> diffs{};
     WarpDeltaSyntax warp_delta; // read for DELTAWARP with WARP_NEWMV, see warp_delta_coded
     // Inter-intra (read_interintra_mode): the INTERINTRA motion mode, or warp_inter_intra of a
@@ -278,9 +276,8 @@ struct WedgeSymbols {
     wedge_index >= 0 && wedge_index < wedge_count
 );
 
-// Writes the mode info of a block in an inter frame (5.20.7.1) and adapts the CDFs. The
-// decisions must be legal for the block, its frame and its neighbours; values the syntax infers
-// must equal the inferred ones. The contracts check the ranges, the writer asserts the rest.
+// AV2 spec 5.20.7.1, and adapts the CDFs. Values the syntax infers must already equal the
+// inferred ones.
 template<class Encoder>
 void write_inter_frame_mode_info(
     Encoder& encoder,

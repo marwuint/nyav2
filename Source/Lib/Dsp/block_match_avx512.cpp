@@ -36,7 +36,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(modernize-avoid-c-arrays, portability-simd-intrinsics)
 namespace nyav2::avx512 {
 

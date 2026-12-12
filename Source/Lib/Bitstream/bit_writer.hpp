@@ -15,18 +15,17 @@ namespace nyav2 {
     return x < 2 ? 0 : std::bit_width(x - 1);
 }
 
-// MSB-first bit writer for header syntax (OBU/sequence/frame headers).
-// Mirrors the AV2 spec descriptors f(n), uvlc() and svlc().
+// MSB-first writer of the AV2 descriptors f(n), uvlc() and svlc().
 class BitWriter {
   public:
     void put_bit(bool bit);
 
-    // f(n): `bits` in [0, 32], most significant bit first.
+    // f(n), most significant bit first.
     void put_literal(uint32_t value, int bits) NY_PRE(bits >= 0 && bits <= 32) NY_PRE(
         bits == 32 || value < (uint32_t{1} << bits)
     );
 
-    // uvlc(): Exp-Golomb style code used by AV1/AV2 headers.
+    // uvlc(): Exp-Golomb.
     void put_uvlc(uint32_t value) NY_PRE(value != UINT32_MAX);
 
     // svlc(): signed variant mapped through uvlc().
@@ -37,7 +36,7 @@ class BitWriter {
         value >= -(int32_t{1} << (bits - 1)) && value < (int32_t{1} << (bits - 1))
     );
 
-    // ns(n), AV2 spec 4.11.8: `value` in [0, n). Writes nothing when n is 1.
+    // ns(n), AV2 spec 4.11.8. Writes nothing when n is 1.
     void put_ns(uint32_t n, uint32_t value) NY_PRE(n >= 1 && n <= (uint32_t{1} << 31)) NY_PRE(
         value < n
     );

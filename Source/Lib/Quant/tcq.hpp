@@ -26,7 +26,6 @@ inline constexpr int tcq_max_states = 8;
 inline constexpr int tcq_mode_shift = 8;
 inline constexpr int tcq_state_mask = 0xFF;
 
-// Parity of a quantized absolute level.
 [[nodiscard]] constexpr int tcq_parity(int abs_level) NY_PRE(abs_level >= 0) {
     return abs_level & 1;
 }

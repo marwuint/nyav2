@@ -286,8 +286,7 @@ std::span<uint8_t const, wienerns_coeffs_chroma> wienerns_subset(bool is_uv, int
     return std::span<uint8_t const, row_size>{taps_present.data() + (row * row_size), row_size};
 }
 
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.20.4
+// AV2 spec 7.20.4.
 
 std::span<int16_t const, pc_wiener_filters_per_set> pc_wiener_filter_set(int set_index) {
     constexpr size_t count = pc_wiener_filters_per_set;

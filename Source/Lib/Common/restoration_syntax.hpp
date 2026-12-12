@@ -9,9 +9,7 @@
 #include <cstdint>
 #include <span>
 
-// Loop restoration facts that the frame header (Bitstream) and the restoration unit syntax
-// (Entropy) share: the restoration types and the coefficient code of the non-separable Wiener
-// filter. AV2 spec 5.18.7.11, 5.20.2.1 and 5.20.10.6.
+// AV2 spec 5.18.7.11, 5.20.2.1 and 5.20.10.6.
 
 namespace nyav2 {
 
@@ -93,7 +91,7 @@ inline constexpr std::array<std::array<std::array<uint8_t, wiener_ns_chroma_coef
     return true;
 }
 
-// The filter decode_tile puts in the first bank slot: the middle of every range.
+// The middle of every range.
 [[nodiscard]] constexpr WienerNsCoeffs wiener_ns_default_filter(bool const chroma) {
     WienerNsCoeffs coeffs{};
     for (int j = 0; j < wiener_ns_coeff_count(chroma); ++j) {
@@ -131,8 +129,8 @@ inline constexpr std::array<std::array<std::array<uint8_t, wiener_ns_chroma_coef
     return true;
 }
 
-// recenter of a value v around a reference r, both in [0, n): the inverse of the spec's
-// inverse_recenter as decode_unsigned_subexp_with_ref and decode_unsigned_4part apply it.
+// Inverse of the spec's inverse_recenter, as decode_unsigned_subexp_with_ref and
+// decode_unsigned_4part apply it.
 [[nodiscard]] constexpr int recenter_finite(int const n, int const r, int const v) NY_PRE(
     n > 0 && r >= 0 && r < n && v >= 0 && v < n
 ) {

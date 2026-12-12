@@ -13,7 +13,7 @@
 // Derived from avm: avm_dsp/x86/highbd_variance_avx2.c (highbd_variance_avx2, avm_highbd_calc16xNvar_avx2, avm_highbd_calc8xNvar_avx2, avm_highbd_calc4xNvar_avx2), avm_dsp/x86/highbd_variance_sse4.c (variance4x4_64_sse4_1)
 // clang-format on
 //
-// The tile functions' names are lower case (AVM's `calc8xNvar` is `calc8xnvar`: the naming check).
+// AVM's `calc8xNvar` is spelled `calc8xnvar`.
 // SVT-AV1's aom_highbd_calc8x8var_avx2 and aom_highbd_calc16x16var_avx2
 // (ASM_AVX2/highbd_variance_avx2.c) are the cases n = 8 and n = 16 of AVM's
 // avm_highbd_calc8xnvar_avx2 and avm_highbd_calc16xnvar_avx2, whose bodies are the same; the AVM
@@ -23,9 +23,9 @@
 // - Types: `Sample const*` and `ptrdiff_t` strides for upstream's pointers and `uint32_t`/`int`
 //   strides, `int` for sizes, `static_cast` for casts, and the `xx_` and `yy_` shorthands for
 //   the casts around loads and the high-half moves.
-// - `variance` returns a tile's totals in a `TileSums` instead of through two pointers (the
-//   six-parameter limit), and the block's totals go to `variance_from_sums`: upstream's
-//   rounding to 8-bit range is the scalar kernel's job.
+// - `variance` returns a tile's totals in a `TileSums` instead of through two pointers, and
+//   the block's totals go to `variance_from_sums`: upstream's rounding to 8-bit range is the
+//   scalar kernel's job.
 // - `svt_aom_highbd_sse_avx2`, case 16: the 32-bit sums are folded into 64-bit ones every 128
 //   rows, as the cases 32 to 128 do, because 256 rows of squares at 12 bits overflow 32 bits.
 // - `highbd_variance_avx2`'s tiles: AVM runs 4-wide blocks through `calc4xnvar` and the other
@@ -50,22 +50,21 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
 namespace {
 
-// ---- sad: compute_sad_intrin_avx2.c (the kernels are in Dsp/sad_avx2.hpp) ----
+// svt-av1 compute_sad_intrin_avx2.c; the kernels are in Dsp/sad_avx2.hpp.
 
 // Requirement: width % 4 = 0 and height % 4 = 0.
 uint32_t svt_aom_sad_16bit_kernel_avx2(
-    Sample const* src, // input parameter, source samples Ptr
-    ptrdiff_t src_stride, // input parameter, source stride
-    Sample const* ref, // input parameter, reference samples Ptr
-    ptrdiff_t ref_stride, // input parameter, reference stride
-    int height, // input parameter, block height (M)
-    int width // input parameter, block width (N))
+    Sample const* src,
+    ptrdiff_t src_stride,
+    Sample const* ref,
+    ptrdiff_t ref_stride,
+    int height,
+    int width
 ) {
     uint32_t sad = 0;
     int width_offset = (width / 16) * 16;
@@ -96,8 +95,6 @@ uint32_t svt_aom_sad_16bit_kernel_avx2(
     }
     return sad;
 }
-
-// ---- sse: sse_avx2.c ----
 
 int64_t summary_all_avx2(__m256i const* sum_all) {
     int64_t sum = 0;
@@ -172,8 +169,8 @@ void highbd_sse_w8x2_avx2(
     *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(v_d_w, v_d_w));
 }
 
-// The `default` case of `svt_aom_highbd_sse_avx2` (moved out of it for the line limit): the
-// widths that are 4 more than a multiple of 8, and the multiples of 8 not named by a case.
+// The `default` case of `svt_aom_highbd_sse_avx2`: the widths that are 4 more than a multiple
+// of 8, and the multiples of 8 not named by a case.
 int64_t highbd_sse_default_avx2(
     Sample const* a,
     ptrdiff_t a_stride,
@@ -331,8 +328,6 @@ int64_t svt_aom_highbd_sse_avx2(
     }
     return sse;
 }
-
-// ---- variance: highbd_variance_avx2.c and highbd_variance_sse4.c of AVM ----
 
 // The sum of the differences and the sum of their squares over a tile.
 struct TileSums {

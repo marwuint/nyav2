@@ -9,8 +9,8 @@
 //   its right neighbour at the plane's last column, which a mask move does.
 // - The histogram adds the weight to the lanes of a bin with a masked add under the compare's
 //   mask (a compare, an `and` and an add in AVX2), and the orientation tests are mask logic.
-// - The square is a `madd` of the lane with itself (its high half is zero), one micro-op where
-//   `mullo_epi32` is two on most cores.
+// - The square is a `madd` of the lane with itself (its high half is zero); `mullo_epi32` is
+//   slower.
 // - A row narrower than 16 samples runs the AVX2 variant.
 
 #include "Common/sample.hpp"
@@ -23,7 +23,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {

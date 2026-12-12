@@ -13,12 +13,10 @@
 
 namespace nyav2 {
 
-// AVM's default CDF tables in the memory layout AVM stores them in. Each name is the
-// AVM name without its `default_` or `av2_default_` prefix, in lower case; the fields
-// of `default_nmv_context` become `nmv_context_<field>`, with `comps[i].<field>`
-// flattened to `nmv_context_comps_<field>[i]`. The comment above each table gives the
-// AVM object and its declared dimensions. Tables with a leading TOKEN_CDF_Q_CTXS
-// dimension are indexed by the q context of the frame's base_qindex.
+// AVM default CDF tables, in AVM's memory layout. Names drop the `default_` or
+// `av2_default_` prefix; `default_nmv_context` fields are `nmv_context_<field>`, and
+// `comps[i].<field>` is `nmv_context_comps_<field>[i]`. A leading TOKEN_CDF_Q_CTXS
+// dimension is the q context of base_qindex.
 
 // default_inter_single_mode_cdf[INTER_MODE_CONTEXTS][CDF_SIZE(3)]
 extern std::array<Cdf<3>, 5> const inter_single_mode_cdf;

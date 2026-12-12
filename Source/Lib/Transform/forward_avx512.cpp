@@ -15,12 +15,11 @@
 //   column pass of a block 8 wide and the row pass of a block 8 high, runs on 256-bit
 //   registers in this file; the two passes of a block choose their register independently.
 // - The DCT's column pass at 8 and 10 bits multiplies the odd outputs in pairs of 16-bit values
-//   with `vpmaddwd` (`dct2_forward`, which has the bound that makes it exact): it halves the
-//   multiplies and adds of the dominant part of the pass and is 13 to 18% faster at 16x16 and
-//   64x64. The same form for the ADST-like kernels measured no faster and was dropped; the row
-//   pass has operands of more than 16 bits.
-// - A block with a side of 4, or 8 by 8, has no pass with sixteen lines to gain from and runs
-//   the AVX2 variant, which costs one call; so does the lossless 4x4 block.
+//   with `vpmaddwd` (`dct2_forward`, which has the bound that makes it exact), which halves the
+//   multiplies and adds of the dominant part of the pass. The same form for the ADST-like
+//   kernels is no faster, so it is not used. The row pass has operands of more than 16 bits.
+// - A block with a side of 4, or 8 by 8, has no pass with sixteen lines and runs the AVX2
+//   variant; so does the lossless 4x4 block.
 // - No 4-point kernel is instantiated, as the passes of those blocks are never run here.
 
 #include "Common/sample.hpp"
@@ -43,8 +42,8 @@
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 // The implementation sits in the family namespace of `transform_avx512.hpp`, in its anonymous
-// namespace: a name here cannot meet one of another variant file (the lint builds them as one
-// translation unit).
+// namespace. The jumbo build compiles the variant files as one translation unit, so a name
+// here cannot meet one from another variant file.
 namespace nyav2::avx512::txfm {
 
 namespace {
@@ -99,7 +98,6 @@ template<size_t size>
     }
 }
 
-// The matrix of a 4, 8 or 16 point kernel.
 template<size_t size>
 [[nodiscard]] constexpr int const* by_size(int const* four, int const* eight, int const* sixteen) {
     if constexpr (size == 4) {
@@ -111,7 +109,6 @@ template<size_t size>
     }
 }
 
-// The scale of the identity kernel of `length` points.
 [[nodiscard]] constexpr int idtx_scale(size_t const length) {
     if (length == 4) {
         return 128;
@@ -270,7 +267,6 @@ struct MatrixKernel {
     }
 };
 
-// Calls `f` with the kernel type of `kernel` at `size`.
 template<class F>
 void with_kernel(Kernel1d const kernel, int const size, F const& f) {
     switch (kernel) {

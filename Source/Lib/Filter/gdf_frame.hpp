@@ -60,8 +60,7 @@ namespace nyav2 {
 //
 // So a call needs `luma` (loop restoration) and `cdef_luma` (CDEF and CCSO) final through
 // W1 - 1, and the saved deblocked rows, which a pipeline saves before CDEF overwrites them. It
-// never reads or writes anything outside those rows, which the oracle checks by running every
-// call on a copy in which all other rows hold garbage. The output does not depend on the order
+// never reads or writes anything outside those rows. The output does not depend on the order
 // of calls.
 
 // Stripe geometry, in luma rows.
@@ -251,7 +250,6 @@ void gdf_analyze_row(GdfFrameParams const& params, GdfPicture const& picture, in
     NY_PRE(analysis.first_qc >= 0 && analysis.first_qc < analysis.end_qc && analysis.end_qc <= 4)
     NY_PRE(params.qp_idx + analysis.end_qc <= gdf_qp_count);
 
-// The whole picture.
 void gdf_filter_frame(GdfFrameParams const& params, GdfPicture const& picture, int sb_size) NY_PRE(
     gdf_picture_valid(params, picture, sb_size)
 );

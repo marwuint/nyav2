@@ -36,7 +36,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {
@@ -61,8 +60,6 @@ template<typename T, size_t N>
 [[nodiscard]] __m512i deblock_load_512(DeblockLanes<T, N> const& lanes) {
     return zz_loadu_512(lanes.v.data());
 }
-
-// ---- The filter choice ----------------------------------------------------------------------
 
 // DeblockLanes of the choice's compare, in the order the scalar choice tests them. Lane j compares
 // one measure with one threshold, and the first lane that trips decides:
@@ -220,8 +217,6 @@ constexpr DeblockLanes<uint16_t, 16> deblock_measure_lane{
     {6, 6, 16 + 7, 6, 16 + 7, 4, 16 + 7, 3, 16 + 7, 1, 16 + 7, 0, 6, 6, 6, 6},
 };
 
-// ---- The windows of a segment's two end lines ----------------------------------------------
-
 // The samples across the edge that a line's filter reads: eight on a side whose filter is longer
 // than 8, otherwise the four next to the edge.
 [[nodiscard]] __mmask16 deblock_read_lanes(bool wide_neg, bool wide_pos) {
@@ -363,8 +358,6 @@ struct DeblockColumns {
     return lane < deblock_choice_lanes ? deblock_choice_result[lane]
                                        : deblock_cap_result[static_cast<size_t>(cap)];
 }
-
-// ---- The filter ------------------------------------------------------------------------------
 
 struct DeblockWidths {
     int before = 0; // samples changed before the edge

@@ -5,8 +5,6 @@
 // another, so the scalar loop becomes straight-line code: the four candidate levels, the
 // decoder's reconstruction of each, the five squared errors in 64 bits (the even and the odd
 // lanes in turn), the split of each level into its coded part and its escape.
-//
-// Written for this codebase.
 
 #include "Dsp/synonyms_avx512.hpp"
 #include "Entropy/rate_estimator.hpp"
@@ -20,7 +18,6 @@
 #include <cstdint>
 #include <utility>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx512 {
 

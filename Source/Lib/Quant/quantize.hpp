@@ -19,7 +19,6 @@
 
 namespace nyav2 {
 
-// Fractional bits of every quantizer step (AVM QUANT_TABLE_BITS, spec QUANT_TABLE_BITS).
 // Fractional bits of a quantization matrix weight (AVM AVM_QM_BITS).
 inline constexpr int qm_weight_bits = 5;
 // Weight of a position that has no quantization matrix.
@@ -51,11 +50,10 @@ struct PlaneQuantizer {
     std::array<int32_t, 2> quant_shift{};
     std::array<int32_t, 2> quant_fp{};
     std::array<int32_t, 2> round_fp{};
-    // Step size with quant_table_bits fractional bits. The decoder uses only this field.
+    // Step size with quant_table_bits fractional bits.
     std::array<int32_t, 2> dequant{};
 };
 
-// Y, U and V.
 struct QuantizerTables {
     std::array<PlaneQuantizer, 3> planes;
 };
@@ -68,7 +66,7 @@ struct QuantizerTables {
     QuantDeltas const& deltas
 ) NY_PRE(qindex >= min_qindex && qindex <= max_qindex(depth));
 
-// Quantizer id (0 to 63) to qindex. AVM: av2_quantizer_to_qindex.
+// AVM: av2_quantizer_to_qindex.
 [[nodiscard]] int quantizer_to_qindex(int quantizer, BitDepth depth) NY_PRE(
     quantizer >= 0 && quantizer < quantizer_count
 );
@@ -162,7 +160,6 @@ inline constexpr int32_t max_level = 1048575; // 2^20 - 1
 
 // Step size of one coefficient: `dequant[0]` for the DC position and `dequant[1]` for the rest,
 // weighted by the inverse matrix when there is one. AVM: get_dqv. AV2 spec 7.14.4 (`q2`).
-// `inverse` is empty or covers `position`.
 [[nodiscard]] int32_t dequant_step(
     std::array<int32_t, 2> const& dequant,
     int position,
@@ -192,9 +189,8 @@ inline constexpr int32_t max_level = 1048575; // 2^20 - 1
     return std::clamp(level < 0 ? -dq : dq, -limit, limit - 1);
 }
 
-// True when `dequantize_block` accepts its arguments, checked in O(1): the steps and shift of
-// `dequantize_coefficient`, and `out` and the matrix as long as `levels`. Each level must also
-// lie in [-max_level, max_level], which the scalar kernel checks per coefficient.
+// Each level must lie in [-max_level, max_level]; the scalar kernel checks that per
+// coefficient. This predicate checks the steps, the shift, `out` and the matrix.
 [[nodiscard]] constexpr bool dequantize_args_valid(
     std::span<Coeff const> levels,
     std::array<int32_t, 2> const& dequant,

@@ -1025,7 +1025,6 @@ TxSize chroma_tx_size(
     return max_rect_tx_size(subsampled_size(chroma_block_size, ss_x, ss_y));
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_block_tx_size<RangeEncoder>(RangeEncoder&, FrameContext&, BlockTxSyntax const&);
 template void write_primary_tx_type<RangeEncoder>(
     RangeEncoder&,

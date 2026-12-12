@@ -46,14 +46,11 @@
 namespace nyav2 {
 
 // One function pointer per dispatched kernel. There is one immutable table per `CpuLevel`, and
-// one per `KernelTuning`. The encoder picks a table once, at start, and passes it down by
-// reference; nothing mutable is global, so a test can run two levels side by side and compare
-// them.
+// one per `KernelTuning`, passed down by reference; nothing mutable is global.
 //
 // Every variant of a kernel has the signature of its entry here and the same contract as the
 // scalar version. A level that has no variant of its own inherits the entry of the level below.
 struct KernelTable {
-    // Dsp
     uint32_t (*sad)(ConstPlaneView a, ConstPlaneView b);
     int64_t (*sse)(ConstPlaneView a, ConstPlaneView b);
     VarianceResult (*variance)(ConstPlaneView a, ConstPlaneView b, BitDepth depth);
@@ -61,8 +58,6 @@ struct KernelTable {
     int (*satd)(std::span<Coeff const> coeff);
     // The SATD of a block of 8x8 tiles: `hadamard_8x8` and `satd` of each, summed.
     int64_t (*hadamard_satd)(ConstResidualView diff);
-    // The residual of a block, with its SSE where the search wants it, and the sum of its
-    // absolute values.
     void (*compute_residual)(
         ConstPlaneView source,
         ConstPlaneView prediction,
@@ -165,7 +160,6 @@ struct KernelTable {
     // The source statistics terms of the candidate policy.
     SampleSumsFn sample_sums;
 
-    // Filter
     CdefDirection (*cdef_find_dir)(ConstPlaneView block, BitDepth depth);
     void (*cdef_filter_block)(
         CdefFilterKind kind,
@@ -239,7 +233,6 @@ struct KernelTable {
     );
     void (*filter_finish)(ConstFilterCountView count, ConstFilterTotalView total, PlaneView target);
 
-    // Transform
     void (*forward_transform_2d)(
         ConstResidualView residual,
         std::span<Coeff> coeffs,
@@ -480,7 +473,7 @@ struct KernelChoice {
 
 // The deepest level that `cpu` runs and the request allows, and the first of `tunings` for that
 // level that the request names or, when it names none, that matches `cpu`. Reads nothing but
-// its arguments, so a test can force a level or a tuning with a made-up `cpu` or tuning.
+// its arguments.
 [[nodiscard]] KernelChoice choose_kernels(
     CpuDescription const& cpu,
     KernelRequest const& request,
@@ -510,7 +503,6 @@ inline constexpr char const* cpu_tuning_variable = "NYAV2_CPU_TUNING";
 }
 
 // `choose_kernels` for this machine (`detect_cpu`) and the environment's request under `limit`.
-// The encoder calls it once, at start.
 [[nodiscard]] KernelChoice select_kernels(std::optional<CpuLevel> limit = std::nullopt);
 
 // The table of `select_kernels(limit)`.

@@ -39,7 +39,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX2 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -49,8 +48,6 @@ namespace {
 // Copies of the scalar kernel's tables (inline variables in a header would be weak symbols here).
 constexpr std::array<int, 8> deblock_factor_mult{85, 51, 37, 28, 23, 20, 17, 15};
 constexpr std::array<int, 8> deblock_limit_mult{32, 25, 19, 19, 18, 18, 17, 17};
-
-// ---- The filter choice ----------------------------------------------------------------------
 
 // Lanes of the choice's compare, in the order the scalar choice tests them. Lane j compares one
 // measure with one threshold, and the first lane that trips decides: `deblock_choice_result[j]`.

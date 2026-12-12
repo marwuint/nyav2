@@ -1291,7 +1291,6 @@ void write_inter_frame_mode_info(Encoder& encoder, FrameContext& fc, InterBlockS
     }
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_region_type<RangeEncoder>(RangeEncoder&, FrameContext&, BlockSize, bool);
 template void write_region_type<CostCounter>(CostCounter&, FrameContext&, BlockSize, bool);
 template void write_inter_frame_mode_info<RangeEncoder>(

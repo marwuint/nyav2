@@ -85,8 +85,7 @@ void forward_transform_2d(
     int const skip_width = std::max(tx_width(params.tx_size) - max_coded_side, 0);
     int const skip_height = std::max(tx_height(params.tx_size) - max_coded_side, 0);
 
-    // Each pass writes every value the next one reads (forward_1d.hpp), so no buffer is
-    // zeroed: 48 KB of stores per call would flush the L1 cache.
+    // Each pass writes every value the next one reads, so the buffers are left uninitialized.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<int, max_tx_area> block;
     [[gnu::uninitialized]] std::array<int, max_tx_area> columns;
@@ -142,7 +141,7 @@ void forward_transform_2d(
 }
 
 void forward_wht4x4(ConstResidualView const residual, std::span<Coeff> const coeffs) {
-    // Upstream names; the first pass runs down the columns, the second along the rows.
+    // The first pass runs down the columns, the second along the rows.
     std::array<int64_t, 16> first{};
     for (int i = 0; i < 4; ++i) {
         auto const column = static_cast<size_t>(i);

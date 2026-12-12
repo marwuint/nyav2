@@ -141,7 +141,7 @@ class PoolPtr {
         return ref_.operator->();
     }
 
-    // Gives up sole ownership. The result can be copied.
+    // The result can be copied.
     [[nodiscard]] PoolRef<T> share() && {
         return std::move(ref_);
     }

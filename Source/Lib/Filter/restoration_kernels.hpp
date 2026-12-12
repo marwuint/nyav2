@@ -17,13 +17,11 @@ namespace nyav2 {
 
 // The block kernels of loop restoration: the non-separable Wiener filter and the pixel
 // classified Wiener filter (AV2 spec 7.20.3 and 7.20.4). They filter one block that already
-// sits inside a padded plane. Stripe and unit handling, the sample fetch at stripe edges
-// (7.20.2), lossless blocks and the luma fetch for chroma belong to the caller.
+// sits inside a padded plane.
 
 using ConstByteView = BasicPlaneView<uint8_t const>;
 using ByteView = BasicPlaneView<uint8_t>;
 
-// ---------------------------------------------------------------------------------------
 // Non-separable Wiener filter (spec 7.20.3, AVM av2_convolve_nonsep_*).
 
 // One tap of a filter: the sample at offset (row, col) from the pixel is multiplied by the
@@ -179,9 +177,6 @@ struct WienerNsCoeffRange {
     bool is_uv,
     int subset
 ) NY_PRE(subset >= 0 && subset < wienerns_subsets);
-
-// ---------------------------------------------------------------------------------------
-// Pixel classified Wiener filter (spec 7.20.4).
 
 inline constexpr int pc_wiener_block_size = 4;
 inline constexpr int pc_wiener_num_features = 4;
@@ -384,9 +379,6 @@ void convolve_nonsep_dual(
 
 } // namespace avx512
 
-// The kernels `loop_restore_sb_rows` runs: the scalar ones by default, the encoder's dispatch
-// table's when it passes them (`restoration_kernels` in Kernel/kernel_table.hpp; Filter cannot
-// include Kernel).
 struct RestorationKernels {
     void (*convolve)(
         PlaneView,

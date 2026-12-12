@@ -1,5 +1,4 @@
-// The source statistics terms of one block of samples, moved here from the candidate policy so
-// that the dispatch table can hold a variant (ticket 72).
+// The source statistics terms of one block of samples, so the dispatch table can hold a variant.
 
 #include "Intra/sample_sums.hpp"
 

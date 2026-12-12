@@ -8,13 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// Values of an inter block that both the syntax (Entropy) and inter prediction (Inter) read:
-// reference frames, motion modes, compound types, inter-intra modes and interpolation filters
-// (AV2 spec 6.19.7).
+// AV2 spec 6.19.7.
 
 namespace nyav2 {
-
-// ----- Reference frames -----
 
 // RefFrame[ i ] values (6.19.7.9): 0 to 6 are the frame's ranked references, then two named
 // values. AVM numbers the named values differently (INTRA_FRAME 35, TIP_FRAME 36).
@@ -33,8 +29,6 @@ inline constexpr int no_ref_frame = -1; // NONE
     return ref != intra_frame && ref != no_ref_frame;
 }
 
-// ----- Motion modes -----
-
 // motion_mode (spec MOTION_MODES); values equal AVM's MOTION_MODE.
 enum class MotionMode : uint8_t {
     Simple, // SIMPLE (AVM SIMPLE_TRANSLATION)
@@ -46,8 +40,6 @@ enum class MotionMode : uint8_t {
 
 inline constexpr size_t motion_mode_count = 5;
 
-// ----- Compound types -----
-
 // compound_type (6.19.7.15), in the spec's order; AVM's COMPOUND_TYPE puts AVERAGE first.
 enum class CompoundType : uint8_t {
     Wedge, // COMPOUND_WEDGE
@@ -55,8 +47,6 @@ enum class CompoundType : uint8_t {
     Average, // COMPOUND_AVERAGE
     Intra, // COMPOUND_INTRA: smooth inter-intra
 };
-
-// ----- Compound weights and optical flow -----
 
 // CWP_EQUAL: the weight of the first prediction in an average without a CWP index (cwp_idx 0).
 inline constexpr int cwp_equal = 8;
@@ -79,8 +69,6 @@ enum class OpflRefine : uint8_t {
     Auto, // REFINE_AUTO: the frame header picks one of the others
 };
 
-// ----- Inter-intra -----
-
 // `interintra_mode` (Table 6.24).
 enum class InterIntraMode : uint8_t {
     Dc, // II_DC_PRED: weight 32 everywhere
@@ -95,15 +83,11 @@ inline constexpr size_t inter_intra_mode_count = 4;
     return static_cast<size_t>(mode) < inter_intra_mode_count;
 }
 
-// ----- Wedges -----
-
 inline constexpr int wedge_count = 68; // WEDGE_TYPES
 inline constexpr int wedge_angle_count = 20; // WEDGE_ANGLES
 
-// Which block sizes carry a wedge (Wedge_Bits[bsize] > 0). The spec takes `Wedge_Bits` from an
-// attachment that our copy lacks; the set is AVM's `av2_is_wedge_used`: the ten sizes from 8x8
-// to 64x64 with a side ratio of at most 2, the 1:4 shapes 8x32, 32x8, 16x64 and 64x16, and the
-// 1:8 shapes 8x64 and 64x8.
+// Wedge_Bits[bsize] > 0. The spec takes `Wedge_Bits` from an attachment that our copy lacks;
+// the set is AVM's `av2_is_wedge_used`.
 [[nodiscard]] constexpr bool wedge_allowed(BlockSize size) {
     switch (size) {
     case BlockSize::Block8x8:
@@ -127,8 +111,6 @@ inline constexpr int wedge_angle_count = 20; // WEDGE_ANGLES
         return false;
     }
 }
-
-// ----- Interpolation filters -----
 
 // The spec's `interpolation_filter` values 0 to 3 (6.17.5.1). The values equal AVM's
 // EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH, MULTITAP_SHARP and BILINEAR. SWITCHABLE (4) is a frame

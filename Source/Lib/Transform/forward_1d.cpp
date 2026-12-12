@@ -17,19 +17,16 @@ namespace nyav2 {
 
 namespace {
 
-// Rounding term upstream adds before the shift: 1 << (shift - 1), or 0 for a shift of 0.
 [[nodiscard]] int rounding_offset(Forward1dParams const& p) {
     return p.shift > 0 ? static_cast<int>(1U << static_cast<unsigned>(p.shift - 1)) : 0;
 }
 
-// `value` is the unrounded sum. Right shift of a negative int is an arithmetic shift
-// (specified since C++20), as in upstream.
+// Arithmetic right shift of a negative value, as in upstream.
 [[nodiscard]] int round_shift(int const value, int const offset, Forward1dParams const& p) {
     // NOLINTNEXTLINE(bugprone-signed-bitwise)
     return (value + offset) >> p.shift;
 }
 
-// Element `k` of input vector `i`.
 [[nodiscard]] int input_at(
     std::span<Coeff const> const src,
     size_t const k,
@@ -43,7 +40,6 @@ namespace {
     return static_cast<size_t>(p.line - p.skip_line);
 }
 
-// The vectors past the non-zero ones are written as zeros.
 void zero_skipped_lines(size_t const size, std::span<Coeff> const dst, Forward1dParams const& p) {
     auto const first = static_cast<ptrdiff_t>(nonzero_lines(p) * size);
     auto const last = static_cast<ptrdiff_t>(static_cast<size_t>(p.line) * size);
@@ -107,7 +103,6 @@ void dct2_impl(
             dst[(i * size) + k] = round_shift(out[k], add, p);
         }
         if constexpr (size == 64) {
-            // Upstream does not compute these outputs when `zero_line` is set.
             for (size_t k = size - static_cast<size_t>(p.zero_line); k < size; ++k) {
                 dst[(i * size) + k] = 0;
             }

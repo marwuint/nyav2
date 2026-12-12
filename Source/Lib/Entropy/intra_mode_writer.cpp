@@ -151,7 +151,7 @@ void write_gdf(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block
 }
 
 // AV2 spec 5.20.10.1 (AVM write_cdef). A skipped block reads no index unless
-// cdef_on_skip_txfm_frame_enable; the caller leaves the unit's index to a later block.
+// cdef_on_skip_txfm_frame_enable.
 template<class Encoder>
 void write_cdef(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     std::optional<int> const& coded = block.filters.cdef_index;
@@ -831,7 +831,7 @@ bool gdf_flag_coded(IntraBlockSyntax const& block) {
     return (block.mi_row / sb_mi) % sb_per_gdf == 0 && (block.mi_col / sb_mi) % sb_per_gdf == 0;
 }
 
-// AV2 spec 5.20.10.1. The caller tracks cdef_idx.
+// AV2 spec 5.20.10.1.
 bool cdef_index_coded(IntraBlockSyntax const& block) {
     return block.tools.cdef_frame_enable && block.tree != TreeType::Chroma
            && (!block.skip || block.tools.cdef_on_skip) && block.filters.cdef_index.has_value();
@@ -949,7 +949,6 @@ void write_intra_frame_mode_info(
     }
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_intra_frame_mode_info<RangeEncoder>(
     RangeEncoder&,
     FrameContext&,
@@ -961,7 +960,6 @@ template void write_intra_frame_mode_info<CostCounter>(
     IntraBlockSyntax const&
 );
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_segment_id<RangeEncoder>(
     RangeEncoder&,
     FrameContext&,

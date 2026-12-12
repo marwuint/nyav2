@@ -47,22 +47,22 @@ enum class TxSize : uint8_t {
 // Numeric values equal AVM's TX_TYPE. The name gives the vertical kernel first, then the
 // horizontal one; `V`/`H` types are identity in the other direction.
 enum class TxType : uint8_t {
-    DctDct, // DCT in both directions
-    AdstDct, // ADST vertical, DCT horizontal
-    DctAdst, // DCT vertical, ADST horizontal
+    DctDct,
+    AdstDct,
+    DctAdst,
     AdstAdst,
-    FlipadstDct, // FLIPADST vertical, DCT horizontal
-    DctFlipadst, // DCT vertical, FLIPADST horizontal
+    FlipadstDct,
+    DctFlipadst,
     FlipadstFlipadst,
-    AdstFlipadst, // ADST vertical, FLIPADST horizontal
-    FlipadstAdst, // FLIPADST vertical, ADST horizontal
+    AdstFlipadst,
+    FlipadstAdst,
     Idtx, // identity in both directions
-    VDct, // DCT vertical, identity horizontal
-    HDct, // identity vertical, DCT horizontal
-    VAdst, // ADST vertical, identity horizontal
-    HAdst, // identity vertical, ADST horizontal
-    VFlipadst, // FLIPADST vertical, identity horizontal
-    HFlipadst, // identity vertical, FLIPADST horizontal
+    VDct,
+    HDct,
+    VAdst,
+    HAdst,
+    VFlipadst,
+    HFlipadst,
 };
 
 // Numeric values equal AVM's TX_TYPE_1D.
@@ -76,7 +76,7 @@ enum class TxType1d : uint8_t {
 
 // Numeric values equal AVM's TX_MODE.
 enum class TxMode : uint8_t {
-    Only4x4, // use only 4x4 transforms
+    Only4x4,
     Largest, // the largest transform that fits the prediction unit
     Select, // transform size signalled per block
 };
@@ -148,7 +148,6 @@ inline constexpr std::array<uint8_t, tx_size_count> high_log2{
     2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4, 5, 2, 6, 3, 6, 2,
 };
 
-// Width times height.
 inline constexpr std::array<uint16_t, tx_size_count> area{
     16, 64, 256, 1024, 4096, 32, 32, 128, 128, 512, 512, 2048, 2048, 64, 64, 256, 256, 1024,
     1024, 128, 128, 512, 512, 256, 256,
@@ -250,7 +249,6 @@ inline constexpr std::array<TxType1d, tx_type_count> horizontal_1d{
     return detail::tx_tables::high_log2[to_index(size)];
 }
 
-// Number of samples in the transform block.
 [[nodiscard]] constexpr int tx_area(TxSize size) NY_PRE(is_valid(size)) {
     return detail::tx_tables::area[to_index(size)];
 }

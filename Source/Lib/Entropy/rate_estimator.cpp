@@ -113,8 +113,8 @@ void reverse_scan_rate(
     out.escapes = {.value = escape_rate_sum};
 }
 
-// `next_tcq_state` by arithmetic (see Codec/rdoq.cpp): the chain of states through a block is
-// serial, and a table load per step would be its longest link.
+// `next_tcq_state` by arithmetic (matches Codec/rdoq.cpp): the state chain is serial, and a
+// table load per step is slower.
 [[nodiscard]] constexpr int tcq_state_after(int const state, int const level) {
     return ((0x37265140 >> (4 * state)) & 7) ^ ((level & 1) << 2);
 }
@@ -130,7 +130,6 @@ static_assert([] {
     return true;
 }());
 
-// The rate rows the level map kernel looks up, for the block's plane and size.
 struct MapRows {
     std::span<uint16_t const> base;
     std::span<uint16_t const> br;
@@ -138,7 +137,6 @@ struct MapRows {
     std::span<uint16_t const> br_lf;
 };
 
-// A table of rate rows as one run of rates.
 template<class Rows>
 [[nodiscard]] std::span<uint16_t const> flat_rows(Rows const& rows) {
     static_assert(sizeof(Rows) % sizeof(uint16_t) == 0 && alignof(Rows) == alignof(uint16_t));

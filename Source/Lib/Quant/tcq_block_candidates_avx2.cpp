@@ -6,8 +6,6 @@
 // decoder's reconstruction of each, the five squared errors in 64 bits (the even and the odd
 // lanes in turn), the split of each level into its coded part and its escape. AVX2 has no
 // count of leading zeros: a bit width is the exponent of the value as a float.
-//
-// Written for this codebase.
 
 #include "Dsp/synonyms_avx2.hpp"
 #include "Entropy/rate_estimator.hpp"
@@ -21,7 +19,6 @@
 #include <cstdint>
 #include <utility>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 

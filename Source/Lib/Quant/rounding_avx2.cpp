@@ -8,11 +8,8 @@
 //    `(scaled + 2 * offset) >> 9`;
 //  - quantizer 1 is `[scaled >= 256 - offset]` below one lattice step, and above it the same
 //    as quantizer 0 shifted by one step: `((scaled - 256 + 2 * offset) >> 9) + 1`.
-// `rounding_test` checks them against the scalar bracket code, boundaries included.
 // The tail of a span shorter than a vector goes through the scalar code, so nothing outside the
 // spans is read or written.
-//
-// Written for this codebase (see rounding.hpp), in the style of quantize_avx2.cpp.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx2.hpp"
@@ -26,7 +23,6 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 
@@ -113,7 +109,6 @@ void round_plain_levels(
         );
     }
     if (i < n) {
-        // The scalar kernel's tail: the same arithmetic, one coefficient at a time.
         for (; i < n; ++i) {
             int64_t const sum = scaled[i] + rounding.at(static_cast<int>(i));
             auto const level =

@@ -293,13 +293,11 @@ struct DeblockThresholds {
 
 [[nodiscard]] DeblockThresholds deblock_thresholds(int lvl, BitDepth depth);
 
-// --- Edge lists: the filter with the decision taken apart from the thresholds ------------------
-//
-// An encoder that searches DfDeltaQ filters the same edges many times. Everything spec 7.17.2
-// decides about an edge is independent of DfDeltaQ except the thresholds of its two sides, so
-// the edges are listed once (`deblock_collect_edges`) and each trial only looks up thresholds
-// and runs the kernel (`deblock_filter_edges`). Filtering a list gives the samples
-// `deblock_superblock_rows` gives for the same rows, plane and direction.
+// Everything spec 7.17.2 decides about an edge is independent of DfDeltaQ except the
+// thresholds of its two sides, so the edges are listed once (`deblock_collect_edges`) and each
+// trial only looks up thresholds and runs the kernel (`deblock_filter_edges`). Filtering a
+// list gives the samples `deblock_superblock_rows` gives for the same rows, plane and
+// direction.
 
 // One four-sample edge segment that some DfDeltaQ may filter.
 struct DeblockEdgeRecord {

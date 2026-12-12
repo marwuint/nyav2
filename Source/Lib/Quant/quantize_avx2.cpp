@@ -21,13 +21,11 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
 namespace {
 
-// The first `count` 32-bit lanes set.
 __m256i lanes_32(size_t count) {
     __m256i const index = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     return _mm256_cmpgt_epi32(_mm256_set1_epi32(static_cast<int>(count)), index);
@@ -56,8 +54,6 @@ void dequantize_block(
     __m256i const low = _mm256_set1_epi32(-limit);
     __m256i const high = _mm256_set1_epi32(limit - 1);
     __m128i const shift_count = _mm_cvtsi32_si128(shift);
-    // The levels and weights of positions i to i + 7 (zero past the end) to the dequantized
-    // values.
     auto const run = [&](size_t i, __m256i level, __m128i weights) {
         __m256i step = i == 0 ? with_dc : ac;
         if (!inverse_matrix.empty()) {
@@ -108,7 +104,6 @@ void scale_coefficients(
     __m256i const magic_bits = _mm256_castpd_si256(magic);
     __m128i const shift_count = _mm_cvtsi32_si128(bits);
     __m128i const one = _mm_set1_epi32(1);
-    // Four coefficients and their steps to the four quotients.
     auto const run = [&](__m128i values, __m128i steps) {
         // |INT32_MIN| is 2^31 when read as unsigned.
         __m256i const numerator =

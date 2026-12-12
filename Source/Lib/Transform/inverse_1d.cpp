@@ -16,19 +16,16 @@ namespace nyav2 {
 
 namespace {
 
-// Rounding term upstream adds before the shift: 1 << (shift - 1).
 [[nodiscard]] int rounding_offset(Inverse1dParams const& p) {
     return static_cast<int>(1U << static_cast<unsigned>(p.shift - 1));
 }
 
-// `value` already includes the rounding term. Right shift of a negative int is an
-// arithmetic shift (specified since C++20), as in upstream.
+// `value` already includes the rounding term. Arithmetic right shift, as in upstream.
 [[nodiscard]] int round_shift_clamp(int const value, Inverse1dParams const& p) {
     // NOLINTNEXTLINE(bugprone-signed-bitwise)
     return std::clamp(value >> p.shift, p.coef_min, p.coef_max);
 }
 
-// Output `k` of input vector `j` goes to dst[k * line + j] (transposed layout).
 [[nodiscard]] size_t dst_index(size_t const k, size_t const j, Inverse1dParams const& p) {
     return (k * static_cast<size_t>(p.line)) + j;
 }

@@ -8,8 +8,7 @@
 //
 // What the AVX2 transforms (`forward_avx2.cpp`, `inverse_avx2.cpp`) share: 32-bit lane
 // arithmetic on one register type (`__m256i`, eight lines at a time, or `__m128i`, four lines
-// for the 4-wide and 4-high blocks), and the transposes between the passes. Include it only
-// from a file built with the AVX2 flags (Source/Lib/meson.build).
+// for the 4-wide and 4-high blocks), and the transposes between the passes.
 //
 // The transforms here are exact integer matrix products, so the order of the sums is free: the
 // variants use the even/odd split of the scalar kernels but every sum is the scalar's value.
@@ -33,8 +32,8 @@ namespace nyav2::avx2::txfm {
 
 // The geometry of a transform size and the 1D kernels of a transform type, in tables of the
 // including file. The tables of Common/tx_size.hpp are `inline` variables: indexing them at
-// run time would emit a copy of them into the AVX2 library, outside `nyav2::avx2` (see
-// `simd_symbols_avx2`), so a variant reads these, which are built at compile time.
+// run time would emit a copy of them into the AVX2 library, outside `nyav2::avx2`, so a
+// variant reads these, which are built at compile time.
 struct BlockShape {
     int width;
     int height;
@@ -78,7 +77,6 @@ constexpr std::array<TxType1d, tx_type_count> horizontal_kernels = [] {
 template<class R>
 inline constexpr bool is_wide = sizeof(R) == sizeof(__m256i);
 
-// Number of 32-bit lanes of a register type.
 template<class R>
 inline constexpr int lane_count = is_wide<R> ? 8 : 4;
 

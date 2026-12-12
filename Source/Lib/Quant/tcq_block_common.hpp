@@ -8,11 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// What the kernels of the whole-block TCQ search share (Quant/tcq_block_search.hpp): the
-// lanes, the marks in the scratch, the constants of a candidate's cost and the context rules of
-// an anti-diagonal. Constants and
-// `constexpr` functions only: a variant file compiles its own copy with its level's flags,
-// and none may reach the linker (test/Kernel/simd_symbols.py).
+// Shared constants of the whole-block TCQ search (Quant/tcq_block_search.hpp). Header-only
+// constants and constexpr functions: each SIMD file compiles its own copy with its own flags,
+// and none may reach the linker.
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2::tcq_block {
@@ -56,8 +54,6 @@ struct DiagonalStart {
     return {.diagonal = row + col, .low = high - std::min(col, height - 1 - row)};
 }
 
-// What the candidates of a raster position are costed with (`tcq_block_candidates`).
-//
 // Largest TCQ index the decoder accepts (it rejects `qIdx >> 20 != 0`), and the largest level
 // of each candidate with it: quantizer 0 reconstructs level L at index 2L, quantizer 1 at
 // 2L - 1. In the candidate order of `TcqBlockScratch`.

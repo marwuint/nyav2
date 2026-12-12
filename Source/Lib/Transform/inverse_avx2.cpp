@@ -80,7 +80,6 @@ template<size_t size>
     }
 }
 
-// The matrix of a 4, 8 or 16 point kernel.
 template<size_t size>
 [[nodiscard]] constexpr int const* by_size(int const* four, int const* eight, int const* sixteen) {
     if constexpr (size == 4) {
@@ -92,7 +91,6 @@ template<size_t size>
     }
 }
 
-// The scale of the identity kernel of `length` points.
 [[nodiscard]] constexpr int idtx_scale(size_t const length) {
     if (length == 4) {
         return 128;
@@ -209,7 +207,6 @@ struct MatrixKernel {
     }
 };
 
-// Calls `f` with the kernel type of `kernel` at `size`.
 template<class F>
 void with_kernel(Kernel1d const kernel, int const size, F const& f) {
     switch (kernel) {
