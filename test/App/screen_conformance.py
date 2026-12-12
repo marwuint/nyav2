@@ -1,5 +1,6 @@
 """Check screen content tools without a dependency on external source clips."""
 
+import csv
 import struct
 import sys
 import tempfile
@@ -25,18 +26,51 @@ def pattern(clip: Path, depth: int) -> conformance.FrameFormat:
     return conformance.FrameFormat(width, height, depth)
 
 
-def check_fsc(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: int) -> None:
-    # Isolated dots favour direct coding of spatial residuals with IDTX.
-    width, height = 136, 80
+def dots(scratch: Path, depth: int, width: int, height: int, background: int) -> Path:
     clip = scratch / "sparse.y4m"
     tag = "420p10" if depth == 10 else "420"
     with clip.open("wb") as out:
         out.write(f"YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C{tag}\nFRAME\n".encode())
         samples = [
-            217 if (x * 19 + y * 31 + x * y) % 97 < 3 else 37
+            217 if (x * 19 + y * 31 + x * y) % 97 < 3 else background
             for y in range(height) for x in range(width)
         ] + [128] * (width * height // 2)
         out.write(bytes(samples) if depth == 8 else struct.pack(f"<{len(samples)}H", *(4 * v for v in samples)))
+    return clip
+
+
+def check_idtx_scans(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: int) -> None:
+    # Wide32 and High32 can signal IDTX without FSC. At the top left the ordinary
+    # transform search has identical neighbours and residuals with either flag.
+    stream, recon, log = scratch / "idtx.ivf", scratch / "idtx.yuv", scratch / "idtx.tsv"
+    for width, height in ((32, 16), (16, 32)):
+        clip = dots(scratch, depth, width, height, 128)
+        trials = []
+        for enabled in ("0", "1"):
+            encode(encoder, clip, stream, recon, 135, 1, [
+                "--screen-content", "force", "--palette", "0", "--fsc", enabled,
+                "--sb-size", "64", "--preset", "8", "--quantizer", "trellis",
+                "--speed-feature", "tx_type_level=3", "--decision-log", str(log),
+                "--rate-model", "exact" if depth == 8 else "estimated",
+            ])
+            with log.open() as inp:
+                rows = csv.DictReader(inp, delimiter="\t")
+                first = next(row for row in rows if row["kind"] == "tx_type")
+            candidates = first["candidates"].split(",")
+            if not any(item.startswith("9:") and not item.endswith(":-1") for item in candidates):
+                raise AssertionError("ordinary IDTX was not costed")
+            trials.append(candidates)
+            errors = judge(stream, recon, conformance.FrameFormat(width, height, depth), decoders, scratch)
+            if errors:
+                raise AssertionError(errors)
+        if trials[0] != trials[1]:
+            raise AssertionError(f"FSC changed ordinary transform costs at {width}x{height}, {depth} bit")
+
+
+def check_fsc(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: int) -> None:
+    # Isolated dots favour direct coding of spatial residuals with IDTX.
+    width, height = 136, 80
+    clip = dots(scratch, depth, width, height, 37)
     stream, recon = scratch / "fsc.ivf", scratch / "fsc.yuv"
     results = []
     for enabled, threads in (("0", 1), ("1", 1), ("1", 4)):
@@ -99,6 +133,7 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
         scratch = Path(temp)
         check_mixed_intra(encoder, decoders, scratch)
         for depth in (8, 10):
+            check_idtx_scans(encoder, decoders, scratch, depth)
             check_fsc(encoder, decoders, scratch, depth)
             clip = scratch / "screen.y4m"
             fmt = pattern(clip, depth)

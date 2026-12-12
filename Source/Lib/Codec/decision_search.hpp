@@ -617,8 +617,10 @@ struct ModeDecisionScratch::Buffers {
         TxSize size = TxSize::Tx4x4;
         BlockSize block_size = BlockSize::Block4x4;
         TxChoice choice;
-        bool trellis = false;
-        bool is_inter = false;
+        bool trellis : 1 = false;
+        bool is_inter : 1 = false;
+        // A rectangular intra transform can code IDTX with either scan.
+        bool fsc_mode : 1 = false;
         PredictionMode intra_mode = PredictionMode::Dc;
         // The coefficient context bytes above and left, zero past the block.
         std::array<uint8_t, decision::max_tx_units> above{};
