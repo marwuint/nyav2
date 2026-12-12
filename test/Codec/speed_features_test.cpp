@@ -50,7 +50,7 @@ void multiple_reference_lines_follow_the_best_direction() {
     CHECK(policy.mrl_lines(request).items.size() == 3);
 }
 
-// A faster preset never searches more than a slower one.
+// The compound searches have their own preset bands, checked below.
 void ladder_is_monotonic() {
     for (PictureTraits const traits : {key, base, leaf}) {
         for (int preset = nyav2::min_preset; preset < nyav2::max_preset; ++preset) {
@@ -96,10 +96,8 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_mode_reduction >= slow.intra_mode_reduction);
             CHECK(fast.intra_refine_margin <= slow.intra_refine_margin);
             CHECK(fast.inter_exact_margin <= slow.inter_exact_margin);
-            CHECK(fast.inter_joint_search <= slow.inter_joint_search);
             CHECK(fast.inter_cwp_level <= slow.inter_cwp_level);
             CHECK(fast.inter_wedge_level <= slow.inter_wedge_level);
-            CHECK(fast.inter_refinemv_level <= slow.inter_refinemv_level);
         }
     }
 }
@@ -127,17 +125,25 @@ void sequence_features_are_valid() {
         nyav2::SequenceFeatures const features = nyav2::derive_sequence_features(Preset{preset});
         CHECK(features.hierarchical_levels >= 1);
         CHECK(features.hierarchical_levels <= 6);
-        CHECK(features.inter_tools == nyav2::InterToolSet{});
+        bool const compound_search = preset >= 6 && preset <= 9;
+        bool const refine = compound_search && preset != 8;
+        int const joint = preset == 7 ? 1 : 2;
+        CHECK(features.inter_tools == nyav2::InterToolSet{.refinemv = refine});
         CHECK(!features.derived_tools.ref_mv_bank);
         CHECK(features.derived_tools.chroma_tx_types == (preset == 6));
-        PictureFeatures const picture = nyav2::derive_picture_features(
-            Preset{preset},
-            base,
-            features.intra_tools,
-            features.inter_tools
-        );
-        CHECK(picture.inter_frame_filter == 0);
-        CHECK(picture.primary_ref_search == 0);
+        for (PictureTraits const traits : {key, base, leaf}) {
+            PictureFeatures const picture = nyav2::derive_picture_features(
+                Preset{preset},
+                traits,
+                features.intra_tools,
+                features.inter_tools
+            );
+            bool const search = compound_search && !traits.is_intra;
+            CHECK(picture.inter_joint_search == (search ? joint : 0));
+            CHECK(picture.inter_refinemv_level == (refine && !traits.is_intra ? 2 : 0));
+            CHECK(picture.inter_frame_filter == 0);
+            CHECK(picture.primary_ref_search == 0);
+        }
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;
         CHECK(valid_size);

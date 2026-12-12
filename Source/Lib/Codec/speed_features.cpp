@@ -83,10 +83,10 @@ constexpr Ladder<uint8_t> inter_refs_ladder{           7,   7,   7,   5,   4,   
 constexpr Ladder<uint8_t> inter_predictors_ladder{     4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_exact_ladder{        255, 255,  12,   8,   6,   5,   4,   4,   3,   3,   2,   2,   1,   1};
 constexpr Ladder<uint8_t> inter_compound_ladder{     10,  10,   8,   6,   4,   3,   3,   2,   2,   1,   1,   1,   1,   0};
-constexpr Ladder<uint8_t> inter_joint_search_ladder{   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_joint_search_ladder{   0,   0,   0,   0,   0,   0,   2,   1,   2,   2,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_cwp_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_wedge_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> inter_refinemv_ladder{       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_refinemv_ladder{       0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_skip_mode_ladder{      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_frame_filter_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
