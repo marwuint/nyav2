@@ -431,6 +431,7 @@ void check_rate_options(OptionChecks& read) {
     CHECK(!read("--scd", "0").config.scene.enabled);
     CHECK(read("--scene-transitions", "1").config.scene.transitions);
     CHECK(read("--scd-threshold", "35").config.scene.threshold == 35);
+    CHECK(read("--scd-horizon", "7").config.scene.horizon == 7);
     CHECK(read("--min-keyint", "12").config.min_key_interval == 12);
     CHECK(read("--force-key", "5").forced_keys == std::vector<int64_t>{5});
     CHECK(read("--stats-in", "pass", {"--rc", "vbr", "--tbr", "500"}).stats_input == "pass");
@@ -569,6 +570,7 @@ void parses_the_rate_control_options() {
         CHECK(defaults->config.bitrate == 0);
         CHECK(defaults->config.scene.enabled);
         CHECK(defaults->config.scene.threshold == 20);
+        CHECK(defaults->config.scene.horizon == 3);
         CHECK(defaults->config.min_key_interval == 0);
         CHECK(defaults->forced_keys.empty());
         CHECK(defaults->stats_path.empty());
@@ -642,6 +644,8 @@ void parses_the_rate_control_options() {
         "0",
         "--scd-threshold",
         "35",
+        "--scd-horizon",
+        "16",
         "--min-keyint",
         "12",
         "--force-key",
@@ -653,6 +657,7 @@ void parses_the_rate_control_options() {
     if (scenes) {
         CHECK(!scenes->config.scene.enabled);
         CHECK(scenes->config.scene.threshold == 35);
+        CHECK(scenes->config.scene.horizon == 16);
         CHECK(scenes->config.min_key_interval == 12);
         CHECK((scenes->forced_keys == std::vector<int64_t>{3, 9, 40}));
         CHECK(scenes->stats_path == "pass.txt");

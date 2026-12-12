@@ -88,7 +88,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
 
@@ -769,7 +769,7 @@ def rate_cases(first: int) -> list[Case]:
     small, odd = (176, 144), (202, 118)
     ra_crf = first
     ld_crf = first + 4
-    return [
+    matrix = [
         # A target over the stream, without a lookahead and with one that holds two mini-GOPs,
         # and a cap on the constant quantizer's bitrate.
         Case(small, 8, QPS[0], [*ra3, "--lookahead", "0"], frames=17, pan=(4, 2)),
@@ -807,6 +807,27 @@ def rate_cases(first: int) -> list[Case]:
                                  "--stats-in", "{stats}", "--scene-transitions", "1"],
              frames=9, pan=(0, 0), repeated_flash=True),
     ]
+    forced = first + len(matrix)
+    matrix += [
+        # A single successor reproduces the former closed keys at 4 and 6.
+        # With three successors the live detector can see the return at 6.
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--scd", "0", "--force-key", "4,6"],
+             frames=9, pan=(0, 0), repeated_flash=True),
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--scd-horizon", "1"],
+             frames=9, pan=(0, 0), repeated_flash=True, same_stream_as=forced),
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0"],
+             frames=9, pan=(0, 0), repeated_flash=True, differs_from=forced + 1),
+    ]
+    # A misplaced index can make an inactive option pass by comparing
+    # different clips. Only the options and the comparison may differ.
+    def source(case: Case) -> Case:
+        return replace(case, extra=[], same_stream_as=None, differs_from=None, smaller_than=None)
+
+    for case in matrix:
+        for index in (case.same_stream_as, case.differs_from, case.smaller_than):
+            if index is not None and source(case) != source(matrix[index - first]):
+                raise conformance.HarnessError(f"rate comparison with case {index} uses different input")
+    return matrix
 
 
 STREET = "old_town_cross_1080p50-48f-10b.y4m"
@@ -1445,8 +1466,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         map_in = scratch / "qindex.bin"
         qindex_map(map_in, case.frames, size, case.qindex_map, index)
     if "{stats}" in case.extra:
+        horizon = ["--scd-horizon", "1"] if case.repeated_flash else []
         conformance.run([setup["encoder"], "-i", cut, "--preset", "12", "--threads", "1",
-                         "--stats", scratch / "pass.stats"], "fast first pass")
+                         *horizon, "--stats", scratch / "pass.stats"], "fast first pass")
     streams = []
     outputs = []
     for threads in THREADS:
@@ -1465,10 +1487,13 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         if case.cut_at is not None and detected_cuts(scratch / "second.stats") != {case.cut_at}:
             return Outcome(conformance.FAIL, [f"{label}: expected a single scene cut at {case.cut_at}"])
         if case.repeated_flash:
-            first = detected_cuts(scratch / "pass.stats")
+            if "{stats}" in case.extra and detected_cuts(scratch / "pass.stats") != {4, 6}:
+                return Outcome(conformance.FAIL, [f"{label}: expected first-pass flash cuts at 4 and 6"])
             second = detected_cuts(scratch / "second.stats")
-            if first != {4, 6} or second:
-                return Outcome(conformance.FAIL, [f"{label}: flash cuts {first} then {second}, expected 4,6 then none"])
+            one = "--scd-horizon" in extra and extra[extra.index("--scd-horizon") + 1] == "1"
+            expected = {4, 6} if one else set()
+            if second != expected:
+                return Outcome(conformance.FAIL, [f"{label}: flash cuts {second}, expected {expected}"])
         streams.append((stream.read_bytes(), recon.read_bytes()))
         outputs.append([files[name].read_bytes() for name in ("{map_out}", "{log}") if name in case.extra])
     if any(other[0] != streams[0][0] for other in streams[1:]):

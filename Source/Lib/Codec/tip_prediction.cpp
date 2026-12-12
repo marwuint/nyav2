@@ -2,6 +2,7 @@
 
 #include "Codec/decision_search.hpp"
 #include "Codec/tip_field.hpp"
+#include "Common/bit_math.hpp"
 #include "Inter/motion_field.hpp"
 
 #include <algorithm>
@@ -190,17 +191,25 @@ void choose_tip_output(SequenceControl const& sequence, PictureControl& picture)
 
 void set_tip_output_header(FrameHeader& frame, PictureControl const& picture) {
     auto const& setup = picture.frame;
-    auto const qp = [&](int ref) {
+    auto const reference = [&](int ref) -> ReferenceFrame const& {
         auto const index = picture.plan.reference_slots[static_cast<size_t>(ref)];
-        return setup.context.slots[index]->base_q_idx;
+        return *setup.context.slots[index];
     };
+    // AV2 spec 5.18.2. Without explicit QP the decoder averages the base index
+    // and both chroma AC deltas with Round2, including for negative deltas.
+    auto const& past = reference(setup.derived.tip_past);
+    auto const& future = reference(setup.derived.tip_future);
     frame.obu_type = picture.plan.leading ? ObuType::LeadingTip : ObuType::RegularTip;
     frame.quantization = {
-        .base_q_idx = static_cast<uint16_t>(
-            (qp(setup.derived.tip_past) + qp(setup.derived.tip_future) + 1) / 2
-        ),
+        .base_q_idx = static_cast<uint16_t>(round_shift(past.base_q_idx + future.base_q_idx, 1)),
+        .delta_q_u_ac =
+            static_cast<int8_t>(round_shift(past.delta_q_u_ac + future.delta_q_u_ac, 1)),
+        .delta_q_v_ac =
+            static_cast<int8_t>(round_shift(past.delta_q_v_ac + future.delta_q_v_ac, 1)),
     };
+    frame.allow_screen_content_tools = false;
     frame.tile_info = {};
+    frame.segmentation.reset();
     frame.qm.reset();
     frame.tx_mode = TxMode::Select;
     frame.reduced_tx_set = 0;

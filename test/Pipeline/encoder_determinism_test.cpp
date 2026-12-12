@@ -45,6 +45,8 @@ struct Input {
     int second_scene = -1;
     // Constant grey for a perfect interpolated prediction.
     bool flat = false;
+    // Two identical pictures interrupt a still shot at 4 and 5.
+    bool repeated_flash = false;
 };
 
 // A value in [-noise, noise] that differs with every argument.
@@ -104,8 +106,17 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
         });
         for (int i = 0; i < input.picture_count; ++i) {
             PicturePtr picture = encoder->acquire_picture();
-            bool const second = input.second_scene >= 0 && i >= input.second_scene;
-            fill(picture->source, i, i == input.spoiled_picture, input.noise, second, input.flat);
+            bool const second = input.repeated_flash
+                                    ? i == 4 || i == 5
+                                    : input.second_scene >= 0 && i >= input.second_scene;
+            fill(
+                picture->source,
+                input.repeated_flash ? 0 : i,
+                i == input.spoiled_picture,
+                input.noise,
+                second,
+                input.flat
+            );
             picture->force_key = i == input.forced_key;
             encoder->submit(std::move(picture));
         }
@@ -854,6 +865,38 @@ void a_detected_scene_starts_with_a_key_picture() {
     }
 }
 
+void the_live_scene_window_sees_past_a_duplicate() {
+    EncoderConfig config = hierarchical();
+    config.lookahead = 0;
+    auto const check = [&](Input input, std::vector<int64_t> const& keys) {
+        auto const packets = encode(config, 1, input);
+        check_stream(packets, input.picture_count);
+        std::vector<int64_t> actual;
+        for (auto const& packet : packets) {
+            if (packet.type == FrameType::Key) {
+                actual.push_back(packet.display_order);
+            }
+        }
+        CHECK(actual == keys);
+        CHECK(std::ranges::equal(packets, encode(config, 8, input)));
+    };
+    Input const flash{.picture_count = 9, .repeated_flash = true};
+    config.scene.horizon = 1;
+    check(flash, {0, 4, 6});
+    config.scene.horizon = 3;
+    check(flash, {0});
+    config.scene.horizon = 16;
+    check({.picture_count = 31, .repeated_flash = true}, {0});
+    // Drain with only two successors at EOF, or at a forced key. With
+    // only one successor available the earlier decision stays a cut.
+    check({.picture_count = 7, .repeated_flash = true}, {0});
+    check({.picture_count = 6, .repeated_flash = true}, {0, 4});
+    check({.picture_count = 9, .forced_key = 6, .repeated_flash = true}, {0, 6});
+    check({.picture_count = 9, .forced_key = 5, .repeated_flash = true}, {0, 4, 5});
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    check(flash, {0, 4, 6});
+}
+
 // A forced key restarts the detector's distance even inside a mini-GOP. Only the very
 // next picture is barred from placing a key on a hard cut.
 void a_detected_cut_respects_a_forced_key() {
@@ -1053,6 +1096,7 @@ int main() {
     decode_order_differs_from_display_order();
     a_scene_cut_is_a_key_picture();
     a_detected_scene_starts_with_a_key_picture();
+    the_live_scene_window_sees_past_a_duplicate();
     a_detected_cut_respects_a_forced_key();
     a_target_bitrate_moves_the_quantizer();
     shutdown_is_clean();

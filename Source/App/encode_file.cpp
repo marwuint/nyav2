@@ -1127,6 +1127,16 @@ constexpr std::array rate_options{
         .help = "with --scd, track fades and exclude flashes from references (default 0)",
     },
     RateOption{
+        .name = "--scd-horizon",
+        .value = "<1..16>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.scene.horizon);
+            },
+        .help = "following pictures for one-pass scene detection (default 3 in random access, "
+                "always 1 in low delay). --stats-in uses up to 16 saved records",
+    },
+    RateOption{
         .name = "--scd-threshold",
         .value = "<0..100>",
         .parse =
