@@ -409,6 +409,166 @@ void every_override_has_a_range() {
     }
 }
 
+void luma_pruning_by_rank() {
+    using nyav2::keep_luma_rank;
+    CHECK(keep_luma_rank(500, 100, 2, nyav2::no_margin));
+    CHECK(keep_luma_rank(0, 0, 0, 33));
+    CHECK(!keep_luma_rank(0, 0, 1, 33));
+    CHECK(keep_luma_rank(149, 100, 2, 100));
+    CHECK(!keep_luma_rank(150, 100, 2, 100));
+    CHECK(!keep_luma_rank(149, 100, 1, 33));
+    CHECK(keep_luma_rank(nyav2::infeasible_cost, nyav2::infeasible_cost - 1, 1, 33));
+    CHECK(!keep_luma_rank(nyav2::infeasible_cost, 1, 1, 100));
+    nyav2::DecisionPicture picture;
+    nyav2::LumaModeFeatures request;
+    request.block.picture = &picture;
+    picture.speed.intra_rank_pruning = 1;
+    auto const answer = nyav2::PresetPolicy{}.luma_modes(request);
+    CHECK(answer.exact_margin == 100);
+    CHECK(answer.refine_margin == 30);
+    picture.speed.intra_rank_pruning = 2;
+    picture.speed.intra_refine_margin = 10;
+    CHECK(nyav2::PresetPolicy{}.luma_modes(request).refine_margin == 10);
+}
+
+void transform_bound_after_rounding() {
+    nyav2::DecisionPicture picture;
+    nyav2::TxTypeFeatures request;
+    request.block.picture = &picture;
+    request.legal = 3;
+    auto const keep = [&](uint8_t level, nyav2::RdCost cost) {
+        picture.speed.tx_bound_pruning = level;
+        auto const answer = nyav2::PresetPolicy{}.tx_types(request);
+        return nyav2::within_margin(cost, 100, answer.refine_margin);
+    };
+    CHECK(keep(0, 1000));
+    CHECK(keep(1, 200));
+    CHECK(!keep(1, 201));
+    CHECK(keep(2, 114));
+    CHECK(!keep(2, 115));
+}
+
+void shape_pruning_preserves_a_split() {
+    using enum nyav2::PartitionType;
+    nyav2::DecisionPicture picture;
+    picture.speed.rect_partition_level = 4;
+    picture.speed.ext_partition_level = 2;
+    nyav2::PartitionFeatures request;
+    request.block.picture = &picture;
+    request.block.rect.size = nyav2::BlockSize::Block32x32;
+    for (auto const p : {None, Horz, Vert, Horz3, Vert3}) {
+        request.legal.insert(p);
+    }
+    auto const keeps = [&](nyav2::PartitionType p) {
+        return std::ranges::contains(nyav2::PresetPolicy{}.partitions(request).items, p);
+    };
+    CHECK(keeps(Vert3));
+    picture.speed.partition_shape_pruning = 1;
+    CHECK(keeps(Horz));
+    CHECK(keeps(Vert));
+    CHECK(!keeps(Vert3));
+    request.block.luma.gradient_x = 200;
+    request.block.luma.gradient_y = 90;
+    CHECK(!keeps(Horz));
+    CHECK(keeps(Vert));
+    CHECK(keeps(Vert3));
+    picture.speed.partition_shape_pruning = 2;
+    CHECK(keeps(None));
+    CHECK(keeps(Vert));
+    CHECK(!keeps(Vert3));
+    request.block.rect.size = nyav2::BlockSize::Block32x16;
+    CHECK(keeps(Vert));
+    CHECK(!keeps(None));
+    request.block.luma.gradient_y = 500;
+    CHECK(keeps(Vert) && keeps(None));
+    request.legal = {};
+    request.legal.insert(Horz);
+    CHECK(keeps(Horz));
+}
+
+void reference_pruning_by_presearch() {
+    nyav2::DecisionPicture picture;
+    picture.speed.inter_reference_count = 5;
+    nyav2::InterFeatures request;
+    request.block.picture = &picture;
+    request.references = {
+        {.ref = 0, .searched = true, .sad = 160},
+        {.ref = 1, .searched = true, .sad = 110},
+        {.ref = 2, .searched = true, .sad = 100},
+        {.ref = 3, .searched = true, .sad = 109},
+        {.ref = 4},
+    };
+    auto const refs = [&](uint8_t level) {
+        picture.speed.ref_sad_pruning = level;
+        return nyav2::PresetPolicy{}.inter_references(request).items;
+    };
+    CHECK(refs(0).size() == 5);
+    CHECK(refs(1).size() == 4);
+    CHECK(std::ranges::equal(refs(2), std::array{2, 3, 4}));
+    request.references[1].sad = 1;
+    request.references[2].sad = 0;
+    CHECK(std::ranges::equal(refs(2), std::array{2, 1, 4}));
+    request.references[0].sad = UINT32_MAX;
+    CHECK(refs(2).size() == 3);
+}
+
+void depth_exit_needs_sparse_uniform_reconstruction() {
+    nyav2::DecisionPicture picture;
+    nyav2::PartitionFeatures request;
+    request.block.picture = &picture;
+    request.block.rect.size = nyav2::BlockSize::Block16x16;
+    int64_t end = 499;
+    auto const errors = [&] {
+        return std::array<int64_t, 4>{0, 0, end, end};
+    };
+    nyav2::PartitionNoneResult none{.eob_sum = 38};
+    none.quadrant_errors.emplace(errors);
+    auto const stops = [&] {
+        return nyav2::PresetPolicy{}.stop_after_none(request, none);
+    };
+    CHECK(!stops());
+    picture.speed.partition_flat_exit = 1;
+    CHECK(stops());
+    end = 500;
+    CHECK(!stops());
+    picture.bit_depth = nyav2::BitDepth::Ten;
+    CHECK(stops());
+    none.eob_sum = 39;
+    CHECK(!stops());
+    picture.speed.partition_flat_exit = 2;
+    CHECK(stops());
+    none.eob_sum = 64;
+    CHECK(!stops());
+    none.eob_sum = 0;
+    none.quadrant_errors.reset();
+    CHECK(!stops());
+}
+
+void secondary_transform_groups() {
+    using enum nyav2::TxType;
+    using nyav2::try_secondary_group;
+    nyav2::DecisionPicture picture;
+    nyav2::TxTypeFeatures request;
+    request.block.picture = &picture;
+    picture.speed.intra_ist_level = 2;
+    auto const answer = [&](uint8_t level) {
+        picture.speed.ist_group_pruning = level;
+        return nyav2::PresetPolicy{}.ist_choices(request);
+    };
+    CHECK(try_secondary_group(answer(0).exact_count, DctDct, AdstAdst, 0));
+    CHECK(!try_secondary_group(answer(1).exact_count, DctDct, AdstAdst, 5));
+    CHECK(!try_secondary_group(answer(1).exact_count, DctDct, DctDct, 1));
+    CHECK(try_secondary_group(answer(1).exact_count, DctDct, DctDct, 2));
+    CHECK(!try_secondary_group(answer(2).exact_count, AdstAdst, AdstAdst, 3));
+    CHECK(try_secondary_group(answer(2).exact_count, AdstAdst, AdstAdst, 4));
+    CHECK(answer(1).items.size() == size_t{3} * nyav2::ist_kernel_count);
+    CHECK(answer(2).items.size() == nyav2::ist_kernel_count);
+    picture.speed.intra_ist_level = 0;
+    CHECK(answer(2).items.empty());
+    request.is_inter = true;
+    CHECK(answer(2).exact_count == nyav2::all_candidates);
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -534,6 +694,12 @@ void the_exact_stage_keeps_within_budgets() {
 int main() {
     the_exact_stage_keeps_within_budgets();
     every_override_has_a_range();
+    luma_pruning_by_rank();
+    transform_bound_after_rounding();
+    shape_pruning_preserves_a_split();
+    reference_pruning_by_presearch();
+    depth_exit_needs_sparse_uniform_reconstruction();
+    secondary_transform_groups();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();

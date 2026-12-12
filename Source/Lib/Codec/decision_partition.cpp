@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Common/search_census.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -92,8 +93,11 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
         restore_checkpoint(saved);
         LeafOutcome intra;
         RdCost const limit = std::min(bound, best);
+        census<"inter_skipped">(0, out.leaf.skip);
         RdCost const cost = search_intra(block, features, best, limit, intra);
+        census<"intra_beats_skip">(0, out.leaf.skip && cost < limit);
         if (cost < limit) {
+            census<"intra_beats_inter">();
             best = cost;
             out = intra;
             keep_best(saved, block, 0, planes_);
@@ -288,6 +292,36 @@ std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const
     );
 }
 
+bool SuperblockSearch::stop_after_none(
+    PartitionBlock const& block,
+    PartitionFeatures const& features,
+    LeafOutcome const& leaf,
+    RdCost total
+) const {
+    auto const errors = [&] {
+        std::array<int64_t, 4> quadrants{};
+        auto const src = std::as_const(picture_.source).coded_plane(0);
+        auto const recon = std::as_const(*picture_.reconstruction).coded_plane(0);
+        for (size_t i = 0; i < quadrants.size(); ++i) {
+            int const x = (block.mi_col * 4) + (static_cast<int>(i % 2) * 8);
+            int const y = (block.mi_row * 4) + (static_cast<int>(i / 2) * 8);
+            quadrants[i] =
+                sequence_.kernels->sse(src.subview(x, y, 8, 8), recon.subview(x, y, 8, 8));
+        }
+        return quadrants;
+    };
+    PartitionNoneResult none{
+        .cost = total,
+        .has_coefficients = leaf.has_coefficients,
+        .eob_sum = leaf.leaf.luma_tx.eob_sum,
+    };
+    if (block.size == BlockSize::Block16x16 && block.mi_row + 4 <= sequence_.mi_rows
+        && block.mi_col + 4 <= sequence_.mi_cols) {
+        none.quadrant_errors.emplace(errors);
+    }
+    return policy_.stop_after_none(features, none);
+}
+
 // The partition search recurses over the partition tree, from a 256x256
 // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
 // and best by hand.
@@ -424,6 +458,8 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         }
         first = false;
         LeafOutcome leaf;
+        census<"part_try">(to_index(block.size));
+        census<"part_type">(to_index(partition));
         RdCost const total = try_partition(
             block,
             partition,
@@ -446,11 +482,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         if (!leaf.has_coefficients && total <= exit_cost) {
             return true;
         }
-        stopped = decides
-                  && policy_.stop_after_none(
-                      features,
-                      {.cost = total, .has_coefficients = leaf.has_coefficients}
-                  );
+        stopped = decides && stop_after_none(block, features, leaf, total);
         return stopped;
     };
     for (PartitionType const partition : candidates) {
@@ -478,6 +510,11 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         restore_checkpoint();
     }
     pop_checkpoint();
+    if (best_cost < infeasible_cost) {
+        census<"part_keep">(to_index(block.size));
+        census<"part_winner">(to_index(best.partition));
+        census<"part_first">(to_index(block.size), best.partition == candidates.front());
+    }
     cache(block, best);
     return best_cost;
 }

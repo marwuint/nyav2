@@ -1,5 +1,6 @@
 #include "Codec/decision_search.hpp"
 #include "Codec/frame_quantization.hpp"
+#include "Common/search_census.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -809,8 +810,39 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .rounded_last = std::nullopt,
         .rounded = {},
     };
+    if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
+        census<"tx_size">(to_index(place.size));
+    }
     for (TxChoice const choice : search.types) {
-        if (first_tx_pass(tx, choice)) {
+        // All primary types come first. The secondary types follow, grouped
+        // by primary. Preserve the full fallback for an uncodable primary.
+        if (choice.sec_tx_type != 0 && tx.best.cost < infeasible_cost
+            && !try_secondary_group(
+                search.ist_min_eob,
+                choice.type,
+                tx.best.choice.type,
+                tx.best.eob
+            )) {
+            continue;
+        }
+        if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
+            census<"tx_type">(to_index(choice.type));
+            if (choice.sec_tx_type != 0) {
+                census<"ist_try">(choice.stx_set);
+                census<"ist_behind">(
+                    0,
+                    tx.best.cost < infeasible_cost
+                        && (tx.best.choice.type != choice.type || tx.best.eob <= 1)
+                );
+            }
+        }
+        bool const stop = first_tx_pass(tx, choice);
+        // An uncodable first transform has no cost to compare.
+        if (search.refine_margin != no_margin && tx.best.cost < infeasible_cost
+            && !within_margin(tx.best.cost, search.bound, search.refine_margin)) {
+            return {};
+        }
+        if (stop) {
             break;
         }
     }
@@ -837,6 +869,15 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         }
     }
     TxOutcome& best = tx.best;
+    if (search.quantizer == TxQuantizer::Search && place.plane == 0
+        && best.cost < infeasible_cost) {
+        census<"tx_win">();
+        census<"tx_first">(0, best.choice == search.types.front());
+        census<"tx_trellis_win">(0, best.trellis);
+        if (best.choice.sec_tx_type != 0) {
+            census<"ist_win">(best.choice.stx_set);
+        }
+    }
     if (place.plane == 0 && !final_ && !tx.best_known && best.cost < infeasible_cost) {
         keep_quantized(block, place, best, tx.best_context, tx.type_context, tx.neighbours);
     }

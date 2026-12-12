@@ -449,6 +449,71 @@ void keep_rectangles_the_motion_points_at(
     }
 }
 
+// Gradient test as in VVenC xTrySplit, applied to AV2 shapes. A large
+// horizontal difference suggests a vertical edge and a vertical split.
+// A rectangle always keeps the binary split back towards squares.
+void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidates& out) {
+    using enum PartitionType;
+    int const level = features.block.picture->speed.partition_shape_pruning;
+    if (level == 0 || out.items.size() < 2) {
+        return;
+    }
+    BlockSize const size = features.block.rect.size;
+    int const width = block_width(size);
+    int const height = block_height(size);
+    bool const square = width == height;
+    auto const& stats = features.block.luma;
+    bool const vertical = stats.gradient_x > stats.gradient_y;
+    bool const strong = std::max(stats.gradient_x, stats.gradient_y)
+                        > 2 * std::min(stats.gradient_x, stats.gradient_y);
+    PartitionType const preferred = vertical ? Vert : Horz;
+    PartitionType const towards_square = width > height ? Vert : Horz;
+    bool const has_path = std::ranges::contains(out.items, square ? preferred : towards_square);
+    if (!has_path) {
+        return;
+    }
+    std::erase_if(out.items, [&](PartitionType p) {
+        if (p == Split || (!square && p == towards_square)) {
+            return false;
+        }
+        if (p == None) {
+            return !square && level >= 2 && (!strong || (width < height) != vertical);
+        }
+        if (square && (p == Vert || p == Horz)) {
+            return (level >= 2 || strong) && p != preferred;
+        }
+        // Extended shapes and splits that make a rectangle thinner.
+        bool const splits_vertically = p == Vert || p == Vert3 || p == Vert4A || p == Vert4B;
+        return level >= 2 || !strong || splits_vertically != vertical;
+    });
+}
+
+// SVT-AV1 eval_sub_depth_skip_cond1 and set_skip_sub_depth_ctrls.
+// The luma EOB sum bounds the coefficient count. Compare the standard
+// deviation with 250 in 8-bit units without a square root or floating point.
+[[nodiscard]] bool flat_reconstruction(
+    DecisionPicture const& picture,
+    PartitionNoneResult const& none
+) {
+    int const level = picture.speed.partition_flat_exit;
+    if (level == 0 || !none.quadrant_errors || none.eob_sum * 100 >= 256 * (level == 1 ? 15 : 25)) {
+        return false;
+    }
+    auto errors = (*none.quadrant_errors)();
+    int64_t const scale = 1U << static_cast<unsigned>(2 * (bit_count(picture.bit_depth) - 8));
+    int64_t total = 0;
+    for (auto& error : errors) {
+        error /= scale;
+        total += error;
+    }
+    int64_t sum = 0;
+    for (auto const error : errors) {
+        int64_t const difference = (4 * error) - total;
+        sum += difference * difference;
+    }
+    return sum < int64_t{64} * 250 * 250;
+}
+
 // Whether partition `p` of a block keeps to the window [thinnest, widest] of block sides.
 [[nodiscard]] bool within_window(BlockSize size, PartitionType p, int thinnest, int widest) {
     if (p == PartitionType::None) {
@@ -821,6 +886,7 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     skip_none_next_to_small_blocks(features, out);
     keep_rectangles_the_motion_points_at(features, out);
     keep_the_predicted_depths(features, out);
+    prune_partition_shapes(features, out);
     return out;
 }
 
@@ -831,6 +897,9 @@ bool PresetPolicy::stop_after_none(
     DecisionPicture const& picture = *features.block.picture;
     int const level = picture.speed.partition_none_stop;
     BlockSize const size = features.block.rect.size;
+    if (size == BlockSize::Block16x16 && flat_reconstruction(picture, none)) {
+        return true;
+    }
     // avm-enc asks its model for blocks at least 32 samples wide and high.
     if (level == 0 || picture.learned.models == nullptr || block_width(size) < 32
         || block_height(size) < 32) {
@@ -861,6 +930,14 @@ LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) co
     out.exact_count = speed.intra_luma_exact_count;
     out.refine_count = speed.intra_luma_refine_count;
     out.refine_margin = speed.intra_refine_margin;
+    // SVT-AV1 post_mds0_nic_pruning and post_mds2_nic_pruning. The SATD
+    // allowance falls with rank (base 300 or 100 divided by 3 * rank).
+    // Compare the plain-transform RD costs with inter too, where available.
+    if (speed.intra_rank_pruning != 0) {
+        bool const mild = speed.intra_rank_pruning == 1;
+        out.exact_margin = mild ? 100 : 33;
+        out.refine_margin = std::min<uint8_t>(out.refine_margin, mild ? 30 : 15);
+    }
     // The luma shortlist ranks the matrices and conventional predictors together by
     // SATD plus signalling cost. Keep the same budget for the plain-transform stage.
     BlockSize const size = features.block.rect.size;
@@ -1026,7 +1103,16 @@ IstCandidates PresetPolicy::ist_choices(TxTypeFeatures const& features) const {
     constexpr std::array<size_t, 4> sets{0, 1, 3, size_t{ist_set_count}};
     size_t const level = std::min<size_t>(features.block.picture->speed.intra_ist_level, 3);
     IstCandidates out;
-    for (size_t index = 0; index < sets[level] * ist_kernel_count; ++index) {
+    // AVM search_tx_type skips secondary transforms after a DC-only DCT.
+    // Group them by primary type, advancing only the best primary to IST.
+    // At level 2 also require four coefficients in the scan up to EOB
+    // and limit the search to the most probable set.
+    int const prune = features.block.picture->speed.ist_group_pruning;
+    if (prune != 0) {
+        out.exact_count = prune == 1 ? 2 : 4;
+    }
+    size_t const count = prune >= 2 ? std::min<size_t>(1, sets[level]) : sets[level];
+    for (size_t index = 0; index < count * ist_kernel_count; ++index) {
         out.items.push_back(ist_choice_of_index(index));
     }
     return out;
@@ -1073,6 +1159,12 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
     if (speed.tx_type_early_exit != 0) {
         out.early_exit = EarlyExit::OnZeroResidual;
     }
+    // AVM search_tx_type, tx_type_prune_level columns 1 and 5. Compare
+    // the best rounded RD with the remaining budget before the trellis.
+    // The corresponding allowances are 2x and 8/7 (rounded to 114%).
+    if (speed.tx_bound_pruning != 0) {
+        out.refine_margin = speed.tx_bound_pruning == 1 ? 100 : 14;
+    }
     out.refine_count = speed.tx_type_trellis_count;
     if (out.items.empty()) {
         // DCT_DCT is in every set, so this happens only for a context the syntax rejects.
@@ -1097,9 +1189,21 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     });
     InterReferenceCandidates out;
     for (InterReference const& reference : ranked) {
-        if (out.items.size() < speed.inter_reference_count) {
-            out.items.push_back(reference.ref);
+        if (out.items.size() >= speed.inter_reference_count) {
+            break;
         }
+        // SVT-AV1 perform_md_reference_pruning, PRED_ME_GROUP thresholds
+        // from svt_aom_set_dist_based_ref_pruning_controls. AV2 has one
+        // ranked list here. An unsearched reference has no comparable SAD.
+        if (speed.ref_sad_pruning != 0 && reference.searched) {
+            uint64_t const best = std::max(1U, ranked.front().sad);
+            uint64_t const sad = std::max(1U, reference.sad);
+            unsigned const threshold = speed.ref_sad_pruning == 1 ? 60U : 10U;
+            if ((sad - best) * 100 >= best * threshold) {
+                continue;
+            }
+        }
+        out.items.push_back(reference.ref);
     }
     out.exact_count = speed.inter_exact_count;
     out.refine_count = speed.inter_predictor_count;

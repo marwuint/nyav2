@@ -229,6 +229,7 @@ struct ModeDecisionScratch::Buffers {
         // (spec compute_tx_type): the first block's primary type, DCT_DCT when it codes no
         // coefficient. Set again each time the blocks are coded.
         TxType first_coded = TxType::DctDct;
+        uint16_t eob_sum = 0;
     };
 
     // use_refinemv of a compound (5.20.7.17). `Declined` is a NEAR_NEARMV block that reads the
@@ -1088,6 +1089,8 @@ class SuperblockSearch {
         TxQuantizer quantizer = TxQuantizer::Search;
         // With `Search`: how many of the rounded types the trellis quantizes again.
         uint8_t trellis_count = all_candidates;
+        uint8_t refine_margin = no_margin;
+        uint8_t ist_min_eob = all_candidates;
         // V: whether U coded a coefficient, a context of V's coefficient syntax.
         bool eob_u_nonzero = false;
         // A cost from which the block is not worth coding.
@@ -2004,6 +2007,12 @@ class SuperblockSearch {
     [[nodiscard]] std::span<SquareMotion const> area_motion(PartitionBlock const& block) const;
 
     // Searches the partition tree of `block`; leaves it coded with the best. Returns its cost.
+    [[nodiscard]] bool stop_after_none(
+        PartitionBlock const& block,
+        PartitionFeatures const& features,
+        LeafOutcome const& leaf,
+        RdCost total
+    ) const;
     RdCost search(PartitionBlock const& block, int depth, int rect_depth);
 
     SequenceControl const& sequence_;

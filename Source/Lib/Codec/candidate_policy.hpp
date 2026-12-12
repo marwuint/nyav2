@@ -24,7 +24,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <inplace_vector>
+#include <optional>
 #include <span>
 
 // The candidate policy: what mode decision asks before it searches. See "Learned and external
@@ -98,6 +100,24 @@ inline constexpr uint8_t no_margin = 255;
     return cost - best <= allowed;
 }
 
+// Which luma modes reach plain DCT after sorting by SATD plus signalling cost.
+[[nodiscard]] constexpr bool keep_luma_rank(
+    RdCost score,
+    RdCost best,
+    size_t rank,
+    uint8_t margin
+) {
+    if (margin == no_margin || rank == 0) {
+        return true;
+    }
+    // SVT-AV1 uses strict inequality on the integer percent deviation.
+    auto const threshold = static_cast<RdCost>(margin / rank);
+    // Round up the permitted difference before the strict comparison.
+    // Splitting at the hundreds keeps large RD costs representable.
+    auto const limit = ((best / 100) * threshold) + ((((best % 100) * threshold) + 99) / 100);
+    return best > 0 && score - best < limit;
+}
+
 // What the search may skip once a candidate is known.
 enum class EarlyExit : uint8_t {
     None,
@@ -119,7 +139,8 @@ enum class EarlyExit : uint8_t {
 // cost exceeds the best of that stage by more than `refine_margin` percent is not refined. The
 // best inter candidate's exact cost counts as one of the plain-transform costs where the search
 // knows it (`intra_after_inter`), so every luma mode may drop out. The inter reference decision
-// reads `exact_margin`, the luma mode decision `refine_margin`.
+// reads `exact_margin`. Luma also uses it divided by the zero-based rank after SATD,
+// before applying `refine_margin` after the plain transform.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;
@@ -253,8 +274,22 @@ using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
 // Reference lines, mrl_index 1 to 3.
 using MrlCandidates = Candidates<uint8_t, mrl_line_count>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
+// For transform types refine_margin limits the best rounding's excess over the
+// remaining RD budget before the search tries another type or the trellis.
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
+// With an IST group limit, exact_count is the minimum EOB of the winning
+// primary transform. Only that primary advances to the secondary search.
 using IstCandidates = Candidates<IstChoice, ist_choice_count>;
+
+[[nodiscard]] constexpr bool try_secondary_group(
+    uint8_t min_eob,
+    TxType primary,
+    TxType best,
+    int eob
+) {
+    return min_eob == all_candidates || (primary == best && eob >= int{min_eob});
+}
+
 // References, by their position in the frame's list (LAST_FRAME is 0).
 using InterReferenceCandidates = Candidates<uint8_t, refs_per_frame>;
 
@@ -385,6 +420,10 @@ struct PartitionNoneResult {
     // Its cost with the partition symbol (`rd_cost`).
     RdCost cost = 0;
     bool has_coefficients = false;
+    // Sum of luma EOBs, an upper bound on the number of nonzero coefficients.
+    int eob_sum = 0;
+    // Luma reconstruction SSE in each 8x8 quadrant, on request only.
+    std::optional<std::function_ref<std::array<int64_t, 4>()>> quadrant_errors = std::nullopt;
 };
 
 struct LumaModeFeatures {
