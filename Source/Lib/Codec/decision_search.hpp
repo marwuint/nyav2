@@ -126,7 +126,10 @@ inline constexpr uint8_t plain_rounding_offset = 96;
 // The unnormalised 8x8 Hadamard multiplies the L2 norm by eight.
 // A four-sample side uses SAD instead. Level 1 follows the inter ranking scale of the picture,
 // because intra candidates are ranked against inter ones there.
-[[nodiscard]] constexpr int64_t intra_rank_rate_scale(PictureFeatures const& features, TxSize size) {
+[[nodiscard]] constexpr int64_t intra_rank_rate_scale(
+    PictureFeatures const& features,
+    TxSize size
+) {
     if (features.intra_rank_level == 0) {
         return 1;
     }

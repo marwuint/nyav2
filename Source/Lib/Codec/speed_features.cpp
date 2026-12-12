@@ -181,6 +181,27 @@ void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits
     }
 }
 
+// The levels of pictures that predict from other pictures.
+void set_inter_picture_levels(PictureFeatures& features, PictureTraits traits, size_t p) {
+    if (in_top_layers(traits, p, two_refs_top_layers_ladder[p])) {
+        features.inter_reference_count = std::min<uint8_t>(features.inter_reference_count, 2);
+    }
+    features.partition_flat_exit = inter_pic_flat_exit_ladder[p];
+    features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
+    features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
+    features.intra_luma_refine_count = inter_pic_luma_refine_ladder[p];
+    features.intra_chroma_level = inter_pic_chroma_level_ladder[p];
+    features.intra_chroma_exact_count = inter_pic_chroma_exact_ladder[p];
+    features.intra_cfl_exact_count = inter_pic_cfl_exact_ladder[p];
+    features.intra_after_inter = intra_after_inter_ladder[p];
+    features.intra_rank_level = std::min<uint8_t>(features.intra_rank_level, 1);
+    features.intra_mode_reduction = intra_mode_reduction_ladder[p];
+    features.intra_refine_margin = intra_refine_margin_ladder[p];
+    features.inter_exact_margin = inter_exact_margin_ladder[p];
+    features.inter_rank_level = inter_rank_ladder[p];
+    features.partition_none_stop = inter_pic_none_stop_ladder[p];
+}
+
 } // namespace
 
 std::span<FeatureOption const> feature_options() {
@@ -356,23 +377,7 @@ PictureFeatures derive_picture_features(
     features.inter_refinemv_level =
         inter_tools.refinemv ? std::max<uint8_t>(features.inter_refinemv_level, 1) : 0;
     if (!traits.is_intra) {
-        if (in_top_layers(traits, p, two_refs_top_layers_ladder[p])) {
-            features.inter_reference_count = std::min<uint8_t>(features.inter_reference_count, 2);
-        }
-        features.partition_flat_exit = inter_pic_flat_exit_ladder[p];
-        features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
-        features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
-        features.intra_luma_refine_count = inter_pic_luma_refine_ladder[p];
-        features.intra_chroma_level = inter_pic_chroma_level_ladder[p];
-        features.intra_chroma_exact_count = inter_pic_chroma_exact_ladder[p];
-        features.intra_cfl_exact_count = inter_pic_cfl_exact_ladder[p];
-        features.intra_after_inter = intra_after_inter_ladder[p];
-        features.intra_rank_level = std::min<uint8_t>(features.intra_rank_level, 1);
-        features.intra_mode_reduction = intra_mode_reduction_ladder[p];
-        features.intra_refine_margin = intra_refine_margin_ladder[p];
-        features.inter_exact_margin = inter_exact_margin_ladder[p];
-        features.inter_rank_level = inter_rank_ladder[p];
-        features.partition_none_stop = inter_pic_none_stop_ladder[p];
+        set_inter_picture_levels(features, traits, p);
     }
     if (traits.is_intra) {
         features.intra_rank_pruning = intra_pic_rank_pruning_ladder[p];

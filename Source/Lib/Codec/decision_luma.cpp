@@ -557,8 +557,7 @@ void SuperblockSearch::search_mrl(
             .y = block.mi_row * 4,
         };
         int64_t const multiplier =
-            satd_multiplier_
-            * intra_rank_rate_scale(picture_.features, whole.size);
+            satd_multiplier_ * intra_rank_rate_scale(picture_.features, whole.size);
         std::array<RdCost, mrl_line_count> scores{};
         for (uint8_t const line : lines) {
             LumaMode luma = base;
