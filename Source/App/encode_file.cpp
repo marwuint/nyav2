@@ -800,6 +800,13 @@ constexpr std::array tool_options{
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
     ToolOption{
+        .name = "--refinemv",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.refinemv;
+        },
+        .help = "compound vectors refined by the decoder (enable_refinemv)",
+    },
+    ToolOption{
         .name = "--tip-output",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.tip_output;
@@ -947,10 +954,10 @@ constexpr std::array decision_options{
             "set a speed feature's level in place of the preset's, in every picture or in "
             "intra or inter pictures only, repeatable. Features include large_blocks, ccso_level, "
             "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
-            "inter_wedge_level, inter_joint_search, inter_frame_filter, partition_none_stop, "
-            "primary_ref_search, cctx_level, inter_ist_level, inter_tx_partition_level, "
-            "intra_dip_level, intra_mrl_level, subpel_search_level, tx_type_level, "
-            "tx_type_net_inter, tx_type_net_intra",
+            "inter_wedge_level, inter_refinemv_level, inter_joint_search, inter_frame_filter, "
+            "partition_none_stop, primary_ref_search, cctx_level, inter_ist_level, "
+            "inter_tx_partition_level, intra_dip_level, intra_mrl_level, subpel_search_level, "
+            "tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{
         .name = "--decision-map-in",

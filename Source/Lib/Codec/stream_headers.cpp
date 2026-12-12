@@ -170,7 +170,7 @@ SequenceHeader make_sequence_header(
     inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
-    inter.enable_refinemv = false;
+    inter.enable_refinemv = sequence.inter_tools.refinemv;
     inter.enable_adaptive_mvd = sequence.inter_tools.adaptive_mvd;
     inter.enable_mvd_sign_derive = sequence.inter_tools.mvd_sign_derive;
     inter.enable_flex_mvres = sequence.inter_tools.flex_mvres;

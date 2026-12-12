@@ -965,6 +965,9 @@ def inter_tool_cases(first: int) -> list[Case]:
     cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
     wedge = ["--wedge", "1", "--speed-feature", "inter_wedge_level=3"]
     middle = ["--pred-structure", "ra", "--hierarchical-levels", "2", "--preset", "8", "--scd", "0"]
+    refine = ["--refinemv", "1", "--speed-feature", "inter_refinemv_level=3"]
+    inferred = ["--refinemv", "1", "--speed-feature", "inter_refinemv_level=1"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
     # Keep CDEF fixed so the projected references match the repeated picture closely
     # enough to select header-only TIP output.
     repeated = [*middle, "--tip", "1", "--speed-feature", "cdef_level=0"]
@@ -1040,6 +1043,45 @@ def inter_tool_cases(first: int) -> list[Case]:
                               "--tip", "1", "--inter-intra", "1", "--switchable-filter", "1", "--flex-mvres", "1",
                               "--jmvd", "1", "--adaptive-mvd", "1", "--mvd-sign-derive", "1",
                               "--tile-columns", "2", "--sb-size", "64"], frames=9, clip=clip, origin=origin),
+        # Refine MV: every compound with a new vector also tried refined, then only the
+        # NEAR_NEARMV blocks the syntax refines. Random access has references at equal
+        # distances on either side; low delay has none, so only the sequence header differs.
+        # With the temporal vectors on, later pictures read the refined vectors.
+        Case(size, 10, 145, [*ra, *refine], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, *inferred], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, *refine], frames=7, clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*ra, *refine, *tiles], frames=9, pan=(12, 6)),
+        # With the wedge, which declines the refinement of a NEAR_NEARMV block, and the weights,
+        # which a refined block does not code.
+        Case(size, 10, 145, [*ra, *cwp, *wedge, *refine], frames=9, clip=clip, origin=origin,
+             differs_from=first),
+        Case((176, 144), 10, 145, [*middle, *wedge, *refine], frames=3, divided=True),
+        # A zoom in random access gives both warped singles and symmetric compounds.
+        # Later frames use the motion saved at each 8x8 position.
+        Case(size, 10, 125, [*ra, *refine, "--local-warp", "1", "--warp-delta", "1",
+                             "--warp-mv", "1", "--warp-extend", "1", "--global-motion", "1"],
+             frames=9, clip=clip, origin=origin, zoom=True),
+        # A refined block and a NEAR_NEARMV wedge both supply the sharp filter
+        # to neighbours. The bank retains each compound's prediction weight.
+        Case(size, 10, 145, [*ra, *refine, *wedge, *cwp, "--ref-mv-bank", "1",
+                              "--switchable-filter", "1", "--jmvd", "1", "--adaptive-mvd", "1",
+                              "--flex-mvres", "1", "--mvd-sign-derive", "1", "--inter-intra", "1",
+                              "--tip", "1", "--local-warp", "1", "--warp-delta", "1", "--warp-mv", "1",
+                              "--warp-extend", "1", "--global-motion", "1", "--bawp", "1", "--sb-size", "64"],
+             frames=9, clip=clip, origin=origin),
+        Case((176, 144), 10, 145, [*middle, *wedge, *refine, "--switchable-filter", "1",
+                                     "--ref-mv-bank", "1"], frames=3, divided=True),
+        Case((176, 144), 10, 145, [*ra, *cwp, "--ref-mv-bank", "1"], frames=5, fade=fade,
+             smaller_than=first + 6),
+        # Two tile columns and two inter rows use four bank slots. The key has
+        # three rows of 128x128 superblocks. Refined pairs share the motion field
+        # with GLOBALMV and local warps across the separately coded trees.
+        Case((640, 288), 10, 145, [*ra, *refine, *wedge, *cwp, "--sb-size", "256", "--sdp", "3",
+                                    "--speed-feature", "large_blocks=2", "--tile-columns", "2",
+                                    "--ref-mv-bank", "1", "--switchable-filter", "1", "--warp-mv", "1",
+                                    "--warp-delta", "1", "--warp-extend", "1", "--local-warp", "1",
+                                    "--global-motion", "1"],
+             frames=5, clip=clip, origin=(1280, 720), zoom=True),
     ]
 
 

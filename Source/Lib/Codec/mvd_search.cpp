@@ -187,7 +187,7 @@ void SuperblockSearch::add_difference_candidates(
                 next.choice.mode = PredictionMode::JointNewMv;
                 next.choice.jmvd_scale_mode = static_cast<uint8_t>(scale);
             }
-            next.choice = codable_choice(next.choice, prediction);
+            next.choice = codable_choice(next.choice, prediction, block.size);
             next.score = inter_prediction_cost(block, next);
             candidates.push_back(next);
         };

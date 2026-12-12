@@ -296,7 +296,7 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     NY_ASSERT(info != nullptr);
     unsigned flags = flag_if(info->fsc_mode, CellFlag::Fsc) | flag_if(info->skip, CellFlag::Skip)
                      | flag_if(info->skip_mode, CellFlag::SkipMode)
-                     | flag_if(info->wedge != no_wedge, CellFlag::MaskedCompound);
+                     | flag_if(has_wedge(*info), CellFlag::MaskedCompound);
     if (!info->is_inter || (tools_.allow_intrabc && sequence_.sdp != 0)) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).
@@ -1032,8 +1032,9 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
             info.cwp = leaf.inter.cwp;
+            uint8_t const plain = leaf.inter.refinemv == RefineMv::On ? refined_no_wedge : no_wedge;
             info.wedge = leaf.inter.wedge < 0
-                             ? no_wedge
+                             ? plain
                              : static_cast<uint8_t>(
                                    static_cast<unsigned>(leaf.inter.wedge)
                                    | (leaf.inter.wedge_sign ? unsigned{wedge_sign_bit} : 0U)

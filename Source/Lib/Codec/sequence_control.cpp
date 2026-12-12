@@ -326,6 +326,7 @@ void set_intra_tools(
         .global_motion = resolve(config.inter_tools.global_motion, preset.global_motion),
         .bawp = resolve(config.inter_tools.bawp, preset.bawp),
         .wedge = resolve(config.inter_tools.wedge, preset.wedge),
+        .refinemv = resolve(config.inter_tools.refinemv, preset.refinemv),
         .tip_output = resolve(config.inter_tools.tip_output, preset.tip_output),
         .tip = resolve(config.inter_tools.tip, preset.tip),
         .inter_intra = resolve(config.inter_tools.inter_intra, preset.inter_intra),

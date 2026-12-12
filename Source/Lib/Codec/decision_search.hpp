@@ -31,6 +31,7 @@
 #include "Inter/masks.hpp"
 #include "Inter/motion_search.hpp"
 #include "Inter/mv_prediction.hpp"
+#include "Inter/refinement.hpp"
 #include "Intra/cfl.hpp"
 #include "Intra/intra_block.hpp"
 #include "Quant/quantize.hpp"
@@ -197,6 +198,15 @@ struct ModeDecisionScratch::Buffers {
         TxType first_coded = TxType::DctDct;
     };
 
+    // use_refinemv of a compound (5.20.7.17). `Declined` is a NEAR_NEARMV block that reads the
+    // flag as 1 and then takes a wedge (DecidedAgainstRefinemv): its vectors are not refined,
+    // but it keeps the filter of a refined block.
+    enum class RefineMv : uint8_t {
+        Off,
+        On,
+        Declined,
+    };
+
     // The inter decisions of a block: what inter_block_mode_info codes and the vectors it
     // gives (BlockMvs).
     struct InterChoice {
@@ -226,6 +236,14 @@ struct ModeDecisionScratch::Buffers {
         WarpModel model{};
         WarpDelta delta{};
         BawpChoice bawp = BawpChoice::Off;
+        // Whether the decoder refines the vectors (use_refinemv). NEAR_NEARMV takes it from
+        // its references and size; a compound with a new vector codes it.
+        RefineMv refinemv = RefineMv::Off;
+
+        // 5.20.7.6 also requires the sharp filter after a wedge declines refinement.
+        [[nodiscard]] constexpr InterpFilter prediction_filter() const {
+            return refinemv == RefineMv::Off ? filter : InterpFilter::EightTapSharp;
+        }
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -671,6 +689,9 @@ struct ModeDecisionScratch::Buffers {
     // (`add_wedge_candidates`): 64 rows of 65 sums. 4 KB and 17 KB a worker.
     std::vector<MaskWeight> wedge_mask;
     std::vector<int32_t> wedge_prefix;
+    // RefineMvs of the block being predicted with use_refinemv: luma writes them, chroma and
+    // the final pass read them. Made on a worker's first refined block, 197 KB.
+    std::unique_ptr<RefinedMvs> refined_mvs;
 };
 
 namespace decision {
@@ -678,12 +699,16 @@ namespace decision {
 using LumaTx = ModeDecisionScratch::Buffers::LumaTx;
 using LeafDecision = ModeDecisionScratch::Buffers::LeafDecision;
 using InterChoice = ModeDecisionScratch::Buffers::InterChoice;
+using RefineMv = ModeDecisionScratch::Buffers::RefineMv;
 using SavedMotion = ModeDecisionScratch::Buffers::SavedMotion;
 using CacheNode = ModeDecisionScratch::Buffers::CacheNode;
 using BlockContext = ModeDecisionScratch::Buffers::BlockContext;
 using CflBlock = ModeDecisionScratch::Buffers::CflBlock;
 using Checkpoint = ModeDecisionScratch::Buffers::Checkpoint;
 using StateStack = ModeDecisionScratch::Buffers::StateStack;
+
+// The motion record decode_block stores for both the spatial grid and the vector bank.
+[[nodiscard]] MvRefBlock motion_record(PartitionBlock const& block, LeafDecision const& leaf);
 
 // The legal set's bits, for the log.
 [[nodiscard]] inline uint16_t partition_bits(PartitionSet set) {
@@ -1609,7 +1634,8 @@ class SuperblockSearch {
     ) const;
     [[nodiscard]] InterChoice codable_choice(
         InterChoice choice,
-        ReferencePrediction const& prediction
+        ReferencePrediction const& prediction,
+        BlockSize size
     ) const;
 
     [[nodiscard]] Rate inter_mode_info_rate(InterBlockSyntax const& syntax);
@@ -1630,6 +1656,11 @@ class SuperblockSearch {
     // final pass all predict here, so a tool that changes the prediction (a weight, a mask,
     // decoder-side refinement) is applied in this one place.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
+
+    // The same for a compound with use_refinemv: the decoder's search of the two vectors
+    // (`predict_refined_compound`), a tile of 16x16 luma samples at a time, then the plain
+    // average. Leaves the refined vectors in `refined_mvs`.
+    void predict_refined_block(PartitionBlock const& block, InterChoice const& choice, int planes);
 
     // Skip mode uses EIGHTTAP_SHARP. For a switchable filter, ordinary candidates
     // start with EIGHTTAP until choose_block_filters compares the alternatives.
@@ -1749,7 +1780,7 @@ class SuperblockSearch {
 
     // Adds `choice`, made with the prediction in slot `prediction`, to the block's candidates
     // in the form the syntax codes, unless that is there already.
-    void add_inter_candidate(InterChoice const& choice, size_t prediction);
+    void add_inter_candidate(BlockSize size, InterChoice const& choice, size_t prediction);
 
     // Adds the single-reference candidates of `motion.reference`: NEARMV from the first
     // `predictors` entries of its stack, GLOBALMV, and NEWMV refined around each of those
@@ -1761,6 +1792,7 @@ class SuperblockSearch {
     // from the first `predictors` entries of each reference's stack, and with each
     // reference's refined NEWMV vector in `new_mvs`, NEW_NEWMV, NEAR_NEWMV and NEW_NEARMV.
     void add_compound_candidates(
+        BlockSize size,
         std::array<int8_t, 2> refs,
         size_t slot,
         int predictors,
@@ -1846,6 +1878,15 @@ class SuperblockSearch {
         InterToolPlan const& plan
     );
 
+    // Adds, for the compound candidates with a new vector nearest the best (`candidates` in
+    // ascending order of prediction cost, `count` of them), the same candidates with
+    // use_refinemv, each scored on the prediction the decoder's refinement gives.
+    void add_refined_candidates(
+        PartitionBlock const& block,
+        size_t count,
+        InterToolPlan const& plan
+    );
+
     // The inter candidates of a block before or after its intra decision: the policy's
     // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by
     // prediction cost; the best of them coded skipped and with the residual. Each below
@@ -1874,12 +1915,6 @@ class SuperblockSearch {
         PartitionBlock const& block,
         LeafDecision& leaf,
         ReferencePrediction const& prediction
-    );
-
-    // The motion record decode_block stores for the block.
-    [[nodiscard]] static MvRefBlock motion_record(
-        PartitionBlock const& block,
-        LeafDecision const& leaf
     );
 
     // ---- Partitions.
