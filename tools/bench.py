@@ -969,17 +969,22 @@ def compare_rows(reference: dict, test: dict) -> tuple[list[str], list[str]]:
                 sums[key][0] += ref_total
                 sums[key][1] += test_total
         for metric in METRICS:
-            if metric not in ref_points[0] or metric not in test_points[0]:
+            if any(metric not in p for p in (*ref_points, *test_points)):
                 cells.append("n/a")
                 continue
             if different_backends(reference, test, metric):
                 cells.append("n/a")
                 continue
             sign = 1 if metrics.AXES[metric][1] else -1
-            rate = bd_rate(
-                [(p["bytes"], sign * p[metric]) for p in ref_points],
-                [(p["bytes"], sign * p[metric]) for p in test_points],
-            )
+            try:
+                rate = bd_rate(
+                    [(p["bytes"], sign * p[metric]) for p in ref_points],
+                    [(p["bytes"], sign * p[metric]) for p in test_points],
+                )
+            except ValueError as error:
+                print(f"{test['name']} {clip} {metric}: {error}", file=sys.stderr)
+                cells.append("n/a")
+                continue
             rates[metric].append(rate)
             cells.append(f"{rate:+.2f}")
         lines.append("\t".join([test["name"], clip, *cells]))
