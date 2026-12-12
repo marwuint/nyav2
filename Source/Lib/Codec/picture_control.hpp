@@ -146,6 +146,8 @@ class ReferenceEntry {
     int64_t display_order = -1;
     // SavedSegmentIds, published with the reconstruction. Empty without segment AQ.
     std::vector<SegmentCell> segments;
+    // Shorter luma block sides on a 16x16 grid, published with the reconstruction.
+    std::vector<uint8_t> partition_sides;
 
   private:
     std::atomic<bool> reconstruction_ready_ = false;

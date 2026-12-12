@@ -301,6 +301,60 @@ void none_is_skipped_next_to_small_neighbours() {
     );
 }
 
+void motion_bounds_leave_an_escape() {
+    DecisionPicture picture{.speed = quadtree(), .inter_picture = true};
+    picture.speed.partition_refinement = 3;
+    Area motion = uniform_area();
+    PartitionFeatures features{
+        .block = {.picture = &picture, .rect = quadrant, .luma = {}},
+        .legal = square_legal(),
+        .rdmult = rdmult,
+        .motion = motion,
+        .temporal_layer = 3,
+        .sad_lambda_q8 = nyav2::satd_multiplier_q8(rdmult),
+    };
+    PresetPolicy const policy;
+    auto const stop = [&](int bits) {
+        return policy.stop_after_none(features, {.cost = bits * rdmult, .has_coefficients = true});
+    };
+    auto const whole_kept = [&] {
+        auto const candidates = policy.partitions(features);
+        CHECK(has(candidates, PartitionType::Horz));
+        return has(candidates, PartitionType::None);
+    };
+    CHECK(whole_kept());
+    CHECK(stop(200));
+    CHECK(!stop(201));
+    features.block.rect = small;
+    CHECK(stop(112));
+    CHECK(!stop(113));
+    features.block.rect = quadrant;
+    features.block.left_size = BlockSize::Block8x8;
+    features.colocated_side = 16;
+    CHECK(!stop(1));
+    CHECK(whole_kept());
+
+    motion = busy_area();
+    CHECK(!whole_kept());
+    CHECK(!stop(1));
+    features.colocated_side = 32;
+    CHECK(whole_kept());
+    motion[motion_square_slot(16, 0, 0)].col = 8;
+    motion[motion_square_slot(16, 16, 0)].ref = 1;
+    CHECK(!whole_kept());
+    motion[motion_square_slot(16, 0, 0)].sad = nyav2::no_motion_sad;
+    CHECK(whole_kept());
+    CHECK(!stop(1));
+    features.motion = {};
+    CHECK(whole_kept());
+    CHECK(!stop(1));
+    motion = busy_area();
+    features.motion = motion;
+    picture.speed.partition_refinement = 0;
+    CHECK(whole_kept());
+    CHECK(!stop(1));
+}
+
 // The zero-residual exit asks for a cheaper PARTITION_NONE, and the child exit for a closer
 // race, as the levels rise; at level 0 both keep the plain search.
 void the_exits_tighten_with_the_level() {
@@ -344,6 +398,7 @@ int main() {
     a_small_hot_spot_keeps_the_small_blocks();
     rectangles_follow_the_motion();
     none_is_skipped_next_to_small_neighbours();
+    motion_bounds_leave_an_escape();
     the_exits_tighten_with_the_level();
     return check_result();
 }

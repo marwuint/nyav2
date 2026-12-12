@@ -1,6 +1,8 @@
 #include "Codec/decision_search.hpp"
 #include "Common/search_census.hpp"
 
+#include <cstdlib>
+
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
 // NOLINTBEGIN(bugprone-signed-bitwise)
@@ -8,6 +10,127 @@
 namespace nyav2::decision {
 
 namespace {
+
+[[nodiscard]] ReferenceEntry const* nearest_reference(PictureControl const& picture) {
+    ReferenceEntry const* closest = nullptr;
+    for (auto const& ref : picture.references) {
+        if (ref
+            && (closest == nullptr
+                || std::abs(ref->display_order - picture.display_order)
+                       < std::abs(closest->display_order - picture.display_order))) {
+            closest = &*ref;
+        }
+    }
+    return closest;
+}
+
+#ifdef NYAV2_SEARCH_CENSUS
+// tools/partition_depth.py reads these records from a single worker.
+[[nodiscard]] bool trace_depth() {
+    static bool const enabled = std::getenv("NYAV2_DEPTH_TRACE") != nullptr;
+    return enabled;
+}
+
+void trace_areas(
+    PictureControl const& picture,
+    PartitionBlock const& root,
+    int sb_mi,
+    int qindex,
+    int64_t rdmult,
+    std::span<SquareMotion const> motion
+) {
+    auto const* nearest = nearest_reference(picture);
+    int64_t const closest = nearest != nullptr ? nearest->display_order : -1;
+    constexpr int step = motion_area_side / 4;
+    int const stride = sb_mi / step;
+    for (int i = 0; i < stride * stride; ++i) {
+        int const x = root.mi_col + (i % stride) * step;
+        int const y = root.mi_row + (i / stride) * step;
+        auto const squares =
+            motion.subspan(static_cast<size_t>(i) * motion_square_count, motion_square_count);
+        std::fprintf(
+            stderr,
+            "area %ld %d %d %d %ld %d %ld",
+            picture.display_order,
+            x * 4,
+            y * 4,
+            qindex,
+            rdmult,
+            picture.temporal_layer,
+            closest
+        );
+        for (auto const& m : squares) {
+            std::fprintf(stderr, " %u %d %d %d", m.sad, m.ref, m.col, m.row);
+        }
+        std::fprintf(stderr, "\n");
+    }
+}
+
+struct DepthTrial {
+    RdCost whole = infeasible_cost;
+    int eob = -1;
+    int tries = 0;
+
+    void add(PartitionType partition, RdCost total, int sum) {
+        ++tries;
+        if (partition == PartitionType::None) {
+            whole = total;
+            eob = sum;
+        }
+    }
+
+    void write(
+        int64_t frame,
+        PartitionBlock const& block,
+        PartitionFeatures const& features,
+        RdCost best_cost,
+        PartitionType winner
+    ) const {
+        if (trace_depth() && !features.motion.empty()
+            && block_width(block.size) == block_height(block.size) && block_width(block.size) >= 16
+            && block_width(block.size) <= 64) {
+            auto const side = [](BlockSize size) {
+                return is_valid(size) ? std::min(block_width(size), block_height(size)) : 0;
+            };
+            std::fprintf(
+                stderr,
+                "node %ld %d %d %d %d %ld %ld %d %d %u %d %d %zu\n",
+                frame,
+                block.mi_col * 4,
+                block.mi_row * 4,
+                block_width(block.size),
+                block_height(block.size),
+                whole,
+                best_cost,
+                eob,
+                tries,
+                features.block.luma.variance,
+                side(features.block.left_size),
+                side(features.block.above_size),
+                to_index(winner)
+            );
+        }
+    }
+};
+#endif
+
+void log_partitions(
+    DecisionNote& partition_note,
+    PartitionFeatures const& features,
+    std::span<PartitionType const> candidates,
+    PartitionCandidates const& answer
+) {
+    LoggedFeatures logged_features = logged(features.block);
+    logged_features.legal = partition_bits(features.legal);
+    logged_features.depth = static_cast<uint8_t>(features.depth);
+    logged_features.rect_depth = static_cast<uint8_t>(features.rect_depth);
+    partition_note.features(logged_features);
+    std::inplace_vector<uint8_t, luma_joint_mode_count> values;
+    for (PartitionType const p : candidates) {
+        values.push_back(static_cast<uint8_t>(p));
+    }
+    partition_note.candidates(values, answer);
+}
 
 // The most a PARTITION_NONE of `size` without coefficients may cost and still end the search
 // (`PartitionCandidates::exact_count`, 32nds of a bit per sample); -1 without that exit.
@@ -239,6 +362,11 @@ void SuperblockSearch::gather_area_motion() {
     if (!has_area_motion_) {
         return;
     }
+    if (picture_.features.partition_refinement != 0) {
+        if (auto const* nearest = nearest_reference(picture_)) {
+            reference_sides_ = nearest->partition_sides;
+        }
+    }
     int const areas_per_row = std::max(1, (sb_mi() * 4) / motion_area_side);
     // A square has an exact match where it lies inside the part of the picture motion
     // estimation searched: whole 8x8 cells.
@@ -290,6 +418,32 @@ std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const
     );
 }
 
+PartitionFeatures SuperblockSearch::partition_features(
+    PartitionBlock const& block,
+    PartitionSet legal,
+    int depth,
+    int rect_depth
+) const {
+    int colocated = 0;
+    if (!reference_sides_.empty()) {
+        auto const stride = static_cast<size_t>((sequence_.mi_cols + 3) / 4);
+        auto const row = static_cast<size_t>(block.mi_row / 4);
+        auto const col = static_cast<size_t>(block.mi_col / 4);
+        colocated = reference_sides_[(row * stride) + col];
+    }
+    return {
+        .block = block_features(block),
+        .legal = legal,
+        .depth = depth,
+        .rect_depth = rect_depth,
+        .rdmult = rdmult_,
+        .motion = area_motion(block),
+        .colocated_side = colocated,
+        .temporal_layer = picture_.temporal_layer,
+        .sad_lambda_q8 = satd_multiplier_,
+    };
+}
+
 bool SuperblockSearch::stop_after_none(
     PartitionBlock const& block,
     PartitionFeatures const& features,
@@ -332,6 +486,19 @@ RdCost SuperblockSearch::apply(PartitionBlock const& block) {
     LeafDecision const leaf = node->leaf;
     if (final_) {
         superblock_.partitions.push_back(partition);
+#ifdef NYAV2_SEARCH_CENSUS
+        if (trace_depth() && partition == PartitionType::None) {
+            std::fprintf(
+                stderr,
+                "leaf %ld %d %d %d %d\n",
+                picture_.display_order,
+                block.mi_col * 4,
+                block.mi_row * 4,
+                block_width(block.size),
+                block_height(block.size)
+            );
+        }
+#endif
     }
     RdCost total = cost(partition_rate(partition_syntax(block, partition)), 0);
     if (partition == PartitionType::None) {
@@ -402,6 +569,11 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     if (CacheNode const* const node = cached(block)) {
         return node->partition == PartitionType::Invalid ? infeasible_cost : apply(block);
     }
+#ifdef NYAV2_SEARCH_CENSUS
+    if (depth == 0 && has_area_motion_ && trace_depth()) {
+        trace_areas(picture_, root_, sb_mi(), quantizer_.qindex, rdmult_, buffers_.area_motion);
+    }
+#endif
     PartitionSet const legal = legal_partitions(block);
     PartitionCandidates answer;
     DecisionKey const partition_key = key(DecisionKind::Partition, block);
@@ -409,14 +581,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     size_t answer_slot = 0;
     PartitionFeatures features;
     if (decides) {
-        features = {
-            .block = block_features(block),
-            .legal = legal,
-            .depth = depth,
-            .rect_depth = rect_depth,
-            .rdmult = rdmult_,
-            .motion = area_motion(block),
-        };
+        features = partition_features(block, legal, depth, rect_depth);
         answer = policy_.partitions(features);
         answer_slot = answers_ != nullptr ? answers_->size() : 0;
         record(partition_key, to_answer(answer));
@@ -425,16 +590,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     DecisionNote partition_note = note(partition_key, decides);
     bool const logging = decides && log_ != nullptr;
     if (logging) {
-        LoggedFeatures logged_features = logged(features.block);
-        logged_features.legal = partition_bits(legal);
-        logged_features.depth = static_cast<uint8_t>(depth);
-        logged_features.rect_depth = static_cast<uint8_t>(rect_depth);
-        partition_note.features(logged_features);
-        std::inplace_vector<uint8_t, luma_joint_mode_count> values;
-        for (PartitionType const p : candidates) {
-            values.push_back(static_cast<uint8_t>(p));
-        }
-        partition_note.candidates(values, answer);
+        log_partitions(partition_note, features, candidates, answer);
     }
 
     push_checkpoint(block, 0, planes_);
@@ -444,6 +600,9 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     BestState saved;
     bool stopped = false;
     RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
+#ifdef NYAV2_SEARCH_CENSUS
+    DepthTrial trial;
+#endif
     auto const evaluate = [&](PartitionType partition) {
         if (!first) {
             restore_checkpoint(saved);
@@ -460,6 +619,9 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
             {.bound = best_cost, .per_sample = abandon_per_sample(answer, block.size, best_cost)},
             leaf
         );
+#ifdef NYAV2_SEARCH_CENSUS
+        trial.add(partition, total, leaf.leaf.luma_tx.eob_sum);
+#endif
         if (logging) {
             partition_note.cost(static_cast<uint8_t>(partition), total);
         }
@@ -509,6 +671,9 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         census<"part_winner">(to_index(best.partition));
         census<"part_first">(to_index(block.size), best.partition == candidates.front());
     }
+#ifdef NYAV2_SEARCH_CENSUS
+    trial.write(picture_.display_order, block, features, best_cost, best.partition);
+#endif
     cache(block, best);
     return best_cost;
 }

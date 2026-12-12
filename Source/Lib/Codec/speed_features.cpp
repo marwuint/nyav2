@@ -102,6 +102,7 @@ constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   
 // quality does not propagate.
 constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> two_refs_top_layers_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_refinement_ladder{ 0,   0,   0,   0,   0,   0,   2,   2,   3,   3,   3,   3,   0,   0};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -136,6 +137,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
         .maximum = 2,
     },
     {.name = "ref_sad_pruning", .field = &PictureFeatures::ref_sad_pruning, .maximum = 2},
+    {.name = "partition_refinement", .field = &PictureFeatures::partition_refinement, .maximum = 3},
     {.name = "partition_flat_exit", .field = &PictureFeatures::partition_flat_exit, .maximum = 2},
     {.name = "ist_group_pruning", .field = &PictureFeatures::ist_group_pruning, .maximum = 2},
     {.name = "large_blocks", .field = &PictureFeatures::large_blocks, .maximum = 2},
@@ -269,6 +271,7 @@ PictureFeatures derive_picture_features(
         .partition_child_exit = child_exit_ladder[p],
         .partition_depth_prediction = depth_prediction_ladder[p],
         .partition_depth_window = depth_window_ladder[p],
+        .partition_refinement = partition_refinement_ladder[p],
         .partition_none_skip = none_skip_ladder[p],
         .partition_rect_motion = rect_motion_ladder[p],
         .partition_none_stop = none_stop_ladder[p],

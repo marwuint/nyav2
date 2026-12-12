@@ -170,6 +170,8 @@ The policies are `FullPolicy` (`--policy full`), `PresetPolicy` (`--policy prese
 
 The preset policy also prunes before the costly stages: luma modes by rank after SATD and by plain-transform cost, transform types against the remaining RD budget, secondary transforms by the winning primary and its EOB, partition shapes by the luma gradient direction, depth refinement on sparse blocks with uniform quadrant errors, and motion references by pre-search SAD. Each rule is a `PictureFeatures` level whose 0 turns it off.
 
+On inter pictures, `partition_refinement` compares the motion error of each aligned 32×32 or 64×64 square with the sum for its four quadrants. A large drop at the current lambda can rule out coding the square whole when the motion vectors, temporal layer and nearby block sizes support a split. The nearest coded reference supplies the shorter side of the block at each 16×16 origin, saved with the reconstruction. A 16×16 or 32×32 square with little support for a split can end the search only after its whole-block cost passes a second test. A higher cost keeps the binary splits that reach its quadrants.
+
 ### Two reproducibility classes
 
 `Reproducibility` is `Reproducible` when the answers are a function of the inputs on every machine, and `NonReproducible` otherwise. The three built-in policies are reproducible. Integer `Nn` models are reproducible. Float and external models are not. The app prints the class of the run. Determinism tests and `encoder_conformance` run reproducible policies only. A file of decision maps is reproducible: the stream follows from the file and the pictures.

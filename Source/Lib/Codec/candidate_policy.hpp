@@ -371,6 +371,10 @@ struct PartitionFeatures {
     // 64x64 area holding the block and for each aligned square in it (`motion_square_slot`).
     // Empty otherwise.
     std::span<SquareMotion const> motion;
+    // Short side at the same origin in the nearest coded reference, or 0 without one.
+    int colocated_side = 0;
+    int temporal_layer = 0;
+    int64_t sad_lambda_q8 = 0;
 };
 
 // PARTITION_NONE of a block as the search coded it.

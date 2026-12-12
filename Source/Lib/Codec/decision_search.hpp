@@ -1893,6 +1893,12 @@ class SuperblockSearch {
     // The squares of the 64x64 area holding `block` (`PartitionFeatures::motion`).
     [[nodiscard]] std::span<SquareMotion const> area_motion(PartitionBlock const& block) const;
 
+    [[nodiscard]] PartitionFeatures partition_features(
+        PartitionBlock const& block,
+        PartitionSet legal,
+        int depth,
+        int rect_depth
+    ) const;
     [[nodiscard]] bool stop_after_none(
         PartitionBlock const& block,
         PartitionFeatures const& features,
@@ -1927,6 +1933,7 @@ class SuperblockSearch {
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
     MvRefGrid motion_grid_;
+    std::span<uint8_t const> reference_sides_;
     // Both banks follow the decode order. When neither is in use, the stacks
     // read a shared empty state and there is nothing to checkpoint.
     MvBanks* banks_ = nullptr;

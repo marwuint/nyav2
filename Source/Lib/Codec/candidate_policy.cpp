@@ -506,6 +506,72 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
     return sum < int64_t{64} * 250 * 250;
 }
 
+// At a square, decide whether to test the coarser depth and how far to
+// descend. A costly NONE at the fine end reopens both binary splits, which
+// are how a block below 128x128 reaches its four quadrants.
+struct DepthBounds {
+    bool skip_none = false;
+    RdCost stop_below = 0;
+};
+
+[[nodiscard]] DepthBounds depth_bounds(PartitionFeatures const& features) {
+    auto const& block = features.block;
+    int const side = block_width(block.rect.size);
+    int const level = std::min<int>(block.picture->speed.partition_refinement, 3);
+    if (level == 0 || features.motion.size() != motion_square_count || side < 16 || side > 64
+        || side != block_height(block.rect.size) || features.sad_lambda_q8 <= 0) {
+        return {};
+    }
+    int const x = (block.rect.mi_col * 4) % 64;
+    int const y = (block.rect.mi_row * 4) % 64;
+    if (x % side != 0 || y % side != 0) {
+        return {};
+    }
+    auto const& parent = features.motion[motion_square_slot(side, x, y)];
+    if (parent.sad == no_motion_sad) {
+        return {};
+    }
+    int64_t gain = parent.sad;
+    int const half = side / 2;
+    int different = 0;
+    for (int i = 0; i < 4; ++i) {
+        auto const& child =
+            features.motion[motion_square_slot(half, x + ((i % 2) * half), y + ((i / 2) * half))];
+        if (child.sad == no_motion_sad) {
+            return {};
+        }
+        gain -= child.sad;
+        if (child.ref != parent.ref || std::abs(child.row - parent.row) > 1
+            || std::abs(child.col - parent.col) > 1) {
+            ++different;
+        }
+    }
+    auto const smaller = [side](BlockSize size) {
+        return is_valid(size) && std::min(block_width(size), block_height(size)) < side ? 1 : 0;
+    };
+    int const neighbours =
+        smaller(block.left_size) + smaller(block.above_size)
+        + (features.colocated_side > 0 && features.colocated_side < side ? 1 : 0);
+    bool const upper_layer = features.temporal_layer >= 3;
+    // Compare the drop in SAD both to the parent's error and to the
+    // cost of a bit in SAD units. The thresholds are swept in tools/partition_depth.py.
+    int64_t const scale = features.sad_lambda_q8 * side;
+    int const votes = neighbours + (gain * 8 >= parent.sad ? 1 : 0) + (different >= 2 ? 1 : 0)
+                      + (upper_layer ? 1 : 0);
+    if (side >= 32 && votes >= (side == 32 ? 7 : 6) - level
+        && gain * 256 >= scale * ((side == 64 ? 6 : 8) - level)) {
+        return {.skip_none = true};
+    }
+    constexpr std::array<int, 4> gain_limit{0, 1, 2, 4};
+    if (side == 64 || neighbours >= (level == 3 ? 2 : 1)
+        || gain * 256 > scale * gain_limit[static_cast<size_t>(level)]
+        || (different >= 2 && gain * 100 > int64_t{parent.sad} * level * 6)) {
+        return {};
+    }
+    int const bits = side == 16 ? 48 + ((level - 1) * 32) : 72 + ((level - 1) * 64);
+    return {.stop_below = features.rdmult * (upper_layer ? bits : bits * 5 / 4)};
+}
+
 // Whether partition `p` of a block keeps to the window [thinnest, widest] of block sides.
 [[nodiscard]] bool within_window(BlockSize size, PartitionType p, int thinnest, int widest) {
     if (p == PartitionType::None) {
@@ -875,6 +941,10 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     keep_rectangles_the_motion_points_at(features, out);
     keep_the_predicted_depths(features, out);
     prune_partition_shapes(features, out);
+    if (speed.partition_refinement != 0 && out.items.size() > 1 && width == height && width >= 32
+        && width <= 64 && depth_bounds(features).skip_none) {
+        std::erase(out.items, PartitionType::None);
+    }
     return out;
 }
 
@@ -887,6 +957,13 @@ bool PresetPolicy::stop_after_none(
     BlockSize const size = features.block.rect.size;
     if (size == BlockSize::Block16x16 && flat_reconstruction(picture, none)) {
         return true;
+    }
+    if (picture.speed.partition_refinement != 0
+        && (size == BlockSize::Block16x16 || size == BlockSize::Block32x32)) {
+        auto const bounds = depth_bounds(features);
+        if (bounds.stop_below > 0 && none.cost <= bounds.stop_below) {
+            return true;
+        }
     }
     // avm-enc prune_rect_partitions: the model is asked for blocks at least 32 samples wide
     // and high.

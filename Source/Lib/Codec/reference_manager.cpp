@@ -372,6 +372,18 @@ SavedMv saved_mv(
 
 void save_motion_field(SequenceControl const& sequence, PictureControl const& picture) {
     SavedMotionField& field = picture.reference->motion_field();
+    auto& sides = picture.reference->partition_sides;
+    sides.clear();
+    if (picture.plan.is_reference && picture.features.partition_refinement != 0) {
+        for (int y = 0; y < sequence.mi_rows; y += 4) {
+            for (int x = 0; x < sequence.mi_cols; x += 4) {
+                auto const* info = picture.coding->mode_info.find(PlaneGroup::Luma, y, x);
+                NY_ASSERT(info != nullptr);
+                int const side = std::min(block_width(info->size), block_height(info->size));
+                sides.push_back(static_cast<uint8_t>(side));
+            }
+        }
+    }
     FrameSetup const& frame = picture.frame;
     field.kind = picture.is_intra() ? SavedFrameKind::Intra : SavedFrameKind::Inter;
     field.frame_width = sequence.width;
