@@ -719,24 +719,18 @@ constexpr std::array tool_options{
         },
         .help = "per-block motion vector precision (enable_flex_mvres)",
     },
-};
-
-// A derived tool's switch, as an intra tool's.
-struct DerivedToolOption {
-    std::string_view name;
-    ToolSwitch DerivedToolConfig::* field;
-    std::string_view help;
-};
-
-constexpr std::array derived_tool_options{
-    DerivedToolOption{
+    ToolOption{
         .name = "--ref-mv-bank",
-        .field = &DerivedToolConfig::ref_mv_bank,
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.derived_tools.ref_mv_bank;
+        },
         .help = "the bank of recent motion vectors in the vector stacks (enable_refmvbank)",
     },
-    DerivedToolOption{
+    ToolOption{
         .name = "--chroma-tx-types",
-        .field = &DerivedToolConfig::chroma_tx_types,
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.derived_tools.chroma_tx_types;
+        },
         .help = "chroma transform types the decoder derives (enable_chroma_dctonly off)",
     },
 };
@@ -1422,13 +1416,6 @@ std::string usage() {
             option.help
         );
     }
-    for (DerivedToolOption const& option : derived_tool_options) {
-        text += std::format(
-            "  {:<25} {}; 0 off, 1 on, the preset decides without it\n",
-            std::format("{} <0|1>", option.name),
-            option.help
-        );
-    }
     for (TuningOption const& option : tuning_options) {
         text += std::format(
             "  {:<25} {}: for key pictures, then layer 0 and up; an empty or missing entry "
@@ -1523,17 +1510,6 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
                     return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
                 }
                 option.field(options.config) = on ? ToolSwitch::On : ToolSwitch::Off;
-                known = true;
-                parsed = true;
-            }
-        }
-        for (DerivedToolOption const& option : derived_tool_options) {
-            if (name == option.name) {
-                bool on = false;
-                if (!parse_switch(value, on)) {
-                    return std::unexpected(std::format("{}: '{}' is not 0 or 1", name, value));
-                }
-                options.config.derived_tools.*option.field = on ? ToolSwitch::On : ToolSwitch::Off;
                 known = true;
                 parsed = true;
             }

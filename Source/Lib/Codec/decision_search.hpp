@@ -810,7 +810,7 @@ class SuperblockSearch {
 
     void restore_state(StateStack const& stack);
 
-    void pop_state(StateStack& stack);
+    static void pop_state(StateStack& stack);
 
     // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
     // as writable bytes, always in the same order: the partition and coefficient contexts over

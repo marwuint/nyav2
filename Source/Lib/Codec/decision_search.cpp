@@ -957,7 +957,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         if (banks_ != nullptr && motion.is_warp) {
             update_warp_param_bank(*banks_, motion.ref_frame, {motion.warp, {}}, false);
         }
-        if (banks_ != nullptr && inter_->prediction.enable_refmvbank) {
+        if (banks_ != nullptr && sequence_.derived_tools.ref_mv_bank) {
             record_block_in_banks(*banks_, sequence_.superblock_size, motion);
         }
     }

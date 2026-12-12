@@ -566,13 +566,22 @@ class TileWriter {
             std::span{left_sizes_}.subspan(static_cast<size_t>(r - sb_top_mi_)),
             block.size
         );
-        if (info->skip) {
+        write_residual(block, luma, *info, tx_partition);
+    }
+
+    void write_residual(
+        PartitionBlock const& block,
+        LumaMode luma,
+        BlockModeInfo const& info,
+        TxPartition tx_partition
+    ) {
+        if (info.skip) {
             reset_block_context(block);
             return;
         }
         int eob_u = 0;
         for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, *info, place, eob_u);
+            eob_u = write_tx_block(block, luma, info, place, eob_u);
         });
     }
 
