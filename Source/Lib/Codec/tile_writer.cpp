@@ -4,6 +4,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
+#include "Codec/reference_manager.hpp"
 #include "Codec/segmentation.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
@@ -62,8 +63,17 @@ class TileWriter {
         }
     }
 
-    [[nodiscard]] std::vector<uint8_t> run() {
-        *fc_ = *picture_.coding->initial_cdfs;
+    // The tile's data, coded from the picture's initial CDFs. A trial codes it from the CDF
+    // sources `trial` instead and leaves the picture as it is.
+    [[nodiscard]] std::vector<uint8_t> run(
+        std::optional<std::span<uint8_t const>> trial = std::nullopt
+    ) {
+        trial_ = trial.has_value();
+        if (trial) {
+            load_cdfs(*fc_, picture_, *trial);
+        } else {
+            *fc_ = *picture_.coding->initial_cdfs;
+        }
         // clear_above_context
         std::ranges::fill(above_sizes_, cleared_partition_context);
         for (std::vector<uint8_t>& contexts : above_contexts_) {
@@ -83,7 +93,7 @@ class TileWriter {
         }
         // The tiles the frame's saved CDFs come from (save_frame_cdfs).
         std::vector<FrameContext>& saved = picture_.coding->tile_cdfs;
-        if (tile_index_ < saved.size()) {
+        if (!trial_ && tile_index_ < saved.size()) {
             saved[tile_index_] = *fc_;
         }
         return encoder_.finish();
@@ -374,7 +384,9 @@ class TileWriter {
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
         NY_ASSERT(tx_types_.empty() && inter_modes_.empty() && copy_modes_.empty());
         NY_ASSERT(cctx_types_.empty());
-        superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
+        if (!trial_) {
+            superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
+        }
     }
 
     // IntraJointModes at (mi_row, mi_col), DC_PRED outside the tile (spec get_joint_mode).
@@ -408,7 +420,8 @@ class TileWriter {
     // NPos and NPosBuf of the block (add_neighbor, AV2 spec 5.20.4.1).
     [[nodiscard]] std::array<InterNeighbours, 2> inter_neighbours(
         PartitionBlock const& block,
-        MvPrecision const precision
+        MvPrecision const precision,
+        InterpFilter const frame_filter
     ) const {
         return nyav2::inter_neighbours(
             block.mi_row,
@@ -420,22 +433,14 @@ class TileWriter {
                 BlockModeInfo const* const info =
                     picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
                 NY_ASSERT(info != nullptr);
-                auto neighbour = inter_neighbour(
-                    {
-                        static_cast<RefFrame>(info->ref_frame[0]),
-                        static_cast<RefFrame>(info->ref_frame[1]),
-                    },
-                    info->is_inter,
+                return inter_neighbour(
                     info->skip_mode,
                     info->skip,
                     info->wedge != no_wedge,
-                    precision
+                    precision,
+                    picture_.coding->mode_info.motion(*info),
+                    frame_filter
                 );
-                if (info->inter_mode == PredictionMode::WarpNewMv
-                    || info->inter_mode == PredictionMode::WarpMv) {
-                    neighbour.motion_mode = picture_.coding->mode_info.motion(*info).motion_mode;
-                }
-                return neighbour;
             }
         );
     }
@@ -548,7 +553,9 @@ class TileWriter {
             NY_ASSERT(!copy_modes_.empty());
             syntax.intrabc = copy_modes_.front();
             copy_modes_ = copy_modes_.subspan(1);
-            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
+            // IntraBC reads only skip flags and has no inter frame filter.
+            auto const neighbours =
+                inter_neighbours(block, MvPrecision::OnePel, InterpFilter::EightTap)[1];
             syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
         }
         return block_palette(syntax, info);
@@ -609,7 +616,11 @@ class TileWriter {
                 inter.tools.segmentation_temporal_update = picture_.segmentation->temporal_update;
                 inter.segment = segment;
             }
-            auto const [npos, npos_buf] = inter_neighbours(block, inter.tools.frame_precision);
+            auto const [npos, npos_buf] = inter_neighbours(
+                block,
+                inter.tools.frame_precision,
+                inter.tools.interpolation_filter.value_or(InterpFilter::EightTap)
+            );
             inter.block = syntax;
             inter.npos = npos;
             inter.npos_buf = npos_buf;
@@ -621,7 +632,11 @@ class TileWriter {
                 inter_modes_ = inter_modes_.subspan(1);
                 // Later blocks read the mode info as neighbour context, so it must describe
                 // the block as written.
-                NY_ASSERT(std::ranges::equal(inter.inter.ref_frames, info->ref_frame));
+                [[maybe_unused]] auto refs = inter.inter.ref_frames;
+                if (inter.inter.inter_intra) {
+                    refs[1] = intra_frame;
+                }
+                NY_ASSERT(std::ranges::equal(refs, info->ref_frame));
             }
             write_inter_frame_mode_info(encoder_, *fc_, inter);
         } else {
@@ -647,30 +662,38 @@ class TileWriter {
                 block.size
             );
         }
-        if (!chroma_tree && info->skip) {
+        // The separate UV record carries the chroma mode, with no luma skip or FSC flag.
+        write_residual(block, luma, *uv_info, tx_partition);
+    }
+
+    void write_residual(
+        PartitionBlock const& block,
+        LumaMode luma,
+        BlockModeInfo const& info,
+        TxPartition tx_partition
+    ) {
+        if (info.skip) {
             reset_block_context(block);
             return;
         }
         cctx_context_ = {
             .enable_cctx = sequence_.enable_cctx,
-            .is_inter = !chroma_tree && info->is_inter,
+            .is_inter = info.is_inter,
             .ss_x = partition_picture_.ss_x,
             .ss_y = partition_picture_.ss_y,
             .chroma_block_size = block.size,
         };
         bool const paired = sequence_.enable_cctx && is_cctx_allowed(cctx_context_);
         int eob_u = 0;
-        auto const visit = [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(
-                block,
-                luma,
-                !chroma_tree && info->is_inter,
-                syntax.luma.fsc_mode,
-                place,
-                eob_u
-            );
-        };
-        for_each_tx_block(partition_picture_, block, tx_partition, visit, paired);
+        for_each_tx_block(
+            partition_picture_,
+            block,
+            tx_partition,
+            [&](TxBlockPlace const& place) {
+                eob_u = write_tx_block(block, luma, info, place, eob_u);
+            },
+            paired
+        );
     }
 
     // AV2 spec 5.20.7.27, coeffs, and the context arrays it updates. Returns the coded end of
@@ -678,11 +701,12 @@ class TileWriter {
     int write_tx_block(
         PartitionBlock const& block,
         LumaMode luma,
-        bool is_inter,
-        bool fsc,
+        BlockModeInfo const& info,
         TxBlockPlace const& place,
         int eob_u
     ) {
+        bool const is_inter = info.is_inter;
+        bool const fsc = info.fsc_mode;
         auto const plane = static_cast<size_t>(place.plane);
         int const ss_x = place.plane == 0 ? 0 : partition_picture_.ss_x;
         int const ss_y = place.plane == 0 ? 0 : partition_picture_.ss_y;
@@ -702,11 +726,24 @@ class TileWriter {
         auto const h4 = static_cast<size_t>(tx_height_unit(place.size));
         std::span<uint8_t> const above = std::span{above_contexts_[plane]}.subspan(x4, w4);
         std::span<uint8_t> const left = std::span{left_contexts_[plane]}.subspan(y4, h4);
-        // Chroma is DCT_DCT: the sequence sets enable_chroma_dctonly.
+        // Luma codes its type; chroma takes the one the decoder derives (compute_tx_type), an
+        // inter block's from TxTypes at the block's top left: the first luma block's type,
+        // recorded as DCT_DCT where that block codes no coefficient.
         TxChoice transform;
         if (place.plane == 0) {
             transform = tx_types_.front();
             tx_types_ = tx_types_.subspan(1);
+            if (place.row_off == 0 && place.col_off == 0) {
+                first_luma_type_ = transform.type;
+            }
+        } else {
+            transform.type = chroma_tx_type(
+                place.size,
+                is_inter,
+                !sequence_.derived_tools.chroma_tx_types,
+                first_luma_type_,
+                chroma_intra_dir(static_cast<UvPredictionMode>(info.uv_mode), luma, place.size)
+            );
         }
         TxType const tx_type = transform.type;
         CoeffBlock const coeff_block{
@@ -783,6 +820,10 @@ class TileWriter {
     std::span<uint16_t const> eobs_;
     std::span<Coeff const> coefficients_;
     std::span<TxChoice const> tx_types_;
+    // TxTypes at the top left of the block being written.
+    TxType first_luma_type_ = TxType::DctDct;
+    // Whether the run is a trial, which writes nothing in the picture.
+    bool trial_ = false;
     CctxContext cctx_context_;
     std::span<CctxType const> cctx_types_;
     std::span<InterModeSyntax const> inter_modes_;
@@ -794,6 +835,15 @@ class TileWriter {
 void write_tile(SequenceControl const& sequence, PictureControl& picture, int tile_index) {
     picture.coding->tiles[static_cast<size_t>(tile_index)] =
         TileWriter(sequence, picture, tile_index).run();
+}
+
+size_t tile_bytes(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    int tile_index,
+    std::span<uint8_t const> cdf_sources
+) {
+    return TileWriter(sequence, picture, tile_index).run(cdf_sources).size();
 }
 
 } // namespace nyav2

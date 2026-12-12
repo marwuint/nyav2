@@ -65,8 +65,13 @@ DecisionContexts::DecisionContexts(SequenceControl const& sequence)
           * static_cast<size_t>(sequence.for_frame(false).superblock_size_mi)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
-    if (sequence.inter_tools.warp_mv || sequence.inter_tools.warp_delta) {
-        warp_banks.resize(entropy.size() / 2);
+    auto const& tools = sequence.inter_tools;
+    if (sequence.derived_tools.ref_mv_bank || tools.warp_mv || tools.warp_delta || tools.local_warp
+        || tools.warp_extend) {
+        // Only inter pictures use these banks. Their rows can be twice as
+        // tall as those of the intra grid used to size the entropy pool.
+        auto const& grid = sequence.for_frame(false);
+        banks.resize(static_cast<size_t>(grid.sb_rows) * tile_column_count(grid));
     }
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         above_coefficients[static_cast<size_t>(plane)].resize(above_sizes.size());
@@ -78,6 +83,7 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     : mode_info(sequence.mi_rows, sequence.mi_cols)
     , superblocks(static_cast<size_t>(sequence.superblock_count()))
     , tiles(sequence.tiles.size())
+    , tile_trial_bytes(sequence.tiles.size())
     , initial_cdfs(std::make_unique<FrameContext>())
     , tile_cdfs(saved_cdf_tiles(sequence))
     , filters(sequence, std::move(cdef_frame))

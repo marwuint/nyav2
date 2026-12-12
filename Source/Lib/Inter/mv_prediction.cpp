@@ -1346,6 +1346,24 @@ void update_ref_mv_bank(
     }
 }
 
+void record_block_in_banks(MvBanks& banks, BlockSize const sb_size, MvRefBlock const& block) {
+    if (banks.ref_mv_hits >= max_rmb_sb_hits) {
+        return;
+    }
+    if (block.is_inter) {
+        update_ref_mv_bank(
+            banks,
+            block.ref_frame,
+            block.mv,
+            block.cwp_idx,
+            true,
+            {.sb_size = sb_size, .mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}
+        );
+    } else {
+        update_ref_mv_count(banks, sb_size, block.mi_row, block.mi_col, block.size);
+    }
+}
+
 void update_warp_param_bank(
     MvBanks& banks,
     std::array<RefFrame, 2> const ref_frame,

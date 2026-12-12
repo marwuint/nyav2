@@ -81,6 +81,9 @@ struct MvRefBlock {
     MotionMode motion_mode = MotionMode::Simple;
     bool tip_16x16 = false; // TipSizes16x16
     uint8_t cwp_idx = cwp_equal; // CwpIdxs
+    MvPrecision precision = MvPrecision::EighthPel; // MvPrecisions
+    bool use_amvd = false; // UsesAmvds
+    InterpFilter filter = InterpFilter::EightTap; // InterpFilters
     std::array<RefFrame, 2> ref_frame{RefFrame::None, RefFrame::None}; // RefFrames
     std::array<Mv, 2> mv{}; // Mvs
     WarpModel warp{}; // WarpParams[ ][ ][ 0 ]; read only when `is_warp`
@@ -290,6 +293,12 @@ void update_ref_mv_bank(
     bool from_within_sb,
     BankBlock const& block
 ) NY_PRE(ref_frame[0] != RefFrame::None);
+
+// AV2 spec 5.20.4.1 decode_block, the vector bank step after the residual of `block`, a block of
+// the current superblock, in a frame with enable_refmvbank and no BRU: an inter block enters
+// the bank and an intra block only moves the hit budget, until the superblock has made
+// MAX_RMB_SB_HITS updates.
+void record_block_in_banks(MvBanks& banks, BlockSize sb_size, MvRefBlock const& block);
 
 // AV2 spec update_warp_param_bank. `params[ 1 ]` is read only for a compound block not taken
 // from the superblock row above.

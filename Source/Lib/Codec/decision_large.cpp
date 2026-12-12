@@ -67,7 +67,7 @@ RdCost SuperblockSearch::code_large(PartitionBlock const& block, LeafOutcome& ou
             if (paired && place.plane != 0) {
                 if (place.plane == 1) {
                     ChromaOutcome const pair =
-                        code_chroma_pairs(block, {}, context, infeasible_cost);
+                        code_chroma_pairs(block, {}, {}, context, infeasible_cost);
                     total += pair.cost;
                     out.has_coefficients |= pair.has_coefficients;
                 }

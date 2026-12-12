@@ -498,6 +498,15 @@ PredictionMode intra_dir(LumaMode luma, TxSize size) {
         .mode;
 }
 
+PredictionMode chroma_intra_dir(UvPredictionMode uv, LumaMode luma, TxSize size) {
+    PredictionMode const mode = to_prediction_mode(uv);
+    if (!is_directional_mode(mode)) {
+        return mode;
+    }
+    int const delta = mode == luma.mode ? luma.angle_delta : 0;
+    return intra_direction(mode, delta, 0, tx_width(size), tx_height(size)).mode;
+}
+
 int joint_index(LumaMode luma) {
     return luma_joint_mode(luma.mode, luma.angle_delta);
 }
@@ -1061,6 +1070,13 @@ SubpelRefinement subpel_refinement(PictureFeatures const& speed) {
 
 InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     InterToolPlan plan;
+    plan.inter_intra = speed.inter_intra ? 1 : 0;
+    plan.exact_budget[static_cast<size_t>(InterTool::InterIntra)] = 1;
+    plan.jmvd = speed.jmvd ? 2 : 0;
+    plan.adaptive_mvd = speed.adaptive_mvd;
+    plan.exact_budget[static_cast<size_t>(InterTool::Difference)] = 1;
+    plan.flex_mvres = speed.flex_mvres ? 2 : 0;
+    plan.exact_budget[static_cast<size_t>(InterTool::Precision)] = 1;
     plan.exact_budget[static_cast<size_t>(InterTool::Warp)] = 2;
     plan.exact_budget[static_cast<size_t>(InterTool::Bawp)] = 2;
     switch (speed.inter_joint_search) {

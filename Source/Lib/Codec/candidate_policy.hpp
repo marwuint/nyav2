@@ -156,6 +156,15 @@ struct LumaMode {
     is_valid(size)
 );
 
+// The mode spec compute_tx_type reads for an intra chroma transform of `size`: the chroma mode
+// `uv` of a block whose luma mode is `luma` (AngleDeltaUV is the luma delta where the two modes
+// are one, else 0) after wide angle mapping; DC_PRED for UV_CFL_PRED.
+[[nodiscard]] PredictionMode chroma_intra_dir(
+    UvPredictionMode uv,
+    LumaMode luma,
+    TxSize size
+) NY_PRE(is_valid(uv)) NY_PRE(is_valid(luma)) NY_PRE(is_valid(size));
+
 // IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use. The reference
 // line is not part of it; luma_mode_of_joint gives line 0.
 [[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));
@@ -493,8 +502,7 @@ struct SubpelRefinement {
 
 // The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
 // none of the tools below is `Plain`: one reference, or two averaged with equal weights.
-// `Refined` has no candidates yet; warp and BAWP would each add a value (the table of tools
-// in Docs/architecture.md names where each tool that is still off enters the search).
+// `Refined` is reserved for refine MV and optical flow.
 enum class InterTool : uint8_t {
     Plain,
     Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
@@ -502,9 +510,12 @@ enum class InterTool : uint8_t {
     Warp,
     Bawp,
     Refined, // refine MV or optical flow refinement
+    InterIntra,
+    Difference,
+    Precision,
 };
 
-inline constexpr size_t inter_tool_count = 6;
+inline constexpr size_t inter_tool_count = 9;
 
 // How the inter search of a picture treats the tools beyond the plain candidates
 // (`inter_tool_plan`). The search ranks the candidates of every tool together by prediction
@@ -513,6 +524,9 @@ inline constexpr size_t inter_tool_count = 6;
 // rest. Plain candidates have no budget of their own.
 struct InterToolPlan {
     std::array<uint8_t, inter_tool_count> exact_budget{
+        all_candidates,
+        all_candidates,
+        all_candidates,
         all_candidates,
         all_candidates,
         all_candidates,
@@ -542,6 +556,10 @@ struct InterToolPlan {
     uint8_t wedge_pairs = 0;
     uint8_t wedge_margin = no_margin;
     uint8_t wedges_scored = 0;
+    uint8_t inter_intra = 0;
+    uint8_t jmvd = 0;
+    bool adaptive_mvd = false;
+    uint8_t flex_mvres = 0;
 
     [[nodiscard]] constexpr size_t budget(InterTool tool) const {
         return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];

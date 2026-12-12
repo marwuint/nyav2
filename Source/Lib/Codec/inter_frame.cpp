@@ -90,8 +90,11 @@ InterFrame make_inter_frame(
     tools.frame_precision = params.mv_precision;
     tools.per_block_precision = seq.enable_flex_mvres;
     tools.max_drl_bits = params.max_drl_bits;
-    NY_ASSERT(params.interpolation_filter == InterpolationFilter::EightTap);
-    tools.interpolation_filter = InterpFilter::EightTap;
+    if (params.interpolation_filter == InterpolationFilter::Switchable) {
+        tools.interpolation_filter.reset();
+    } else {
+        tools.interpolation_filter = picture.frame.inter.interpolation_filter;
+    }
 
     MvPredFrame& prediction = out.prediction;
     prediction.mi_rows = sequence.mi_rows;
@@ -145,7 +148,7 @@ InterFrame make_inter_frame(
                 .frame_height = sequence.height,
                 .num_total_refs = refs,
                 .proj_step = params.tmvp_sample_step,
-                .enable_tip = false,
+                .enable_tip = seq.tip != TipMode::Disabled,
                 .reduced_ref_frame_mvs_mode = seq.reduced_ref_frame_mvs_mode,
                 .bru_ref = RefFrame::None,
             },
@@ -160,18 +163,19 @@ InterFrame make_inter_frame(
     } else {
         reset_motion_field(field, sequence.mi_rows, sequence.mi_cols);
     }
-    clear_mv_banks(out.banks);
     return out;
 }
 
 InterNeighbour inter_neighbour(
-    std::array<RefFrame, 2> const ref_frame,
-    bool const is_inter,
     bool const skip_mode,
     bool const skip,
     bool const masked_compound,
-    MvPrecision const frame_precision
+    MvPrecision const frame_precision,
+    MvRefBlock const& motion,
+    InterpFilter const frame_filter
 ) {
+    auto const& ref_frame = motion.ref_frame;
+    bool const is_inter = motion.is_inter;
     auto const number = [](RefFrame const ref) {
         return ref == RefFrame::None ? no_ref_frame : static_cast<int>(ref);
     };
@@ -180,20 +184,139 @@ InterNeighbour inter_neighbour(
         .is_inter = is_inter,
         .skip_mode = skip_mode,
         .skip = skip,
-        .use_amvd = false,
+        .use_amvd = is_inter && motion.use_amvd,
         .comp_group_idx = masked_compound ? 1 : 0,
-        .interp_filter = skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap,
-        .motion_mode = MotionMode::Simple,
-        .use_most_probable_precision = false,
-        .precision = frame_precision,
+        .interp_filter = is_inter ? motion.filter : frame_filter,
+        .motion_mode = motion.motion_mode,
+        .use_most_probable_precision = is_inter && motion.precision == frame_precision,
+        .precision = is_inter ? motion.precision : frame_precision,
     };
+}
+
+InterpFilter choose_interpolation_filter(
+    SequenceControl const& sequence,
+    PictureControl const& picture,
+    SuperblockMotion& motion
+) {
+    PictureFeatures const& features = picture.features;
+    MvPrecision const precision = picture.frame.inter.mv_precision;
+    constexpr uint8_t first_search_level = interp_filter_count;
+    if (features.inter_frame_filter < first_search_level) {
+        return static_cast<InterpFilter>(features.inter_frame_filter);
+    }
+    // Every filter predicts a whole-sample vector alike.
+    if (precision <= MvPrecision::OnePel) {
+        return InterpFilter::EightTap;
+    }
+    DerivedReferences const& derived = picture.frame.derived;
+    auto const order_hint = static_cast<int>(picture.frame.order_hint);
+    int nearest = -1;
+    int nearest_distance = 0;
+    int const refs = derived.num_total_refs;
+    for (int ref = 0; ref < refs; ++ref) {
+        int const hint = derived.order_hints[static_cast<size_t>(ref)];
+        if (hint == restricted_order_hint) {
+            continue;
+        }
+        int const distance = std::abs(relative_dist(order_hint, hint));
+        if (nearest < 0 || distance < nearest_distance) {
+            nearest = ref;
+            nearest_distance = distance;
+        }
+    }
+    if (nearest < 0) {
+        return InterpFilter::EightTap;
+    }
+    ReferenceEntry const& entry = *picture.references[static_cast<size_t>(nearest)];
+    SearchPlane const plane = search_plane(entry.reconstruction(), 0);
+    MotionReference const reference{
+        .ref = nearest,
+        .plane = plane,
+        .pyramid = entry.reconstruction_pyramid().planes(plane),
+    };
+    ConstPlaneView const source = picture.source.coded_plane(0);
+    std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
+        picture.source_pyramid.planes(search_plane(picture.source, 0));
+    // The plan of the picture's own estimation; a picture that runs none (`motion_search_level`
+    // 0) gets the least one.
+    MotionEstimationPlan const plan =
+        motion_estimation_plan(features, picture.source_pyramid.levels());
+    MotionSearchKernels const kernels = motion_kernels(*sequence.kernels);
+    auto const no_cost = [](std::span<Mv const>, std::span<MotionCost> const costs) {
+        std::ranges::fill(costs, MotionCost{0});
+    };
+
+    // EIGHTTAP_SMOOTH is no candidate. It wins this comparison on the pictures far from their
+    // reference, where averaging the reference's noise lowers the error, and those are the
+    // pictures the rest refer to: the blur is passed on, which one step of prediction cannot see.
+    constexpr std::array filters{
+        InterpFilter::EightTap,
+        InterpFilter::EightTapSharp,
+    };
+    constexpr int block_side = motion_area_side / 2;
+    std::array<MotionCost, filters.size()> error{};
+    // Every fourth area of every fourth row, every second of every second, or every area.
+    constexpr std::array<int, 3> strides{4, 2, 1};
+    size_t const sample = features.inter_frame_filter - first_search_level;
+    int const step = motion_area_side * strides[std::min(sample, strides.size() - 1)];
+    for (int y = 0; y + motion_area_side <= source.height; y += step) {
+        for (int x = 0; x + motion_area_side <= source.width; x += step) {
+            motion.estimate(
+                {.x = x, .y = y, .width = motion_area_side, .height = motion_area_side},
+                source,
+                source_planes,
+                {&reference, 1},
+                plan,
+                kernels
+            );
+            for (int by = y; by < y + motion_area_side; by += block_side) {
+                for (int bx = x; bx < x + motion_area_side; bx += block_side) {
+                    std::optional<MotionEstimate> const estimate =
+                        motion.find(nearest, bx, by, block_side, block_side);
+                    if (!estimate) {
+                        continue;
+                    }
+                    std::array<Mv, 1> const start{to_mv(estimate->match.mv)};
+                    SearchBlock const target{
+                        .source = source.subview(bx, by, block_side, block_side),
+                        .x = bx,
+                        .y = by,
+                    };
+                    for (size_t f = 0; f < filters.size(); ++f) {
+                        error[f] += subpel_search(
+                                        target,
+                                        plane,
+                                        {
+                                            .starts = start,
+                                            .pattern = square_pattern,
+                                            .precision = precision,
+                                            .max_moves = 2,
+                                            .filter = filters[f],
+                                        },
+                                        sequence.bit_depth,
+                                        no_cost,
+                                        kernels
+                        )
+                                        .distortion;
+                    }
+                }
+            }
+        }
+    }
+    return filters[static_cast<size_t>(std::ranges::min_element(error) - error.begin())];
 }
 
 std::array<int, 2> skip_mode_refs(
     InterNeighbours const& npos_buf,
-    std::array<int, 2> const skip_mode_frame
+    std::array<int, 2> const skip_mode_frame,
+    MvPredFrame const& frame
 ) {
     for (InterNeighbour const& neighbour : npos_buf.list()) {
+        if (neighbour.ref_frames[0] == tip_frame) {
+            int const a = static_cast<int>(frame.closest_past);
+            int const b = static_cast<int>(frame.closest_future);
+            return {std::min(a, b), std::max(a, b)};
+        }
         if (is_inter_ref_frame(neighbour.ref_frames[0])
             && is_inter_ref_frame(neighbour.ref_frames[1])) {
             return neighbour.ref_frames;

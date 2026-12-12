@@ -162,10 +162,9 @@ RdCost SuperblockSearch::chroma_tree(PartitionBlock const& block, bool replay) {
         ChromaOutcome const chroma = code_chroma_blocks(
             block,
             leaf.luma,
-            leaf.uv,
+            {.uv = leaf.uv, .cfl = leaf.cfl},
             infeasible_cost,
-            leaf.chroma_trellis,
-            leaf.cfl
+            leaf.chroma_trellis
         );
         total += chroma.cost;
         finish_chroma(block, {.uv = leaf.uv, .cfl = leaf.cfl});
