@@ -209,7 +209,7 @@ constexpr auto start_runs = [] {
     // and at the end of the low-frequency region.
     constexpr int lf_count = (lf_diagonals * (lf_diagonals + 1)) / 2;
     constexpr size_t sizes = std::bit_width(static_cast<unsigned>(tcq_block_max_coeffs / 16));
-    std::array<std::array<StartRun, 2 * eob_group_start.size() + 3>, sizes> runs{};
+    std::array<std::array<StartRun, (2 * eob_group_start.size()) + 3>, sizes> runs{};
     for (size_t size = 0; size < runs.size(); ++size) {
         int const area = 16 << size;
         size_t n = 0;

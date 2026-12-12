@@ -343,6 +343,7 @@ void square_search_matches_sums(std::mt19937& rng) {
         auto reversed = blocks;
         std::ranges::reverse(reversed);
         Block source(64, 64);
+        Block const flat(128, 128);
         for (int trial = 0; trial < 16; ++trial) {
             std::ranges::generate(source.samples, [&] {
                 return static_cast<Sample>(
@@ -350,7 +351,6 @@ void square_search_matches_sums(std::mt19937& rng) {
                 );
             });
             SearchPlane candidate = plane;
-            Block flat(128, 128);
             if (trial < 2) {
                 candidate = {.padded = flat.const_view(), .border_x = 0, .border_y = 0};
                 std::ranges::fill(source.samples, static_cast<Sample>(trial * UINT16_MAX));

@@ -664,7 +664,7 @@ inline void check_tcq_starts(TcqBlockArgs const& args, TcqBlockScratch const& sc
         auto const at = static_cast<size_t>(c);
         int const pos = ctx.scan.scan[at];
         auto const p = static_cast<size_t>(pos);
-        int const width = 1 << static_cast<unsigned>(ctx.bwl);
+        int const width = ctx.seg_eob / ctx.height;
         auto const region = tcq_block::region_of((pos / width) + (pos % width));
         auto const e = static_cast<size_t>(base_ctx_eob(ctx.bwl, ctx.height, c));
         auto const* base = region.lf ? t.base_lf_eob[txs][e].data() : t.base_eob[txs][e].data();
@@ -735,7 +735,8 @@ inline void check_diagonal_starts() {
             }
             auto const start =
                 tcq_block::diagonal_start(static_cast<int>(c), scan[c], txb_bwl(size), height);
-            CHECK(start.diagonal == diagonal && start.low == low);
+            CHECK(start.diagonal == diagonal);
+            CHECK(start.low == low);
         }
     }
 }
@@ -748,7 +749,7 @@ inline void check_tcq_trace(
     TcqBlockPath path,
     int end
 ) {
-    auto const best = std::ranges::min_element(scratch.cost);
+    auto const* const best = std::ranges::min_element(scratch.cost);
     auto lane = static_cast<size_t>(best - scratch.cost.begin());
     if (*best >= tcq_block::dead_cost) {
         CHECK(end == 0);
@@ -766,13 +767,14 @@ inline void check_tcq_trace(
             std::array<int32_t, 4> const choices{
                 static_cast<int32_t>(2 * ((u + 512) / 1024)),
                 static_cast<int32_t>(2 * ((u + 768) / 1024)),
-                static_cast<int32_t>(2 * (u / 1024) + 1),
-                static_cast<int32_t>(2 * ((u + 256) / 1024) + 1),
+                static_cast<int32_t>((2 * (u / 1024)) + 1),
+                static_cast<int32_t>((2 * ((u + 256) / 1024)) + 1),
             };
             size_t const i = static_cast<size_t>(2 * (coded % 2)) + (before / 4);
             level = std::min(choices[i], tcq_block::largest_level[i]);
         }
-        CHECK(path.level[c] == level && path.state[c] == tcq_block::lane_state[before]);
+        CHECK(path.level[c] == level);
+        CHECK(path.state[c] == tcq_block::lane_state[before]);
         if (from == tcq_block::start_mark) {
             CHECK(std::cmp_equal(end, c + 1));
             return;

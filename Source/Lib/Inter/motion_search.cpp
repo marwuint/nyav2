@@ -214,7 +214,7 @@ namespace {
 // positive weight, so apply it only to the winners.
 struct SquareSearch {
     static constexpr size_t count = 64 + 16 + 4 + 1;
-    std::array<uint32_t, count> costs;
+    std::array<uint32_t, count> costs{};
     std::array<FullpelMv, count> vectors{};
 
     template<size_t Side, size_t Offset = 0>
