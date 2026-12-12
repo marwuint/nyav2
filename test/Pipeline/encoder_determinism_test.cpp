@@ -961,7 +961,7 @@ int main() {
     );
     identical_for_every_thread_count(
         "gdf search",
-        with_features(std::array{"gdf_level=3"}, false),
+        with_features(std::array{"gdf_level=2"}, false),
         9
     );
     identical_for_every_thread_count("inter tools", inter_tools(), 12);

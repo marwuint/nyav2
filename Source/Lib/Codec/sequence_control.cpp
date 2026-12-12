@@ -253,6 +253,9 @@ constexpr int picture_border = 288;
         return std::unexpected(ConfigError::Tuning);
     }
     DecisionConfig const& decisions = config.decisions;
+    if (!std::ranges::all_of(decisions.feature_overrides, valid_feature_override)) {
+        return std::unexpected(ConfigError::SpeedFeature);
+    }
     if (decisions.full_search_per_mille < 0 || decisions.full_search_per_mille > 1000
         || decisions.map_fallback == PolicyKind::Map) {
         return std::unexpected(ConfigError::Decisions);
@@ -433,6 +436,8 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::Decisions:
         return "full search per mille must be between 0 and 1000, and the map fallback must be "
                "full or preset";
+    case ConfigError::SpeedFeature:
+        return "invalid speed feature, picture class or level (see --help)";
     case ConfigError::DecisionModels:
         return "an embedded decision model does not load";
     case ConfigError::Tuning:

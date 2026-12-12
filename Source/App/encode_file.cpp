@@ -952,12 +952,7 @@ constexpr std::array decision_options{
             },
         .help =
             "set a speed feature's level in place of the preset's, in every picture or in "
-            "intra or inter pictures only, repeatable. Features include large_blocks, ccso_level, "
-            "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
-            "inter_wedge_level, inter_refinemv_level, inter_joint_search, inter_frame_filter, "
-            "partition_none_stop, primary_ref_search, cctx_level, inter_ist_level, "
-            "inter_tx_partition_level, intra_dip_level, intra_mrl_level, subpel_search_level, "
-            "tx_type_level, tx_type_net_inter, tx_type_net_intra",
+            "intra or inter pictures only. Later settings take precedence",
     },
     DecisionOption{
         .name = "--decision-map-in",
@@ -1575,6 +1570,10 @@ std::string usage() {
             std::format("{} {}", option.name, option.value),
             option.help
         );
+    }
+    text += std::format("Speed feature levels (up to {} overrides)\n", max_feature_overrides);
+    for (FeatureOption const& option : feature_options()) {
+        text += std::format("  {:<25} 0 to {}\n", option.name, option.maximum);
     }
     return text;
 }

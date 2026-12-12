@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <utility>
 
 namespace nyav2 {
 
@@ -105,34 +104,42 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 22> settable{
-    {
-        {"ccso_level", &PictureFeatures::ccso_level},
-        {"cdef_level", &PictureFeatures::cdef_level},
-        {"deblock_level", &PictureFeatures::deblock_level},
-        {"gdf_level", &PictureFeatures::gdf_level},
-        {"restoration_level", &PictureFeatures::restoration_level},
-        {"inter_cwp_level", &PictureFeatures::inter_cwp_level},
-        {"inter_wedge_level", &PictureFeatures::inter_wedge_level},
-        {"inter_refinemv_level", &PictureFeatures::inter_refinemv_level},
-        {"inter_joint_search", &PictureFeatures::inter_joint_search},
-        {"inter_frame_filter", &PictureFeatures::inter_frame_filter},
-        {"intra_dip_level", &PictureFeatures::intra_dip_level},
-        {"intra_mrl_level", &PictureFeatures::intra_mrl_level},
-        {"large_blocks", &PictureFeatures::large_blocks},
-        {"partition_none_stop", &PictureFeatures::partition_none_stop},
-        {"primary_ref_search", &PictureFeatures::primary_ref_search},
-        {"subpel_search_level", &PictureFeatures::subpel_search_level},
-        {"cctx_level", &PictureFeatures::cctx_level},
-        {"inter_ist_level", &PictureFeatures::inter_ist_level},
-        {"inter_tx_partition_level", &PictureFeatures::inter_tx_partition_level},
-        {"tx_type_level", &PictureFeatures::tx_type_level},
-        {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
-        {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra},
-    },
-};
+constexpr auto settable = std::to_array<FeatureOption>({
+    {"ccso_level", &PictureFeatures::ccso_level, 3},
+    {"cdef_level", &PictureFeatures::cdef_level, 5},
+    {"deblock_level", &PictureFeatures::deblock_level, 4},
+    {"gdf_level", &PictureFeatures::gdf_level, 2},
+    {"restoration_level", &PictureFeatures::restoration_level, 3},
+    {"inter_cwp_level", &PictureFeatures::inter_cwp_level, 3},
+    {"inter_wedge_level", &PictureFeatures::inter_wedge_level, 3},
+    {"inter_refinemv_level", &PictureFeatures::inter_refinemv_level, 3},
+    {"inter_joint_search", &PictureFeatures::inter_joint_search, 3},
+    {"inter_frame_filter", &PictureFeatures::inter_frame_filter, 6},
+    {"intra_dip_level", &PictureFeatures::intra_dip_level, 2},
+    {"intra_mrl_level", &PictureFeatures::intra_mrl_level, 2},
+    {"large_blocks", &PictureFeatures::large_blocks, 2},
+    {"partition_none_stop", &PictureFeatures::partition_none_stop, 255},
+    {"primary_ref_search", &PictureFeatures::primary_ref_search, 3},
+    {"subpel_search_level", &PictureFeatures::subpel_search_level, 3},
+    {"cctx_level", &PictureFeatures::cctx_level, 2},
+    {"inter_ist_level", &PictureFeatures::inter_ist_level, 1},
+    {"inter_tx_partition_level", &PictureFeatures::inter_tx_partition_level, 3},
+    {"tx_type_level", &PictureFeatures::tx_type_level, 3},
+    {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter, 255},
+    {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra, 255},
+});
 
 } // namespace
+
+std::span<FeatureOption const> feature_options() {
+    return settable;
+}
+
+bool valid_feature_override(FeatureOverride const& value) {
+    auto const* const option = std::ranges::find(settable, value.field, &FeatureOption::field);
+    return option != settable.end() && value.level <= option->maximum
+           && value.pictures <= FeaturePictures::Inter;
+}
 
 std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
     size_t const equals = text.find('=');
@@ -153,14 +160,13 @@ std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
         }
         name = name.substr(0, at);
     }
-    auto const* const field = std::ranges::find(settable, name, [](auto const& entry) {
-        return entry.first;
-    });
+    auto const* const option = std::ranges::find(settable, name, &FeatureOption::name);
     auto const [end, error] = std::from_chars(level.data(), level.data() + level.size(), out.level);
-    if (field == settable.end() || error != std::errc{} || end != level.data() + level.size()) {
+    if (option == settable.end() || error != std::errc{} || end != level.data() + level.size()
+        || out.level > option->maximum) {
         return std::nullopt;
     }
-    out.field = field->second;
+    out.field = option->field;
     return out;
 }
 
