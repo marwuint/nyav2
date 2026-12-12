@@ -43,14 +43,17 @@ ConstPlaneView source_region(
         return reference.subview(left, top, width, height);
     }
     PlaneView const padded(buffer.data(), width, width, height);
+    int const first = std::clamp(-left, 0, width);
+    int const last = std::clamp(reference.width - left, 0, width);
     for (int r = 0; r < height; ++r) {
         int const y = std::clamp(top + r, 0, reference.height - 1);
         auto const src = reference.row(y);
         auto const dst = padded.row(r);
-        for (int c = 0; c < width; ++c) {
-            dst[static_cast<size_t>(c)] =
-                src[static_cast<size_t>(std::clamp(left + c, 0, reference.width - 1))];
+        std::fill_n(dst.begin(), first, src.front());
+        if (last > first) {
+            std::copy_n(src.begin() + (left + first), last - first, dst.begin() + first);
         }
+        std::fill(dst.begin() + last, dst.end(), src.back());
     }
     return padded;
 }
