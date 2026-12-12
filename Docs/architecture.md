@@ -213,6 +213,10 @@ tools/bench.py run --name svtav1-p6 --qps 23 31 39 47 \
 | `butteraugli_3norm` | no | Vship (Vulkan) |
 | `xpsnr` | yes | ffmpeg `xpsnr` |
 | `vmaf` | yes | libvmaf `vmaf` |
+| `vmaf_neg` | yes | libvmaf `vmaf`, model `vmaf_v0.6.1neg`, in the same run as `vmaf` |
+| `cvvdp` | yes | Vship (Vulkan), JOD |
+
+CVVDP (ColorVideoVDP) is temporal: one Vship handler sees the pictures in order and returns the score of the sequence so far, so the clip value is the last one, not a mean (Vship's `doc/CVVDP.md`). It uses the `standard_fhd` display (24-inch 1920x1080, 200 cd/m^2, 250 lux, 0.6 m), Vship's default, with no resize to the display, and the frame rate of the source Y4M. It has no CPU fallback. `tools/bench.py rescore` adds `cvvdp` and `vmaf_neg` to the points of a finished batch without encoding again.
 
 Vship is the default because it is much faster than libjxl. On eight 1080p frames (frame 0 of `blue_sky`, `crowd_run` and `old_town_cross`, frame 47 of `sintel_trailer`, each encoded by SVT-AV1 preset 8 at CRF 38 and 58), Vship's SSIMULACRA2 averaged 1.4 points below libjxl and was at most 4.3 below. Butteraugli's 3-norm differed by at most 0.12. The tools then were ffmpeg 8.1.3, libjxl `00f73b0`, Vship 5.1.2 `91d03ec`, libvmaf 3.2.0 `69c81c9` and fssimu2 0.2.0 `9883fc8`. `fssimu2` truncates to 8 bits and is the last SSIMULACRA2 fallback, not a 10-bit substitute. Pass `--backend ssimulacra2=libjxl --backend butteraugli=libjxl` for the reference values. `tools/metrics.py validate` reprints the per-frame comparison.
 

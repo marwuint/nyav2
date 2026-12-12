@@ -15,6 +15,16 @@ Metrics (the key is the name in a bench result):
     butteraugli_3norm  lower is better, mean of the per-frame 3-norms (`butteraugli_max` too)
     xpsnr              higher is better, (4 Y + U + V) / 6 dB of the pooled XPSNR planes
     vmaf               higher is better, mean of the per-frame scores (model vmaf_v0.6.1)
+    vmaf_neg           higher is better, mean of the per-frame scores (model vmaf_v0.6.1neg, the
+                       "no enhancement gain" model); `vmaf` and `vmaf_neg` share one `vmaf` run
+    cvvdp              higher is better, ColorVideoVDP in JOD units (0 to 10) on the GPU through
+                       Vship, for the `standard_fhd` display (see CVVDP_DISPLAY)
+
+CVVDP is temporal. One handler sees every picture in order, and the value it returns at picture N
+is the score of the sequence from picture 0 to N (Vship's doc/CVVDP.md: "only the last score
+should be used"; Vship_ComputeCVVDP: "ideally ... only at the very last frame submitted you take
+the score"). So the per-frame list of `cvvdp` is a running score and the clip value is its last
+entry, not a mean (`CUMULATIVE`, `pool`). The frame rate comes from the Y4M header of the source.
 
 Every backend gets the YUV samples of the Y4M files at their own bit depth, except `fssimu2`,
 which converts them to 8 bit first (see Docs/architecture.md). The colour assumptions are those
@@ -55,6 +65,8 @@ AXES = {
     "psnr_y": ("", True),
     "ssim_y_db": ("", True),
     "vmaf": ("vmaf", True),
+    "vmaf_neg": ("vmaf_neg", True),
+    "cvvdp": ("cvvdp", True),
     "ssimulacra2": ("ssimulacra2", True),
     "butteraugli_3norm": ("butteraugli", False),
     "xpsnr": ("xpsnr", True),
@@ -66,7 +78,11 @@ AXES = {
 DEFAULT_BACKENDS = {
     "ssimulacra2": "vship-vulkan",
     "butteraugli": "vship-vulkan",
+    "cvvdp": "vship-vulkan",
 }
+
+# Metrics whose per-frame value is the score of the sequence so far: the clip value is the last.
+CUMULATIVE = frozenset({"cvvdp"})
 
 # The most processes that use the GPU at once, on the whole machine: every process that runs a
 # GPU backend takes one of this many slots first (`gpu_slot`). Vship hangs when about eleven
@@ -84,6 +100,14 @@ GPU_INIT_ATTEMPTS = 4
 # The viewing condition of an SDR display, in nits; libjxl's butteraugli uses the same.
 BUTTERAUGLI_INTENSITY = 80.0
 
+# CVVDP's display model: Vship's `standard_fhd`, which is also the default of its FFVship front
+# end (doc/FFVship.md, `--displayModel`): a 24-inch 1920x1080 monitor, 200 cd/m^2 peak, contrast
+# 1000, 250 lux ambient light, seen from 0.6 m (2 x display height). The picture is not resized
+# to the display (FFVship's `--resizeToDisplay` is off by default); Vship applies the display's
+# pixels per degree to the source size, so 4K clips are judged as larger than the screen.
+CVVDP_DISPLAY = "standard_fhd"
+CVVDP_RESIZE_TO_DISPLAY = False
+
 
 # ---- Y4M input -----------------------------------------------------------------------------
 
@@ -96,6 +120,7 @@ class Y4m:
     bit_depth: int
     subsampling: tuple[int, int]  # log2 of the chroma reduction in x and y
     header_size: int
+    fps: float = 0.0  # 0 when the header has no usable frame rate
 
     @property
     def chroma_size(self) -> tuple[int, int]:
@@ -149,7 +174,10 @@ def read_y4m(path: Path) -> Y4m:
     if not match:
         raise ValueError(f"{path}: unsupported colour space C{colour}")
     sub = {"420": (1, 1), "422": (1, 0), "444": (0, 0)}[match[1]]
-    return Y4m(path, width, height, int(match[2] or 8), sub, len(header))
+    rate = next((f[1:] for f in fields if f[0] == "F"), "0:0")
+    numerator, _, denominator = rate.partition(":")
+    fps = int(numerator) / int(denominator) if int(denominator or 0) else 0.0
+    return Y4m(path, width, height, int(match[2] or 8), sub, len(header), fps)
 
 
 def check_pair(source: Y4m, decoded: Y4m, frames: int) -> None:
@@ -179,6 +207,11 @@ class Result:
 class Backend:
     metric = ""
     name = ""
+
+    @property
+    def groups(self) -> tuple[str, ...]:
+        """The metric groups this backend scores; a bench result records its name for each."""
+        return (self.metric,)
 
     def problem(self) -> str | None:
         """Why this backend cannot run here, or None."""
@@ -249,8 +282,20 @@ class XpsnrFfmpeg(Backend):
 
 
 class VmafCli(Backend):
+    """libvmaf's command line. One run scores every model in `models`, each under its own name."""
+
     metric = "vmaf"
     name = "libvmaf"
+    # Result name to built-in model version.
+    models = {"vmaf": "vmaf_v0.6.1"}
+
+    def __init__(self, models: dict[str, str] | None = None) -> None:
+        if models is not None:
+            self.models = models
+
+    @property
+    def groups(self) -> tuple[str, ...]:
+        return tuple(self.models)
 
     def binary(self) -> str | None:
         return str(VMAF) if VMAF.exists() else shutil.which("vmaf")
@@ -263,14 +308,33 @@ class VmafCli(Backend):
         with tempfile.TemporaryDirectory() as work:
             report = Path(work) / "vmaf.json"
             command = [self.binary(), "--reference", str(source), "--distorted", str(decoded)]
-            command += ["--frame_cnt", str(frames), "--model", "version=vmaf_v0.6.1"]
+            command += ["--frame_cnt", str(frames)]
+            for name, version in self.models.items():
+                command += ["--model", f"version={version}:name={name}"]
             command += ["--threads", "1", "--json", "--output", str(report), "--quiet"]
             subprocess.run(command, check=True, capture_output=True)
             data = json.loads(report.read_text())["frames"]
-        values = [float(frame["metrics"]["vmaf"]) for frame in data]
-        if len(values) != frames:
-            raise RuntimeError(f"vmaf scored {len(values)} frames, expected {frames}")
-        return Result({"vmaf": values}, time.monotonic() - start)
+        values = {name: [float(frame["metrics"][name]) for frame in data] for name in self.models}
+        for name, scores in values.items():
+            if len(scores) != frames:
+                raise RuntimeError(f"vmaf scored {len(scores)} frames of {name}, expected {frames}")
+        return Result(values, time.monotonic() - start)
+
+
+class VmafNegCli(VmafCli):
+    """VMAF-NEG alone, for a run that does not ask for plain VMAF."""
+
+    metric = "vmaf_neg"
+    models = {"vmaf_neg": "vmaf_v0.6.1neg"}
+
+
+def merge_vmaf(backends: list[Backend]) -> list[Backend]:
+    """One `vmaf` run for VMAF and VMAF-NEG together, in the place of the first of them."""
+    found = [b for b in backends if isinstance(b, VmafCli)]
+    if len(found) < 2:
+        return backends
+    merged = VmafCli({name: v for b in found for name, v in b.models.items()})
+    return [merged if b is found[0] else b for b in backends if b not in found[1:]]
 
 
 # ---- Vship through its C API ---------------------------------------------------------------
@@ -318,6 +382,19 @@ class _InitButteraugli(ctypes.Structure):
     ]
 
 
+class _InitCvvdp(ctypes.Structure):
+    _fields_ = [
+        ("struct_type", ctypes.c_int),
+        ("source", _Colorspace),
+        ("distorted", _Colorspace),
+        ("fps", ctypes.c_float),
+        ("resize_to_display", ctypes.c_bool),
+        ("model_key", ctypes.c_char_p),
+        ("model_config_json", ctypes.c_char_p),
+        ("gpu_id", ctypes.c_int),
+    ]
+
+
 class _ScoreSsimulacra2(ctypes.Structure):
     _fields_ = [("struct_type", ctypes.c_int), ("score", ctypes.c_double)]
 
@@ -328,6 +405,15 @@ class _ScoreButteraugli(ctypes.Structure):
         ("norm_q", ctypes.c_double),
         ("norm3", ctypes.c_double),
         ("norm_inf", ctypes.c_double),
+        ("distortion_map", ctypes.c_void_p),
+        ("distortion_stride", ctypes.c_int64),
+    ]
+
+
+class _ScoreCvvdp(ctypes.Structure):
+    _fields_ = [
+        ("struct_type", ctypes.c_int),
+        ("score", ctypes.c_double),
         ("distortion_map", ctypes.c_void_p),
         ("distortion_stride", ctypes.c_int64),
     ]
@@ -347,8 +433,10 @@ class _DeviceInfo(ctypes.Structure):
 
 VSHIP_INIT_SSIMULACRA2 = 1
 VSHIP_INIT_BUTTERAUGLI = 2
+VSHIP_INIT_CVVDP = 3
 VSHIP_SCORE_SSIMULACRA2 = 4
 VSHIP_SCORE_BUTTERAUGLI = 5
+VSHIP_SCORE_CVVDP = 6
 VSHIP_SAMPLE = {8: 2, 9: 3, 10: 5, 12: 7, 14: 9, 16: 11}
 VSHIP_BT709 = 1
 VSHIP_SRGB = 13
@@ -484,6 +572,8 @@ class VshipLibrary:
 class VshipBackend(Backend):
     name = "vship-vulkan"
 
+    fps = 0.0  # of the pictures; `run_files` takes it from the source, for the temporal metrics
+
     def __init__(self, gpu: int | None = None) -> None:
         self.gpu = gpu
 
@@ -548,6 +638,7 @@ class VshipBackend(Backend):
         that does."""
         reference, distorted = read_y4m(source), read_y4m(decoded)
         check_pair(reference, distorted, frames)
+        self.fps = reference.fps
         return self.run_in_slot(
             VshipLibrary(VSHIP_LIBRARY),
             vship_colorspace(reference),
@@ -652,6 +743,34 @@ class ButteraugliVship(VshipBackend):
             "butteraugli_3norm": sum(norms) / len(norms),
             "butteraugli_max": scores[0].norm_inf,  # type: ignore[attr-defined]
         }
+
+
+class CvvdpVship(VshipBackend):
+    """ColorVideoVDP; the per-frame values are running scores (see `CUMULATIVE`).
+
+    The handler keeps the temporal filter history and the score accumulation, so it must see
+    the pictures in order and be the only one for the clip.
+    """
+
+    metric = "cvvdp"
+
+    def init_structs(self, source: _Colorspace, decoded: _Colorspace, gpu: int):
+        if not 0 < self.fps <= 1000:
+            raise ValueError("CVVDP needs the frame rate of the source from its Y4M header")
+        init = _InitCvvdp(
+            VSHIP_INIT_CVVDP,
+            source,
+            decoded,
+            self.fps,
+            CVVDP_RESIZE_TO_DISPLAY,
+            CVVDP_DISPLAY.encode(),
+            None,
+            gpu,
+        )
+        return [(init, _ScoreCvvdp(VSHIP_SCORE_CVVDP, 0.0, None, 0))]
+
+    def read(self, scores: list[ctypes.Structure]) -> dict[str, float]:
+        return {"cvvdp": scores[0].score}  # type: ignore[attr-defined]
 
 
 # ---- libjxl reference tools, one PNG pair per frame ----------------------------------------
@@ -790,8 +909,10 @@ BACKENDS: list[Backend] = [
     ButteraugliVship(),
     XpsnrFfmpeg(),
     VmafCli(),
+    VmafNegCli(),
+    CvvdpVship(),
 ]
-METRICS = ("ssimulacra2", "butteraugli", "xpsnr", "vmaf")
+METRICS = ("ssimulacra2", "butteraugli", "xpsnr", "vmaf", "vmaf_neg", "cvvdp")
 
 
 def pick(metric: str, preferred: dict[str, str]) -> tuple[Backend | None, list[str]]:
@@ -812,8 +933,11 @@ def pick(metric: str, preferred: dict[str, str]) -> tuple[Backend | None, list[s
 
 
 def pool(frames: dict[str, list[float]]) -> dict[str, float]:
-    """The mean of each metric's per-frame values."""
-    return {key: sum(values) / len(values) for key, values in frames.items()}
+    """The mean of each metric's per-frame values; the last value of a running score."""
+    return {
+        key: values[-1] if key in CUMULATIVE else sum(values) / len(values)
+        for key, values in frames.items()
+    }
 
 
 @dataclass
@@ -834,7 +958,7 @@ def plan(
         skipped += notes
         if backend is not None:
             backends.append(backend)
-    return backends, skipped
+    return merge_vmaf(backends), skipped
 
 
 def measure(backends: list[Backend], source: Path, decoded: Path, frames: int) -> Measurement:

@@ -3,6 +3,7 @@
 
     tools/bench.py run --name NAME --encoder TEMPLATE --decoder TEMPLATE [--qps ...] [CLIP ...]
     tools/bench.py batch SPEC.json [--jobs N] [--timeout SECONDS] [--foreground]
+    tools/bench.py rescore SPEC.json [--out OUT] [--metrics cvvdp,vmaf_neg] [--jobs N]
     tools/bench.py compare REFERENCE.json TEST.json [TEST.json ...]
     tools/bench.py selftest
 
@@ -12,7 +13,8 @@ switches, its user-space cycles, instructions and L1 data-cache load misses and 
 (from `perf stat`, when perf is usable; else a note on standard error and no counters), the
 payload bytes of the bitstream (the IVF container excluded), the mean clock (cycles per CPU
 second), and these scores of the decoded pictures against the source: PSNR and SSIM from
-ffmpeg, then SSIMULACRA2, Butteraugli, XPSNR and VMAF from `tools/metrics.py`. Metrics whose
+ffmpeg, then SSIMULACRA2, Butteraugli, XPSNR, VMAF, VMAF-NEG and CVVDP (ColorVideoVDP, JOD;
+the value of the last frame, which scores the whole sequence) from `tools/metrics.py`. Metrics whose
 tool is missing are skipped, with the reason on standard error; `--metrics` and `--backend`
 choose among them. A template is a command line with the fields `{input}`, `{output}`, `{qp}`
 and `{frames}`; the decoder template reads the bitstream as `{input}` and must write a Y4M file
@@ -46,6 +48,13 @@ cannot poll with `sleep` and then `tail` (that shape is rejected). Wait with
 again to resume. `run` without `--qps` measures 110, 145, 180 and 210; the speed and
 feature recipes pass `--qps 105 125 145 165`.
 
+`rescore` adds metrics to the points a batch already measured, without encoding. For each row,
+clip and QP of the spec that has a point file and a bitstream under `OUT`, it decodes the
+bitstream with the row's decoder, scores the requested `--metrics` (default `cvvdp,vmaf_neg`)
+that the point lacks, merges them into the point file and rewrites `NAME.json`. The metric
+backends are added to the `backends` of the result file. A point without a bitstream is
+reported and skipped. `--jobs` (default 2) is how many points are rescored at once.
+
 `compare` prints one row per clip and one for all clips: the encode time and the cycles
 relative to the reference, and the BD-rate for each metric. It names and skips a clip with
 fewer than two points in either row, and warns when the rows came from different batches,
@@ -57,7 +66,7 @@ interpolant of log(bytes) over the metric, integrated over the quality range tha
 cover.
 
 `selftest` checks the interpolation and the BD-rate arithmetic on constructed curves, the
-counter parsing, the handling of partial rows and the batch plan.
+counter parsing, the handling of partial rows, the batch plan and `rescore`.
 Docs/architecture.md gives the command lines for the reference encoders.
 """
 
@@ -419,6 +428,14 @@ class Row:
     runs: int = 1
 
 
+def decode_stream(row: Row, stream: Path, decoded: Path, frames: int) -> None:
+    """Decodes `stream` to the Y4M file `decoded` with the row's decoder and checks its length."""
+    decode = shlex.split(row.decoder.format(input=str(stream), output=str(decoded)))
+    subprocess.run(decode, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if y4m_frame_count(decoded) != frames:
+        raise BenchError(f"{decoded}: {y4m_frame_count(decoded)} frames, expected {frames}")
+
+
 @contextlib.contextmanager
 def affinity(threads: tuple[int, ...]) -> Iterator[None]:
     """Restricts this thread, and the processes it starts, to `threads`."""
@@ -448,12 +465,9 @@ def measure_point(
     decoded = work / f"{clip.stem}-qp{qp}.y4m"
     fields = {"input": str(clip), "qp": qp, "frames": frames}
     encode = shlex.split(row.encoder.format(output=str(stream), **fields))
-    decode = shlex.split(row.decoder.format(input=str(stream), output=str(decoded)))
     with affinity(core.threads):
         runs = [timed(encode, cpu, timeout) for _ in range(row.runs)]
-        subprocess.run(decode, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if y4m_frame_count(decoded) != frames:
-            raise BenchError(f"{decoded}: {y4m_frame_count(decoded)} frames, expected {frames}")
+        decode_stream(row, stream, decoded, frames)
         scores = metrics.measure(backends, clip, decoded, frames)
         measured = quality(clip, decoded, frames)
     decoded.unlink()
@@ -525,7 +539,7 @@ def result_record(row: Row, batch: str, cpu: str, counters: str, backends, skipp
         "runs": row.runs,
         "batch": batch,
         "counters": counters,
-        "backends": {b.metric: b.name for b in backends},
+        "backends": {group: b.name for b in backends for group in b.groups},
         "skipped": skipped,
         "points": points,
     }
@@ -765,6 +779,90 @@ def batch_command(args: argparse.Namespace) -> int:
         for gap in result["missing"]:
             print(f"missing {row.name} {gap['clip']} qp{gap['qp']}: {gap['reason']}", flush=True)
     print(f"batch {batch.id} done", flush=True)
+    return 1 if failed else 0
+
+
+# ---- Rescoring -----------------------------------------------------------------------------
+
+
+def lacks(point: dict, group: str) -> bool:
+    """True when `point` has no value for some axis of the metric group."""
+    return any(axis not in point for axis, (g, _) in metrics.AXES.items() if g == group)
+
+
+def needing(point: dict, backends: list[metrics.Backend]) -> list[metrics.Backend]:
+    """The backends that score a metric group `point` lacks."""
+    return [b for b in backends if any(lacks(point, g) for g in b.groups)]
+
+
+def stream_path(batch: Batch, row: Row, clip: str, qp: int) -> Path:
+    return batch.out / row.name / f"{clip}-qp{qp}.{row.extension}"
+
+
+def rescore_point(task: tuple[int, int, int]) -> str:
+    """One point: decodes its bitstream and adds the requested metrics it lacks; returns a line
+    for the log. Values the point has stay as they are."""
+    assert _BATCH is not None
+    batch = _BATCH
+    row, clip, qp = batch.rows[task[0]], batch.clips[task[1]], task[2]
+    label = f"{row.name} {clip.stem} qp{qp}"
+    try:
+        done, _ = point_files(batch.out, row.name, clip.stem, qp)
+        point = json.loads(done.read_text())
+        needed = needing(point, batch.backends)
+        if not needed:
+            return f"{label}: nothing to do"
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix=".rescore-", dir=batch.out / row.name) as work:
+            decoded = Path(work) / "decoded.y4m"
+            decode_stream(row, stream_path(batch, row, clip.stem, qp), decoded, point["frames"])
+            scores = metrics.measure(needed, clip, decoded, point["frames"])
+        for key, value in scores.pooled.items():
+            point.setdefault(key, value)
+        point["metric_seconds"] = {**scores.seconds, **point.get("metric_seconds", {})}
+        point["per_frame"] = {**scores.frames, **point.get("per_frame", {})}
+        write_atomically(done, json.dumps(point))
+        added = ", ".join(f"{k} {v:.3f}" for k, v in scores.pooled.items())
+        return f"{label}: {added} ({time.monotonic() - started:.0f} s)"
+    except (BenchError, Exception, SystemExit) as error:  # noqa: BLE001 - the rescore goes on
+        return f"{label}: FAILED {error!r}"
+
+
+def rescore_command(args: argparse.Namespace) -> int:
+    batch = make_batch(args)
+    if not batch.backends:
+        raise SystemExit("none of the requested metrics can run here")
+    tasks = []
+    for r, row in enumerate(batch.rows):
+        for c, clip in enumerate(batch.clips):
+            for qp in sorted(batch.row_qps[row.name], reverse=True):
+                done, _ = point_files(batch.out, row.name, clip.stem, qp)
+                if not done.exists() or not needing(json.loads(done.read_text()), batch.backends):
+                    continue
+                if not stream_path(batch, row, clip.stem, qp).exists():
+                    print(f"no bitstream for {row.name} {clip.stem} qp{qp}", flush=True)
+                    continue
+                tasks.append((r, c, qp))
+    print(f"rescore {batch.id}: {len(tasks)} points on up to {args.jobs} jobs", file=sys.stderr)
+    failed = False
+    if tasks:
+        context = multiprocessing.get_context("spawn")
+        with context.Pool(min(args.jobs, len(tasks)), start_worker, (args,)) as pool:
+            for line in pool.imap_unordered(rescore_point, tasks):
+                print(line, flush=True)
+                failed = failed or "FAILED" in line
+    for row in batch.rows:
+        result = assemble_row(batch, row)
+        target = batch.out / f"{row.name}.json"
+        if target.exists():
+            old = json.loads(target.read_text())
+            result["backends"] = {**old.get("backends", {}), **result["backends"]}
+            result["skipped"] = [*old.get("skipped", []), *result["skipped"]]
+            result.update({k: old[k] for k in ("batch", "counters", "cpu") if k in old})
+        elif not result["points"]:
+            continue
+        write_atomically(target, json.dumps(result, indent=2) + "\n")
+    print(f"rescore {batch.id} done", flush=True)
     return 1 if failed else 0
 
 
@@ -1030,9 +1128,114 @@ def selftest_batch() -> None:
     assert chain_plan(qps, {210, 180}, {145: 60}, 120) == [145, 110]
 
 
+def selftest_metrics() -> None:
+    assert metrics.pool({"cvvdp": [9.0, 8.0, 7.5], "vmaf": [1.0, 2.0, 3.0]}) == {
+        "cvvdp": 7.5,
+        "vmaf": 2.0,
+    }
+    merged = metrics.merge_vmaf([metrics.VmafCli(), metrics.XpsnrFfmpeg(), metrics.VmafNegCli()])
+    assert [type(b) for b in merged] == [metrics.VmafCli, metrics.XpsnrFfmpeg], merged
+    assert merged[0].groups == ("vmaf", "vmaf_neg"), merged[0].groups
+    assert len(metrics.merge_vmaf([metrics.VmafNegCli()])) == 1
+    for axis in ("cvvdp", "vmaf_neg"):
+        assert axis in METRICS and metrics.AXES[axis] == (axis, True)
+    with tempfile.TemporaryDirectory() as work:
+        clip = Path(work) / "clip.y4m"
+        clip.write_bytes(b"YUV4MPEG2 W16 H16 F24000:1001 C420p10\n")
+        assert metrics.read_y4m(clip).fps == 24000 / 1001
+        clip.write_bytes(b"YUV4MPEG2 W16 H16 F0:0 C420p10\n")
+        assert metrics.read_y4m(clip).fps == 0.0
+
+
+def selftest_new_axes_compare() -> None:
+    """Results that lack the newer metrics still compare; those that have them print them."""
+    clips = {"a": [110, 145, 180]}
+    old = synthetic_result("old", "one", 1.0, clips)
+    new = synthetic_result("new", "one", 0.5, clips)
+    for result in (old, new):
+        result["backends"] = {"cvvdp": "vship-vulkan", "vmaf_neg": "libvmaf"}
+    for point in new["points"]:
+        point["cvvdp"] = 10 - point["qp"] / 50
+        point["vmaf_neg"] = 100 - point["qp"] / 3
+    header = ["bd_rate_cvvdp_percent", "bd_rate_vmaf_neg_percent"]
+    columns = [f"bd_rate_{m}_percent" for m in METRICS]
+    lines, _ = compare_rows(old, new)
+    cells = dict(zip(columns, lines[-1].split("\t")[4:]))
+    assert [cells[h] for h in header] == ["n/a", "n/a"], lines
+    for point in old["points"]:
+        point["cvvdp"] = 10 - point["qp"] / 50
+        point["vmaf_neg"] = 100 - point["qp"] / 3
+    lines, _ = compare_rows(old, new)
+    cells = dict(zip(columns, lines[-1].split("\t")[4:]))
+    assert all(cells[h] == "+0.00" for h in header), lines
+    new["backends"]["cvvdp"] = "other"
+    cells = dict(zip(columns, compare_rows(old, new)[0][-1].split("\t")[4:]))
+    assert cells["bd_rate_cvvdp_percent"] == "n/a" and cells["bd_rate_vmaf_neg_percent"] == "+0.00"
+
+
+def selftest_rescore() -> None:
+    """`rescore` on a constructed batch: the scorer is replaced, the decoder is `cp`."""
+    frame = b"FRAME\n" + bytes(16 * 16 * 3)
+    y4m = b"YUV4MPEG2 W16 H16 F24:1 C420p10\n" + frame * 2
+    with tempfile.TemporaryDirectory() as work:
+        out = Path(work)
+        clip = out / "clip.y4m"
+        clip.write_bytes(y4m)
+        (out / "r" / "points").mkdir(parents=True)
+        for qp, has_stream in ((100, True), (200, False)):
+            point = {"clip": "clip", "qp": qp, "frames": 2, "bytes": 1000 + qp, "encoder": "enc",
+                     "psnr_y": 40.0, "per_frame": {"vmaf": [1.0, 2.0]}}  # fmt: skip
+            write_atomically(point_files(out, "r", "clip", qp)[0], json.dumps(point))
+            if has_stream:
+                (out / "r" / f"clip-qp{qp}.ivf").write_bytes(y4m)
+        (out / "r.json").write_text(json.dumps({"name": "r", "batch": "old", "counters": "perf",
+                                                "backends": {"vmaf": "libvmaf"}, "points": []}))  # fmt: skip
+        row = Row("r", "enc", "cp {input} {output}")
+        backends = [metrics.CvvdpVship(), metrics.VmafNegCli()]
+        batch = Batch("t", [row], {"r": [100, 200]}, [clip], 2, 60.0, out, backends, [], "perf")
+        global _BATCH
+        _BATCH = batch
+        real_measure = metrics.measure
+        seen: list[Path] = []
+
+        def fake_measure(backends, source, decoded, frames):
+            assert y4m_frame_count(decoded) == 2 and frames == 2
+            seen.append(decoded)
+            return metrics.Measurement(
+                {"cvvdp": 9.5, "vmaf_neg": 80.0},
+                {"cvvdp": [9.9, 9.5], "vmaf_neg": [81.0, 79.0]},
+                {"cvvdp": 0.1, "vmaf_neg": 0.2},
+            )
+
+        metrics.measure = fake_measure
+        try:
+            line = rescore_point((0, 0, 100))
+            assert "cvvdp 9.500" in line and "vmaf_neg 80.000" in line, line
+            point = json.loads(point_files(out, "r", "clip", 100)[0].read_text())
+            assert point["cvvdp"] == 9.5 and point["vmaf_neg"] == 80.0 and point["psnr_y"] == 40.0
+            assert point["per_frame"] == {"vmaf": [1.0, 2.0], "cvvdp": [9.9, 9.5],
+                                          "vmaf_neg": [81.0, 79.0]}, point  # fmt: skip
+            assert point["encoder"] == "enc" and not seen[0].exists() and len(seen) == 1
+            assert "nothing to do" in rescore_point((0, 0, 100)) and len(seen) == 1
+        finally:
+            metrics.measure = real_measure
+            _BATCH = None
+        assert not needing(point, batch.backends)
+        done, _ = point_files(out, "r", "clip", 200)
+        assert needing(json.loads(done.read_text()), batch.backends) == batch.backends
+        assert not stream_path(batch, batch.rows[0], "clip", 200).exists()
+        result = assemble_row(batch, batch.rows[0])
+        assert [p["qp"] for p in result["points"]] == [200, 100], result["points"]
+        assert "cvvdp" in result["points"][1] and "encoder" not in result["points"][1]
+        assert set(result["backends"]) == {"cvvdp", "vmaf_neg"}, result["backends"]
+
+
 def selftest() -> int:
     selftest_bd_rate()
     selftest_comparison()
+    selftest_metrics()
+    selftest_new_axes_compare()
+    selftest_rescore()
     selftest_counters()
     selftest_batch()
     print("selftest passed")
@@ -1046,7 +1249,7 @@ def add_metric_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--metrics",
         default=",".join(metrics.METRICS),
-        help="comma-separated metrics besides PSNR and SSIM (default: all)",
+        help="comma-separated metrics besides PSNR and SSIM (default: all; for rescore: cvvdp,vmaf_neg)",
     )
     parser.add_argument(
         "--backend",
@@ -1101,6 +1304,17 @@ def main() -> int:
     add_metric_options(batch_parser)
     batch_parser.add_argument("--out", type=Path, default=ROOT / "out" / "bench")
     batch_parser.set_defaults(function=batch_command)
+
+    rescore_parser = commands.add_parser(
+        "rescore", help="add metrics to the points of a batch without encoding again"
+    )
+    rescore_parser.add_argument("spec", type=Path, help="the JSON file the batch ran from")
+    rescore_parser.add_argument("--jobs", type=int, default=2, help="points at once (default 2)")
+    add_metric_options(rescore_parser)
+    rescore_parser.add_argument("--out", type=Path, default=ROOT / "out" / "bench")
+    rescore_parser.set_defaults(
+        function=rescore_command, metrics="cvvdp,vmaf_neg", batch=None, frames=0, timeout=0.0
+    )
 
     compare_parser = commands.add_parser("compare", help="time ratio and BD-rate vs a reference")
     compare_parser.add_argument("reference", type=Path)
