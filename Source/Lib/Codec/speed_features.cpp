@@ -35,12 +35,14 @@ constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> ist_group_pruning_ladder{   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> ref_sad_pruning_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> partition_shape_pruning_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> tx_bound_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> intra_rank_pruning_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+// Two 1080p clips at presets 6, 8, 10 and 12. The reference and secondary
+// transform gates missed the rate budget. See the fast decisions report.
+constexpr Ladder<uint8_t> ist_group_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   1,   1,   1};
+constexpr Ladder<uint8_t> ref_sad_pruning_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> shape_pruning_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_bound_pruning_ladder{     0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   0,   0,   0};
+constexpr Ladder<uint8_t> intra_rank_pruning_ladder{   0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   0,   0,   0};
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -270,7 +272,7 @@ PictureFeatures derive_picture_features(
         .ist_group_pruning = ist_group_pruning_ladder[p],
         .partition_flat_exit = partition_flat_exit_ladder[p],
         .ref_sad_pruning = ref_sad_pruning_ladder[p],
-        .partition_shape_pruning = partition_shape_pruning_ladder[p],
+        .partition_shape_pruning = shape_pruning_ladder[p],
         .tx_bound_pruning = tx_bound_pruning_ladder[p],
         .intra_rank_pruning = intra_rank_pruning_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
