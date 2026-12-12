@@ -1088,6 +1088,7 @@ class SuperblockSearch {
         TxQuantizer quantizer = TxQuantizer::Search;
         // With `Search`: how many of the rounded types the trellis quantizes again.
         uint8_t trellis_count = all_candidates;
+        uint8_t refine_margin = no_margin;
         // V: whether U coded a coefficient, a context of V's coefficient syntax.
         bool eob_u_nonzero = false;
         // A cost from which the block is not worth coding.

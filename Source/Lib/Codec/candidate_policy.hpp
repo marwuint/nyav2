@@ -269,6 +269,8 @@ using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
 // Reference lines, mrl_index 1 to 3.
 using MrlCandidates = Candidates<uint8_t, mrl_line_count>;
 using TxPartitionCandidates = Candidates<TxPartition, tx_partition_count>;
+// For transform types refine_margin limits the best rounding's excess over the
+// remaining RD budget before the search tries another type or the trellis.
 using TxTypeCandidates = Candidates<TxType, tx_type_count>;
 using IstCandidates = Candidates<IstChoice, ist_choice_count>;
 // References, by their position in the frame's list (LAST_FRAME is 0).

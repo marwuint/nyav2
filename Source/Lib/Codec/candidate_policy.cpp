@@ -1081,6 +1081,12 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
     if (speed.tx_type_early_exit != 0) {
         out.early_exit = EarlyExit::OnZeroResidual;
     }
+    // AVM search_tx_type, tx_type_prune_level columns 1 and 5. Compare
+    // the best rounded RD with the remaining budget before the trellis.
+    // The corresponding allowances are 2x and 8/7 (rounded to 114%).
+    if (speed.tx_bound_pruning != 0) {
+        out.refine_margin = speed.tx_bound_pruning == 1 ? 100 : 14;
+    }
     out.refine_count = speed.tx_type_trellis_count;
     if (out.items.empty()) {
         // DCT_DCT is in every set, so this happens only for a context the syntax rejects.

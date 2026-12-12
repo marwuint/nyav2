@@ -429,6 +429,23 @@ void luma_pruning_by_rank() {
     CHECK(nyav2::PresetPolicy{}.luma_modes(request).refine_margin == 10);
 }
 
+void transform_bound_after_rounding() {
+    nyav2::DecisionPicture picture;
+    nyav2::TxTypeFeatures request;
+    request.block.picture = &picture;
+    request.legal = 3;
+    auto const keep = [&](uint8_t level, nyav2::RdCost cost) {
+        picture.speed.tx_bound_pruning = level;
+        auto const answer = nyav2::PresetPolicy{}.tx_types(request);
+        return nyav2::within_margin(cost, 100, answer.refine_margin);
+    };
+    CHECK(keep(0, 1000));
+    CHECK(keep(1, 200));
+    CHECK(!keep(1, 201));
+    CHECK(keep(2, 114));
+    CHECK(!keep(2, 115));
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -555,6 +572,7 @@ int main() {
     the_exact_stage_keeps_within_budgets();
     every_override_has_a_range();
     luma_pruning_by_rank();
+    transform_bound_after_rounding();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();

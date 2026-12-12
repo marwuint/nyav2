@@ -814,7 +814,13 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
             census<"tx_type">(to_index(choice.type));
         }
-        if (first_tx_pass(tx, choice)) {
+        bool const stop = first_tx_pass(tx, choice);
+        // An uncodable first transform has no cost to compare.
+        if (search.refine_margin != no_margin && tx.best.cost < infeasible_cost
+            && !within_margin(tx.best.cost, search.bound, search.refine_margin)) {
+            return {};
+        }
+        if (stop) {
             break;
         }
     }

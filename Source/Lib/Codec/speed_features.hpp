@@ -155,6 +155,8 @@ struct PictureFeatures {
 
     // Blocks with a side of 128. 1 tries them, 2 forces them wherever legal.
     uint8_t large_blocks = 0;
+    // End type search before refinement if even the best rounding is far beyond the bound.
+    uint8_t tx_bound_pruning = 0;
     // Tighten the SATD shortlist by rank, then the plain-transform shortlist by RD cost.
     uint8_t intra_rank_pruning = 0;
     // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
