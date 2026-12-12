@@ -73,7 +73,7 @@ run_target('lint-analyze', command: [python, lint, 'analyze'])
 run_target('clones', command: [python, lint, 'clones'])
 run_target('lint', command: [python, lint, 'all'])
 
-foreach tool : ['bench', 'cores', 'builds']
+foreach tool : ['bench', 'cores', 'builds', 'quick_test']
   test(
     tool + '_selftest',
     python,

@@ -50,7 +50,7 @@ struct SuperblockQuantizer {
     // The lambda of `qindex` times the picture's factor (`PictureControl::lambda`), scaled by
     // the superblock's prior, before the policy's scale.
     int64_t rdmult = 0;
-    // The tables of `qindex`, in `qindex_quantizers`.
+    // The tables of `qindex`, shared across sequences unless plane offsets are set.
     QuantizerTables const* tables = nullptr;
 };
 

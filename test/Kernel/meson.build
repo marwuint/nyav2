@@ -16,7 +16,7 @@ test(
       '-DNYAV2_MESON_SIMD_ARCH="' + simd_arch + '"',
     ],
   ),
-  suite: 'Kernel',
+  suite: ['Kernel', 'Slow'],
   timeout: 120,
 )
 
