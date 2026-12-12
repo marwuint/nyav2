@@ -361,6 +361,7 @@ class CoeffRateTables {
   private:
     // The CDFs the rows were built from; only the coefficient members are used.
     FrameContext seen_{};
+    bool built_ = false;
 };
 
 // The O(1) part of `is_codable(block)`: sizes, enums and spans. Levels in range, the inferred

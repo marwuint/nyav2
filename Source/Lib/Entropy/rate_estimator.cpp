@@ -17,14 +17,14 @@ namespace nyav2 {
 
 namespace {
 
-// Rebuilds the rate rows of a FrameContext member whose CDFs differ from `seen`, and records
-// the CDFs it built them from. Returns the number of rows rebuilt.
+// Rebuilds the rate rows of a FrameContext member whose CDFs differ from `seen`, or every row
+// with `all`, and records the CDFs it built them from. Returns the number of rows rebuilt.
 template<class T, size_t K, class Rows>
-int refresh_rows(std::array<T, K> const& live, std::array<T, K>& seen, Rows& rows) {
+int refresh_rows(std::array<T, K> const& live, std::array<T, K>& seen, Rows& rows, bool all) {
     if constexpr (std::is_same_v<T, CdfProb>) {
         constexpr size_t n = K - 4;
         auto const probs = std::span(live).first(n - 1);
-        if (std::ranges::equal(probs, std::span(seen).first(n - 1))) {
+        if (!all && std::ranges::equal(probs, std::span(seen).first(n - 1))) {
             return 0;
         }
         std::ranges::copy(probs, seen.begin());
@@ -33,7 +33,7 @@ int refresh_rows(std::array<T, K> const& live, std::array<T, K>& seen, Rows& row
     } else {
         int rebuilt = 0;
         for (size_t k = 0; k < K; ++k) {
-            rebuilt += refresh_rows(live[k], seen[k], rows[k]);
+            rebuilt += refresh_rows(live[k], seen[k], rows[k], all);
         }
         return rebuilt;
     }
@@ -478,8 +478,11 @@ Rate cctx_type_rate(
 
 int CoeffRateTables::refresh(FrameContext const& fc) {
     int rebuilt = 0;
+    // A CDF of zeros equals the initial `seen_`, so the first call cannot rely on the comparison.
+    bool const all = !built_;
+    built_ = true;
     auto const sync = [&](auto const member, auto& rows) {
-        rebuilt += refresh_rows(fc.*member, seen_.*member, rows);
+        rebuilt += refresh_rows(fc.*member, seen_.*member, rows, all);
     };
     sync(&FrameContext::txb_skip_cdf, txb_skip);
     sync(&FrameContext::v_txb_skip_cdf, v_txb_skip);
