@@ -1528,6 +1528,7 @@ class PassStatsFile {
 
 std::string usage() {
     std::string text = "usage: nyav2enc -i <input.y4m> [options]\n"
+                       "  --help                    print this help and exit\n"
                        "  -i <path>                 input file, YUV4MPEG2\n"
                        "  -o <path>                 output file, IVF\n"
                        "  --frames <n>              stop after n pictures\n"

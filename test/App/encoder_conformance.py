@@ -1388,10 +1388,23 @@ def selected(every_case: list[Case], ranges: str | None) -> list[int]:
     return sorted(index for index in chosen if index < len(every_case))
 
 
+def check_cli(encoder: Path) -> None:
+    """The help action succeeds on stdout and invalid options fail on stderr."""
+    default = subprocess.run([encoder], capture_output=True, check=True)
+    help_text = subprocess.run([encoder, "--help"], capture_output=True)
+    if (help_text.returncode or help_text.stderr or not default.stdout
+            or help_text.stdout != default.stdout):
+        raise conformance.HarnessError("--help must print usage on stdout and exit successfully")
+    unknown = subprocess.run([encoder, "--unknown", "0"], capture_output=True)
+    if not unknown.returncode or unknown.stdout or b"unknown option --unknown" not in unknown.stderr:
+        raise conformance.HarnessError("an unknown option must fail with a diagnostic on stderr")
+
+
 def check(args: argparse.Namespace) -> int:
     encoder = Path(args.encoder)
     if not encoder.is_file():
         raise conformance.HarnessError(f"no encoder at {encoder}")
+    check_cli(encoder)
     avmdec = conformance.find_tool("avmdec", None, Path(args.avm_dir))
     dav2d_path = args.dav2d or Path(args.avm_dir).parent / "dav2d/build/tools/dav2d"
     dav2d = conformance.find_tool("dav2d", str(dav2d_path), Path(args.avm_dir))
