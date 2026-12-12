@@ -13,12 +13,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def changed(base: str) -> list[Path]:
+def changed(base: str | None) -> list[Path]:
     def paths(*args: str) -> list[Path]:
         data = subprocess.check_output(["git", *args], cwd=ROOT)
         return [Path(os.fsdecode(name)) for name in data.split(b"\0") if name]
 
-    return paths("diff", "--name-only", "--no-renames", "-z", base, "--") + paths(
+    # Other agents may have merged into main since the branch was created.
+    revision = [base] if base else ["--merge-base", "main"]
+    return paths("diff", "--name-only", "--no-renames", "-z", *revision, "--") + paths(
         "ls-files", "--others", "--exclude-standard", "-z"
     )
 
@@ -106,7 +108,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-C", type=Path, default=ROOT / "build", help="Meson build directory")
     parser.add_argument("-j", type=int, default=2, help="jobs for both Ninja and Meson (default 2)")
-    parser.add_argument("--base", default="main", help="compare against this revision")
+    parser.add_argument("--base", help="compare against this revision instead of the merge base with main")
     parser.add_argument("--list", action="store_true", help="use existing Meson metadata without building")
     parser.add_argument("paths", nargs="*", type=Path, help="repository-relative paths instead of git diff")
     args = parser.parse_args()
