@@ -409,11 +409,13 @@ void SuperblockSearch::compute_sums() {
 SourceStatistics SuperblockSearch::statistics(PartitionBlock const& block) const {
     int const row_end = std::min(block.mi_row + block_height_mi(block.size), sequence_.mi_rows);
     int const col_end = std::min(block.mi_col + block_width_mi(block.size), sequence_.mi_cols);
-    auto const corner = [&](int row, int col) -> SampleSums const& {
-        int const sx = partition_picture_.ss_x;
-        int const sy = partition_picture_.ss_y;
-        NY_ASSERT(row == sequence_.mi_rows || (row & sy) == 0);
-        NY_ASSERT(col == sequence_.mi_cols || (col & sx) == 0);
+    int const sx = partition_picture_.ss_x;
+    int const sy = partition_picture_.ss_y;
+    int const mi_rows = sequence_.mi_rows;
+    int const mi_cols = sequence_.mi_cols;
+    auto const corner = [this, sx, sy, mi_rows, mi_cols](int row, int col) -> SampleSums const& {
+        NY_ASSERT(row == mi_rows || (row & sy) == 0);
+        NY_ASSERT(col == mi_cols || (col & sx) == 0);
         auto const r = static_cast<size_t>((row - root_.mi_row + sy) >> sy);
         auto const c = static_cast<size_t>((col - root_.mi_col + sx) >> sx);
         return buffers_.sums[(r * grid_stride) + c];
