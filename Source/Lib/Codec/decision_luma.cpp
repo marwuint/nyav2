@@ -347,6 +347,19 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         note.prediction_cost(luma_candidate_index(luma), scores[i]);
     }
     shortlist(out.order, scores, exact);
+    if (answer.exact_margin != no_margin) {
+        size_t kept = 1;
+        while (kept < exact
+               && keep_luma_rank(
+                   scores[out.order[kept]],
+                   scores[out.order.front()],
+                   kept,
+                   answer.exact_margin
+               )) {
+            ++kept;
+        }
+        out.order.resize(kept);
+    }
     return out;
 }
 

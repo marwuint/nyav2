@@ -409,6 +409,26 @@ void every_override_has_a_range() {
     }
 }
 
+void luma_pruning_by_rank() {
+    using nyav2::keep_luma_rank;
+    CHECK(keep_luma_rank(500, 100, 2, nyav2::no_margin));
+    CHECK(keep_luma_rank(0, 0, 0, 33));
+    CHECK(!keep_luma_rank(0, 0, 1, 33));
+    CHECK(keep_luma_rank(149, 100, 2, 100));
+    CHECK(!keep_luma_rank(150, 100, 2, 100));
+    CHECK(!keep_luma_rank(149, 100, 1, 33));
+    nyav2::DecisionPicture picture;
+    nyav2::LumaModeFeatures request;
+    request.block.picture = &picture;
+    picture.speed.intra_rank_pruning = 1;
+    auto const answer = nyav2::PresetPolicy{}.luma_modes(request);
+    CHECK(answer.exact_margin == 100);
+    CHECK(answer.refine_margin == 30);
+    picture.speed.intra_rank_pruning = 2;
+    picture.speed.intra_refine_margin = 10;
+    CHECK(nyav2::PresetPolicy{}.luma_modes(request).refine_margin == 10);
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -534,6 +554,7 @@ void the_exact_stage_keeps_within_budgets() {
 int main() {
     the_exact_stage_keeps_within_budgets();
     every_override_has_a_range();
+    luma_pruning_by_rank();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();

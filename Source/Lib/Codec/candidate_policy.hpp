@@ -98,6 +98,21 @@ inline constexpr uint8_t no_margin = 255;
     return cost - best <= allowed;
 }
 
+// Which luma modes reach plain DCT after sorting by SATD plus signalling cost.
+[[nodiscard]] constexpr bool keep_luma_rank(
+    RdCost score,
+    RdCost best,
+    size_t rank,
+    uint8_t margin
+) {
+    if (margin == no_margin || rank == 0) {
+        return true;
+    }
+    // SVT-AV1 uses strict inequality on the integer percent deviation.
+    auto const threshold = static_cast<RdCost>(margin / rank);
+    return best > 0 && (score - best) * 100 < best * threshold;
+}
+
 // What the search may skip once a candidate is known.
 enum class EarlyExit : uint8_t {
     None,
@@ -119,7 +134,8 @@ enum class EarlyExit : uint8_t {
 // cost exceeds the best of that stage by more than `refine_margin` percent is not refined. The
 // best inter candidate's exact cost counts as one of the plain-transform costs where the search
 // knows it (`intra_after_inter`), so every luma mode may drop out. The inter reference decision
-// reads `exact_margin`, the luma mode decision `refine_margin`.
+// reads `exact_margin`. Luma also uses it divided by the zero-based rank after SATD,
+// before applying `refine_margin` after the plain transform.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;

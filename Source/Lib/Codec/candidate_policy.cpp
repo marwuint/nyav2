@@ -861,6 +861,14 @@ LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) co
     out.exact_count = speed.intra_luma_exact_count;
     out.refine_count = speed.intra_luma_refine_count;
     out.refine_margin = speed.intra_refine_margin;
+    // SVT-AV1 post_mds0_nic_pruning and post_mds2_nic_pruning. The SATD
+    // allowance falls with rank (base 300 or 100 divided by 3 * rank).
+    // Compare the plain-transform RD costs with inter too, where available.
+    if (speed.intra_rank_pruning != 0) {
+        bool const mild = speed.intra_rank_pruning == 1;
+        out.exact_margin = mild ? 100 : 33;
+        out.refine_margin = std::min<uint8_t>(out.refine_margin, mild ? 30 : 15);
+    }
     // The luma shortlist ranks the matrices and conventional predictors together by
     // SATD plus signalling cost. Keep the same budget for the plain-transform stage.
     BlockSize const size = features.block.rect.size;
