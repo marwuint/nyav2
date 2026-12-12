@@ -1031,27 +1031,32 @@ CflCandidates PresetPolicy::cfl_choices(CflFeatures const& features) const {
     // Explicit alphas within `reach` of the fitted ones, every alpha from level 3 on.
     int const reach = speed.intra_cfl_level >= 3 ? 2 * cfl_alphabet_size : speed.intra_cfl_level;
     CflCandidates out;
-    for (size_t i = 0; i < cfl_choice_count; ++i) {
-        CflChoice const choice = cfl_choice_of_index(i);
-        bool keep = false;
-        switch (choice.type) {
-        case CflType::DerivedAlpha:
-            keep = features.cfl_allowed;
-            break;
-        case CflType::MultiHypothesis: {
-            int const directions =
-                speed.intra_mhccp_level >= 2 ? mhccp_direction_count : speed.intra_mhccp_level;
-            keep = features.mhccp_allowed && int{choice.mh_dir} < directions;
-            break;
+    if (features.cfl_allowed) {
+        out.items.push_back({.type = CflType::DerivedAlpha});
+    }
+    if (features.mhccp_allowed) {
+        int const directions =
+            speed.intra_mhccp_level >= 2 ? mhccp_direction_count : speed.intra_mhccp_level;
+        for (int i = 0; i < directions; ++i) {
+            out.items.push_back(
+                {.type = CflType::MultiHypothesis, .mh_dir = static_cast<uint8_t>(i)}
+            );
         }
-        case CflType::Explicit:
-            keep = features.cfl_allowed && is_valid(choice)
-                   && std::abs(choice.alpha_u - features.fitted[0]) <= reach
-                   && std::abs(choice.alpha_v - features.fitted[1]) <= reach;
-            break;
-        }
-        if (keep) {
-            out.items.push_back(choice);
+    }
+    if (features.cfl_allowed) {
+        // Decision maps replay candidates in cfl_choice_index order.
+        int const min_u = std::max(-cfl_alphabet_size, features.fitted[0] - reach);
+        int const max_u = std::min(cfl_alphabet_size, features.fitted[0] + reach);
+        int const min_v = std::max(-cfl_alphabet_size, features.fitted[1] - reach);
+        int const max_v = std::min(cfl_alphabet_size, features.fitted[1] + reach);
+        for (int u = min_u; u <= max_u; ++u) {
+            for (int v = min_v; v <= max_v; ++v) {
+                if (u != 0 || v != 0) {
+                    out.items.push_back(
+                        {.alpha_u = static_cast<int8_t>(u), .alpha_v = static_cast<int8_t>(v)}
+                    );
+                }
+            }
         }
     }
     out.exact_count = speed.intra_cfl_exact_count;

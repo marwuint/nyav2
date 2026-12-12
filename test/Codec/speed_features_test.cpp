@@ -411,6 +411,38 @@ void every_override_has_a_range() {
     }
 }
 
+void fitted_chroma_choices() {
+    nyav2::DecisionPicture picture;
+    picture.speed.intra_cfl_level = 1;
+    picture.speed.intra_mhccp_level = 1;
+    nyav2::CflFeatures request;
+    request.block.picture = &picture;
+    request.cfl_allowed = true;
+    request.mhccp_allowed = true;
+    request.fitted = {-8, 8};
+    nyav2::PresetPolicy const policy;
+    auto const corner = policy.cfl_choices(request);
+    CHECK(corner.items.size() == 6);
+    CHECK(corner.items[0].type == nyav2::CflType::DerivedAlpha);
+    CHECK(corner.items[1].type == nyav2::CflType::MultiHypothesis);
+    CHECK(corner.items[2].alpha_u == -8);
+    CHECK(corner.items[2].alpha_v == 7);
+    CHECK(corner.items.back().alpha_u == -7);
+    CHECK(corner.items.back().alpha_v == 8);
+    request.fitted = {};
+    auto const centre = policy.cfl_choices(request);
+    CHECK(centre.items.size() == 10);
+    for (size_t i = 1; i < centre.items.size(); ++i) {
+        CHECK(nyav2::is_valid(centre.items[i]));
+        CHECK(
+            nyav2::cfl_choice_index(centre.items[i - 1]) < nyav2::cfl_choice_index(centre.items[i])
+        );
+    }
+    picture.speed.intra_cfl_level = 3;
+    picture.speed.intra_mhccp_level = 2;
+    CHECK(policy.cfl_choices(request).items == nyav2::FullPolicy{}.cfl_choices(request).items);
+}
+
 void luma_pruning_by_rank() {
     using nyav2::keep_luma_rank;
     CHECK(keep_luma_rank(500, 100, 2, nyav2::no_margin));
@@ -696,6 +728,7 @@ void the_exact_stage_keeps_within_budgets() {
 int main() {
     the_exact_stage_keeps_within_budgets();
     every_override_has_a_range();
+    fitted_chroma_choices();
     luma_pruning_by_rank();
     transform_bound_after_rounding();
     shape_pruning_preserves_a_split();
