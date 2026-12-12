@@ -100,7 +100,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_inter_ist = sequence.enable_inter_ist;
     // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
     tools.enable_chroma_dctonly = true;
-    tools.enable_inter_ddt = false;
+    tools.enable_inter_ddt = sequence.enable_inter_ddt;
     tools.reduced_tx_part_set = false;
     tools.enable_cctx = sequence.enable_cctx;
     CoefficientTool const coefficient_tool = sequence.decisions.coefficient_tool;

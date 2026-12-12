@@ -435,6 +435,15 @@ constexpr std::array structure_options{
                 "average of the tiles (default)",
     },
     StructureOption{
+        .name = "--inter-ddt",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.enable_inter_ddt);
+            },
+        .help = "use data-driven transforms for inter ADST axes of length 8 or 16 (default 0)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =

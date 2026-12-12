@@ -157,6 +157,8 @@ std::span<Coeff const> SuperblockSearch::transform(TxBlockPlace const& place, Tx
     size_t const coded = coded_coefficients(place.size);
     std::span<Coeff> const coeffs =
         std::span{buffers_.type_coeffs}.subspan(to_index(type) * max_coded_coeffs, coded);
+    // AV2 7.15.4, get_transform_1d_type. Like the inverse, this replaces ADST
+    // and FLIPADST on 8- and 16-point axes only. There are no intraBC blocks here.
     sequence_.kernels->forward_transform_2d(
         ConstResidualView(buffers_.residual.data(), width, width, height),
         coeffs,
@@ -165,7 +167,7 @@ std::span<Coeff const> SuperblockSearch::transform(TxBlockPlace const& place, Tx
             .tx_type = type,
             .bit_depth = sequence_.bit_depth,
             .lossless = false,
-            .use_ddt = false,
+            .use_ddt = inter_block_ && sequence_.enable_inter_ddt,
         }
     );
     return coeffs;
@@ -367,7 +369,7 @@ int64_t SuperblockSearch::reconstruct(
                 .bit_depth = depth,
                 .eob = eob,
                 .lossless = false,
-                .use_ddt = false,
+                .use_ddt = inter_block_ && sequence_.enable_inter_ddt,
             }
         );
     }
