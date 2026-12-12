@@ -1276,14 +1276,17 @@ void margins_keep_what_lies_within() {
     CHECK(nyav2::within_margin(infeasible_cost - 1, infeasible_cost - 1, 254));
 }
 
-// A repeated texture has a good inter predictor. Luma still gets prediction scores,
-// but no plain or refined transform on a block the inter comparison rejects.
+// A repeated texture has a good inter predictor. The inter margin can reject all
+// intra transforms. A cheap inter skip can also save the prediction scores.
 void inter_prediction_can_stop_intra_before_transforms() {
     for (int const preset : {6, 8}) {
         EncoderConfig config = all_intra(128, 64);
         config.intra_period = 32;
         config.preset = preset;
         config.decisions.log = true;
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::intra_inter_pruning, .level = 0}
+        );
         Run const run = encode(config, 2, 1, fill_rings);
         CHECK(run.decisions.size() == 2);
         CHECK(std::ranges::any_of(run.decisions.back().log, [](DecisionRecord const& record) {
@@ -1297,6 +1300,18 @@ void inter_prediction_can_stop_intra_before_transforms() {
                        }
                    );
         }));
+        config.decisions.feature_overrides.back().level = 2;
+        Run const pruned = encode(config, 2, 1, fill_rings);
+        CHECK(same_stream(run, pruned));
+        auto const luma_trials = [](Run const& result) {
+            return std::ranges::count_if(
+                result.decisions.back().log,
+                [](DecisionRecord const& record) {
+                    return record.key.kind == DecisionKind::LumaMode && !record.candidates.empty();
+                }
+            );
+        };
+        CHECK(luma_trials(pruned) < luma_trials(run));
     }
 }
 

@@ -184,7 +184,7 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
     if (large_block(block.size)) {
         return search_large(block, bound, out);
     }
-    BlockFeatures const features = block_features(block);
+    BlockFeatures features = block_features(block);
     if (tools_.allow_intrabc) {
         return search_copy(block, features, bound, out);
     }
@@ -200,6 +200,7 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
         restore_checkpoint(saved);
         LeafOutcome intra;
         RdCost const limit = std::min(bound, best);
+        features.inter_skip = out.leaf.skip;
         census<"inter_skipped">(0, out.leaf.skip);
         RdCost const cost = search_intra(block, features, best, limit, intra);
         census<"intra_beats_skip">(0, out.leaf.skip && cost < limit);

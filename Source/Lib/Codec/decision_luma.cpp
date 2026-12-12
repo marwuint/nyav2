@@ -330,7 +330,8 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     out.order.resize(out.modes.size());
     std::ranges::iota(out.order, size_t{0});
     size_t const exact = stage_size(answer.exact_count, out.modes.size());
-    bool const rank = exact < out.modes.size();
+    bool const filter = inter_score < infeasible_cost && picture_.features.intra_inter_pruning >= 2;
+    bool const rank = exact < out.modes.size() || filter;
     if (!rank && inter_score == infeasible_cost) {
         return out;
     }
@@ -363,9 +364,10 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         out.order.clear();
         return out;
     }
-    if (answer.exact_margin != no_margin) {
+    if (filter || answer.exact_margin != no_margin) {
         size_t kept = 1;
         while (kept < exact
+               && (!filter || within_margin(scores[out.order[kept]], inter_score, margin))
                && keep_luma_rank(
                    scores[out.order[kept]],
                    scores[out.order.front()],
@@ -435,10 +437,20 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     LumaModeCandidates const answer =
         policy_.luma_modes({.block = features, .dip_allowed = allow_dip});
     record(luma_key, to_answer(answer));
+    int const prune =
+        answer.exact_count == all_candidates ? 0 : picture_.features.intra_inter_pruning;
+    // Half a bit per luma sample at the current lambda. Screen pictures
+    // still need the independent palette and identity transform trials.
+    if (prune != 0 && features.inter_skip && !tools_.allow_screen_content_tools
+        && inter_cost <= rdmult_ * block_width(block.size) * block_height(block.size) / 2) {
+        census<"intra_skip_exit">();
+        return {};
+    }
     DecisionNote luma_note = note(luma_key);
     RdCost inter_score = infeasible_cost;
-    if (picture_.features.intra_after_inter >= 2 && answer.refine_margin != no_margin
-        && inter_cost < infeasible_cost && !buffers_.inter_candidates.empty()) {
+    if (picture_.features.intra_after_inter >= 2
+        && (answer.refine_margin != no_margin || prune >= 2) && inter_cost < infeasible_cost
+        && !buffers_.inter_candidates.empty()) {
         // The inter rank stage leaves the cheapest luma SATD plus mode rate first.
         // An unranked list has zero scores.
         RdCost const score = buffers_.inter_candidates.front().score;

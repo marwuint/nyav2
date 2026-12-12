@@ -718,6 +718,7 @@ int main() {
     large_motions_are_found();
     motion_into_the_border_is_taken();
     a_still_picture_is_skipped();
+    an_appearing_patch_is_coded_intra(6);
     an_appearing_patch_is_coded_intra(8);
     an_appearing_patch_is_coded_intra(13);
     a_cross_fade_takes_both_references();
