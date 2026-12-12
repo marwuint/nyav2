@@ -1148,11 +1148,20 @@ class Greedy {
     // Searches scan indices below `end`, then tunes the result; false when no path codes
     // anything.
     bool run(int const end) {
-        end_ = std::max(end_, end);
-        guess_hidden(end);
+        end_ = end;
+        // With at most two candidates, a value below half a step offers only zero.
+        // Skip those starts without moving the search window or losing the forced
+        // level at index 1 of a block that cannot code DC alone.
+        if (options_.candidates <= 2) {
+            while (end_ > (dc_only_ ? 0 : 2)
+                   && facts_.scaled[as_index(scan_[as_index(end_ - 1)])] < int{round_to_nearest}) {
+                --end_;
+            }
+        }
+        guess_hidden(end_);
         int const window_low =
             options_.search_positions > 0 ? std::max(0, end - options_.search_positions) : 0;
-        for (int c = end - 1; c >= 0; --c) {
+        for (int c = end_ - 1; c >= 0; --c) {
             step(c, c >= window_low);
         }
         if (alive_ && !hiding_ && options_.refine_positions > 0) {
@@ -1163,6 +1172,10 @@ class Greedy {
             tune_parity();
         }
         return alive_;
+    }
+
+    [[nodiscard]] int eob() const {
+        return eob_;
     }
 
     [[nodiscard]] int32_t rate() const {
@@ -1511,7 +1524,7 @@ RdoqResult rdoq_quantize(
             facts,
             work,
             out,
-            {.states = {}, .rate = search.rate(), .found = found},
+            {.states = {}, .rate = search.rate(), .found = found, .eob = search.eob()},
             known.rounding
         );
     }();
