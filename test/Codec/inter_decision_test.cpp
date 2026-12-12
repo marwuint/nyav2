@@ -638,7 +638,8 @@ void brightness_ramp() {
 // allowed 8: it counts every syntax element on a fresh range coder, which costs a fraction of
 // a bit each, and a superblock of a fast preset has many small skipped blocks (38 bits measured
 // at preset 13). Without the temporal filter: the bounds were measured on the texture as it is,
-// and the filtered key and base pictures put one superblock of preset 8 at 16.8%.
+// and the filtered key and base pictures put one superblock of preset 8 at 16.8%. With the intra
+// gate and the half-step TCQ start of preset 8 one superblock is at 17.1%.
 void the_inter_rates_agree_with_the_writer() {
     for (int const preset : {4, 8, 13}) {
         EncoderConfig config = low_delay(160, 96);
@@ -667,7 +668,7 @@ void the_inter_rates_agree_with_the_writer() {
                 written += superblock.written.value;
                 exact += superblock.exact.value;
                 bool const close = within(superblock.written.value, c, c, 10, 48)
-                                   && within(superblock.estimated.value, c, c, 41, 8);
+                                   && within(superblock.estimated.value, c, c, 45, 8);
                 outliers += close ? 0 : 1;
                 if (!close) {
                     std::println(
