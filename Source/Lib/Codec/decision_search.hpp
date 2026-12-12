@@ -1934,7 +1934,7 @@ class SuperblockSearch {
 
     // The partitions whose blocks the search can code: PARTITION_NONE for a coded block, any
     // other partition whose parts inside the picture each carry their own chroma.
-    [[nodiscard]] PartitionSet legal_partitions(PartitionBlock const& block) const;
+    [[nodiscard]] PartitionSet legal_partitions(PartitionBlock const& block);
 
     // Codes the cached subtree of `block` again in this visit's context.
     RdCost apply(PartitionBlock const& block);
@@ -2034,6 +2034,7 @@ class SuperblockSearch {
     RdoqOptions tcq_options_;
     std::array<int64_t, 2> trellis_rdmult_{1, 1};
     CoeffCodingFlags coeff_flags_;
+    std::array<PartitionSet, block_size_count> interior_partitions_{};
     std::vector<DecisionRecord>* log_ = nullptr;
     std::vector<DecisionEntry>* answers_ = nullptr;
 #ifdef NYAV2_SEARCH_CENSUS

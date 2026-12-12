@@ -300,7 +300,15 @@ PartitionBlock SuperblockSearch::child(
     return out;
 }
 
-PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) const {
+PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) {
+    // All blocks searched here carry their own chroma and share the root's
+    // tree and region. Away from the picture edge only the size matters.
+    auto& interior = interior_partitions_[to_index(block.size)];
+    bool const coded = is_coded_block(partition_picture_, block);
+    if (coded && interior.size() != 0) {
+        return interior;
+    }
+
     PartitionSet allowed = partition_allowed(partition_picture_, block);
     PartitionType const inferred = inferred_partition(partition_picture_, block);
     if (inferred != PartitionType::Invalid) {
@@ -308,8 +316,7 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
         allowed.insert(inferred);
     } else if (
         sequence_.sdp != 0 && inter_ == nullptr && partition_picture_.ss_y == 0
-        && block_width(block.size) <= 64 && block_height(block.size) <= 64
-        && !is_coded_block(partition_picture_, block)
+        && block_width(block.size) <= 64 && block_height(block.size) <= 64 && !coded
     ) {
         // At a partial 4:2:2 or 4:4:4 edge a chroma merge may cross the
         // frame, and the chroma tree cannot follow luma down to four.
@@ -324,8 +331,7 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
             continue;
         }
         if (partition == PartitionType::None) {
-            if (is_coded_block(partition_picture_, block)
-                && (!large_block(block.size) || allow_large_blocks(picture_.features))) {
+            if (coded && (!large_block(block.size) || allow_large_blocks(picture_.features))) {
                 legal.insert(partition);
             }
             continue;
@@ -339,6 +345,9 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
         if (ok) {
             legal.insert(partition);
         }
+    }
+    if (coded) {
+        interior = legal;
     }
     return legal;
 }
