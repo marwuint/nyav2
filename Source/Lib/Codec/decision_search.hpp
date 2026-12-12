@@ -634,11 +634,14 @@ struct ModeDecisionScratch::Buffers {
     // The levels, cost and reconstruction follow from the key and the residual alone, so a
     // later stage that quantizes the same residual the same way reuses them.
     struct QuantizedTxKey {
+        int64_t residual_sse = 0;
         int x = 0;
         int y = 0;
         TxSize size = TxSize::Tx4x4;
         BlockSize block_size = BlockSize::Block4x4;
         TxChoice choice;
+        uint8_t plane = 0;
+        bool eob_u_nonzero : 1 = false;
         bool trellis : 1 = false;
         bool is_inter : 1 = false;
         // A rectangular intra transform can code IDTX with either scan.
@@ -654,6 +657,9 @@ struct ModeDecisionScratch::Buffers {
     struct QuantizedTx {
         QuantizedTxKey key;
         RdCost cost = 0;
+        // A hit on a rounded block can still be followed by a trellis pass.
+        int64_t rounding = 0;
+        int64_t zero_distortion = 0;
         // The rate in `cost`: the coefficients and the transform type syntax.
         Rate rate;
         int eob = 0;
@@ -1121,9 +1127,8 @@ class SuperblockSearch {
         Rate rate;
         int eob = 0;
         uint8_t context = 0;
-        // The quantizer's own cost of the levels (`RdoqResult::cost`); none for levels taken
-        // from `Buffers::quantized_tx`.
-        std::optional<int64_t> rounding;
+        // The quantizer's cost of these levels.
+        int64_t rounding = 0;
         int64_t zero_distortion = 0;
     };
 
@@ -1160,30 +1165,14 @@ class SuperblockSearch {
     // none. Taking one puts its levels and reconstruction back in the quantize buffers.
     using QuantizedTxKey = ModeDecisionScratch::Buffers::QuantizedTxKey;
     using QuantizedTx = ModeDecisionScratch::Buffers::QuantizedTx;
-    [[nodiscard]] QuantizedTxKey quantized_key(
-        PartitionBlock const& block,
-        TxBlockPlace const& place,
-        TxChoice choice,
-        bool trellis,
-        TxTypeContext const& type_context,
-        CoefficientContexts const& neighbours
-    ) const;
-    [[nodiscard]] QuantizedTx const* find_quantized(
-        PartitionBlock const& block,
-        TxBlockPlace const& place,
-        TxChoice choice,
-        bool trellis,
-        TxTypeContext const& type_context,
-        CoefficientContexts const& neighbours
-    );
+    [[nodiscard]] QuantizedTx const* find_quantized(QuantizedTxKey const& key) const;
     TxCandidate take_quantized(TxBlockPlace const& place, QuantizedTx const& known);
     void keep_quantized(
-        PartitionBlock const& block,
-        TxBlockPlace const& place,
+        QuantizedTxKey const& key,
         TxOutcome const& best,
         uint8_t context,
-        TxTypeContext const& type_context,
-        CoefficientContexts const& neighbours
+        int64_t rounding,
+        int64_t zero_distortion
     );
 
     // In the final pass: commits the rate of the levels `best` chose to the row's state.
@@ -1232,6 +1221,7 @@ class SuperblockSearch {
         bool costed = false;
     };
 
+    void init_quantized(TxBlockSearch& tx);
     // Quantizes `choice` for `tx` (with the trellis or by rounding; `again` is its entry of
     // the first pass on the second), costs the levels and keeps them when cheapest. An
     // infeasible cost when the syntax cannot carry them.
