@@ -344,6 +344,9 @@ void the_lambda_factors_reach_the_search() {
     EncoderConfig base = small();
     base.hierarchical_levels = 3;
     base.lookahead = 0;
+    // Exercise the trellis factors with the trellis itself. The fast preset's
+    // whole-block TCQ search can spend more bits when the luma factor rises.
+    base.decisions.quantizer = nyav2::QuantizerChoice::Trellis;
     Input const input{.picture_count = count, .noise = 6};
     std::vector<Packet> const measured = encode(base, hardware, input);
     check_stream(measured, count);
