@@ -50,7 +50,10 @@ namespace {
 // behind all the superblocks of an older picture. Lower layers unlock more
 // pictures. Within a layer, advance the least advanced wavefront first.
 [[nodiscard]] TaskPriority priority(int workers, size_t stage, int64_t order, int layer, int step) {
-    if (workers == 1) {
+    // Small pools can stay busy draining older pictures first. Spreading
+    // eight workers across all eight coding states touched 217 MiB more
+    // at 1080p without a measurable improvement in throughput.
+    if (workers <= 8) {
         return {.stage = static_cast<int32_t>(stage), .order = order};
     }
     auto const id = static_cast<StageId>(stage);
