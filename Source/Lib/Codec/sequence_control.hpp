@@ -293,7 +293,7 @@ struct EncoderConfig {
     ScreenContent screen_content = ScreenContent::Auto;
     bool palette = true;
     bool intrabc = false;
-    bool fsc = false;
+    std::optional<bool> fsc = std::nullopt;
     // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
     // met over the stream instead of over a moving window.
     int64_t picture_count = 0;

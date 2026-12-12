@@ -165,6 +165,7 @@ void sequence_features_are_valid() {
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;
         CHECK(valid_size);
+        CHECK(features.screen_fsc == (preset < 10));
     }
     CHECK(!nyav2::is_valid(Preset{-1}));
     CHECK(!nyav2::is_valid(Preset{14}));

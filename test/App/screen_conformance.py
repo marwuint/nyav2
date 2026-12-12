@@ -104,15 +104,15 @@ def check_fsc(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: in
     clip = dots(scratch, depth, width, height, 37)
     stream, recon = scratch / "fsc.ivf", scratch / "fsc.yuv"
     results = []
-    for enabled, threads in (("0", 1), ("1", 1), ("1", 4)):
+    for flags, threads in ((["--fsc", "0"], 1), (["--fsc", "1"], 1), ([], 4)):
         encode(encoder, clip, stream, recon, 125, threads, [
-            "--screen-content", "force", "--palette", "0", "--fsc", enabled,
+            "--screen-content", "force", "--palette", "0", *flags,
             "--sb-size", "64", "--preset", "8",
             "--rate-model", "exact" if depth == 8 else "estimated",
         ])
         results.append((stream.read_bytes(), recon.read_bytes()))
     if results[1] != results[2]:
-        raise AssertionError("FSC differs between thread counts")
+        raise AssertionError("default FSC at four threads differs from explicit FSC at one thread")
     if len(results[1][0]) >= len(results[0][0]):
         raise AssertionError("no FSC saving on isolated dots")
     errors = judge(stream, recon, conformance.FrameFormat(width, height, depth), decoders, scratch)

@@ -400,7 +400,8 @@ void check_structure_options(OptionChecks& read) {
     CHECK(read("--screen-content", "force").config.screen_content == nyav2::ScreenContent::Force);
     CHECK(!read("--palette", "0").config.palette);
     CHECK(read("--intrabc", "1").config.intrabc);
-    CHECK(read("--fsc", "1").config.fsc);
+    CHECK(read("--fsc", "1").config.fsc == true);
+    CHECK(read("--fsc", "0").config.fsc == false);
     CHECK(read("--inter-ddt", "1").config.enable_inter_ddt);
     CHECK(!read("--delta-q", "0").config.lookahead_tools.delta_q);
     CHECK(read("--aq", "1").config.lookahead_tools.aq);

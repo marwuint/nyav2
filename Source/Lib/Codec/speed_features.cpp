@@ -99,6 +99,7 @@ constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> narrow_motion_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> screen_fsc_ladder{          1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> screen_scroll_ladder{       1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0};
 // Subtracted from the search levels of pictures no other picture refers to, because their
 // quality does not propagate.
@@ -266,6 +267,7 @@ SequenceFeatures derive_sequence_features(Preset preset) {
         .lookahead = lookahead_ladder[p],
         .two_group_tpl = two_group_tpl_ladder[p] != 0,
         .superblock_size = superblock_size_ladder[p],
+        .screen_fsc = screen_fsc_ladder[p] != 0,
         .ext_partitions = ext_partitions_ladder[p] != 0,
         .uneven_4way_partitions = ext_partitions_ladder[p] != 0 && uneven_4way_ladder[p] != 0,
         .intra_tools =

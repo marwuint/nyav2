@@ -548,7 +548,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.screen_content = config.screen_content;
     seq.palette = config.palette;
     seq.intrabc = config.intrabc;
-    seq.fsc = config.fsc;
+    seq.fsc = config.fsc.value_or(features.screen_fsc);
     seq.rate_control = rate_control_config(config, seq);
     set_lookahead(seq, config, features);
     seq.lambda = tuned_lambda({}, config.tuning);

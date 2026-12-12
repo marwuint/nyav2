@@ -519,9 +519,10 @@ constexpr std::array structure_options{
         .value = "<0|1>",
         .parse =
             [](std::string_view text, EncoderConfig& config) {
-                return parse_switch(text, config.fsc);
+                return parse_switch(text, config.fsc.emplace());
             },
-        .help = "forward skip coding of luma IDTX in screen sequences (default 0)",
+        .help = "forward skip coding of luma IDTX in screen sequences (on at presets 0 to 9 by "
+                "default)",
     },
     StructureOption{
         .name = "--inter-ddt",

@@ -84,6 +84,7 @@ struct SequenceFeatures {
     uint16_t superblock_size = 128;
     // Coding tools the sequence header turns on. A tool that is off here is off for every
     // picture, whatever the picture features say.
+    bool screen_fsc = false; // forward skip coding in screen sequences
     bool ext_partitions = false; // enable_ext_partitions: the 3-way and 4-way partitions
     bool uneven_4way_partitions = false; // enable_uneven_4way_partitions (needs the above)
     IntraToolSet intra_tools{};
