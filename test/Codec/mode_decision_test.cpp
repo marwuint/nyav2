@@ -10,16 +10,41 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <print>
 #include <span>
 #include <utility>
 #include <vector>
+
+namespace {
+std::atomic<size_t> allocations{0};
+} // namespace
+
+// Count allocations during mode decision, including standard library scratch buffers.
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+
+void* operator new(std::size_t size) {
+    allocations.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(size == 0 ? 1 : size)) {
+        return p;
+    }
+    std::abort();
+}
+
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t /*size*/) noexcept {
+    std::free(p);
+}
 
 // Properties of the mode decision search, observed through the encoder and its decision sink:
 // a candidate costs the same whatever was tried before it, the search keeps the cheapest, a
@@ -1537,12 +1562,11 @@ void the_search_picks_secondary_transforms_on_rings() {
     CHECK(total_cost(on) * 50 < total_cost(off) * 49);
 }
 
-// A primary-reference trial must leave the rate of the committed tile alone,
-// including when the writer follows the interleaved luma and chroma walk.
-void tile_trials_preserve_written_rate(int sdp) {
+void check_intra_superblock(int sdp) {
     EncoderConfig config = all_intra(64, 64);
     config.sdp = sdp;
     config.preset = 12;
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
     auto const sequence = nyav2::SequenceControl::create(config);
     CHECK(sequence.has_value());
     if (!sequence) {
@@ -1564,13 +1588,31 @@ void tile_trials_preserve_written_rate(int sdp) {
     picture.reconstruction = buffers.try_acquire();
     picture.qindex = 120;
     picture.features = sequence->picture_features({});
-    fill(picture.source, 1);
+    // Exercise both luma ranking passes, chroma and CfL ranking and the trellis.
+    picture.features.intra_mode_reduction = 1;
+    picture.features.intra_luma_exact_count = 3;
+    picture.features.intra_luma_refine_count = 2;
+    picture.features.intra_chroma_level = 1;
+    picture.features.intra_chroma_exact_count = 2;
+    picture.features.intra_cfl_level = 2;
+    picture.features.intra_cfl_exact_count = 2;
+    picture.features.quantizer_level = 2;
+    picture.features.tx_type_level = 2;
+    fill_chroma_from_luma(picture.source, 1);
     nyav2::MotionFieldScratch field;
     nyav2::ModeDecisionScratch scratch(*sequence);
     load_frame_cdfs(*sequence, picture);
     prepare_mode_decision(*sequence, picture, field);
     prepare_superblock_quantizers(*sequence, picture);
+    // Let the quantized block cache grow once, then reuse the same scratch.
     decide_superblock(*sequence, picture, scratch, 0, 0);
+    picture.coding->recycle();
+    load_frame_cdfs(*sequence, picture);
+    auto const before = allocations.load();
+    decide_superblock(*sequence, picture, scratch, 0, 0);
+    CHECK(allocations.load() == before);
+
+    // A primary-reference trial must leave the committed rate alone on both tree walks.
     auto const& sb = picture.coding->superblocks.front();
     CHECK(sb.sdp_nodes.empty() == (sdp == 0));
     size_t const bytes = tile_bytes(*sequence, picture, 0, {});
@@ -1603,7 +1645,7 @@ void motion_banks_follow_the_inter_grid() {
 
 int main() {
     for (int sdp = 0; sdp <= 3; ++sdp) {
-        tile_trials_preserve_written_rate(sdp);
+        check_intra_superblock(sdp);
     }
     motion_banks_follow_the_inter_grid();
     luma_modes_cost_the_same_whatever_came_before();

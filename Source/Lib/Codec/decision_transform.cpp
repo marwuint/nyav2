@@ -822,8 +822,8 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     // The trellis runs on empty roundings too: skipping them (as svt-av1 does) saves 2% of the
     // time at preset 8 and costs 0.5% BD-rate, 1.8% on one clip (ticket 63).
     if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
-        std::ranges::stable_sort(tx.rounded, {}, &RoundedTx::cost);
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
+        refine_order(tx.rounded, survivors, &RoundedTx::cost);
         for (size_t i = 0; i < survivors; ++i) {
             RoundedTx const& first = tx.rounded[i];
             if (first.choice.type == TxType::Idtx

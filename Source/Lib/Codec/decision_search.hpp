@@ -178,6 +178,38 @@ inline FullPolicy const full_policy{};
     return std::min<size_t>(std::max<size_t>(count, 1), available);
 }
 
+// Shortlist the indices 0..n-1 without stable_sort's temporary allocation.
+// The original index breaks ties, even for the full CfL alphabet.
+template<size_t N>
+void shortlist(
+    std::inplace_vector<size_t, N>& order,
+    std::array<RdCost, N> const& scores,
+    size_t count
+) NY_PRE(count <= order.size()) {
+    std::ranges::partial_sort(
+        order,
+        order.begin() + static_cast<ptrdiff_t>(count),
+        {},
+        [&](size_t i) {
+            return std::pair{scores[i], i};
+        }
+    );
+    order.resize(count);
+}
+
+// The second pass starts in an earlier stage's order. Move each cheapest
+// choice to the front of the remainder without reordering ties.
+template<class T, size_t N, class Score>
+void refine_order(std::inplace_vector<T, N>& choices, size_t count, Score score) NY_PRE(
+    count <= choices.size()
+) {
+    auto first = choices.begin();
+    for (size_t i = 0; i < count; ++i, ++first) {
+        auto const best = std::ranges::min_element(first, choices.end(), {}, score);
+        std::rotate(first, best, best + 1);
+    }
+}
+
 // The coefficients a transform block of `size` codes (at most 32x32).
 [[nodiscard]] inline size_t coded_coefficients(TxSize size) {
     return static_cast<size_t>(coded_tx_width(size)) * static_cast<size_t>(coded_tx_height(size));
