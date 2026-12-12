@@ -405,6 +405,8 @@ def cross_tool_cases(first: int) -> list[Case]:
     tip = ["--preset", "12", "--hierarchical-levels", "2", "--tip", "1", "--scd", "1",
            "--speed-feature", "cdef_level=0"]
     clip, origin = TEXTURE
+    primary = ["--preset", "8", "--hierarchical-levels", "3", "--sb-size", "64", "--aq", "1",
+               "--aq-segments", "on", "--speed-feature"]
     return [
         Case((176, 144), 10, 145, [*screen, "--palette", "0"], frames=5, screen=True),
         Case((176, 144), 10, 145, [*screen, "--palette", "1"], frames=5, screen=True, smaller_than=first),
@@ -415,6 +417,10 @@ def cross_tool_cases(first: int) -> list[Case]:
         Case((176, 144), 10, 145, [*tip, "--tip-output", "0"], frames=9, clip=clip, origin=origin, cut_at=4),
         Case((176, 144), 10, 145, [*tip, "--tip-output", "1"], frames=9, clip=clip, origin=origin, cut_at=4,
              smaller_than=first + 5),
+        # A forced alternative recodes the tile from a different segment predictor.
+        Case((176, 144), 10, 125, [*primary, "primary_ref_search=0"], frames=9, clip=clip, origin=origin),
+        Case((176, 144), 10, 125, [*primary, "primary_ref_search=3"], frames=9, clip=clip, origin=origin,
+             differs_from=first + 7),
     ]
 
 
