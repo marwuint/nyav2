@@ -60,6 +60,18 @@ constexpr std::array<uint8_t, directional_joint_mode_count> default_mode_list_y{
     // clang-format on
 };
 
+template<class T, size_t N>
+constexpr std::array<int, N> inverse_order(std::array<T, N> const& order) {
+    std::array<int, N> index{};
+    for (size_t i = 0; i < N; ++i) {
+        index[static_cast<size_t>(order[i])] = static_cast<int>(i);
+    }
+    return index;
+}
+
+constexpr auto y_mode_position = inverse_order(reordered_y_mode);
+constexpr auto default_directional_index = inverse_order(default_mode_list_y);
+
 // Spec Default_Mode_List_Uv.
 constexpr std::array<UvPredictionMode, chroma_mode_list_size> default_mode_list_uv{
     UvPredictionMode::Dc,
@@ -218,17 +230,37 @@ void write_delta_qindex(Encoder& encoder, FrameContext& fc, IntraBlockSyntax con
     }
 }
 
+// The five non-directional modes always lead the list. Only a directional neighbour
+// on a block at least BLOCK_8X8 in the size order can change the remaining indices.
+[[nodiscard]] int luma_mode_index(IntraBlockSyntax const& block, int const joint, int const ctx) {
+    if (joint < non_directional_mode_count) {
+        return joint;
+    }
+    if (ctx == 0 || to_index(block.size) < to_index(BlockSize::Block8x8)) {
+        auto const direction = static_cast<size_t>(joint - non_directional_mode_count);
+        return non_directional_mode_count + default_directional_index[direction];
+    }
+    auto const list = luma_mode_list(block.size, block.left_joint_mode, block.above_joint_mode);
+    auto const* const found = std::ranges::find(list, joint);
+    NY_ASSERT(found != list.end());
+    return static_cast<int>(found - list.begin());
+}
+
 // AV2 spec 5.20.5.5, the y_mode_set to y_second_mode part (AVM write_intra_luma_mode).
 template<class Encoder>
 void write_luma_mode(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block) {
     int const joint = luma_joint_mode(block.luma.mode, block.luma.angle_delta);
-    std::array<uint8_t, luma_joint_mode_count> const list =
-        luma_mode_list(block.size, block.left_joint_mode, block.above_joint_mode);
-    auto const* const found = std::ranges::find(list, joint);
-    NY_ASSERT(found != list.end());
-    auto const mode_idx = static_cast<int>(found - list.begin());
-    auto const ctx =
-        static_cast<size_t>(y_mode_index_context(block.left_joint_mode, block.above_joint_mode));
+    int const context = y_mode_index_context(block.left_joint_mode, block.above_joint_mode);
+    int const mode_idx = luma_mode_index(block, joint, context);
+    NY_ASSERT(
+        luma_mode_list(
+            block.size,
+            block.left_joint_mode,
+            block.above_joint_mode
+        )[static_cast<size_t>(mode_idx)]
+        == joint
+    );
+    auto const ctx = static_cast<size_t>(context);
     int const mode_set =
         mode_idx < first_mode_count ? 0 : 1 + ((mode_idx - first_mode_count) / second_mode_count);
     encoder.encode_symbol(mode_set, fc.y_mode_set_cdf, intra_mode_set_count);
@@ -486,10 +518,7 @@ void write_dip(Encoder& encoder, FrameContext& fc, IntraBlockSyntax const& block
 } // namespace
 
 int luma_joint_mode(PredictionMode const mode, int const angle_delta) {
-    int position = 0;
-    while (reordered_y_mode[static_cast<size_t>(position)] != mode) {
-        ++position;
-    }
+    int const position = y_mode_position[to_index(mode)];
     if (position < non_directional_mode_count) {
         return position;
     }
