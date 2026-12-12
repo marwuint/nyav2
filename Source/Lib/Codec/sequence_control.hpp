@@ -192,6 +192,7 @@ struct InterToolConfig {
     ToolSwitch global_motion = ToolSwitch::Preset;
     ToolSwitch bawp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
+    ToolSwitch refinemv = ToolSwitch::Preset;
     ToolSwitch tip_output = ToolSwitch::Preset;
     ToolSwitch tip = ToolSwitch::Preset;
     ToolSwitch inter_intra = ToolSwitch::Preset;

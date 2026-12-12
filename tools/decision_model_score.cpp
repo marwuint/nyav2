@@ -843,6 +843,7 @@ class ScoringPolicy final : public CandidatePolicy {
         InterToolSet const inter_tools{
             .cwp = decision.speed.inter_cwp_level != 0,
             .wedge = decision.speed.inter_wedge_level != 0,
+            .refinemv = decision.speed.inter_refinemv_level != 0,
         };
         PictureTraits const traits{
             .is_intra = !picture.inter,

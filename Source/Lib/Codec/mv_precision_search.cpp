@@ -51,7 +51,7 @@ void SuperblockSearch::add_precision_candidates(
         auto const offer = [&](MvPrecision const precision) {
             InterCandidate next = original;
             next.choice.precision = precision;
-            next.choice = codable_choice(next.choice, prediction);
+            next.choice = codable_choice(next.choice, prediction, block.size);
             if (next.choice.mode != original.choice.mode) {
                 return infeasible_cost;
             }

@@ -11,7 +11,7 @@ namespace nyav2::decision {
 void SuperblockSearch::choose_block_filters(PartitionBlock const& block) {
     auto& candidates = buffers_.inter_candidates;
     for (InterCandidate& candidate : candidates) {
-        if (candidate.choice.refs[0] == tip_frame
+        if (candidate.choice.refs[0] == tip_frame || candidate.choice.refinemv != RefineMv::Off
             || candidate.choice.motion >= MotionMode::LocalWarp
             || !switchable_block(block.size, candidate.choice.mode, candidate.choice.skip_mode)) {
             continue;

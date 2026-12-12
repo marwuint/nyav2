@@ -18,7 +18,7 @@ constexpr PictureTraits key{.is_intra = true, .is_reference = true, .temporal_la
 constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
 constexpr nyav2::IntraToolSet all_tools{.cfl = true, .mhccp = true, .mrls = true, .ist = true};
-constexpr nyav2::InterToolSet all_inter_tools{.cwp = true, .wedge = true};
+constexpr nyav2::InterToolSet all_inter_tools{.cwp = true, .wedge = true, .refinemv = true};
 
 // The features of a picture of a sequence with every intra tool on.
 PictureFeatures features(int preset, PictureTraits traits) {
@@ -73,6 +73,7 @@ void ladder_is_monotonic() {
             CHECK(fast.inter_joint_search <= slow.inter_joint_search);
             CHECK(fast.inter_cwp_level <= slow.inter_cwp_level);
             CHECK(fast.inter_wedge_level <= slow.inter_wedge_level);
+            CHECK(fast.inter_refinemv_level <= slow.inter_refinemv_level);
         }
     }
 }
@@ -172,6 +173,7 @@ void sequence_tools_gate_the_levels() {
             );
             CHECK(off.inter_cwp_level == 0);
             CHECK(off.inter_wedge_level == 0);
+            CHECK(off.inter_refinemv_level == 0);
             CHECK(off.intra_cfl_level == 0);
             CHECK(off.intra_mhccp_level == 0);
             CHECK(off.intra_mrl_level == 0);
@@ -300,6 +302,39 @@ void wedge_levels_name_a_plan() {
     }
 }
 
+// The refine MV levels: none; the blocks the syntax refines without a flag, which adds no
+// candidates; then the best compound with a new vector tried refined, then every one.
+void refinemv_levels_name_a_plan() {
+    auto const refined = static_cast<size_t>(nyav2::InterTool::Refined);
+
+    struct Expected {
+        uint8_t candidates;
+        uint8_t margin;
+        uint8_t budget;
+    };
+
+    constexpr std::array<Expected, 4> expected{
+        {
+            {.candidates = 0, .margin = nyav2::no_margin, .budget = 0},
+            {.candidates = 0, .margin = nyav2::no_margin, .budget = 0},
+            {.candidates = 1, .margin = 10, .budget = 1},
+            {.candidates = nyav2::all_candidates, .margin = nyav2::no_margin, .budget = 2},
+        },
+    };
+    for (size_t level = 0; level < expected.size(); ++level) {
+        PictureFeatures const speed{.inter_refinemv_level = static_cast<uint8_t>(level)};
+        nyav2::InterToolPlan const plan = nyav2::inter_tool_plan(speed);
+        CHECK(plan.refine_candidates == expected[level].candidates);
+        CHECK(plan.refine_margin == expected[level].margin);
+        CHECK(plan.exact_budget[refined] == expected[level].budget);
+    }
+    for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
+        CHECK(features(preset, key).inter_refinemv_level == 0);
+        CHECK(features(preset, base).inter_refinemv_level >= 1);
+        CHECK(features(preset, leaf).inter_refinemv_level >= 1);
+    }
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -401,7 +436,7 @@ void the_exact_stage_keeps_within_budgets() {
     CHECK(taken(99, 0, {}) == (Indices{0}));
     // A budget of 0 leaves a tool out; plain candidates have no budget.
     InterToolPlan none;
-    none.exact_budget = {0, 0, 0, 0};
+    none.exact_budget.fill(0);
     CHECK(taken(99, nyav2::no_margin, none) == (Indices{2, 5, 6}));
     // No preset's plan limits the plain candidates.
     constexpr std::array<Scored, 3> plain{{{.score = 1}, {.score = 2}, {.score = 3}}};
@@ -429,6 +464,7 @@ int main() {
     joint_search_levels_name_a_plan();
     cwp_levels_name_a_plan();
     wedge_levels_name_a_plan();
+    refinemv_levels_name_a_plan();
     ladder_is_monotonic();
     model_rules_spare_the_slow_presets();
     sequence_features_are_valid();
