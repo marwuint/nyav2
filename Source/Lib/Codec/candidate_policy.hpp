@@ -112,7 +112,10 @@ inline constexpr uint8_t no_margin = 255;
     }
     // SVT-AV1 uses strict inequality on the integer percent deviation.
     auto const threshold = static_cast<RdCost>(margin / rank);
-    return best > 0 && (score - best) * 100 < best * threshold;
+    // Round up the permitted difference before the strict comparison.
+    // Splitting at the hundreds keeps large RD costs representable.
+    auto const limit = ((best / 100) * threshold) + ((((best % 100) * threshold) + 99) / 100);
+    return best > 0 && score - best < limit;
 }
 
 // What the search may skip once a candidate is known.
@@ -420,7 +423,7 @@ struct PartitionNoneResult {
     // Sum of luma EOBs, an upper bound on the number of nonzero coefficients.
     int eob_sum = 0;
     // Luma reconstruction SSE in each 8x8 quadrant, on request only.
-    std::optional<std::function_ref<std::array<int64_t, 4>()>> quadrant_errors{};
+    std::optional<std::function_ref<std::array<int64_t, 4>()>> quadrant_errors = std::nullopt;
 };
 
 struct LumaModeFeatures {

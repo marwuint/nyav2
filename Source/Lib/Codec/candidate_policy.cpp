@@ -500,7 +500,7 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
         return false;
     }
     auto errors = (*none.quadrant_errors)();
-    int const scale = 1 << (2 * (bit_count(picture.bit_depth) - 8));
+    int64_t const scale = 1U << static_cast<unsigned>(2 * (bit_count(picture.bit_depth) - 8));
     int64_t total = 0;
     for (auto& error : errors) {
         error /= scale;
@@ -508,10 +508,10 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
     }
     int64_t sum = 0;
     for (auto const error : errors) {
-        int64_t const difference = 4 * error - total;
+        int64_t const difference = (4 * error) - total;
         sum += difference * difference;
     }
-    return sum < 64 * 250 * 250;
+    return sum < int64_t{64} * 250 * 250;
 }
 
 // Whether partition `p` of a block keeps to the window [thinnest, widest] of block sides.

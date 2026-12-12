@@ -810,6 +810,9 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .rounded_last = std::nullopt,
         .rounded = {},
     };
+    if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
+        census<"tx_size">(to_index(place.size));
+    }
     for (TxChoice const choice : search.types) {
         // All primary types come first. The secondary types follow, grouped
         // by primary. Preserve the full fallback for an uncodable primary.
@@ -866,15 +869,13 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         }
     }
     TxOutcome& best = tx.best;
-    if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
-        census<"tx_size">(to_index(place.size));
-        if (best.cost < infeasible_cost) {
-            census<"tx_win">();
-            census<"tx_first">(0, best.choice == search.types.front());
-            census<"tx_trellis_win">(0, best.trellis);
-            if (best.choice.sec_tx_type != 0) {
-                census<"ist_win">(best.choice.stx_set);
-            }
+    if (search.quantizer == TxQuantizer::Search && place.plane == 0
+        && best.cost < infeasible_cost) {
+        census<"tx_win">();
+        census<"tx_first">(0, best.choice == search.types.front());
+        census<"tx_trellis_win">(0, best.trellis);
+        if (best.choice.sec_tx_type != 0) {
+            census<"ist_win">(best.choice.stx_set);
         }
     }
     if (place.plane == 0 && !final_ && !tx.best_known && best.cost < infeasible_cost) {

@@ -2007,6 +2007,12 @@ class SuperblockSearch {
     [[nodiscard]] std::span<SquareMotion const> area_motion(PartitionBlock const& block) const;
 
     // Searches the partition tree of `block`; leaves it coded with the best. Returns its cost.
+    [[nodiscard]] bool stop_after_none(
+        PartitionBlock const& block,
+        PartitionFeatures const& features,
+        LeafOutcome const& leaf,
+        RdCost total
+    ) const;
     RdCost search(PartitionBlock const& block, int depth, int rect_depth);
 
     SequenceControl const& sequence_;

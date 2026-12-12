@@ -15,12 +15,6 @@ template<typename T>
 using Ladder = std::array<T, max_preset + 1>;
 
 // clang-format off
-constexpr Ladder<uint8_t> ist_group_pruning_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> partition_flat_exit_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> ref_sad_pruning_ladder{        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> partition_shape_pruning_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> tx_bound_pruning_ladder{       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> intra_rank_pruning_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 //                                              0    1    2    3    4    5    6    7    8    9   10   11   12   13
 constexpr Ladder<uint8_t> hierarchical_levels_ladder{  6,   6,   6,   6,   5,   5,   5,   5,   5,   5,   4,   4,   4,   4};
 constexpr Ladder<uint8_t> lookahead_ladder{           48,  48,  40,  40,  32,  32,  24,  24,  16,  16,   8,   8,   0,   0};
@@ -41,6 +35,12 @@ constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> ist_group_pruning_ladder{   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> ref_sad_pruning_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_shape_pruning_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_bound_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> intra_rank_pruning_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -125,9 +125,11 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "intra_mrl_level", .field = &PictureFeatures::intra_mrl_level, .maximum = 2},
     {.name = "intra_rank_pruning", .field = &PictureFeatures::intra_rank_pruning, .maximum = 2},
     {.name = "tx_bound_pruning", .field = &PictureFeatures::tx_bound_pruning, .maximum = 2},
-    {.name = "partition_shape_pruning",
-     .field = &PictureFeatures::partition_shape_pruning,
-     .maximum = 2},
+    {
+        .name = "partition_shape_pruning",
+        .field = &PictureFeatures::partition_shape_pruning,
+        .maximum = 2,
+    },
     {.name = "ref_sad_pruning", .field = &PictureFeatures::ref_sad_pruning, .maximum = 2},
     {.name = "partition_flat_exit", .field = &PictureFeatures::partition_flat_exit, .maximum = 2},
     {.name = "ist_group_pruning", .field = &PictureFeatures::ist_group_pruning, .maximum = 2},
@@ -146,6 +148,20 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "tx_type_net_inter", .field = &PictureFeatures::tx_type_net_inter, .maximum = 255},
     {.name = "tx_type_net_intra", .field = &PictureFeatures::tx_type_net_intra, .maximum = 255},
 });
+
+void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
+    features.rect_partition_level = lowered(features.rect_partition_level, drop, 0);
+    features.intra_angle_delta_level = lowered(features.intra_angle_delta_level, drop, 0);
+    features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
+    features.tx_type_level = lowered(features.tx_type_level, drop, 0);
+    features.motion_search_level = lowered(features.motion_search_level, drop, 0);
+    // An intra picture keeps its modes (nothing else can code its blocks), and so does an
+    // inter picture whose preset does not reduce them.
+    if (!traits.is_intra && features.intra_mode_reduction != 0) {
+        features.intra_mode_reduction =
+            static_cast<uint8_t>(std::min(features.intra_mode_reduction + drop, 2));
+    }
+}
 
 } // namespace
 
@@ -348,18 +364,7 @@ PictureFeatures derive_picture_features(
         features.partition_child_exit = 0;
     }
     if (!traits.is_reference) {
-        uint8_t const drop = fast_picture_drop_ladder[p];
-        features.rect_partition_level = lowered(features.rect_partition_level, drop, 0);
-        features.intra_angle_delta_level = lowered(features.intra_angle_delta_level, drop, 0);
-        features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
-        features.tx_type_level = lowered(features.tx_type_level, drop, 0);
-        features.motion_search_level = lowered(features.motion_search_level, drop, 0);
-        // An intra picture keeps its modes (nothing else can code its blocks), and so does an
-        // inter picture whose preset does not reduce them.
-        if (!traits.is_intra && features.intra_mode_reduction != 0) {
-            features.intra_mode_reduction =
-                static_cast<uint8_t>(std::min(features.intra_mode_reduction + drop, 2));
-        }
+        reduce_non_reference_search(features, traits, fast_picture_drop_ladder[p]);
     }
     return features;
 }

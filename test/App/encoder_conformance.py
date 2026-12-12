@@ -219,6 +219,20 @@ def cases() -> list[Case]:
         Case(size, depth, FILTER_QP, [*ALL_INTRA, *tiles, *ALL_FILTERS, "--independent-tiles", "1"], judges=("avmdec",))
     )
     matrix += decision_cases(len(matrix))
+    # Replay the pruning hints, including an early end to the partition list.
+    # At preset 8 the primary transform list is fixed for each inter map key.
+    fast = ["--preset", "8", "--speed-feature", "intra_rank_pruning=2",
+            "--speed-feature", "partition_shape_pruning=2", "--speed-feature", "ref_sad_pruning=2",
+            "--speed-feature", "partition_flat_exit=2", "--speed-feature", "tx_bound_pruning=2",
+            "--speed-feature", "ist_group_pruning=2"]
+    clip, origin = TEXTURE
+    record = len(matrix)
+    matrix += [
+        Case((202, 118), 10, 145, [*fast, "--decision-map-out", "{map_out}"],
+             frames=5, clip=clip, origin=origin),
+        Case((202, 118), 10, 145, ["--preset", "8", "--decision-map-in", "{map_in}", "--map-fallback", "full"],
+             frames=5, clip=clip, origin=origin, map_from=record, same_stream_as=record),
+    ]
     matrix += inter_cases(len(matrix))
     matrix += inter_tool_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))

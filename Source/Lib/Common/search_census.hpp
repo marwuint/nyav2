@@ -11,17 +11,16 @@ namespace nyav2 {
 // Sum rows with the same name and index. No synchronization in the hot path.
 template<size_t N>
 struct CensusName {
-    char text[N]{};
+    std::array<char, N> text;
 
-    constexpr CensusName(char const (&name)[N]) {
-        for (size_t i = 0; i < N; ++i) {
-            text[i] = name[i];
-        }
-    }
+    constexpr explicit(false) CensusName(auto const& name)
+        : text(std::to_array(name)) {}
 };
 
-template<CensusName Name>
-void census(size_t index = 0, size_t count = 1) {
+CensusName(auto const& name) -> CensusName<sizeof(name)>;
+
+template<CensusName Name, typename Count = size_t>
+void census(size_t index = 0, Count count = 1) {
 #ifdef NYAV2_SEARCH_CENSUS
     struct Histogram {
         std::array<uint64_t, 256> bins{};
@@ -32,7 +31,7 @@ void census(size_t index = 0, size_t count = 1) {
                     std::fprintf(
                         stderr,
                         "census %s %zu %llu\n",
-                        Name.text,
+                        Name.text.data(),
                         i,
                         static_cast<unsigned long long>(bins[i])
                     );
@@ -42,7 +41,7 @@ void census(size_t index = 0, size_t count = 1) {
     };
 
     static thread_local Histogram histogram;
-    histogram.bins.at(index) += count;
+    histogram.bins.at(index) += static_cast<uint64_t>(count);
 #else
     static_cast<void>(index);
     static_cast<void>(count);
