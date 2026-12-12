@@ -132,7 +132,8 @@ constexpr int64_t percent = 256;
     int64_t decay = unit;
     int64_t score = 0;
     int predicted = 0;
-    for (PassRecord const& record : following.first(std::min<size_t>(16, following.size()))) {
+    for (PassRecord const& record :
+         following.first(std::min<size_t>(max_scene_horizon, following.size()))) {
         FirstPassStats const& stats = record.stats;
         int64_t const blocks = stats.blocks;
         int64_t const inter = blocks - stats.intra_blocks;

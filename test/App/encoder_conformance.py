@@ -706,6 +706,14 @@ def rate_cases(first: int) -> list[Case]:
         Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--rc", "vbr", "--tbr", "150",
                                  "--stats-in", "{stats}", "--scene-transitions", "1"],
              frames=9, pan=(0, 0), repeated_flash=True),
+        # A single successor reproduces the former closed keys at 4 and 6.
+        # With three successors the live detector can see the return at 6.
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--scd", "0", "--force-key", "4,6"],
+             frames=9, pan=(0, 0), repeated_flash=True),
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--scd-horizon", "1"],
+             frames=9, pan=(0, 0), repeated_flash=True, same_stream_as=first + 15),
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0"],
+             frames=9, pan=(0, 0), repeated_flash=True, differs_from=first + 16),
     ]
 
 
@@ -1339,8 +1347,9 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         map_in = scratch / "qindex.bin"
         qindex_map(map_in, case.frames, size, case.qindex_map, index)
     if "{stats}" in case.extra:
+        horizon = ["--scd-horizon", "1"] if case.repeated_flash else []
         conformance.run([setup["encoder"], "-i", cut, "--preset", "12", "--threads", "1",
-                         "--stats", scratch / "pass.stats"], "fast first pass")
+                         *horizon, "--stats", scratch / "pass.stats"], "fast first pass")
     streams = []
     outputs = []
     for threads in THREADS:
@@ -1357,10 +1366,13 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             extra += ["--stats", str(scratch / "second.stats")]
         encode(setup["encoder"], cut, stream, recon, qp, threads, extra)
         if case.repeated_flash:
-            first = detected_cuts(scratch / "pass.stats")
+            if "{stats}" in case.extra and detected_cuts(scratch / "pass.stats") != {4, 6}:
+                return Outcome(conformance.FAIL, [f"{label}: expected first-pass flash cuts at 4 and 6"])
             second = detected_cuts(scratch / "second.stats")
-            if first != {4, 6} or second:
-                return Outcome(conformance.FAIL, [f"{label}: flash cuts {first} then {second}, expected 4,6 then none"])
+            one = "--scd-horizon" in extra and extra[extra.index("--scd-horizon") + 1] == "1"
+            expected = {4, 6} if one else set()
+            if second != expected:
+                return Outcome(conformance.FAIL, [f"{label}: flash cuts {second}, expected {expected}"])
         streams.append((stream.read_bytes(), recon.read_bytes()))
         outputs.append([files[name].read_bytes() for name in ("{map_out}", "{log}") if name in case.extra])
     if any(other[0] != streams[0][0] for other in streams[1:]):

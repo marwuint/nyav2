@@ -102,6 +102,35 @@ void pool_sizes_cover_the_structure() {
     auto const sequence = SequenceControl::create(config);
     CHECK(sequence.has_value());
     CHECK(sequence->structure.levels == 1);
+    CHECK(!sequence->scene.enabled);
+    CHECK(sequence->scene.horizon == 1);
+}
+
+void only_live_random_access_needs_extra_pictures() {
+    EncoderConfig config = valid();
+    config.scene.horizon = 1;
+    auto const original = SequenceControl::create(config);
+    CHECK(original.has_value());
+    for (int const horizon : {1, 2, 3, 8, 16}) {
+        config.scene.horizon = horizon;
+        auto const seq = SequenceControl::create(config);
+        CHECK(seq.has_value());
+        CHECK(seq->scene.horizon == horizon);
+        CHECK(seq->picture_count == original->picture_count + static_cast<size_t>(horizon - 1));
+        CHECK(seq->reconstruction_count == original->reconstruction_count);
+        CHECK(seq->coding_state_count == original->coding_state_count);
+    }
+    config.scene.enabled = false;
+    CHECK(SequenceControl::create(config)->picture_count == original->picture_count);
+    config.scene.enabled = true;
+    config.scene.threshold = 0;
+    CHECK(SequenceControl::create(config)->scene.horizon == 1);
+    config.scene.threshold = 20;
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    auto const low_delay = SequenceControl::create(config);
+    CHECK(low_delay->scene.horizon == 1);
+    config.scene.horizon = 1;
+    CHECK(SequenceControl::create(config)->picture_count == low_delay->picture_count);
 }
 
 // Each wrong setting is reported as itself, with its own message.
@@ -243,6 +272,11 @@ void rejects_bad_scene_and_rate_settings() {
     expects_error(config, ConfigError::SceneDetection);
     config.scene.threshold = 101;
     expects_error(config, ConfigError::SceneDetection);
+    config = valid();
+    for (int const horizon : {0, 17}) {
+        config.scene.horizon = horizon;
+        expects_error(config, ConfigError::SceneDetection);
+    }
     config = valid();
     config.min_key_interval = -1;
     expects_error(config, ConfigError::SceneDetection);
@@ -478,6 +512,7 @@ void tuning_replaces_single_table_values() {
 int main() {
     derives_the_block_grid();
     pool_sizes_cover_the_structure();
+    only_live_random_access_needs_extra_pictures();
     rejects_each_bad_setting();
     rejects_bad_scene_and_rate_settings();
     carries_the_rate_control_settings();

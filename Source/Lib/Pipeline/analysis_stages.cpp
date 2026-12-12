@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <inplace_vector>
 #include <span>
 #include <utility>
 #include <vector>
@@ -103,9 +104,9 @@ class PictureAnalysis final : public ParallelStage {
 // Turns display order into decode order with the prediction structure: holds pictures until
 // the structure plans them, then releases each with its plan, frame type and temporal layer.
 //
-// It keeps the latest picture back until the next one arrives. With both in hand it finishes
-// the first pass of the new one, which reads the source of the one before it, and the scene
-// detector judges the earlier one, which takes the picture after it to tell a flash.
+// Each arrival finishes the first pass of the newest picture. The detector
+// judges the oldest picture once the following window is available. The
+// window is in display order, independent of the coding lookahead.
 class PictureDecision final : public OrderedStage {
   public:
     explicit PictureDecision(SequenceControl const& sequence)
@@ -122,33 +123,21 @@ class PictureDecision final : public OrderedStage {
     }
 
     void process(PicturePtr picture, Emitter& out) override {
-        if (latest_) {
-            first_pass_inter(
-                first_pass_plane(*picture),
-                first_pass_plane(*latest_),
-                *sequence_.kernels,
-                picture->first_pass,
-                motion_,
-                &second_
-            );
-            // Save N-1 for N+1 only around candidates. Two passes can also
-            // see a candidate at N+1 in time to measure its own second reference.
-            auto const records = sequence_.rate_control.first_pass;
-            size_t const after = static_cast<size_t>(picture->display_order) + 1;
-            if (detector_.needs_reference(
-                    picture->first_pass.stats,
-                    after < records.size() ? &records[after].stats : nullptr
-                )) {
-                second_.save(first_pass_plane(*latest_));
-            }
-            plan(std::move(latest_), picture.get(), out);
+        if (!pending_.empty()) {
+            measure(*picture);
         }
-        latest_ = std::move(picture);
+        // A forced key closes the preceding window. Include it as a successor
+        // and keep it for the first decision of the new group.
+        size_t const keep = picture->force_key ? 1 : static_cast<size_t>(sequence_.scene.horizon);
+        pending_.push_back(std::move(picture));
+        while (pending_.size() > keep) {
+            plan(out);
+        }
     }
 
     void flush(Emitter& out) override {
-        if (latest_) {
-            plan(std::move(latest_), nullptr, out);
+        while (!pending_.empty()) {
+            plan(out);
         }
         planner_.finish(plans_);
         release(out);
@@ -156,31 +145,85 @@ class PictureDecision final : public OrderedStage {
     }
 
   private:
-    // Hands `picture` to the structure. `next` is the picture after it, null for none.
-    void plan(PicturePtr picture, PictureControl const* next, Emitter& out) {
-        PassRecord live;
+    void measure(PictureControl& picture) {
+        PictureControl const& previous = *pending_.back();
+        SearchPlane const plane = first_pass_plane(picture);
+        bool const older = pending_.size() >= 2;
+        first_pass_inter(
+            plane,
+            first_pass_plane(previous),
+            *sequence_.kernels,
+            picture.first_pass,
+            motion_,
+            older || !second_.samples.empty() ? &second_ : nullptr
+        );
+        // A live window with at least two predecessors already owns both
+        // pyramids. We now know whether either prediction deserves a search.
+        if (older
+            && detector_.needs_reference(previous.first_pass.stats, &picture.first_pass.stats)) {
+            second_.compare(
+                plane,
+                first_pass_plane(*pending_[pending_.size() - 2]),
+                *sequence_.kernels,
+                picture.first_pass,
+                motion_
+            );
+        }
+        // If we release the previous input now, keep just its coarsest level
+        // when needed on the next arrival. Saved records reveal the next cost.
+        if (sequence_.scene.horizon == 1 || picture.force_key) {
+            auto const records = sequence_.rate_control.first_pass;
+            size_t const after = static_cast<size_t>(picture.display_order) + 1;
+            if (detector_.needs_reference(
+                    picture.first_pass.stats,
+                    after < records.size() ? &records[after].stats : nullptr
+                )) {
+                second_.save(first_pass_plane(previous));
+            }
+        }
+    }
+
+    [[nodiscard]] SceneChange detect() {
+        PictureControl const& picture = *pending_.front();
+        std::inplace_vector<PassRecord, max_scene_horizon> live;
         std::span<PassRecord const> following;
-        if (next != nullptr) {
+        PictureControl const* next = nullptr;
+        if (pending_.size() > 1) {
+            next = pending_[1].get();
             auto const records = sequence_.rate_control.first_pass;
             auto const start = static_cast<size_t>(next->display_order);
             if (start < records.size()) {
-                following = records.subspan(start, std::min<size_t>(16, records.size() - start));
+                following = records.subspan(
+                    start,
+                    std::min<size_t>(max_scene_horizon, records.size() - start)
+                );
             } else {
-                live.stats = next->first_pass.stats;
-                following = std::span(&live, 1);
+                for (auto const& input : std::span(pending_).subspan(1)) {
+                    live.emplace_back().stats = input->first_pass.stats;
+                }
+                following = live;
             }
         }
-        SceneChange const change = detector_.judge(
-            picture->first_pass,
+        return detector_.judge(
+            picture.first_pass,
             next != nullptr ? &next->first_pass : nullptr,
             {
-                .distance = picture->display_order - planner_.last_key(),
+                .distance = picture.display_order - planner_.last_key(),
                 .min_key_interval = sequence_.structure.min_key_interval,
                 .key_interval = sequence_.structure.key_interval,
             },
             following
         );
-        picture->scene_cut = sequence_.scene.enabled && change == SceneChange::Cut;
+    }
+
+    void plan(Emitter& out) {
+        SceneChange const change = sequence_.scene.enabled ? detect() : SceneChange::None;
+        PicturePtr picture = std::move(pending_.front());
+        pending_.erase(pending_.begin());
+        if (!picture) {
+            std::unreachable();
+        }
+        picture->scene_cut = change == SceneChange::Cut;
         FirstPassStats const& stats = picture->first_pass.stats;
         for (int64_t const value : {stats.intra_cost, stats.inter_cost}) {
             picture->digest = digest_mix(picture->digest, static_cast<uint64_t>(value));
@@ -347,8 +390,8 @@ class PictureDecision final : public OrderedStage {
     SequenceControl const& sequence_;
     StructurePlanner planner_;
     SceneDetector detector_;
-    // The picture the scene detector has not judged yet, and the first pass's scratch.
-    PicturePtr latest_;
+    // Pictures not yet judged, including the newest arrival during process().
+    std::inplace_vector<PicturePtr, max_scene_horizon + 1> pending_;
     std::vector<int8_t> motion_;
     FirstPassReference second_;
     // Pictures the structure has not planned yet, in display order.
