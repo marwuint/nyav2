@@ -356,12 +356,9 @@ class Gdf final : public RowFilter {
         for (SuperblockState const& superblock : picture.coding->superblocks) {
             picture.digest = digest_mix(picture.digest, superblock.digest);
         }
-        // In an all-intra stream the filters change no bit of the stream, so the digest holds
-        // their output for the determinism test.
         if (sequence().inter_tools.tip && !picture.is_intra()) {
             choose_tip_output(sequence().for_frame(false), picture);
         }
-        picture.digest = digest_samples(picture.digest, *picture.reconstruction);
         if (reconstructions_ != nullptr) {
             reconstructions_->push(copy_visible(picture));
         }
@@ -375,7 +372,6 @@ class Gdf final : public RowFilter {
         save_motion_field(sequence().for_frame(picture.is_intra()), picture);
         picture.reference->publish_reconstruction(
             std::move(picture.reconstruction),
-            picture.digest,
             filter_memory(picture)
         );
         pipeline_.wake(StageId::PictureManager);
@@ -408,13 +404,19 @@ class EntropyCoding final : public ParallelStage {
 
     [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
         return {
-            .rows = static_cast<int>(sequence_.tiles.size()),
+            .rows = static_cast<int>(sequence_.tiles.size()) + 1,
             .cols = 1,
             .dependency = UnitDependency::None,
         };
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
+        // The determinism digest needs the filtered samples even for all-intra.
+        // They are immutable after publication. Only finish needs the result.
+        if (std::cmp_equal(row, sequence_.tiles.size())) {
+            picture.digest = digest_samples(picture.digest, picture.reference->reconstruction());
+            return;
+        }
         SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
         write_tile(grid, picture, row);
         auto const tile = static_cast<size_t>(row);

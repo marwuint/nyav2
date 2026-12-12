@@ -11,8 +11,8 @@ namespace nyav2 {
 
 using PicturePtr = PoolPtr<PictureControl>;
 
-// The stages in pipeline order. A picture visits every stage once, in this order. The value is
-// also the scheduling priority: a later stage runs first.
+// The stages in pipeline order. A picture visits every stage once, in this order. The scheduler
+// groups the picture manager through encode-decode at one priority.
 enum class StageId : uint8_t {
     ResourceCoordination,
     PictureAnalysis,

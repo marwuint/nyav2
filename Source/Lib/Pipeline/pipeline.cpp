@@ -1,5 +1,7 @@
 #include "Pipeline/pipeline.hpp"
 
+#include "Runtime/worker_trace.hpp"
+
 #include <utility>
 
 namespace nyav2 {
@@ -44,9 +46,28 @@ void ParallelStage::finish(PictureControl& /*picture*/) const {}
 
 namespace {
 
-// A picture has no decode order before the picture decision.
-[[nodiscard]] int64_t priority_order(PictureControl const& picture) {
-    return picture.decode_order >= 0 ? picture.decode_order : picture.display_order;
+// Keep the manager and preparation of newly released pictures from waiting
+// behind all the superblocks of an older picture. Lower layers unlock more
+// pictures. Within a layer, advance the least advanced wavefront first.
+[[nodiscard]] TaskPriority priority(int workers, size_t stage, int64_t order, int layer, int step) {
+    // Small pools can stay busy draining older pictures first. Spreading
+    // eight workers across all eight coding states touched 217 MiB more
+    // at 1080p without a measurable improvement in throughput.
+    if (workers <= 8) {
+        return {.stage = static_cast<int32_t>(stage), .order = order};
+    }
+    auto const id = static_cast<StageId>(stage);
+    if (id == StageId::PictureManager) {
+        return {.stage = static_cast<int32_t>(StageId::EncDec), .order = -1};
+    }
+    if (id >= StageId::RateControl && id <= StageId::EncDec) {
+        return {
+            .stage = static_cast<int32_t>(StageId::EncDec),
+            .step = id == StageId::EncDec ? step : -1,
+            .order = layer,
+        };
+    }
+    return {.stage = static_cast<int32_t>(stage), .order = order};
 }
 
 // Units that become ready when `unit` finishes. Wavefront: the one to its right and the one
@@ -110,6 +131,7 @@ class Pipeline::StageEmitter final : public Emitter {
         , stage_(stage) {}
 
     void emit(PicturePtr picture) override {
+        NY_TRACE("emit", picture->display_order, static_cast<int64_t>(stage_));
         pipeline_.deliver(stage_ + 1, std::move(picture));
     }
 
@@ -131,10 +153,12 @@ void Pipeline::set_stage(StageId id, std::unique_ptr<ParallelStage> stage) {
 }
 
 void Pipeline::push(PicturePtr picture) {
+    NY_TRACE("input", picture->display_order);
     deliver(0, std::move(picture));
 }
 
 void Pipeline::end_of_stream(int64_t picture_count) {
+    NY_TRACE("eos", picture_count);
     total_.store(picture_count);
     // A stage that already consumed every picture is idle and would never notice.
     for (size_t stage = 0; stage < stage_count; ++stage) {
@@ -144,6 +168,9 @@ void Pipeline::end_of_stream(int64_t picture_count) {
             schedule_locked(stage);
         }
     }
+#ifdef NYAV2_TRACE
+    worker_trace::flush();
+#endif
 }
 
 void Pipeline::wake(StageId id) {
@@ -178,7 +205,7 @@ void Pipeline::schedule_locked(size_t stage) {
     }
     node.running = true;
     tasks_.submit(
-        {.stage = static_cast<int32_t>(stage), .order = node.next_key},
+        priority(tasks_.thread_count(), stage, node.next_key, 0, 0),
         {
             .run =
                 [](
@@ -207,15 +234,21 @@ void Pipeline::drain(size_t stage) {
             node.inbox.erase(next);
             ++node.next_key;
             lock.unlock();
+            NY_TRACE("begin", picture->display_order, static_cast<int64_t>(stage));
             node.ordered->process(std::move(picture), out);
+            NY_TRACE("end");
         } else if (node.wake_requested) {
             node.wake_requested = false;
             lock.unlock();
+            NY_TRACE("begin", -1, static_cast<int64_t>(stage), -2);
             node.ordered->wake(out);
+            NY_TRACE("end");
         } else if (!node.flushed && node.next_key == total_.load()) {
             node.flushed = true;
             lock.unlock();
+            NY_TRACE("begin", -1, static_cast<int64_t>(stage), -3);
             node.ordered->flush(out);
+            NY_TRACE("end");
         } else {
             node.running = false;
             return;
@@ -250,9 +283,12 @@ void Pipeline::start_job(size_t stage, PicturePtr picture) {
     }
 }
 
-void Pipeline::submit_unit(Job const& job, int unit) {
+void Pipeline::submit_unit(Job const& job, int unit, bool continuation) {
+    PictureControl const& picture = *job.picture;
+    int64_t const order = picture.decode_order >= 0 ? picture.decode_order : picture.display_order;
+    int const step = (2 * (unit / job.shape.cols)) + (unit % job.shape.cols);
     tasks_.submit(
-        {.stage = static_cast<int32_t>(job.stage), .order = priority_order(*job.picture)},
+        priority(tasks_.thread_count(), job.stage, order, picture.temporal_layer, step),
         {
             .run =
                 [](void* self, int32_t slot, int32_t index) {
@@ -262,13 +298,22 @@ void Pipeline::submit_unit(Job const& job, int unit) {
             .target = this,
             .a = job.picture->slot,
             .b = unit,
-        }
+        },
+        continuation
     );
 }
 
 void Pipeline::run_unit(Job& job, int unit) {
     ParallelStage const& worker = *nodes_[job.stage].parallel;
+    NY_TRACE(
+        "begin",
+        job.picture->display_order,
+        static_cast<int64_t>(job.stage),
+        unit / job.shape.cols,
+        unit % job.shape.cols
+    );
     worker.run_unit(*job.picture, unit / job.shape.cols, unit % job.shape.cols);
+    NY_TRACE("end");
     release_unit(job, unit);
     // After the count reaches the total, only the task that got it there may touch the job.
     int const units = job.shape.rows * job.shape.cols;
@@ -280,13 +325,17 @@ void Pipeline::run_unit(Job& job, int unit) {
 void Pipeline::release_unit(Job& job, int unit) {
     for_each_dependent(job.shape, unit, [&](int dependent) {
         if (job.pending[static_cast<size_t>(dependent)].fetch_sub(1) == 1) {
-            submit_unit(job, dependent);
+            // The dependent still counts against the job, so we are
+            // returning to the queue unless another worker takes it.
+            submit_unit(job, dependent, true);
         }
     });
 }
 
 void Pipeline::complete_job(Job& job) {
+    NY_TRACE("begin", job.picture->display_order, static_cast<int64_t>(job.stage), -2);
     nodes_[job.stage].parallel->finish(*job.picture);
+    NY_TRACE("end");
     size_t const stage = job.stage;
     // The job is free for the next stage before the picture reaches it.
     PicturePtr picture = std::move(job.picture);

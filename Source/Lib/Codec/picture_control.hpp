@@ -65,11 +65,9 @@ class ReferenceEntry {
     // Called once per use, by the owning picture.
     void publish_reconstruction(
         PoolPtr<Picture> reconstruction,
-        uint64_t digest,
         FilterMemory const& filters
     ) NY_PRE(!reconstruction_ready()) NY_PRE(static_cast<bool>(reconstruction)) {
         reconstruction_ = std::move(reconstruction);
-        digest_ = digest;
         filter_memory_ = filters;
         reconstruction_ready_.store(true, std::memory_order_release);
     }
@@ -103,11 +101,6 @@ class ReferenceEntry {
         reconstruction_ready()
     ) {
         return pyramid_;
-    }
-
-    // Skeleton only: a hash of everything the owning picture's stages computed.
-    [[nodiscard]] uint64_t digest() const NY_PRE(reconstruction_ready()) {
-        return digest_;
     }
 
     // The CDFs save_cdfs stores: the tile average or copy after the symbol count reset of 7.5.
@@ -158,7 +151,6 @@ class ReferenceEntry {
     std::atomic<bool> reconstruction_ready_ = false;
     std::atomic<bool> entropy_ready_ = false;
     PoolPtr<Picture> reconstruction_;
-    uint64_t digest_ = 0;
     int64_t coded_bits_ = 0;
     SavedMotionField motion_field_;
     FilterMemory filter_memory_;

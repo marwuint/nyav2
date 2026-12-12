@@ -76,19 +76,20 @@ void runs_by_priority() {
     for (int runs = recorder.runs.load(); runs != 1; runs = recorder.runs.load()) {
         recorder.runs.wait(runs);
     }
-    // The worker is busy, so these five queue up.
+    // The worker is busy, so these tasks queue up.
     pool.submit({.stage = 1, .order = 5}, {.run = record, .target = &recorder, .a = 0});
     pool.submit({.stage = 2, .order = 9}, {.run = record, .target = &recorder, .a = 1});
     pool.submit({.stage = 2, .order = 4}, {.run = record, .target = &recorder, .a = 2});
     pool.submit({.stage = 1, .order = 5}, {.run = record, .target = &recorder, .a = 3});
     pool.submit({.stage = 3, .order = 7}, {.run = record, .target = &recorder, .a = 4});
+    pool.submit({.stage = 2, .step = -1, .order = 9}, {.run = record, .target = &recorder, .a = 5});
     recorder.gate_open.store(true);
     recorder.gate_open.notify_all();
-    for (int runs = recorder.runs.load(); runs != 6; runs = recorder.runs.load()) {
+    for (int runs = recorder.runs.load(); runs != 7; runs = recorder.runs.load()) {
         recorder.runs.wait(runs);
     }
     std::scoped_lock const lock(recorder.mutex);
-    CHECK((recorder.order == std::vector<int32_t>{4, 2, 1, 0, 3}));
+    CHECK((recorder.order == std::vector<int32_t>{4, 2, 5, 1, 0, 3}));
 }
 
 // Shutting down with tasks still queued neither hangs nor runs them later.
