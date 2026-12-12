@@ -411,8 +411,8 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::Lookahead:
         return "lookahead must be between 0 and 120, or -1 for the preset's choice";
     case ConfigError::SceneDetection:
-        return "the scene cut threshold must be between 0 and 100, and the minimum key interval "
-               "must not be negative";
+        return "the scene cut threshold must be between 0 and 100, the horizon between 1 and 16, "
+               "and the minimum key interval must not be negative";
     case ConfigError::FirstPass:
         return "two-pass VBR needs valid statistics for each picture at this resolution and depth";
     case ConfigError::RateControl:
@@ -505,6 +505,13 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         .adaptive_mini_gop = config.adaptive_mini_gop,
     };
     seq.scene = config.scene;
+    seq.scene.enabled = config.scene.enabled && !all_intra;
+    // The adjacent pair still supplies the first pass, even with detection off.
+    // Saved records provide the full following window without holding more inputs.
+    if (!seq.scene.enabled || seq.scene.threshold == 0 || !config.first_pass.empty()
+        || seq.structure.kind == StructureKind::LowDelay) {
+        seq.scene.horizon = 1;
+    }
     seq.cdf_averaging = config.cdf_averaging;
     seq.screen_content = config.screen_content;
     seq.palette = config.palette;
@@ -533,10 +540,11 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     // lets a picture go on, so the input pool must be larger than both together.
     seq.coding_state_count =
         static_cast<size_t>(std::clamp(seq.thread_count, 2, max_coding_states));
-    // Picture decision also holds one picture back for the scene detector.
+    // Picture decision also holds the live first-pass window before planning.
     seq.picture_count =
         static_cast<size_t>(
-            mini_gop_size(seq.structure) + std::max(seq.lookahead, seq.rate_control.lookahead) + 1
+            mini_gop_size(seq.structure) + std::max(seq.lookahead, seq.rate_control.lookahead)
+            + seq.scene.horizon
         )
         + (2 * seq.coding_state_count);
     // Room for every coding state to be busy while the earliest picture in flight waits for
