@@ -164,7 +164,8 @@ void sequence_features_are_valid() {
             CHECK(picture.inter_frame_filter == 0);
             CHECK(picture.primary_ref_search == 0);
             CHECK(picture.screen_scroll == (preset < 12 ? 1 : 0));
-            CHECK(picture.tcq_start_pruning == (preset >= 6 ? 1 : 0));
+            int const tcq_start = preset < 6 ? 0 : 1;
+            CHECK(picture.tcq_start_pruning == (preset == 8 ? 2 : tcq_start));
             CHECK(picture.single_tx_trellis == (preset == 8 || preset == 9 ? 1 : 0));
         }
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128

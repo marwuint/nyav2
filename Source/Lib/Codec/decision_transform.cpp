@@ -730,6 +730,13 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
 ) {
     TxBlockPlace const& place = tx.place;
     bool const first = again == nullptr;
+    // A winning empty rounding bounds every coefficient below five eighths
+    // of a step. Level 2 gives up starts between half a step and that bound.
+    if (!first && tx.best.eob == 0 && tx.best.choice == choice
+        && picture_.features.tcq_start_pruning >= 2 && quantizer_level_ == 1
+        && uses_tcq(coeff_block(tx.block, place, choice.type, tx.search, tx.neighbours))) {
+        return {};
+    }
     // Luma can reuse either pass independently. Chroma has a single derived type,
     // so probe it only when replaying the chosen quantizer.
     if (place.plane == 0 || tx.search.quantizer != TxQuantizer::Search) {
@@ -860,7 +867,6 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     if (tx.rounded.empty() && !tx.tried_dct) {
         static_cast<void>(first_tx_pass(tx, TxChoice{}));
     }
-    // The trellis runs on empty roundings too; skipping them costs rate.
     if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0 && !tx.trellis_only) {
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
         refine_order(tx.rounded, survivors, &RoundedTx::cost);

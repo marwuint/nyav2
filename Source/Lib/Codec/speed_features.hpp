@@ -233,8 +233,8 @@ struct PictureFeatures {
     // search for TCQ blocks and the trellis with its fast options for the others; 2 the
     // trellis with its fast options; 3 with its full options.
     uint8_t quantizer_level = 3;
-    // Whole-block TCQ starts at the last coefficient reaching a quarter step at level 0
-    // or half a step at level 1.
+    // Whole-block TCQ starts at a quarter step at level 0 or a half step from level 1.
+    // Level 2 also skips refinement of a winning all-zero rounding.
     uint8_t tcq_start_pruning = 0;
     // 1: when there is one transform and no margin test, let the trellis choose
     // between its levels, rounding and zero before reconstructing the block.
