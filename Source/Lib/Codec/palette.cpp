@@ -24,7 +24,7 @@ using Values = std::inplace_vector<Sample, 64>;
 
 [[nodiscard]] Palette cluster_colors(Values const& values, Counts const& counts, int k) {
     Palette result{.size = k};
-    auto centers = std::span(result.colors).first(static_cast<size_t>(k));
+    auto const centers = std::span(result.colors).first(static_cast<size_t>(k));
     if (centers.size() == values.size()) {
         std::ranges::copy(values, centers.begin());
         return result;
@@ -37,7 +37,7 @@ using Values = std::inplace_vector<Sample, 64>;
     for (int iteration = 0; iteration < 8; ++iteration) {
         std::array<int, palette_max_size> weight{};
         std::array<int, palette_max_size> sum{};
-        for (auto value : values) {
+        for (auto const value : values) {
             size_t const index = nearest_color(value, result);
             weight[index] += counts[value];
             sum[index] += value * counts[value];
@@ -58,11 +58,11 @@ using Values = std::inplace_vector<Sample, 64>;
 }
 
 void snap_colors(Palette& palette, PaletteCache const& cache, BitDepth depth) {
-    auto centers = std::span(palette.colors).first(static_cast<size_t>(palette.size));
+    auto const centers = std::span(palette.colors).first(static_cast<size_t>(palette.size));
     for (auto& center : centers) {
         Sample const initial = center;
         int distance = depth == BitDepth::Ten ? 5 : 2;
-        for (auto value : std::span(cache.colors).first(static_cast<size_t>(cache.size))) {
+        for (auto const value : std::span(cache.colors).first(static_cast<size_t>(cache.size))) {
             int const delta = std::abs(value - initial);
             if (delta < distance) {
                 center = value;
@@ -80,9 +80,9 @@ PaletteCandidates fit_palettes(ConstPlaneView source, PaletteCache const& cache,
     Counts counts{};
     Values values;
     for (int y = 0; y < source.height; ++y) {
-        for (Sample value : source.row(y)) {
+        for (Sample const value : source.row(y)) {
             if (++counts[value] == 1) {
-                if (values.size() == values.capacity()) {
+                if (values.size() == Values::capacity()) {
                     return {};
                 }
                 values.push_back(value);
@@ -112,14 +112,14 @@ int64_t palette_map(ConstPlaneView source, BlockSize size, Palette const& palett
     int64_t sse = 0;
     for (int y = 0; y < source.height; ++y) {
         int x = 0;
-        for (Sample value : source.row(y)) {
+        for (Sample const value : source.row(y)) {
             size_t const i = nearest_color(value, palette);
             map.at(y, x++) = static_cast<uint8_t>(i);
             int const error = value - palette.colors[i];
-            sse += error * error;
+            sse += int64_t{error} * error;
         }
     }
-    extend_color_map(map, size, {source.width, source.height});
+    extend_color_map(map, size, {.width = source.width, .height = source.height});
     return sse;
 }
 

@@ -16,16 +16,16 @@ void check_palette(BitDepth depth) {
     CHECK(fit_palettes(source, {}, depth).empty());
     int const scale = depth == BitDepth::Ten ? 4 : 1;
     for (size_t i = 0; i < samples.size(); ++i) {
-        samples[i] = static_cast<Sample>((i % 2 == 0 ? 20 : 200) * scale + (i % 4 < 2 ? 0 : 2));
+        samples[i] = static_cast<Sample>(((i % 2 == 0 ? 20 : 200) * scale) + (i % 4 < 2 ? 0 : 2));
     }
     PaletteCandidates const candidates = fit_palettes(source, {}, depth);
     CHECK(candidates.size() == 2);
     CHECK(candidates[0].size == 2);
-    CHECK(candidates[0].colors[0] == 20 * scale + 1);
-    CHECK(candidates[0].colors[1] == 200 * scale + 1);
+    CHECK(candidates[0].colors[0] == (20 * scale) + 1);
+    CHECK(candidates[0].colors[1] == (200 * scale) + 1);
     PaletteCache const cache{
         .size = 2,
-        .colors = {static_cast<Sample>(200 * scale), static_cast<Sample>(20 * scale)}
+        .colors = {static_cast<Sample>(200 * scale), static_cast<Sample>(20 * scale)},
     };
     auto const cached = fit_palettes(source, cache, depth);
     CHECK(cached.front().colors[0] == 20 * scale);

@@ -18,8 +18,8 @@ bool copy_reference_allowed(BlockRect block, Mv mv, MiTile tile, int sb_mi) {
     int const y = block.mi_row * 4;
     int const width = block_width(block.size);
     int const height = block_height(block.size);
-    int const left = x + mv.col / 8;
-    int const top = y + mv.row / 8;
+    int const left = x + (mv.col / 8);
+    int const top = y + (mv.row / 8);
     int const right = left + width - 1;
     int const bottom = top + height - 1;
     if (left < tile.col_start * 4 || top < tile.row_start * 4 || right >= tile.col_end * 4
@@ -36,10 +36,11 @@ bool copy_reference_allowed(BlockRect block, Mv mv, MiTile tile, int sb_mi) {
     int const source_row = bottom / (sb_mi * 4);
     int const distance = row - source_row;
     int const cols = (tile.col_end - tile.col_start + 15) / 16;
-    int const ahead = right / 64 - x / 64;
+    int const ahead = (right / 64) - (x / 64);
     constexpr int delay = 4;
     return distance >= 0 && distance <= 1 && top / (sb_mi * 4) == source_row
-           && ahead < distance * cols - delay && ahead < distance * (delay + sb_mi / 16) - delay;
+           && ahead < (distance * cols) - delay
+           && ahead < (distance * (delay + (sb_mi / 16))) - delay;
 }
 
 void CopyIndex::reserve(int rows, int cols) {
@@ -54,7 +55,7 @@ void CopyIndex::build(ConstPlaneView source) {
         for (int x = 0; x + 4 <= source.width; x += 4) {
             uint32_t hash = 2166136261U;
             for (int i = 0; i < 4; ++i) {
-                for (auto v : source.row(y + i).subspan(static_cast<size_t>(x), 4)) {
+                for (auto const v : source.row(y + i).subspan(static_cast<size_t>(x), 4)) {
                     hash = (hash ^ v) * 16777619U;
                 }
             }

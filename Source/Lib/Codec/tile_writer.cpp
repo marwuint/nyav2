@@ -415,6 +415,31 @@ class TileWriter {
         }
     }
 
+    void write_color_map(IntraBlockSyntax const& syntax, PaletteDirection direction) {
+        int const r = syntax.mi_row;
+        int const c = syntax.mi_col;
+        if (syntax.palette.size != 0) {
+            // Rebuild the same nearest-colour map from the coding source.
+            OnscreenSize const visible =
+                onscreen_size(syntax.size, r, c, sequence_.mi_rows, sequence_.mi_cols);
+            auto const source = std::as_const(picture_.source)
+                                    .coded_plane(0)
+                                    .subview(c * 4, r * 4, visible.width, visible.height);
+            static_cast<void>(palette_map(source, syntax.size, syntax.palette, color_map_));
+            write_palette_tokens(
+                encoder_,
+                *fc_,
+                {
+                    .size = syntax.size,
+                    .palette_size = syntax.palette.size,
+                    .onscreen = visible,
+                    .direction = direction,
+                },
+                color_map_
+            );
+        }
+    }
+
     // AV2 spec 5.20.4.1, decode_block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
@@ -454,7 +479,7 @@ class TileWriter {
                 return IntraNeighbour{
                     .fsc_mode = neighbour->fsc_mode,
                     .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
-                    .intrabc = tools_.allow_intrabc && neighbour->is_inter
+                    .intrabc = tools_.allow_intrabc && neighbour->is_inter,
                 };
             }
         );
@@ -508,24 +533,7 @@ class TileWriter {
         } else {
             write_intra_frame_mode_info(encoder_, *fc_, syntax);
         }
-        if (syntax.palette.size != 0) {
-            // Rebuild the same nearest-colour map from the coding source.
-            OnscreenSize const visible =
-                onscreen_size(block.size, r, c, sequence_.mi_rows, sequence_.mi_cols);
-            auto const source = std::as_const(picture_.source)
-                                    .coded_plane(0)
-                                    .subview(c * 4, r * 4, visible.width, visible.height);
-            static_cast<void>(palette_map(source, block.size, syntax.palette, color_map_));
-            write_palette_tokens(
-                encoder_,
-                *fc_,
-                {.size = block.size,
-                 .palette_size = syntax.palette.size,
-                 .onscreen = visible,
-                 .direction = direction},
-                color_map_
-            );
-        }
+        write_color_map(syntax, direction);
         write_block_tx_size(
             encoder_,
             *fc_,

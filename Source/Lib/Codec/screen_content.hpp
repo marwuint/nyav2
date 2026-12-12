@@ -7,7 +7,7 @@ namespace nyav2 {
 enum class ScreenContent : uint8_t {
     Off,
     Auto,
-    Force
+    Force,
 };
 
 // Analyse unfiltered luma, at most 64 by 64 complete 16x16 blocks.

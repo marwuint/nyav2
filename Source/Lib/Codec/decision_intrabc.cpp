@@ -11,7 +11,7 @@ IntrabcSyntax SuperblockSearch::copy_syntax(PartitionBlock const& block, Mv mv) 
         .size = block.size,
         .ref_frame = {RefFrame::Intra, RefFrame::None},
         .use_intrabc = true,
-        .tile = mi_tile(tile_)
+        .tile = mi_tile(tile_),
     };
     MvPredFrame const frame{
         .mi_rows = sequence_.mi_rows,
@@ -20,14 +20,14 @@ IntrabcSyntax SuperblockSearch::copy_syntax(PartitionBlock const& block, Mv mv) 
         .frame_mv_precision = MvPrecision::OnePel,
         .frame_is_intra = true,
         .drl_reorder = picture_.frame.copy_reorder,
-        .max_bvp_drl_bits_minus_1 = picture_.frame.max_bvp_drl_bits - 1
+        .max_bvp_drl_bits_minus_1 = picture_.frame.max_bvp_drl_bits - 1,
     };
     static constexpr MvBanks banks{};
     auto const stack = find_mv_stack(target, frame, motion_grid_, coding_.motion_field, banks);
     IntrabcSyntax result{
         .tools = {.force_integer_mv = true, .max_bvp_drl_bits = picture_.frame.max_bvp_drl_bits},
         .precision = MvPrecision::OnePel,
-        .diff = {}
+        .diff = {},
     };
     int best = std::numeric_limits<int>::max();
     for (int i = 0; i < std::min(picture_.frame.max_bvp_drl_bits + 1, stack.count); ++i) {
@@ -60,7 +60,7 @@ Mv SuperblockSearch::find_copy(PartitionBlock const& block) const {
     auto const rec = std::as_const(*picture_.reconstruction).coded_plane(0);
     Mv selected{};
     int64_t best = std::numeric_limits<int64_t>::max();
-    auto consider = [&](int x, int y, bool exact) {
+    auto const consider = [&](int x, int y, bool exact) {
         Mv const mv{.row = (y - area.y) * 8, .col = (x - area.x) * 8};
         if (!copy_reference_allowed(rect, mv, mi_tile(tile_), sb_mi())) {
             return;
@@ -77,7 +77,7 @@ Mv SuperblockSearch::find_copy(PartitionBlock const& block) const {
             selected = mv;
         }
     };
-    int cell = block.mi_row * sequence_.mi_cols + block.mi_col;
+    int cell = (block.mi_row * sequence_.mi_cols) + block.mi_col;
     for (int probe = 0; probe < 32 && best != 0; ++probe) {
         cell = coding_.copies.previous(cell);
         if (cell < 0) {
@@ -103,21 +103,21 @@ RdCost SuperblockSearch::code_copy(PartitionBlock const& block, LeafDecision con
     }
     Rate const rate = mode_info_rate(syntax);
     for (int plane = 0; plane < planes_; ++plane) {
-        int const sx = 1 << ss_x(plane);
-        int const sy = 1 << ss_y(plane);
+        int const sx = 1 + ss_x(plane);
+        int const sy = 1 + ss_y(plane);
         int const w = block_width(block.size) / sx;
         int const h = block_height(block.size) / sy;
         auto const reference = std::as_const(*picture_.reconstruction)
                                    .coded_plane(plane)
                                    .subview(
-                                       (block.mi_col * 4 + mv.col / 8) / sx,
-                                       (block.mi_row * 4 + mv.row / 8) / sy,
+                                       ((block.mi_col * 4) + (mv.col / 8)) / sx,
+                                       ((block.mi_row * 4) + (mv.row / 8)) / sy,
                                        w,
                                        h
                                    );
         auto& dst = buffers_.inter_prediction[static_cast<size_t>(plane)];
         for (int y = 0; y < h; ++y) {
-            std::ranges::copy(reference.row(y), dst.begin() + y * w);
+            std::ranges::copy(reference.row(y), dst.begin() + (ptrdiff_t{y} * w));
         }
     }
     int64_t const error = code_inter_skip(block);

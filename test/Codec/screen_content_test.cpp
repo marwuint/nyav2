@@ -15,7 +15,7 @@ void check_detector(BitDepth depth) {
     std::array<Sample, area(width, height)> samples{};
     PlaneView const plane(samples.data(), width, width, height);
     CHECK(!detect_screen_content(plane, depth));
-    auto fill = [&](auto value) {
+    auto const fill = [&](auto value) {
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
                 plane.row(y)[static_cast<size_t>(x)] =

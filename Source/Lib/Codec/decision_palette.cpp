@@ -16,7 +16,7 @@ PaletteTokensSyntax SuperblockSearch::palette_tokens(
             sequence_.mi_rows,
             sequence_.mi_cols
         ),
-        .direction = choice.direction
+        .direction = choice.direction,
     };
 }
 
@@ -66,7 +66,7 @@ void SuperblockSearch::search_palette(
             continue;
         }
         int64_t const error = palette_map(source, block.size, palette, buffers_.color_map);
-        for (auto direction : {PaletteDirection::Rows, PaletteDirection::Columns}) {
+        for (auto const direction : {PaletteDirection::Rows, PaletteDirection::Columns}) {
             if (direction == PaletteDirection::Columns && !palette_direction_coded(block.size)) {
                 break;
             }

@@ -72,8 +72,8 @@ int64_t SuperblockSearch::predict(
             prediction,
             active_palette_,
             buffers_.color_map,
-            place.x - block.mi_col * 4,
-            place.y - block.mi_row * 4
+            place.x - (block.mi_col * 4),
+            place.y - (block.mi_row * 4)
         );
         return residual_sse(place, prediction);
     }

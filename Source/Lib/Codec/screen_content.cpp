@@ -12,7 +12,7 @@ bool detect_screen_content(ConstPlaneView luma, BitDepth depth) {
     constexpr int span = 64 * side;
     int const dx = side * (1 + (luma.width / span));
     int const dy = side * (1 + (luma.height / span));
-    int const contrast = 1 << (bit_count(depth) - 4);
+    int const contrast = depth == BitDepth::Ten ? 64 : 16;
     int total = 0;
     int sparse = 0;
     int text = 0;

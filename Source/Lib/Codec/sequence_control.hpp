@@ -221,16 +221,17 @@ struct EncoderConfig {
     RateControlMode rate_control_mode = RateControlMode::Crf;
     int64_t bitrate = 0;
     BufferConfig buffer{};
+    // Screen coding tools are gated by picture classification.
+    ScreenContent screen_content = ScreenContent::Off;
+    bool palette = true;
+    bool intrabc = false;
+    bool fsc = false;
     // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
     // met over the stream instead of over a moving window.
     int64_t picture_count = 0;
     // How a frame's entropy state derives from its references' and its tiles' (the sequence
     // header's enable_avg_cdf and avg_cdf_type).
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
-    ScreenContent screen_content = ScreenContent::Off;
-    bool palette = true;
-    bool intrabc = false;
-    bool fsc = false;
     // Pictures of lookahead. -1: the preset decides.
     int lookahead = -1;
     LookaheadConfig lookahead_tools{};
