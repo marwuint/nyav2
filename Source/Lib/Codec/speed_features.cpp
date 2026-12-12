@@ -38,11 +38,11 @@ constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   
 // Two 1080p clips at presets 6, 8, 10 and 12. The reference and secondary
 // transform gates missed the rate budget. See the fast decisions report.
 constexpr Ladder<uint8_t> ist_group_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   1,   1,   1};
+constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> ref_sad_pruning_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> shape_pruning_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> shape_pruning_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_bound_pruning_ladder{     0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   0,   0,   0};
-constexpr Ladder<uint8_t> intra_rank_pruning_ladder{   0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   0,   0,   0};
+constexpr Ladder<uint8_t> intra_rank_pruning_ladder{   0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   2,   0,   0,   0};
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -57,6 +57,10 @@ constexpr Ladder<uint8_t> dip_ladder{                  2,   2,   2,   2,   2,   
 constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
+// At 8 keep the key picture's wider partition search. Its reconstruction feeds
+// the inter prediction and affects the rate estimates of later superblocks.
+constexpr Ladder<uint8_t> inter_pic_shape_ladder{         0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_flat_exit_ladder{     0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   1,   1,   1};
 // Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
 constexpr Ladder<uint8_t> inter_pic_angle_delta_ladder{   2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_pic_luma_exact_ladder{  255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
@@ -337,6 +341,8 @@ PictureFeatures derive_picture_features(
     features.inter_refinemv_level =
         inter_tools.refinemv ? std::max<uint8_t>(features.inter_refinemv_level, 1) : 0;
     if (!traits.is_intra) {
+        features.partition_shape_pruning = inter_pic_shape_ladder[p];
+        features.partition_flat_exit = inter_pic_flat_exit_ladder[p];
         features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
         features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
         features.intra_luma_refine_count = inter_pic_luma_refine_ladder[p];
