@@ -110,6 +110,8 @@ Encoder code calls kernels through the table. Tests may call the functions. The 
 
 A preset is a number from 0 to 13, slowest first. Search code does not read it. `lint` allows `Preset` only in `Codec/speed_features` and `Codec/sequence_control`. Each feature is a ladder, one column per preset. `derive_picture_features` stores a `PictureFeatures` on the picture. Stages read the levels.
 
+Presets 6 to 8 limit inter search to two references on the top two temporal layers of the configured hierarchy, keeping the base layer unchanged. The full-sample search against reconstructed pictures takes the two nearest references. The block policy ranks them by matching error. The open-loop searches in TPL and temporal filtering have their own reference limits. Preset 9 already uses two references on every inter picture.
+
 `--speed-feature name[@intra|@inter]=level` overrides a public level. The last match wins. `feature_options()` is the name and the inclusive range for parsing, the API and `--help`. A level can only narrow a search the sequence still allows.
 
 ## Rate control and prediction structure

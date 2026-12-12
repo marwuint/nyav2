@@ -64,6 +64,27 @@ void derives_the_block_grid() {
     CHECK(chroma.height == 28);
 }
 
+void reference_budget_follows_the_configured_levels() {
+    for (int levels = 1; levels <= 6; ++levels) {
+        EncoderConfig config = valid();
+        config.hierarchical_levels = levels;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        if (!sequence) {
+            continue;
+        }
+        for (int layer = 0; layer < levels; ++layer) {
+            auto const features = sequence->picture_features({
+                .is_intra = false,
+                .is_reference = layer == 0 || layer + 1 < levels,
+                .temporal_layer = static_cast<uint8_t>(layer),
+            });
+            bool const upper = layer != 0 && layer >= levels - 2;
+            CHECK(features.inter_reference_count == (upper ? 2 : 3));
+        }
+    }
+}
+
 // The pools are large enough for the stages that hold pictures back.
 void pool_sizes_cover_the_structure() {
     for (int levels = 1; levels <= 6; ++levels) {
@@ -548,6 +569,7 @@ void tuning_replaces_single_table_values() {
 
 int main() {
     derives_the_block_grid();
+    reference_budget_follows_the_configured_levels();
     pool_sizes_cover_the_structure();
     random_access_tpl_covers_both_sides_of_the_anchor();
     only_live_random_access_needs_extra_pictures();

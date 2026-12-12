@@ -382,6 +382,7 @@ class SequenceControl {
 
     // Feature levels for one picture. The preset itself is not readable from here.
     [[nodiscard]] PictureFeatures picture_features(PictureTraits traits) const {
+        traits.hierarchical_levels = structure.levels;
         PictureFeatures features =
             derive_picture_features(preset_, traits, intra_tools, inter_tools);
         apply_feature_overrides(decisions.feature_overrides, traits, features);

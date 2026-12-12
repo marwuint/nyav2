@@ -100,7 +100,15 @@ constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   
 // Subtracted from the search levels of pictures no other picture refers to, because their
 // quality does not propagate.
 constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> two_refs_top_layers_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   0,   0,   0,   0,   0};
 // clang-format on
+
+[[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
+    int const levels = traits.hierarchical_levels != 0 ? traits.hierarchical_levels
+                                                       : hierarchical_levels_ladder[preset];
+    int const layer = traits.temporal_layer;
+    return layer != 0 && layer < levels && layer >= levels - count;
+}
 
 [[nodiscard]] uint8_t lowered(uint8_t level, uint8_t drop, uint8_t floor) {
     return static_cast<uint8_t>(std::max<int>(level - drop, floor));
@@ -332,6 +340,9 @@ PictureFeatures derive_picture_features(
     features.inter_refinemv_level =
         inter_tools.refinemv ? std::max<uint8_t>(features.inter_refinemv_level, 1) : 0;
     if (!traits.is_intra) {
+        if (in_top_layers(traits, p, two_refs_top_layers_ladder[p])) {
+            features.inter_reference_count = std::min<uint8_t>(features.inter_reference_count, 2);
+        }
         features.partition_flat_exit = inter_pic_flat_exit_ladder[p];
         features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
         features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];

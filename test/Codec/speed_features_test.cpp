@@ -163,6 +163,12 @@ void traits_change_the_levels() {
         if (preset >= 6 && preset <= 9) {
             CHECK(reference.motion_search_radius == (preset < 8 ? 8 : 4));
             CHECK(fast.motion_search_radius == reference.motion_search_radius);
+            CHECK(reference.inter_reference_count == (preset == 9 ? 2 : 3));
+            CHECK(
+                features(preset, {.is_intra = false, .temporal_layer = 3}).inter_reference_count
+                == 2
+            );
+            CHECK(fast.inter_reference_count == 2);
         }
         CHECK(intra.inter_frame_filter == 0);
         CHECK(fast.tx_type_level <= reference.tx_type_level);

@@ -97,6 +97,7 @@ struct PictureTraits {
     bool is_intra = true;
     bool is_reference = true;
     uint8_t temporal_layer = 0;
+    int hierarchical_levels = 0; // 0 uses the preset's structure.
 };
 
 // Feature levels of one picture. 0 turns a tool off; a higher level searches more.
