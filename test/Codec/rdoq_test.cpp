@@ -12,8 +12,6 @@
 //    rounded one, costed exactly. The report gives how often each mode finds the optimum and the
 //    mean and worst excess; the bounds below are tested.
 //  - Determinism (a dirty workspace changes nothing) and no allocation in the searches.
-//
-// `--bench` runs the micro-benchmark per transform size and mode against `quantize_b`.
 
 #include "Codec/rdoq.hpp"
 #include "Common/block_size.hpp"
@@ -29,12 +27,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <format>
 #include <limits>
 #include <map>
 #include <memory>
@@ -44,7 +40,6 @@
 #include <random>
 #include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1384,141 +1379,12 @@ void check_sweep_digest() {
     CHECK(digest.value == expected_sweep_digest);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Micro-benchmark.
-
-template<class F>
-double nanoseconds_per_call(int const calls, F&& f) {
-    auto const start = std::chrono::steady_clock::now();
-    for (int i = 0; i < calls; ++i) {
-        f(i);
-    }
-    auto const stop = std::chrono::steady_clock::now();
-    return std::chrono::duration<double, std::nano>(stop - start).count() / calls;
-}
-
-void benchmark() {
-    Rng rng(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
-    auto work = std::make_unique<RdoqWorkspace>();
-    std::vector<Coeff> q(rdoq_max_coeffs);
-    std::vector<Coeff> dq(rdoq_max_coeffs);
-    std::println(
-        "ns per block (per coded position), luma DCT_DCT, 8 bits, qindex 120, decaying levels:"
-    );
-    std::println(
-        "{:>8} {:>16} {:>16} {:>16} {:>16} {:>16} {:>16} {:>16}",
-        "size",
-        "quantize_b",
-        "round_levels",
-        "rdoq",
-        "rdoq fast",
-        "tcq round",
-        "tcq",
-        "tcq fast"
-    );
-    RdoqOptions const fast{
-        .candidates = 1,
-        .search_positions = 16,
-        .exact_tcq_contexts = false,
-        .parity_candidates = 1,
-    };
-    for (TxSize const size : {
-             TxSize::Tx4x4,
-             TxSize::Tx8x8,
-             TxSize::Tx16x16,
-             TxSize::Tx32x32,
-             TxSize::Tx64x64,
-             TxSize::Tx16x4,
-             TxSize::Tx8x32,
-         }) {
-        std::vector<Case> plain;
-        std::vector<Case> tcq;
-        for (int i = 0; i < 64; ++i) {
-            Case k;
-            k.size = size;
-            k.qindex = 120;
-            k.allow_parity_hiding = true;
-            k.prepare();
-            fill(rng, k, Shape::Decaying);
-            k.prepare();
-            plain.push_back(k);
-            k.allow_parity_hiding = false;
-            k.allow_tcq = true;
-            k.prepare();
-            tcq.push_back(k);
-        }
-        int const n = plain[0].count();
-        auto const out = [&] {
-            return QuantOutput{
-                .qcoeff = std::span{q}.first(static_cast<size_t>(n)),
-                .dqcoeff = std::span{dq}.first(static_cast<size_t>(n)),
-            };
-        };
-        int const calls = std::max(2000, 2000000 / n);
-        auto const coded = [&](std::vector<Case> const& cases) {
-            double positions = 0;
-            for (Case const& k : cases) {
-                positions += non_zero_range(k.coeff, k.ctx.scan.scan).end;
-            }
-            return positions / static_cast<double>(cases.size());
-        };
-        double const per = std::max(coded(plain), 1.0);
-        double const t_b = nanoseconds_per_call(calls, [&](int const i) {
-            Case const& k = plain[static_cast<size_t>(i) & 63];
-            static_cast<void>(quantize_b(k.coeff, k.block().quant, k.ctx.scan.scan, out()));
-        });
-        double const t_round = nanoseconds_per_call(calls, [&](int const i) {
-            static_cast<void>(round_levels(plain[static_cast<size_t>(i) & 63].block(), out()));
-        });
-        double const t_rdoq = nanoseconds_per_call(calls, [&](int const i) {
-            static_cast<void>(
-                rdoq_quantize(plain[static_cast<size_t>(i) & 63].block(), {}, *work, out())
-            );
-        });
-        double const t_fast = nanoseconds_per_call(calls, [&](int const i) {
-            static_cast<void>(
-                rdoq_quantize(plain[static_cast<size_t>(i) & 63].block(), fast, *work, out())
-            );
-        });
-        double const t_tround = nanoseconds_per_call(calls, [&](int const i) {
-            static_cast<void>(round_levels(tcq[static_cast<size_t>(i) & 63].block(), out()));
-        });
-        double const t_tcq = nanoseconds_per_call(calls / 4, [&](int const i) {
-            static_cast<void>(
-                tcq_quantize(tcq[static_cast<size_t>(i) & 63].block(), {}, *work, out())
-            );
-        });
-        double const t_tfast = nanoseconds_per_call(calls / 4, [&](int const i) {
-            static_cast<void>(
-                tcq_quantize(tcq[static_cast<size_t>(i) & 63].block(), fast, *work, out())
-            );
-        });
-        auto const cell = [&](double const t) {
-            return std::format("{:.0f} ({:.1f})", t, t / per);
-        };
-        std::println(
-            "{:>8} {:>16} {:>16} {:>16} {:>16} {:>16} {:>16} {:>16}",
-            std::format("{}x{}", tx_width(size), tx_height(size)),
-            cell(t_b),
-            cell(t_round),
-            cell(t_rdoq),
-            cell(t_fast),
-            cell(t_tround),
-            cell(t_tcq),
-            cell(t_tfast)
-        );
-    }
-}
 
 } // namespace
 
 // NOLINTEND(bugprone-signed-bitwise)
 
-int main(int const argc, char const* const* const argv) {
-    if (argc > 1 && std::string_view(argv[1]) == "--bench") {
-        benchmark();
-        return EXIT_SUCCESS;
-    }
+int main() {
     check_properties();
     check_exhaustive();
     check_block_search();

@@ -3365,7 +3365,9 @@ bool sef_decodes_back(
 }
 
 void check_random_headers() {
-    constexpr int sequences = 1500;
+    // The seeded generator's rarest tracked branch was hit 9 times in 1500 sequences.
+    // Half of that still reaches every tracked branch; the test fails if one is missed.
+    constexpr int sequences = 750;
     constexpr int frames_per_sequence = 3;
     constexpr int inter_per_sequence = 4;
     constexpr int max_attempts = 200;

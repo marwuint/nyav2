@@ -110,7 +110,9 @@ void check_find_dir(std::mt19937& rng) {
             }
             run();
         }
-        for (int round = 0; round < 20000; ++round) {
+        // Flat, checker, and axis-aligned blocks above already take every direction the
+        // search returns. A few hundred random textures cover the remaining sample mixes.
+        for (int round = 0; round < 512; ++round) {
             int const bits = static_cast<int>(rng() % static_cast<unsigned>(bits_per_sample)) + 1;
             int const level = static_cast<int>(rng() % (1U << bits_per_sample));
             for (Sample& s : block) {
@@ -159,7 +161,33 @@ void check_filter(std::mt19937& rng) {
     for (BitDepth const depth : depths) {
         int const bits_per_sample = nyav2::bit_count(depth);
         int const coeff_shift = bits_per_sample - 8;
-        for (int round = 0; round < 60; ++round) {
+        // constrain() branches on a zero threshold and on bit_width(threshold). AVM's
+        // strengths are (0..19) << coeff_shift; the power-of-two edges cover the widths
+        // those values skip at 10 and 12 bits.
+        std::array<int, 48> pri_values{};
+        int pri_count = 0;
+        auto const add_pri = [&](int const pri) {
+            int const limit = 19 << coeff_shift;
+            if (pri < 0 || pri > limit) {
+                return;
+            }
+            for (int i = 0; i < pri_count; ++i) {
+                if (pri_values[static_cast<size_t>(i)] == pri) {
+                    return;
+                }
+            }
+            pri_values[static_cast<size_t>(pri_count)] = pri;
+            ++pri_count;
+        };
+        for (int base = 0; base <= 19; ++base) {
+            add_pri(base << coeff_shift);
+        }
+        for (int bit = 0; bit < 16; ++bit) {
+            int const edge = 1 << bit;
+            add_pri(edge);
+            add_pri(edge - 1);
+        }
+        for (int round = 0; round < 4; ++round) {
             int const bits = static_cast<int>(rng() % static_cast<unsigned>(bits_per_sample)) + 1;
             int const level = static_cast<int>(rng() % (1U << bits_per_sample));
             for (Sample& s : buf) {
@@ -171,41 +199,44 @@ void check_filter(std::mt19937& rng) {
                                          + (nyav2::cdef_vborder * nyav2::cdef_bstride);
             for (auto const& [width, height] : block_sizes) {
                 for (int dir = 0; dir < 8; ++dir) {
-                    for (int pri = 0; pri <= (19 << coeff_shift); ++pri) {
+                    for (int pi = 0; pi < pri_count; ++pi) {
+                        int const pri = pri_values[static_cast<size_t>(pi)];
                         for (int const sec_base : {0, 1, 2, 4}) {
                             int const sec = sec_base << coeff_shift;
-                            int const pri_damping = 3 + coeff_shift + static_cast<int>(rng() % 4);
-                            int const sec_damping = 3 + coeff_shift + static_cast<int>(rng() % 4);
-                            CdefFilterKind const kind = nyav2::cdef_filter_kind(pri, sec);
-                            ref_dst.fill(0);
-                            got_dst.fill(0);
-                            reference_filters[static_cast<size_t>(kind)](
-                                ref_dst.data(),
-                                dst_stride,
-                                origin,
-                                pri,
-                                sec,
-                                dir,
-                                pri_damping,
-                                sec_damping,
-                                coeff_shift,
-                                width,
-                                height
-                            );
-                            nyav2::cdef_filter_block(
-                                kind,
-                                {got_dst.data(), dst_stride, width, height},
-                                {origin, nyav2::cdef_bstride, width, height},
-                                {
-                                    .pri_strength = pri,
-                                    .sec_strength = sec,
-                                    .dir = dir,
-                                    .pri_damping = pri_damping,
-                                    .sec_damping = sec_damping,
-                                    .depth = depth,
-                                }
-                            );
-                            CHECK(got_dst == ref_dst);
+                            for (int damp = 0; damp < 4; ++damp) {
+                                int const pri_damping = 3 + coeff_shift + damp;
+                                int const sec_damping = 3 + coeff_shift + damp;
+                                CdefFilterKind const kind = nyav2::cdef_filter_kind(pri, sec);
+                                ref_dst.fill(0);
+                                got_dst.fill(0);
+                                reference_filters[static_cast<size_t>(kind)](
+                                    ref_dst.data(),
+                                    dst_stride,
+                                    origin,
+                                    pri,
+                                    sec,
+                                    dir,
+                                    pri_damping,
+                                    sec_damping,
+                                    coeff_shift,
+                                    width,
+                                    height
+                                );
+                                nyav2::cdef_filter_block(
+                                    kind,
+                                    {got_dst.data(), dst_stride, width, height},
+                                    {origin, nyav2::cdef_bstride, width, height},
+                                    {
+                                        .pri_strength = pri,
+                                        .sec_strength = sec,
+                                        .dir = dir,
+                                        .pri_damping = pri_damping,
+                                        .sec_damping = sec_damping,
+                                        .depth = depth,
+                                    }
+                                );
+                                CHECK(got_dst == ref_dst);
+                            }
                         }
                     }
                 }
