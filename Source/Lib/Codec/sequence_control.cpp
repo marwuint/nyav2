@@ -276,6 +276,30 @@ constexpr int picture_border = 288;
     };
 }
 
+// The rate controller's settings, from the options and the sequence's structure and size.
+[[nodiscard]] RateControlConfig rate_control_config(
+    EncoderConfig const& config,
+    SequenceControl const& seq
+) {
+    bool const planned = config.rate_control_mode == RateControlMode::Vbr
+                         || config.rate_control_mode == RateControlMode::CappedCrf;
+    return {
+        .mode = config.rate_control_mode,
+        .qp = config.qp,
+        .offsets = tuned_offsets(layer_offsets(seq.structure), config.tuning),
+        .bitrate = config.bitrate,
+        .buffer = config.buffer,
+        .frame_rate_num = config.frame_rate_num,
+        .frame_rate_den = config.frame_rate_den,
+        .picture_count = config.picture_count,
+        .structure = seq.structure,
+        // The controller plans a mini-GOP ahead; `Cbr` adds no delay.
+        .lookahead = planned ? mini_gop_size(seq.structure) : 0,
+        .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
+        .first_pass = config.first_pass,
+    };
+}
+
 } // namespace
 
 std::string_view config_error_message(ConfigError error) {
@@ -412,23 +436,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.fsc = config.fsc;
     seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
     seq.lookahead_tools = config.lookahead_tools;
-    bool const planned = config.rate_control_mode == RateControlMode::Vbr
-                         || config.rate_control_mode == RateControlMode::CappedCrf;
-    seq.rate_control = {
-        .mode = config.rate_control_mode,
-        .qp = config.qp,
-        .offsets = tuned_offsets(layer_offsets(seq.structure), config.tuning),
-        .bitrate = config.bitrate,
-        .buffer = config.buffer,
-        .frame_rate_num = config.frame_rate_num,
-        .frame_rate_den = config.frame_rate_den,
-        .picture_count = config.picture_count,
-        .structure = seq.structure,
-        // The controller plans a mini-GOP ahead; `Cbr` adds no delay.
-        .lookahead = planned ? mini_gop_size(seq.structure) : 0,
-        .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
-        .first_pass = config.first_pass,
-    };
+    seq.rate_control = rate_control_config(config, seq);
     seq.lambda = tuned_lambda({}, config.tuning);
     if (!valid_first_pass(seq.rate_control, seq.bit_depth)) {
         return std::unexpected(ConfigError::FirstPass);
