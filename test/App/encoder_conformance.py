@@ -788,6 +788,9 @@ def inter_tool_cases(first: int) -> list[Case]:
     cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
     wedge = ["--wedge", "1", "--speed-feature", "inter_wedge_level=3"]
     middle = ["--pred-structure", "ra", "--hierarchical-levels", "2", "--preset", "8", "--scd", "0"]
+    # Keep CDEF fixed so the projected references match the repeated picture closely
+    # enough to select header-only TIP output.
+    repeated = [*middle, "--tip", "1", "--speed-feature", "cdef_level=0"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
@@ -830,8 +833,8 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case(size, 10, 145, [*ra, "--tip", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case((176, 144), 8, 125, ["--preset", "6", "--tip", "1"], frames=5),
         # A repeated picture makes header-only TIP output cheaper than coding its tiles.
-        Case((176, 144), 10, 145, [*middle, "--tip", "1"], frames=5, fade=(0, 0, 0, 0, 0)),
-        Case((176, 144), 10, 145, [*middle, "--tip", "1", "--tip-output", "1"],
+        Case((176, 144), 10, 145, repeated, frames=5, fade=(0, 0, 0, 0, 0)),
+        Case((176, 144), 10, 145, [*repeated, "--tip-output", "1"],
              frames=5, fade=(0, 0, 0, 0, 0), smaller_than=first + 26),
         Case(size, 10, 145, [*ra, "--tip", "1", "--tip-output", "1", "--inter-intra", "1",
                               "--switchable-filter", "1", "--flex-mvres", "1", "--jmvd", "1",

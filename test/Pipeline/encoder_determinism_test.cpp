@@ -369,6 +369,9 @@ void the_lambda_factors_reach_the_search() {
     EncoderConfig base = small();
     base.hierarchical_levels = 3;
     base.lookahead = 0;
+    // Keep CDEF strengths fixed. Searching them changes later reference pictures
+    // enough to reverse the small byte saving from the luma trellis in this clip.
+    base.filters.cdef_search = false;
     Input const input{.picture_count = count, .noise = 6};
     std::vector<Packet> const measured = encode(base, hardware, input);
     check_stream(measured, count);
