@@ -498,6 +498,27 @@ void check_decision_options(OptionChecks& read) {
     }
 }
 
+// Conditions that can make a requested tool inactive belong on its own help line.
+void help_names_the_dependencies() {
+    auto const help = nyav2::usage();
+    auto const explains = [&](std::string_view name, std::string_view condition) {
+        size_t const start = help.find(std::format("  {} ", name));
+        return start != std::string::npos
+               && help.substr(start, help.find('\n', start) - start).contains(condition);
+    };
+    CHECK(explains("--keyint", "--scd"));
+    CHECK(explains("--scd", "--min-keyint"));
+    CHECK(explains("--intrabc", "--screen-content"));
+    CHECK(explains("--intrabc", "--sb-size"));
+    CHECK(explains("--palette", "--screen-content"));
+    CHECK(explains("--tpl-bounded", "--delta-q"));
+    CHECK(explains("--tpl-bounded", "--lookahead"));
+    CHECK(explains("--tpl-sb", "--tpl"));
+    CHECK(explains("--tip", "16"));
+    CHECK(explains("--tip-output", "--tip"));
+    CHECK(explains("--scene-transitions", "--scd"));
+}
+
 void every_option_reaches_its_field() {
     OptionChecks read;
     CHECK(read("-i", "input").input_path == "input");
@@ -826,6 +847,7 @@ int main(int argc, char** argv) {
     writes_the_pass_statistics(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
+    help_names_the_dependencies();
     every_option_reaches_its_field();
     parses_the_rate_control_options();
     rejects_bad_rate_control_options();

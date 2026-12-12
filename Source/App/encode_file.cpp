@@ -55,7 +55,8 @@ constexpr std::array int_options{
     IntOption{
         .name = "--keyint",
         .field = &EncoderConfig::intra_period,
-        .help = "pictures between key pictures, 0 for the first only (default), 1 for all intra",
+        .help = "pictures between periodic keys, 0 disables the interval (default), 1 all intra. "
+                "--scd and --force-key can also place keys",
     },
     IntOption{
         .name = "--hierarchical-levels",
@@ -513,7 +514,8 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.intrabc);
             },
-        .help = "block copy on screen key pictures (default 0, requires --screen-content)",
+        .help = "block copy on screen key pictures (default 0, needs --screen-content and "
+                "--sb-size 64 or 128)",
     },
     StructureOption{
         .name = "--fsc",
@@ -522,7 +524,7 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.fsc);
             },
-        .help = "forward skip coding and intra IDTX in screen sequences (default 0)",
+        .help = "forward skip coding of luma IDTX in screen sequences (default 0)",
     },
     StructureOption{
         .name = "--inter-ddt",
@@ -558,7 +560,8 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.lookahead_tools.tpl_bounded);
             },
-        .help = "damp TPL superblock offsets and limit them by filter error (default 0)",
+        .help = "damp TPL superblock offsets and limit them by filter error (default 0, needs "
+                "--tpl 1, --delta-q 1 and positive --lookahead)",
     },
     StructureOption{
         .name = "--aq-segments",
@@ -819,7 +822,8 @@ constexpr std::array tool_options{
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.inter_tools.tip;
         },
-        .help = "temporal interpolated prediction",
+        .help = "temporal interpolated prediction with past and future references, width and "
+                "height multiples of 16",
     },
     ToolOption{
         .name = "--inter-intra",
@@ -1111,7 +1115,7 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_switch(text, options.config.scene.enabled);
             },
-        .help = "detect scene cuts and start each scene with a key picture (default 1)",
+        .help = "detect scene cuts and place keys subject to --min-keyint (default 1)",
     },
     RateOption{
         .name = "--scene-transitions",
