@@ -235,6 +235,29 @@ struct RefinedMvs {
     }
 };
 
+// One superblock of immutable reference planes. A tile shared by two partitions has
+// the same search area even when their other tiles differ.
+struct RefinemvMemo {
+    struct Key {
+        std::array<Sample const*, 2> references{};
+        MvPair mvs{};
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
+        bool keep_centre = false;
+
+        friend bool operator==(Key const&, Key const&) = default;
+    };
+
+    struct Entry {
+        Key key;
+        MvPair result{};
+    };
+
+    std::array<Entry, 512> tiles{};
+};
+
 struct RefinedCompoundBlock {
     int x = 0; // top-left sample of the block in the plane
     int y = 0;
@@ -250,6 +273,7 @@ struct RefinedCompoundBlock {
     bool keep_centre = true; // the search may keep the signalled vectors: !is_switchable_refinemv()
     BitDepth depth = BitDepth::Eight;
     RefinementKernels kernels{};
+    RefinemvMemo* memo = nullptr;
 };
 
 [[nodiscard]] constexpr bool refined_compound_block_valid(RefinedCompoundBlock const& block) {

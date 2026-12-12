@@ -141,6 +141,11 @@ void SuperblockSearch::run() {
     load_context();
     compute_sums();
     ++buffers_.stamp;
+    if (buffers_.refinement_memo) {
+        for (auto& tile : buffers_.refinement_memo->tiles) {
+            tile.key.references = {};
+        }
+    }
     buffers_.nodes.clear();
     buffers_.saved.clear();
     buffers_.best.clear();

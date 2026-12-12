@@ -706,6 +706,7 @@ void SuperblockSearch::predict_refined_block(
 #endif
     if (!buffers_.refined_mvs) {
         buffers_.refined_mvs = std::make_unique<RefinedMvs>();
+        buffers_.refinement_memo = std::make_unique<RefinemvMemo>();
     }
     InterFrameTools const& tools = inter_->tools;
     std::array<Picture const*, 2> const references{
@@ -737,6 +738,7 @@ void SuperblockSearch::predict_refined_block(
             .keep_centre = choice.mode == PredictionMode::NearNearMv,
             .depth = sequence_.bit_depth,
             .kernels = refinement_kernels(*sequence_.kernels),
+            .memo = buffers_.refinement_memo.get(),
         };
         std::array<InterPredView, 2> const lists{
             InterPredView(buffers_.compound_prediction[0].data(), width, width, height),

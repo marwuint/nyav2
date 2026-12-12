@@ -809,6 +809,7 @@ void refine_case(BlockSetup const& s, std::mt19937& rng, RefineCoverage& coverag
     bool const keep_centre = !is_switchable;
 
     auto ours_mvs = std::make_unique<nyav2::RefinedMvs>();
+    nyav2::RefinemvMemo memo;
     auto const n_side = static_cast<size_t>(nyav2::max_inter_block_size);
     std::vector<InterPred> pred0(n_side * n_side);
     std::vector<InterPred> pred1(n_side * n_side);
@@ -845,6 +846,11 @@ void refine_case(BlockSetup const& s, std::mt19937& rng, RefineCoverage& coverag
         };
         InterPredView const p0(pred0.data(), w, w, h);
         InterPredView const p1(pred1.data(), w, w, h);
+        if (plane == 0 && refinemv) {
+            block.memo = &memo;
+            nyav2::predict_refined_compound(block, *ours_mvs, p0, p1);
+            ours_mvs->refine.fill({});
+        }
         nyav2::predict_refined_compound(block, *ours_mvs, p0, p1);
         std::vector<uint16_t> out(static_cast<size_t>(w * h));
         PlaneView const dst(out.data(), w, w, h);

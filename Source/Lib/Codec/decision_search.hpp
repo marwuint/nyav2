@@ -675,6 +675,7 @@ struct ModeDecisionScratch::Buffers {
     // RefineMvs of the block being predicted with use_refinemv: luma writes them, chroma and
     // the final pass read them. Made on a worker's first refined block.
     std::unique_ptr<RefinedMvs> refined_mvs;
+    std::unique_ptr<RefinemvMemo> refinement_memo;
 };
 
 namespace decision {

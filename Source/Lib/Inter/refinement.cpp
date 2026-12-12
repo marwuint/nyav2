@@ -3,6 +3,7 @@
 #include "Common/divisor.hpp"
 #include "Common/mv.hpp"
 #include "Common/sample.hpp"
+#include "Common/search_census.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
 #include "Inter/interp_filters.hpp"
@@ -338,8 +339,7 @@ class Refiner {
         auto const areas = ref_areas(x, y, w, h, block_.mvs);
         MvPair offset_mvs{};
         if (!chroma_) {
-            auto const [dx, dy] = search_refinemv(x, y, w, h, areas);
-            offset_mvs = offset_refinemv(block_.mvs, dx, dy);
+            offset_mvs = refine_tile(x, y, w, h, areas);
             for (int i2 = i; i2 < i + h; i2 += 4) {
                 for (int j2 = j; j2 < j + w; j2 += 4) {
                     mvs_.refine[unit(j2, i2)] = offset_mvs;
@@ -349,6 +349,45 @@ class Refiner {
             offset_mvs = mvs_.refine[unit(j, i)];
         }
         predict_block(j, i, w, h, offset_mvs, areas);
+    }
+
+    [[nodiscard]] MvPair refine_tile(
+        int x,
+        int y,
+        int w,
+        int h,
+        std::array<InterReferenceArea, 2> const& areas
+    ) const {
+        auto const search = [&] {
+            auto const [dx, dy] = search_refinemv(x, y, w, h, areas);
+            return offset_refinemv(block_.mvs, dx, dy);
+        };
+        if (block_.memo == nullptr) {
+            return search();
+        }
+        RefinemvMemo::Key const key{
+            .references = {block_.references[0].data, block_.references[1].data},
+            .mvs = block_.mvs,
+            .x = x,
+            .y = y,
+            .width = w,
+            .height = h,
+            .keep_centre = block_.keep_centre,
+        };
+        auto& tiles = block_.memo->tiles;
+        size_t const tile_index = (static_cast<size_t>(y / 8) * 32) + static_cast<size_t>(x / 8);
+        size_t hash = (tile_index * 2) + static_cast<size_t>(key.keep_centre);
+        for (Mv const mv : key.mvs) {
+            hash = (hash * 31) + static_cast<size_t>(mv.row);
+            hash = (hash * 31) + static_cast<size_t>(mv.col);
+        }
+        auto& slot = tiles[hash % tiles.size()];
+        if (slot.key == key) {
+            census<"refine_tile_hit">();
+            return slot.result;
+        }
+        slot = {.key = key, .result = search()};
+        return slot.result;
     }
 
     static MvPair offset_refinemv(MvPair const& src, int dx, int dy) {
