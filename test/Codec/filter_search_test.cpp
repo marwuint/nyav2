@@ -150,6 +150,32 @@ void deblocking_weighs_the_bits() {
     CHECK(free.delta_q == start);
 }
 
+// AV2 5.18.5.2. At rdmult 128 a bit costs one distortion unit. Sweep
+// the break-even point with and without each conditional header field.
+void deblocking_pays_for_every_signalled_flag() {
+    for (int bits = 2; bits <= 5; ++bits) {
+        for (int const planes : {1, 3}) {
+            for (int8_t const vertical : std::array<int8_t, 2>{0, 1}) {
+                for (int8_t const horizontal : std::array<int8_t, 2>{0, 1}) {
+                    DeblockCandidates candidates;
+                    candidates.luma.push_back({vertical, horizontal});
+                    int const flags = planes == 1 ? 2 : 4;
+                    int const offsets =
+                        static_cast<int>(vertical != 0) + static_cast<int>(horizontal != vertical);
+                    int const price = flags + (offsets * bits);
+                    for (int gain = price - 1; gain <= price + 1; ++gain) {
+                        std::array<int64_t, 4> const stats{gain, 0, 0, 0};
+                        auto const choice =
+                            nyav2::choose_deblocking(candidates, stats, {}, 128, bits, planes);
+                        CHECK(choice.apply[0] == (gain >= price));
+                        CHECK(choice.apply[1] == (gain >= price));
+                    }
+                }
+            }
+        }
+    }
+}
+
 void deblocking_goes_off_where_it_hurts() {
     std::array<int8_t, 4> const start{};
     // U is better unfiltered.
@@ -567,6 +593,7 @@ int main() {
     deblocking_takes_the_least_error();
     deblocking_keeps_the_start_on_a_tie();
     deblocking_weighs_the_bits();
+    deblocking_pays_for_every_signalled_flag();
     deblocking_goes_off_where_it_hurts();
     cdef_finds_planted_strengths();
     cdef_goes_off_where_it_hurts();
