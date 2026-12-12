@@ -1685,25 +1685,15 @@ class SuperblockSearch {
         VectorSearch const& search
     );
 
-    // The vector of reference `ref` near `start`, coded around `pred`, whose prediction
-    // averaged with `other` (the other reference's luma list prediction) predicts the block
-    // best.
+    struct JointSearch;
+
+    // Search one list of the pair against the other's current prediction.
     [[nodiscard]] Mv search_joint_mv(
         PartitionBlock const& block,
-        int ref,
-        Mv start,
-        Mv pred,
-        ConstInterPredView other
-    );
-
-    // The two vectors of a compound, each searched in turn against the other's prediction,
-    // `rounds` times or until neither moves; `mvs` are the starts, `preds` the predictors.
-    [[nodiscard]] std::array<Mv, 2> search_joint_pair(
-        PartitionBlock const& block,
-        std::array<int8_t, 2> refs,
-        std::array<Mv, 2> mvs,
-        std::array<Mv, 2> const& preds,
-        int rounds
+        JointSearch& search,
+        InterChoice const& choice,
+        size_t list,
+        Mv pred
     );
 
     // Adds `choice`, made with the prediction in slot `prediction`, to the block's candidates

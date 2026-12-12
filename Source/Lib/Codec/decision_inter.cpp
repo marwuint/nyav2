@@ -1066,13 +1066,50 @@ Mv SuperblockSearch::search_new_mv(
     );
 }
 
+// For one block and filter. Equal starts with different DRL predictors can
+// give different results because search_vector charges for the difference.
+struct SuperblockSearch::JointSearch {
+    struct Key {
+        int8_t ref;
+        int8_t fixed;
+        Mv start;
+        Mv other;
+        Mv pred;
+
+        friend bool operator==(Key const&, Key const&) = default;
+    };
+
+    struct Result {
+        Key key;
+        Mv mv;
+    };
+
+    std::inplace_vector<Result, 8> results;
+};
+
 Mv SuperblockSearch::search_joint_mv(
     PartitionBlock const& block,
-    int const ref,
-    Mv const start,
-    Mv const pred,
-    ConstInterPredView const other
+    JointSearch& search,
+    InterChoice const& choice,
+    size_t const list,
+    Mv const pred
 ) {
+    size_t const other_list = 1 - list;
+    JointSearch::Key const key{
+        .ref = choice.refs[list],
+        .fixed = choice.refs[other_list],
+        .start = choice.mv[list],
+        .other = choice.mv[other_list],
+        .pred = pred,
+    };
+    auto& results = search.results;
+    auto const found = std::ranges::find(results, key, &JointSearch::Result::key);
+    if (found != results.end()) {
+        census<"joint_vector_hit">();
+        return found->mv;
+    }
+    ConstInterPredView const other =
+        luma_list_prediction(block, key.fixed, key.other, block_filter(false), other_list);
     PlaneRect const area =
         plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
     census<"joint_vectors">();
@@ -1096,37 +1133,19 @@ Mv SuperblockSearch::search_joint_mv(
         }
     }
     SearchBlock const target{.source = wanted, .x = area.x, .y = area.y};
-    std::array<FullpelMv, 1> const starts{fullpel(start)};
+    std::array<FullpelMv, 1> const starts{fullpel(key.start)};
     constexpr std::array<int, 2> steps{2, 1};
     // The SAD against the wanted source is twice the error of the average.
-    return search_vector(
+    Mv const mv = search_vector(
         target,
-        ref,
+        key.ref,
         pred,
-        {.starts = starts, .steps = steps, .subpel_start = start, .rate_scale = 2}
+        {.starts = starts, .steps = steps, .subpel_start = key.start, .rate_scale = 2}
     );
-}
-
-std::array<Mv, 2> SuperblockSearch::search_joint_pair(
-    PartitionBlock const& block,
-    std::array<int8_t, 2> const refs,
-    std::array<Mv, 2> mvs,
-    std::array<Mv, 2> const& preds,
-    int const rounds
-) {
-    for (int round = 0; round < rounds; ++round) {
-        std::array<Mv, 2> const before = mvs;
-        for (size_t list = 0; list < 2; ++list) {
-            size_t const fixed = 1 - list;
-            ConstInterPredView const other =
-                luma_list_prediction(block, refs[fixed], mvs[fixed], block_filter(false), fixed);
-            mvs[list] = search_joint_mv(block, refs[list], mvs[list], preds[list], other);
-        }
-        if (mvs == before) {
-            break;
-        }
+    if (results.size() < decltype(search.results)::capacity()) {
+        results.push_back({.key = key, .mv = mv});
     }
-    return mvs;
+    return mv;
 }
 
 InterFeatures SuperblockSearch::reference_features(
@@ -1357,6 +1376,7 @@ bool SuperblockSearch::refine_joint_candidates(
 ) {
     auto& candidates = buffers_.inter_candidates;
     RdCost const best = candidates.front().score;
+    JointSearch search;
     bool moved = false;
     uint8_t searched = 0;
     for (size_t i = 0; i < candidates.size() && searched < plan.joint_candidates; ++i) {
@@ -1390,25 +1410,20 @@ bool SuperblockSearch::refine_joint_candidates(
         std::array<Mv, 2> const& stack = prediction.stack.candidates[choice.drl[0]].mv;
         InterCandidate joint = candidate;
         if (both) {
-            joint.choice.mv =
-                search_joint_pair(block, choice.refs, choice.mv, stack, plan.joint_rounds);
+            for (uint8_t round = 0; round < plan.joint_rounds; ++round) {
+                MvPair const before = joint.choice.mv;
+                for (size_t list = 0; list < 2; ++list) {
+                    joint.choice.mv[list] =
+                        search_joint_mv(block, search, joint.choice, list, stack[list]);
+                }
+                if (joint.choice.mv == before) {
+                    break;
+                }
+            }
         } else {
             size_t const list = choice.mode == PredictionMode::NewNearMv ? 0 : 1;
-            size_t const fixed = 1 - list;
             Mv const pred = list == 0 ? stack[0] : prediction.list_mvs[1][choice.drl[1]];
-            joint.choice.mv[list] = search_joint_mv(
-                block,
-                choice.refs[list],
-                choice.mv[list],
-                pred,
-                luma_list_prediction(
-                    block,
-                    choice.refs[fixed],
-                    choice.mv[fixed],
-                    block_filter(false),
-                    fixed
-                )
-            );
+            joint.choice.mv[list] = search_joint_mv(block, search, choice, list, pred);
         }
         joint.choice = codable_choice(joint.choice, prediction, block.size);
         bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
@@ -1633,7 +1648,7 @@ void SuperblockSearch::rank_inter_candidates(
     bool const blends = plan.inter_intra > 0;
     bool const wedges =
         plan.wedge_pairs > 0 && inter_->tools.enable_masked_compound && wedge_allowed(block.size);
-    // Joint refinement holds its target in a list slot.
+    // The joint target has room for one list slot.
     bool const joint = plan.joint_candidates > 0
                        && static_cast<size_t>(block_width(block.size))
                                   * static_cast<size_t>(block_height(block.size))
