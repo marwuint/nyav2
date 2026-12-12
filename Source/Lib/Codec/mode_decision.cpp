@@ -47,6 +47,10 @@ void prepare_mode_decision(
 ) {
     prepare_intra_picture(sequence, picture);
     picture.lambda = lambda_factors(sequence.lambda, picture.type, picture.temporal_layer);
+    picture.rdmult = apply_lambda_factor(
+        rd_multiplier(picture.qindex, sequence.bit_depth),
+        picture.lambda.mode
+    );
     picture.inter.reset();
     if (picture.frame.allow_intrabc) {
         picture.coding->copies.build(picture.source.coded_plane(0));

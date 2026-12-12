@@ -379,6 +379,9 @@ struct PictureControl {
     // picture's type and layer, and the picture's decision map, null for none.
     QuantizerTables quantizer;
     LambdaFactors lambda;
+    // Mode decision's multiplier for the picture: `rd_multiplier` of `qindex` times `lambda.mode`.
+    // The filter searches and global motion weigh their rates with it.
+    int64_t rdmult = 0;
     DecisionMap const* decision_map = nullptr;
     // Delta q (Codec/delta_q.hpp): delta_q_res when the frame codes superblock quantizers, and
     // what each superblock is coded with, its quantizer index the frame's without delta q.
