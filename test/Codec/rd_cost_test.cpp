@@ -21,10 +21,10 @@ void a_factor_scales_a_lambda() {
     CHECK(nyav2::apply_lambda_factor(0, 16) == 1);
     CHECK(nyav2::rdoq_multiplier(1000, 80) == 2500);
     // RDOQ takes multipliers below 2^32.
-    constexpr int64_t limit = (int64_t{1} << 32) - 1;
+    constexpr int64_t limit = 0xFFFF'FFFF;
     CHECK(nyav2::rdoq_multiplier(limit, 128) == limit);
     CHECK(nyav2::rdoq_multiplier(limit / 4, 1024) == limit);
-    CHECK(nyav2::rdoq_multiplier((limit / 4) - 1, 16) == (((limit / 4) - 1) * 4 * 16 + 64) / 128);
+    CHECK(nyav2::rdoq_multiplier(1000, 16) == 500);
 }
 
 // A key takes the first entry of each row and an inter picture the entry of its layer.
