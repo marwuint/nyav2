@@ -15,6 +15,7 @@ template<typename T>
 using Ladder = std::array<T, max_preset + 1>;
 
 // clang-format off
+constexpr Ladder<uint8_t> partition_shape_pruning_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_bound_pruning_ladder{       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> intra_rank_pruning_ladder{     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 //                                              0    1    2    3    4    5    6    7    8    9   10   11   12   13
@@ -121,6 +122,9 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "intra_mrl_level", .field = &PictureFeatures::intra_mrl_level, .maximum = 2},
     {.name = "intra_rank_pruning", .field = &PictureFeatures::intra_rank_pruning, .maximum = 2},
     {.name = "tx_bound_pruning", .field = &PictureFeatures::tx_bound_pruning, .maximum = 2},
+    {.name = "partition_shape_pruning",
+     .field = &PictureFeatures::partition_shape_pruning,
+     .maximum = 2},
     {.name = "large_blocks", .field = &PictureFeatures::large_blocks, .maximum = 2},
     {.name = "partition_none_stop", .field = &PictureFeatures::partition_none_stop, .maximum = 255},
     {.name = "primary_ref_search", .field = &PictureFeatures::primary_ref_search, .maximum = 3},
@@ -241,6 +245,7 @@ PictureFeatures derive_picture_features(
         .partition_rect_motion = rect_motion_ladder[p],
         .partition_none_stop = none_stop_ladder[p],
         .large_blocks = large_blocks_ladder[p],
+        .partition_shape_pruning = partition_shape_pruning_ladder[p],
         .tx_bound_pruning = tx_bound_pruning_ladder[p],
         .intra_rank_pruning = intra_rank_pruning_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],

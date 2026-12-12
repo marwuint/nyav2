@@ -997,7 +997,11 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
-    constexpr std::array fast_decisions{"intra_rank_pruning=2", "tx_bound_pruning=2"};
+    constexpr std::array fast_decisions{
+        "intra_rank_pruning=2",
+        "tx_bound_pruning=2",
+        "partition_shape_pruning=2"
+    };
     EncoderConfig fast = with_features(fast_decisions, false);
     fast.preset = 6;
     identical_for_every_thread_count("fast decisions", fast, 9);

@@ -446,6 +446,37 @@ void transform_bound_after_rounding() {
     CHECK(!keep(2, 115));
 }
 
+void shape_pruning_preserves_a_split() {
+    using enum nyav2::PartitionType;
+    nyav2::DecisionPicture picture;
+    picture.speed.rect_partition_level = 4;
+    picture.speed.ext_partition_level = 2;
+    nyav2::PartitionFeatures request;
+    request.block.picture = &picture;
+    request.block.rect.size = nyav2::BlockSize::Block32x32;
+    for (auto const p : {None, Horz, Vert, Horz3, Vert3}) {
+        request.legal.insert(p);
+    }
+    auto const keeps = [&](nyav2::PartitionType p) {
+        return std::ranges::contains(nyav2::PresetPolicy{}.partitions(request).items, p);
+    };
+    CHECK(keeps(Vert3));
+    picture.speed.partition_shape_pruning = 1;
+    CHECK(keeps(Horz) && keeps(Vert) && !keeps(Vert3));
+    request.block.luma.gradient_x = 200;
+    request.block.luma.gradient_y = 90;
+    CHECK(!keeps(Horz) && keeps(Vert) && keeps(Vert3));
+    picture.speed.partition_shape_pruning = 2;
+    CHECK(keeps(None) && keeps(Vert) && !keeps(Vert3));
+    request.block.rect.size = nyav2::BlockSize::Block32x16;
+    CHECK(keeps(Vert) && !keeps(None));
+    request.block.luma.gradient_y = 500;
+    CHECK(keeps(Vert) && keeps(None));
+    request.legal = {};
+    request.legal.insert(Horz);
+    CHECK(keeps(Horz));
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -573,6 +604,7 @@ int main() {
     every_override_has_a_range();
     luma_pruning_by_rank();
     transform_bound_after_rounding();
+    shape_pruning_preserves_a_split();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();

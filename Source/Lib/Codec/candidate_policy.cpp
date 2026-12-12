@@ -449,6 +449,45 @@ void keep_rectangles_the_motion_points_at(
     }
 }
 
+// Gradient test as in VVenC xTrySplit, applied to AV2 shapes. A large
+// horizontal difference suggests a vertical edge and a vertical split.
+// A rectangle always keeps the binary split back towards squares.
+void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidates& out) {
+    using enum PartitionType;
+    int const level = features.block.picture->speed.partition_shape_pruning;
+    if (level == 0 || out.items.size() < 2) {
+        return;
+    }
+    BlockSize const size = features.block.rect.size;
+    int const width = block_width(size);
+    int const height = block_height(size);
+    bool const square = width == height;
+    auto const& stats = features.block.luma;
+    bool const vertical = stats.gradient_x > stats.gradient_y;
+    bool const strong = std::max(stats.gradient_x, stats.gradient_y)
+                        > 2 * std::min(stats.gradient_x, stats.gradient_y);
+    PartitionType const preferred = vertical ? Vert : Horz;
+    PartitionType const towards_square = width > height ? Vert : Horz;
+    bool const has_path = std::ranges::contains(out.items, square ? preferred : towards_square);
+    if (!has_path) {
+        return;
+    }
+    std::erase_if(out.items, [&](PartitionType p) {
+        if (p == Split || (!square && p == towards_square)) {
+            return false;
+        }
+        if (p == None) {
+            return !square && level >= 2 && (!strong || (width < height) != vertical);
+        }
+        if (square && (p == Vert || p == Horz)) {
+            return (level >= 2 || strong) && p != preferred;
+        }
+        // Extended shapes and splits that make a rectangle thinner.
+        bool const splits_vertically = p == Vert || p == Vert3 || p == Vert4A || p == Vert4B;
+        return level >= 2 || !strong || splits_vertically != vertical;
+    });
+}
+
 // Whether partition `p` of a block keeps to the window [thinnest, widest] of block sides.
 [[nodiscard]] bool within_window(BlockSize size, PartitionType p, int thinnest, int widest) {
     if (p == PartitionType::None) {
@@ -821,6 +860,7 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
     skip_none_next_to_small_blocks(features, out);
     keep_rectangles_the_motion_points_at(features, out);
     keep_the_predicted_depths(features, out);
+    prune_partition_shapes(features, out);
     return out;
 }
 
