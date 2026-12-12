@@ -52,8 +52,27 @@ RdCost SuperblockSearch::code_large(PartitionBlock const& block, LeafOutcome& ou
         total = cost(mode, code_inter_skip(block));
     } else {
         constexpr std::array<TxChoice, 1> dct{TxChoice{}};
+        CctxContext const context{
+            .enable_cctx = sequence_.enable_cctx,
+            .is_inter = leaf.is_inter,
+            .ss_x = partition_picture_.ss_x,
+            .ss_y = partition_picture_.ss_y,
+            .chroma_block_size = block.size,
+        };
+        bool const paired = context.enable_cctx && is_cctx_allowed(context);
         bool u_nonzero = false;
         for_each_large_tx_block(partition_picture_, block, [&](TxBlockPlace const& place) {
+            // Only 4:2:0 allows CCTX at these sizes. Both chroma planes fit
+            // in one transform pair, coded with the first 64x64 chunk.
+            if (paired && place.plane != 0) {
+                if (place.plane == 1) {
+                    ChromaOutcome const pair =
+                        code_chroma_pairs(block, {}, context, infeasible_cost);
+                    total += pair.cost;
+                    out.has_coefficients |= pair.has_coefficients;
+                }
+                return;
+            }
             static_cast<void>(predict(block, place, PredictionMode::Dc, 0));
             TxOutcome const tx = finish_tx_block(
                 block,

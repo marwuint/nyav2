@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Codec/cctx.hpp"
 #include "Codec/rd_cost.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
@@ -103,7 +104,8 @@ class SymbolCounter {
         FrameContext& fc,
         CoeffBlock const& block,
         std::optional<TxTypeSyntax> const& tx_type,
-        int eob
+        int eob,
+        CctxSyntax const* cctx = nullptr
     ) NY_PRE(eob == coded_eob(block));
 
   private:
@@ -138,6 +140,11 @@ class ExactRateModel final : public RateModel {
         CoeffBlock const& block,
         std::optional<TxTypeSyntax> const& tx_type
     ) override;
+    [[nodiscard]] TxBlockRate coefficients(
+        CoeffBlock const& block,
+        std::optional<TxTypeSyntax> const& tx_type,
+        CctxSyntax const* cctx
+    );
 
   private:
     // Equal to `*source_` between queries.

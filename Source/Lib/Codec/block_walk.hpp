@@ -280,21 +280,36 @@ void for_each_large_tx_block(
     }
 }
 
-// Every transform block of every plane in coding order.
+// Every transform block in coding order. AV2 5.20.7.24 interleaves U and V when
+// the block allows cross-chroma transforms, including where the angle is zero.
 template<typename Visit>
 void for_each_tx_block(
     PartitionPicture const& picture,
     PartitionBlock const& block,
     TxPartition luma_partition,
-    Visit&& visit
+    Visit&& visit,
+    bool paired = false
 ) NY_PRE(is_coded_block(picture, block)) {
     if (large_block(block.size)) {
         NY_ASSERT(luma_partition == TxPartition::None);
         for_each_large_tx_block(picture, block, visit);
         return;
     }
-    int const planes = picture.monochrome ? 1 : 3;
-    for (int plane = 0; plane < planes; ++plane) {
+    if (block.tree_type != TreeType::Chroma) {
+        for_each_plane_tx_block(picture, block, 0, luma_partition, visit);
+    }
+    if (picture.monochrome || block.tree_type == TreeType::Luma) {
+        return;
+    }
+    if (paired) {
+        for_each_plane_tx_block(picture, block, 1, luma_partition, [&](TxBlockPlace place) {
+            visit(place);
+            place.plane = 2;
+            visit(place);
+        });
+        return;
+    }
+    for (int plane = 1; plane < 3; ++plane) {
         for_each_plane_tx_block(picture, block, plane, luma_partition, visit);
     }
 }

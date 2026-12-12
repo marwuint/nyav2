@@ -110,6 +110,9 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         superblock.eobs.reserve(tx_blocks);
         superblock.coefficients.reserve(samples);
         superblock.tx_types.reserve(units);
+        if (sequence.enable_cctx) {
+            superblock.cctx_types.reserve((tx_blocks - units) / 2);
+        }
         // Inter leaves cannot be 4x4. Own chroma also excludes 4x8
         // and 8x4 in 4:2:0.
         superblock.inter_modes.reserve(units / (sequence.format == ChromaFormat::Yuv420 ? 4 : 2));
@@ -133,6 +136,7 @@ void CodingState::recycle() {
         superblock.eobs.clear();
         superblock.coefficients.clear();
         superblock.tx_types.clear();
+        superblock.cctx_types.clear();
         superblock.inter_modes.clear();
         superblock.copy_modes.clear();
         superblock.cost = 0;

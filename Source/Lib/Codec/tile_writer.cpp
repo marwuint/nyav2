@@ -307,6 +307,7 @@ class TileWriter {
         eobs_ = superblock.eobs;
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
+        cctx_types_ = superblock.cctx_types;
         inter_modes_ = superblock.inter_modes;
         copy_modes_ = superblock.copy_modes;
         if (!superblock.sdp_nodes.empty()) {
@@ -336,7 +337,7 @@ class TileWriter {
             }
             NY_ASSERT(
                 eobs_.empty() && coefficients_.empty() && tx_types_.empty() && inter_modes_.empty()
-                && copy_modes_.empty()
+                && copy_modes_.empty() && cctx_types_.empty()
             );
             superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
             return;
@@ -371,6 +372,7 @@ class TileWriter {
         );
         NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
         NY_ASSERT(tx_types_.empty() && inter_modes_.empty() && copy_modes_.empty());
+        NY_ASSERT(cctx_types_.empty());
         superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
     }
 
@@ -633,6 +635,14 @@ class TileWriter {
             reset_block_context(block);
             return;
         }
+        cctx_context_ = {
+            .enable_cctx = sequence_.enable_cctx,
+            .is_inter = !chroma_tree && info->is_inter,
+            .ss_x = partition_picture_.ss_x,
+            .ss_y = partition_picture_.ss_y,
+            .chroma_block_size = block.size,
+        };
+        bool const paired = sequence_.enable_cctx && is_cctx_allowed(cctx_context_);
         int eob_u = 0;
         auto const visit = [&](TxBlockPlace const& place) {
             eob_u = write_tx_block(
@@ -644,13 +654,7 @@ class TileWriter {
                 eob_u
             );
         };
-        if (block.tree_type == TreeType::Shared) {
-            for_each_tx_block(partition_picture_, block, tx_partition, visit);
-        } else {
-            for (int plane = chroma_tree ? 1 : 0; plane < (chroma_tree ? 3 : 1); ++plane) {
-                for_each_plane_tx_block(partition_picture_, block, plane, tx_partition, visit);
-            }
-        }
+        for_each_tx_block(partition_picture_, block, tx_partition, visit, paired);
     }
 
     // AV2 spec 5.20.7.27, coeffs, and the context arrays it updates. Returns the coded end of
@@ -699,10 +703,15 @@ class TileWriter {
             .eob_u_nonzero = place.plane == 2 && eob_u != 0,
             .flags = coefficient_flags(is_inter, fsc),
         };
+        CctxType angle = CctxType::None;
+        if (place.plane == 1 && sequence_.enable_cctx && is_cctx_allowed(cctx_context_)) {
+            angle = cctx_types_.front();
+            cctx_types_ = cctx_types_.subspan(1);
+        }
         auto const write_type = [&](int const coded) {
             if (place.plane == 0) {
                 TxTypeSyntax const type{
-                    .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
+                    .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true, .enable_inter_ist = sequence_.enable_inter_ist}
                                         : TxTypeContext{
                                               .tx_size = place.size,
                                               .fsc_mode = fsc,
@@ -714,8 +723,9 @@ class TileWriter {
                     .most_probable_stx_set = transform.stx_set,
                 };
                 write_transform_type(encoder_, *fc_, type, coded);
+            } else if (place.plane == 1 && sequence_.enable_cctx) {
+                write_cctx_type(encoder_, *fc_, cctx_context_, angle, coded);
             }
-            // Plane 1 codes cctx_type only when cross-chroma transforms are on; they are off.
         };
         uint8_t const context = write_coefficients(encoder_, *fc_, coeff_block, eob, write_type);
         std::ranges::fill(above, context);
@@ -757,6 +767,8 @@ class TileWriter {
     std::span<uint16_t const> eobs_;
     std::span<Coeff const> coefficients_;
     std::span<TxChoice const> tx_types_;
+    CctxContext cctx_context_;
+    std::span<CctxType const> cctx_types_;
     std::span<InterModeSyntax const> inter_modes_;
     std::span<IntrabcSyntax const> copy_modes_;
 };
