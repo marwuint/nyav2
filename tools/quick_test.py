@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Searches and helpers covered by a test named for their caller or their tool.
 RELATED_TESTS = {
+    ("Bitstream", "bit_writer"): "bit_writer_oracle",
     ("Codec", "adaptive_quantization"): "delta_q_test",
     ("Codec", "ccso_search"): "loop_filter_test",
     ("Codec", "decision_cctx"): "cctx_oracle",
@@ -31,6 +32,7 @@ RELATED_TESTS = {
     ("Filter", "cdef_search"): "cdef_frame_oracle",
     ("Intra", "dip_pairs"): "dip_oracle",
     ("Intra", "dip_weights"): "dip_oracle",
+    ("Intra", "intra_predictors"): "intra_block_oracle",
 }
 
 
@@ -104,6 +106,8 @@ def selftest() -> int:
         {"name": name, "suite": ["nyav2:" + label for label in labels]}
         for name, *labels in [
             ("sample_test", "Common"),
+            ("bit_writer_oracle", "Bitstream"),
+            ("intra_block_oracle", "Intra"),
             ("warp_oracle", "Inter"),
             ("inter_decision_test", "Codec", "Slow"),
             ("mode_decision_test", "Codec", "Slow"),
@@ -116,6 +120,8 @@ def selftest() -> int:
         ]
     ]
     assert select([Path("test/Common/sample_test.cpp")], tests) == {"sample_test"}
+    assert select([Path("Source/Lib/Bitstream/bit_writer.cpp")], tests) == {"bit_writer_oracle"}
+    assert select([Path("Source/Lib/Intra/intra_predictors.cpp")], tests) == {"intra_block_oracle"}
     assert select([Path("Source/Lib/Codec/shared.hpp")], tests) == {"rate_model_test", "loop_filter_test"}
     assert select([Path("Source/Lib/Codec/decision_inter.cpp")], tests) == {
         "mode_decision_test", "inter_decision_test"
