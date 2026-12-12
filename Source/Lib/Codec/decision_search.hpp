@@ -602,8 +602,24 @@ struct ModeDecisionScratch::Buffers {
     std::array<ChromaPlane, 2> chroma_pair{};
     std::array<Sample, decision::max_tx_samples> prediction{};
     ColorMap color_map;
-    std::array<Sample, decision::max_tx_samples> reconstruction{};
-    std::array<Sample, decision::max_tx_samples> best_reconstruction{};
+
+    struct TxBuffers {
+        std::array<Sample, decision::max_tx_samples> reconstruction;
+        std::array<Coeff, decision::max_coded_coeffs> levels;
+    };
+
+    // A winning trial becomes the best by switching the next trial to the other slot.
+    std::array<TxBuffers, 2> tx_buffers{};
+    size_t trial_slot = 0;
+
+    [[nodiscard]] TxBuffers& trial_tx() {
+        return tx_buffers[trial_slot];
+    }
+
+    [[nodiscard]] TxBuffers const& best_tx() const {
+        return tx_buffers[1 - trial_slot];
+    }
+
     std::array<Residual, decision::max_tx_samples> residual{};
     // The residual transformed with each type, a slot of `max_coded_coeffs` per type.
     std::vector<Coeff> type_coeffs;
@@ -613,9 +629,7 @@ struct ModeDecisionScratch::Buffers {
     std::unique_ptr<RdoqWorkspace> rdoq;
     // The sub-pixel prediction's buffers; filled before every read, so left uninitialized.
     std::unique_ptr<InterWorkspace> inter;
-    std::array<Coeff, decision::max_coded_coeffs> qcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
-    std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
 
     // The levels, cost and reconstruction follow from the key and the residual alone, so a
     // later stage that quantizes the same residual the same way reuses them.
@@ -644,9 +658,9 @@ struct ModeDecisionScratch::Buffers {
         Rate rate;
         int eob = 0;
         uint8_t context = 0;
-        // Where the residual and reconstruction start in `quantized_residual` and
-        // `quantized_reconstruction`, and the levels in `quantized_levels`.
+        // Offsets into the three sample stores. Empty blocks keep only the residual.
         uint32_t samples = 0;
+        uint32_t reconstruction = 0;
         uint32_t levels = 0;
         // The entry kept before it in the same bucket of `quantized_heads`, or -1.
         int32_t next = -1;
@@ -986,7 +1000,13 @@ class SuperblockSearch {
         TxBlockPlace const& place
     ) const;
 
-    // Predicts the transform block into the prediction buffer and the residual buffer.
+    // A view into the inter prediction or the intra prediction buffer, valid until the
+    // next prediction. An empty transform reuses both the prediction and its distortion.
+    ConstPlaneView tx_prediction_;
+    int64_t prediction_sse_ = 0;
+    void copy_prediction(std::span<Sample> out) const;
+
+    // Predicts the transform block and fills the residual buffer.
     // Returns the residual's sum of squares. `cfl_dc`: the DC base of chroma from luma;
     // chroma passes its mode and delta with the luma-only fields zero.
     int64_t predict(
@@ -1071,7 +1091,7 @@ class SuperblockSearch {
     void clear_secondary(TxBlockPlace const& place, SecondaryTxBlock const& block);
 
     // The coefficient syntax of the transform block quantized with `type`; its levels are
-    // `qcoeff`.
+    // the trial levels.
     [[nodiscard]] CoeffBlock coeff_block(
         PartitionBlock const& block,
         TxBlockPlace const& place,
@@ -1080,7 +1100,7 @@ class SuperblockSearch {
         CoefficientContexts const& neighbours
     ) const;
 
-    // Quantizes `coeffs`, the residual transformed with `syntax.tx_type`, into `qcoeff` and
+    // Quantizes `coeffs`, the residual transformed with `syntax.tx_type`, into the trial levels and
     // `dqcoeff` (the decoder's values): plain rounding, or the trellis. `known.rounding` is the
     // cost plain rounding returned for the same block, for a trellis that follows it: the
     // trellis then returns only that cost and leaves the buffers unspecified when rounding is
@@ -1114,8 +1134,8 @@ class SuperblockSearch {
         TxChoice coded
     );
 
-    // Costs the levels `levels` left in `qcoeff` and `dqcoeff` as the block's coefficients of
-    // `type` (`syntax` their syntax): the rate of the coefficient and transform type syntax and
+    // Costs the levels `levels` left in the trial levels and `dqcoeff` as the block's coefficients
+    // of `type` (`syntax` their syntax): the rate of the coefficient and transform type syntax and
     // the SSE of the reconstruction. Infeasible when the transform type syntax cannot carry
     // them.
     TxCandidate evaluate_levels(
@@ -1135,8 +1155,6 @@ class SuperblockSearch {
         int eob,
         PredictionMode intra_dir = PredictionMode::Dc
     );
-
-    void keep_best_tx(TxBlockPlace const& place);
 
     // A stored block matches the key and the residual now in the residual buffer, or there is
     // none. Taking one puts its levels and reconstruction back in the quantize buffers.
@@ -1191,7 +1209,13 @@ class SuperblockSearch {
 
     // Writes the best reconstruction and context bytes of the transform block, and in the final
     // pass its levels and type.
-    void write_tx_block(TxBlockPlace const& place, TxOutcome const& best, uint8_t context);
+    void write_tx_block(
+        TxBlockPlace const& place,
+        TxOutcome const& best,
+        uint8_t context,
+        ConstPlaneView reconstruction,
+        std::span<Coeff const> levels
+    );
 
     // What `finish_tx_block` carries from one transform it tries to the next.
     struct TxBlockSearch;

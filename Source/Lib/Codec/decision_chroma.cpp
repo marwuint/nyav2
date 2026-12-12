@@ -100,7 +100,7 @@ void SuperblockSearch::prepare_cfl_alphas(PartitionBlock const& block) {
     int const w = cfl.place.width;
     int const h = cfl.place.height;
     // The block's luma on the chroma grid, then L - lumaAvg (spec 7.13.5).
-    PlaneView const luma_q3(buffers_.reconstruction.data(), w, w, h);
+    PlaneView const luma_q3(buffers_.trial_tx().reconstruction.data(), w, w, h);
     sequence_.kernels->subsample_luma(
         recon.coded_plane(0).subview(u.x << ss_x(1), u.y << ss_y(1), w << ss_x(1), h << ss_y(1)),
         luma_q3,
