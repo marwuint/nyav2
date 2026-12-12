@@ -588,6 +588,7 @@ constexpr std::array decision_options{
                 "intra or inter pictures only; repeatable. Features: partition_none_stop, "
                 "cctx_level, "
                 "inter_ist_level, "
+                "inter_tx_partition_level, "
                 "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{

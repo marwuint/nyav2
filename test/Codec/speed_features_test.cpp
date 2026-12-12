@@ -38,6 +38,9 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_mhccp_level <= slow.intra_mhccp_level);
             CHECK(fast.intra_mrl_level <= slow.intra_mrl_level);
             CHECK(fast.intra_ist_level <= slow.intra_ist_level);
+            CHECK(fast.cctx_level <= slow.cctx_level);
+            CHECK(fast.inter_ist_level <= slow.inter_ist_level);
+            CHECK(fast.inter_tx_partition_level <= slow.inter_tx_partition_level);
             CHECK(fast.tx_partition_level <= slow.tx_partition_level);
             CHECK(fast.tx_type_level <= slow.tx_type_level);
             // The pruning rules only grow with speed.

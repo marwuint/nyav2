@@ -715,6 +715,7 @@ int main() {
         "cctx_level=1",
         "inter_ist_level=1",
         "tx_type_level@inter=2",
+        "inter_tx_partition_level=3",
     };
     EncoderConfig transforms = with_features(transform_tools, false);
     transforms.enable_inter_ddt = true;

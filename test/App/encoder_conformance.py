@@ -221,6 +221,11 @@ def cases() -> list[Case]:
              "--inter-ddt", "1", "--speed-feature", "inter_ist_level=1",
              "--speed-feature", "cctx_level=1"], frames=5),
     ]
+    # At preset 8 intra searches stop at SPLIT. A four- or five-way partition
+    # in the log must therefore come from an inter residual.
+    matrix.append(Case((176, 144), 10, QPS[0],
+                       ["--speed-feature", "inter_tx_partition_level=3", "--decision-log", "{log}"],
+                       frames=5, clip=clip, origin=origin, chooses=(("tx_partition", range(4, 8)),)))
     return matrix
 
 

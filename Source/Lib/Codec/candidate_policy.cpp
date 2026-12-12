@@ -908,16 +908,18 @@ CflCandidates PresetPolicy::cfl_choices(CflFeatures const& features) const {
 TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& features) const {
     PictureFeatures const& speed = features.block.picture->speed;
     TxPartitionCandidates out;
+    uint8_t const level = features.is_inter
+                              ? std::max(speed.tx_partition_level, speed.inter_tx_partition_level)
+                              : speed.tx_partition_level;
     for (size_t p = 0; p < tx_partition_count; ++p) {
         auto const partition = static_cast<TxPartition>(p);
         if (!has_bit(features.legal, p)) {
             continue;
         }
         bool const keep =
-            speed.tx_partition_level >= 3 || partition == TxPartition::None
-            || (speed.tx_partition_level >= 1 && partition == TxPartition::Split)
-            || (speed.tx_partition_level >= 2
-                && (partition == TxPartition::Horz || partition == TxPartition::Vert));
+            level >= 3 || partition == TxPartition::None
+            || (level >= 1 && partition == TxPartition::Split)
+            || (level >= 2 && (partition == TxPartition::Horz || partition == TxPartition::Vert));
         if (keep) {
             out.items.push_back(partition);
         }
