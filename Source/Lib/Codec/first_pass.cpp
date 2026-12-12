@@ -74,6 +74,8 @@ struct BlockSatd {
 void FirstPassPicture::clear() {
     stats = {};
     fast_blocks = 0;
+    second_ref_blocks = 0;
+    second_ref_cost = 0;
     regions = {};
 }
 
@@ -160,12 +162,32 @@ void first_pass_intra(
     picture.stats.intra_blocks = picture.stats.blocks;
 }
 
-void first_pass_inter(
+namespace {
+
+[[nodiscard]] SearchPlane search_area(SearchPlane plane) {
+    int const x = std::min(max_pass_vector, plane.border_x);
+    int const y = std::min(max_pass_vector, plane.border_y);
+    return {
+        .padded = plane.padded.subview(
+            plane.border_x - x,
+            plane.border_y - y,
+            plane.width() + (2 * x),
+            plane.height() + (2 * y)
+        ),
+        .border_x = x,
+        .border_y = y,
+    };
+}
+
+// Both references use the same search and independent motion predictors.
+template<typename Score>
+void measure_motion(
     SearchPlane const plane,
     SearchPlane const previous,
     KernelTable const& kernels,
-    FirstPassPicture& picture,
-    std::vector<int8_t>& motion
+    FirstPassPicture const& picture,
+    std::vector<int8_t>& motion,
+    Score score
 ) {
     NY_ASSERT(plane.width() == previous.width() && plane.height() == previous.height());
     NY_ASSERT(plane.border_x == previous.border_x && plane.border_y == previous.border_y);
@@ -177,9 +199,6 @@ void first_pass_inter(
     int const reach_y = std::min(max_pass_vector, plane.border_y);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): filled for each block.
     [[gnu::uninitialized]] BlockResidual residual;
-    int64_t inter_cost = 0;
-    int32_t intra_blocks = 0;
-    int32_t fast_blocks = 0;
     size_t index = 0;
     for (int row = 0; row < rows; ++row) {
         PassVector left{};
@@ -240,7 +259,48 @@ void first_pass_inter(
                 }
             }
             uint32_t const temporal = pass_block_satd(residual, kernels).all;
-            uint32_t const spatial = picture.block_costs[index++];
+            score(index++, temporal, best);
+            motion[col_index] = static_cast<int8_t>(best.x);
+            motion[col_index + 1] = static_cast<int8_t>(best.y);
+            left = best;
+        }
+    }
+}
+
+} // namespace
+
+void FirstPassReference::save(SearchPlane plane) {
+    ConstPlaneView const area = search_area(plane).padded;
+    auto const width = static_cast<size_t>(area.width);
+    samples.resize(width * static_cast<size_t>(area.height));
+    for (int y = 0; y < area.height; ++y) {
+        std::ranges::copy(area.row(y), samples.data() + (width * static_cast<size_t>(y)));
+    }
+}
+
+void first_pass_inter(
+    SearchPlane plane,
+    SearchPlane previous,
+    KernelTable const& kernels,
+    FirstPassPicture& picture,
+    std::vector<int8_t>& motion,
+    FirstPassReference* second
+) {
+    bool const compare = second != nullptr && !second->samples.empty();
+    if (compare) {
+        second->coded_costs.resize(picture.block_costs.size());
+    }
+    int64_t inter_cost = 0;
+    int32_t intra_blocks = 0;
+    int32_t fast_blocks = 0;
+    measure_motion(
+        plane,
+        previous,
+        kernels,
+        picture,
+        motion,
+        [&](size_t index, uint32_t temporal, PassVector best) {
+            uint32_t const spatial = picture.block_costs[index];
             if (spatial < temporal) {
                 ++intra_blocks;
             }
@@ -249,15 +309,39 @@ void first_pass_inter(
             if (temporal < spatial && std::max(std::abs(best.x), std::abs(best.y)) >= 2) {
                 ++fast_blocks;
             }
-            inter_cost += std::min(temporal, spatial);
-            motion[col_index] = static_cast<int8_t>(best.x);
-            motion[col_index + 1] = static_cast<int8_t>(best.y);
-            left = best;
+            uint32_t const cost = std::min(temporal, spatial);
+            inter_cost += cost;
+            if (compare) {
+                second->coded_costs[index] = cost;
+            }
         }
-    }
+    );
     picture.fast_blocks = fast_blocks;
     picture.stats.inter_cost = inter_cost;
     picture.stats.intra_blocks = intra_blocks;
+    picture.second_ref_blocks = 0;
+    picture.second_ref_cost = 0;
+    if (compare) {
+        SearchPlane const area = search_area(plane);
+        SearchPlane saved = area;
+        int const width = area.padded.width;
+        NY_ASSERT(std::ssize(second->samples) == int64_t{width} * area.padded.height);
+        saved.padded = ConstPlaneView(second->samples.data(), width, width, area.padded.height);
+        measure_motion(
+            area,
+            saved,
+            kernels,
+            picture,
+            motion,
+            [&](size_t index, uint32_t temporal, PassVector) {
+                if (temporal < second->coded_costs[index]) {
+                    ++picture.second_ref_blocks;
+                }
+                picture.second_ref_cost += std::min(temporal, picture.block_costs[index]);
+            }
+        );
+        second->samples.clear();
+    }
 }
 
 namespace {

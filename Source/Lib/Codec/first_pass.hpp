@@ -70,6 +70,10 @@ struct FirstPassPicture {
     // Transient motion evidence for the planner. The second pass repeats the same
     // motion search even when the statistics file came from a different preset.
     int32_t fast_blocks = 0;
+    // Transient scene evidence. Blocks on which the picture two back beats both
+    // intra and the previous picture, and the total cost using that reference or intra.
+    int32_t second_ref_blocks = 0;
+    int64_t second_ref_cost = 0;
     int block_cols = 0;
     int block_rows = 0;
 
@@ -103,6 +107,15 @@ void first_pass_intra(
     FirstPassPicture& picture
 ) NY_PRE(search_plane_valid(plane)) NY_PRE(first_pass_fits(plane, picture));
 
+// Save the first-pass plane, with only the border the search can reach. The next
+// inter measurement consumes it. Both buffers are reused across candidates.
+struct FirstPassReference {
+    std::vector<Sample> samples;
+    std::vector<uint32_t> coded_costs;
+
+    void save(SearchPlane plane);
+};
+
 // Measures `plane` against `previous`, the plane of the picture before it in display order,
 // and replaces the temporal statistics of `picture`, which `first_pass_intra` has filled from
 // `plane`. Both planes have the same size and borders. `motion` is scratch the caller keeps.
@@ -111,7 +124,8 @@ void first_pass_inter(
     SearchPlane previous,
     KernelTable const& kernels,
     FirstPassPicture& picture,
-    std::vector<int8_t>& motion
+    std::vector<int8_t>& motion,
+    FirstPassReference* second = nullptr
 ) NY_PRE(search_plane_valid(plane) && search_plane_valid(previous)) NY_PRE(first_pass_fits(plane, picture));
 
 // One picture's line of the statistics file: what the first pass measured, how the picture

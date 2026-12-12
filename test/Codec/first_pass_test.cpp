@@ -336,6 +336,40 @@ void measuring_again_gives_the_same_statistics() {
 
 // --- A picture against the one before it --------------------------------------------------------
 
+void the_second_reference_only_counts_strict_improvements() {
+    auto const level = [](int x, int y) {
+        return noise(x, y, 3);
+    };
+    Picture const scene = make_picture(64, 64, BitDepth::Ten, level);
+    Picture const flash = make_picture(64, 64, BitDepth::Ten, [](int, int) {
+        return 255;
+    });
+    SearchPlane const original = search_plane(scene, 0);
+    SearchPlane const white = search_plane(flash, 0);
+    FirstPassPicture picture = measure_plane(scene, BitDepth::Ten);
+    std::vector<int8_t> motion;
+    first_pass_inter(original, white, kernels(), picture, motion);
+    FirstPassStats const single = picture.stats;
+    FirstPassReference saved;
+    saved.save(original);
+    first_pass_inter(original, white, kernels(), picture, motion, &saved);
+    CHECK(picture.stats == single);
+    CHECK(picture.second_ref_cost == 0);
+    CHECK(picture.second_ref_blocks == single.blocks);
+    CHECK(saved.samples.empty());
+    // Both references predict perfectly. A tie gives no vote to the older one.
+    saved.save(original);
+    first_pass_inter(original, original, kernels(), picture, motion, &saved);
+    CHECK(picture.second_ref_blocks == 0);
+    saved.save(white);
+    first_pass_inter(original, original, kernels(), picture, motion, &saved);
+    CHECK(picture.second_ref_cost == single.inter_cost);
+    CHECK(picture.second_ref_blocks == 0);
+    first_pass_inter(original, white, kernels(), picture, motion, &saved);
+    CHECK(picture.second_ref_cost == 0);
+    CHECK(picture.second_ref_blocks == 0);
+}
+
 // A picture equal to the one before it is predicted without error: the temporal cost is 0 and no
 // block is better coded by itself.
 void a_repeated_picture_costs_nothing_to_predict() {
@@ -667,6 +701,7 @@ int main() {
     eight_and_ten_bit_pictures_have_the_same_histograms();
     a_picture_by_itself_is_all_intra();
     measuring_again_gives_the_same_statistics();
+    the_second_reference_only_counts_strict_improvements();
     a_repeated_picture_costs_nothing_to_predict();
     a_moved_picture_is_found_by_the_search();
     an_unrelated_picture_costs_what_it_costs_by_itself();
