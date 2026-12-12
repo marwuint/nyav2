@@ -322,7 +322,11 @@ void tcq_block_candidates(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
     TcqBlockSetup const& setup = scratch.setup;
     Block const block = block_of(args, setup);
     __m256i const cap = _mm256_set1_epi32(static_cast<int>(max_distortion));
+    size_t const full = full_width_end(args);
     for (size_t first = 0; std::cmp_less(first, setup.extent); first += register_lanes) {
+        if (first >= full && (first & 16U) != 0) {
+            continue;
+        }
         Positions const p = positions_of(args, setup, block, first);
         Levels const levels = levels_of(p.scaled);
         __m256i const error0 = error_of(block, p, levels.even0, 0);
