@@ -4,6 +4,7 @@ import csv
 import struct
 import sys
 import tempfile
+from itertools import product
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -124,6 +125,34 @@ def check_mixed_intra(encoder: Path, decoders: dict[str, Path], scratch: Path) -
         raise AssertionError(errors)
 
 
+def check_copies(
+    encoder: Path, decoders: dict[str, Path], scratch: Path, clip: Path, fmt: conformance.FrameFormat,
+) -> None:
+    # Each copied block carries a morph flag when BAWP is enabled. With SDP
+    # a copy covers luma only. Exercise each flag on its own and together.
+    tools = ("--bawp", "--sdp")
+    stream, recon = scratch / "copy.ivf", scratch / "copy.yuv"
+    for settings in product(("0", "1"), repeat=len(tools)):
+        flags = [arg for pair in zip(tools, settings, strict=True) for arg in pair]
+        args = [
+            "--screen-content", "force", "--palette", "0", "--keyint", "1",
+            "--preset", "8", "--sb-size", "64", *flags,
+        ]
+        encode(encoder, clip, stream, recon, 125, 1, [*args, "--intrabc", "0"])
+        ordinary_size = stream.stat().st_size
+        encode(encoder, clip, stream, recon, 125, 1, [*args, "--intrabc", "1"])
+        if stream.stat().st_size >= ordinary_size:
+            raise AssertionError(f"no block copy saving on repeated patches with {flags}")
+        errors = judge(stream, recon, fmt, decoders, scratch)
+        if errors:
+            raise AssertionError((flags, errors))
+        if all(value == "0" for value in settings):
+            expected = stream.read_bytes(), recon.read_bytes()
+            encode(encoder, clip, stream, recon, 125, 4, [*args, "--intrabc", "1"])
+            if (stream.read_bytes(), recon.read_bytes()) != expected:
+                raise AssertionError("block copy differs between thread counts")
+
+
 def check(encoder: Path, avm: Path, dav2d: Path) -> None:
     decoders = {
         "avmdec": conformance.find_tool("avmdec", None, avm),
@@ -138,38 +167,7 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
             clip = scratch / "screen.y4m"
             fmt = pattern(clip, depth)
             expected = None
-            # Repeated patches should make skipped block copies cheaper than
-            # regular intra prediction. Check the decoder with filters on.
-            copies = []
-            for threads in (1, 4):
-                stream = scratch / f"copy-{threads}.ivf"
-                recon = scratch / f"copy-{threads}.yuv"
-                encode(encoder, clip, stream, recon, 125, threads, [
-                    "--screen-content", "force", "--intrabc", "1", "--palette", "0",
-                    "--keyint", "1", "--preset", "8", "--sb-size", "64",
-                ])
-                copies.append((stream.read_bytes(), recon.read_bytes()))
-                if threads == 1:
-                    errors = judge(stream, recon, fmt, decoders, scratch)
-                    if errors:
-                        raise AssertionError(errors)
-            if copies[0] != copies[1]:
-                raise AssertionError("block copy differs between thread counts")
-            encode(encoder, clip, stream, recon, 125, 1, [
-                "--screen-content", "force", "--intrabc", "0", "--palette", "0",
-                "--keyint", "1", "--preset", "8", "--sb-size", "64",
-            ])
-            if len(copies[0][0]) >= len(stream.read_bytes()):
-                raise AssertionError("no saving on repeated patches")
-            # With separate trees the skipped copy covers luma only. Chroma
-            # still needs a mode, coefficients and its own neighbour contexts.
-            encode(encoder, clip, stream, recon, 125, 1, [
-                "--screen-content", "force", "--intrabc", "1", "--palette", "0",
-                "--keyint", "1", "--preset", "8", "--sb-size", "64", "--sdp", "1",
-            ])
-            errors = judge(stream, recon, fmt, decoders, scratch)
-            if errors:
-                raise AssertionError(errors)
+            check_copies(encoder, decoders, scratch, clip, fmt)
             for mode, threads, palette in (("force", 1, "1"), ("auto", 4, "1"), ("force", 1, "0"), ("off", 1, "0")):
                 stream = scratch / f"{mode}.ivf"
                 recon = scratch / f"{mode}.yuv"
