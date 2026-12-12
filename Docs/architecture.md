@@ -55,6 +55,16 @@ For a short encode, build with `python3 tools/builds.py setup timing build-trace
 
 From first input to last stage end, runnable means outside the pool wait and queue lock acquisition, including preemption. This estimates available work, not scheduled CPU time. A sleeping worker owns no picture. Charge up to one sleeper per queued task to dispatch delay, then attribute the rest to the frontier in `cause` in the tool. A wavefront with other pictures blocked at the manager appears separately. These are overlapping constraints counted once, not predicted savings. A pool observation lasts until the manager retries. Reader gaps include caller work. The path model starts at rate control and uses the traced reconstruction and CDF sources, unit durations and joins, omitting input, admission, worker and queue limits. Publication is approximated by the end of the publishing stage. Use the one-worker trace to estimate the bound without contention.
 
+For sampled user instructions by display picture and temporal layer, record one worker and use the same monotonic clock for the trace and samples. Use the same encode for both files.
+
+```sh
+NYAV2_TRACE_FILE=run.trace perf record -k mono -e instructions:u -c 1000003 -- build-trace/Source/App/nyav2enc --threads 1 ...
+perf script --ns -F pid,tid,time,period > samples.txt
+python3 tools/worker_trace.py run.trace --instructions samples.txt --json
+```
+
+Each sample counts its period toward the picture of the active stage call. A call that processes several pictures charges the one that triggered it. Key pictures have no input references and are counted separately from inter layer 0. Input-thread samples and work outside picture calls are unattributed.
+
 ## Data model
 
 | Level | Type | Lifetime |

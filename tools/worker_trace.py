@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarize one encoder worker trace. See Docs/architecture.md for capture and attribution.
 
-    python3 tools/worker_trace.py FILE [--timeline intervals.csv] [--json]
+    python3 tools/worker_trace.py FILE [--timeline intervals.csv] [--instructions samples.txt] [--json]
 
 The timeline has one row per change of state. A worker column holds a queue state or
 stage(picture,row,col). Times in the original records are steady-clock nanoseconds,
@@ -11,6 +11,7 @@ admit carries decode order and layer. ref and cdf carry the source display numbe
 in the stage field.
 """
 import argparse
+import bisect
 import collections
 import csv
 import json
@@ -26,6 +27,42 @@ def events(path):
     for line in path.read_text().splitlines():
         time, worker, kind, picture, stage, row, col = line.split()
         yield int(time), int(worker), kind, int(picture), int(stage), int(row), int(col)
+
+
+def instruction_counts(records, samples):
+    """Match perf script --ns -F pid,tid,time,period to one worker's stage intervals."""
+    intervals = []
+    inter = set()
+    layers = {}
+    for t, worker, kind, picture, _, row, _ in records:
+        if worker > 0:
+            raise ValueError('instruction attribution requires --threads 1')
+        if kind == 'admit':
+            layers[picture] = row
+        elif kind == 'ref':
+            inter.add(picture)
+        elif kind in ('begin', 'end'):
+            intervals.append((t, picture))
+    times = [t for t, _ in intervals]
+    by_picture = collections.Counter()
+    by_layer = collections.Counter()
+    unattributed = 0
+    for line in samples:
+        task, stamp, period = line.split()
+        pid, tid = task.split('/')
+        time = int(stamp.removesuffix(':').replace('.', ''))
+        i = bisect.bisect_right(times, time) - 1
+        # The input thread can run during a worker interval. Wake, flush, queue and
+        # startup work have no display picture.
+        if pid == tid or i < 0 or intervals[i][1] < 0:
+            unattributed += int(period)
+            continue
+        _, picture = intervals[i]
+        by_picture[picture] += int(period)
+        by_layer[str(layers[picture]) if picture in inter else 'key'] += int(period)
+    if not by_picture:
+        raise ValueError('no instruction samples matched the trace')
+    return dict(picture=by_picture, layer=by_layer, unattributed=unattributed)
 
 
 def critical_path(units, order, dependencies):
@@ -240,6 +277,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('file', type=Path)
     parser.add_argument('--timeline', type=Path)
+    parser.add_argument('--instructions', type=Path)
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
     records = list(events(args.file))
@@ -248,6 +286,9 @@ def main():
             result = analyze(records, csv.writer(out))
     else:
         result = analyze(records)
+    if args.instructions:
+        with args.instructions.open() as samples:
+            result['instructions'] = instruction_counts(records, samples)
     if args.json:
         print(json.dumps(result, indent=2))
     else:

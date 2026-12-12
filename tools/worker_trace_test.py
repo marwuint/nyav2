@@ -3,7 +3,7 @@ import csv
 import io
 import unittest
 
-from worker_trace import MS, analyze, critical_path, reference_waits
+from worker_trace import MS, analyze, critical_path, instruction_counts, reference_waits
 
 
 class WorkerTraceTest(unittest.TestCase):
@@ -30,6 +30,18 @@ class WorkerTraceTest(unittest.TestCase):
         delays = reference_waits({3: MS}, {3: 10*MS}, {3: {(1, 19), (1, 20), (2, 19)}},
                                  {(1, 19): (0, 4*MS), (1, 20): (0, 11*MS), (2, 19): (0, 7*MS)})
         self.assertEqual(delays[3], {'reconstruction': 6, 'cdf': 3, 'dispatch_or_pool': 0})
+
+    def test_instructions(self):
+        records = [(10, 0, 'admit', 0, 0, 0, -1), (12, 0, 'begin', 0, 9, 0, 0),
+                   (14, 0, 'end', -1, -1, -1, -1), (16, 0, 'admit', 1, 1, 0, -1),
+                   (17, 0, 'ref', 1, 0, -1, -1), (18, 0, 'begin', 1, 9, 0, 0),
+                   (19, 0, 'end', -1, -1, -1, -1)]
+        samples = ['1/2 0.000000009: 1', '1/2 0.000000012: 2', '1/1 0.000000013: 3',
+                   '1/2 0.000000014: 4', '1/2 0.000000018: 5']
+        self.assertEqual(instruction_counts(records, samples),
+                         dict(picture={0: 2, 1: 5}, layer={'key': 2, '0': 5}, unattributed=8))
+        with self.assertRaises(ValueError):
+            instruction_counts(records + [(20, 1, 'wait', -1, -1, -1, -1)], samples)
 
     def test_wait_accounting(self):
         records = []
