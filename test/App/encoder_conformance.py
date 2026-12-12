@@ -57,14 +57,17 @@ and with one, a cap on the constant quantizer, and a constant bitrate in low del
 buffer. Each must change the stream the constant quantizer gives. Forced key pictures stand in
 for scene cuts: inside a mini-GOP, two in a row, in an open GOP and in low delay.
 
-The tools the decoder derives get cases last: the bank of recent vectors in random access and
+The tools the decoder derives get cases too: the bank of recent vectors in random access and
 low delay, in tiles, at presets that read two entries of a vector stack and in the full search;
 and chroma transform types in key frames and inter frames, at presets that search
 few, the networks' and every luma type. The choices a frame header signals follow: each
 interpolation filter for every inter frame and the filter chosen by comparison, then a signalled
 primary reference with each way of saving CDFs.
 
-All the other cases code every picture as a key frame (--keyint 1).
+The last cases combine tools. Matched controls exercise palettes on separate chroma
+trees, segmentation with all filter searches, and TIP after a detected scene cut.
+The pair matrix takes the preset switches and speed levels from --help. Each pair
+appears together, apart in both orders, and off.
 
 Every stream is encoded at 1, 2 and 32 threads, and the three streams, the three
 reconstructions, and any decision maps and logs must be byte-identical. Cases run side by side,
@@ -79,12 +82,14 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import combinations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -174,6 +179,9 @@ class Case:
     flash: int | None = None
     # Repeat a textured flash for two pictures, then return to the original.
     repeated_flash: bool = False
+    # A moving four-colour pattern, or a hard cut from texture to uniform grey.
+    screen: bool = False
+    cut_at: int | None = None
     # Decision kinds of the log, each with values one of which some decision of that kind must
     # choose.
     chooses: tuple[tuple[str, range], ...] = ()
@@ -333,6 +341,87 @@ def cases() -> list[Case]:
                         "--speed-feature", "cctx_level=1", "--ref-mv-bank", "1"],
                        frames=3, clip=clip, origin=origin, chroma_from_luma="curve"))
     return matrix
+
+
+def pair_states(count: int) -> list[list[int]]:
+    """Cover both values of every pair together, then apart in each order.
+
+    Two column numbers differ in some bit. That bit's row and its inverse
+    give 01 and 10. The uniform rows give 00 and 11.
+    """
+    rows = [[0] * count, [1] * count]
+    for bit in range((count - 1).bit_length()):
+        row = [(column >> bit) & 1 for column in range(count)]
+        rows.extend((row, [1 - value for value in row]))
+    for a, b in combinations(range(count), 2):
+        if len({(row[a], row[b]) for row in rows}) != 4:
+            raise conformance.HarnessError(f"missing feature combination for columns {a} and {b}")
+    return rows
+
+
+def pair_cases(first: int, help_text: str) -> list[Case]:
+    """Cross every preset tool switch with every public speed level and each other."""
+    switches = [line.split()[0] for line in help_text.splitlines() if "the preset decides without it" in line]
+    levels = re.findall(r"^  (\w+) +0 to (\d+)$", help_text, re.MULTILINE)
+    limit = re.search(r"up to (\d+) overrides", help_text)
+    if not switches or not levels or not limit:
+        raise conformance.HarnessError("missing tool switches or speed features in --help")
+    # Two groups at a time respect the command line's limit. Each pair of
+    # levels occurs together in at least one group combination.
+    width = int(limit[1]) // 2
+    groups = [levels[i:i + width] for i in range(0, len(levels), width)]
+    if len(groups) == 1:
+        groups.append([])
+    matrix = []
+    options = [(flag, "0", "1") for flag in switches + [
+        "--palette", "--intrabc", "--fsc", "--inter-ddt", "--qm", "--aq", "--tpl-bounded",
+        "--scd", "--scene-transitions", "--adaptive-mini-gop",
+    ]]
+    options += [("--sdp", "0", "3"), ("--aq-segments", "off", "on")]
+    for batch, (left, right) in enumerate(combinations(groups, 2)):
+        # Include a compound search and a non-empty lookahead in the first batch.
+        preset = "8" if batch == 0 else "12"
+        overrides = [(name, "0", str(min(2, int(maximum)))) for name, maximum in left + right]
+        features = [*options, *overrides]
+        base = first + len(matrix)
+        for row in pair_states(len(features)):
+            args = ["--preset", preset, "--hierarchical-levels", "3", "--screen-content", "force"]
+            for state, (name, off, on) in zip(row, features, strict=True):
+                value = on if state else off
+                args.extend((name, value) if name.startswith("--") else ("--speed-feature", f"{name}={value}"))
+            matrix.append(Case((176, 144), 10, 145, args, frames=5, clip=TEXTURE[0], origin=TEXTURE[1],
+                               differs_from=base if any(row) else None))
+    return matrix
+
+
+def cross_tool_cases(first: int) -> list[Case]:
+    """Matched controls show that the searches actually change these combinations."""
+    screen = ["--preset", "12", "--screen-content", "force", "--sb-size", "64", "--sdp", "3"]
+    tiles = ["--preset", "12", "--sb-size", "256", "--tile-columns", "2", "--tile-rows", "2",
+             "--hierarchical-levels", "3", "--qm", "1", "--aq", "1", "--speed-feature", "primary_ref_search=3"]
+    filters = ["--speed-feature", "deblock_level=2", "--speed-feature", "cdef_level=3",
+               "--speed-feature", "ccso_level=2", "--speed-feature", "restoration_level=2",
+               "--speed-feature", "gdf_level=2"]
+    tip = ["--preset", "12", "--hierarchical-levels", "2", "--tip", "1", "--scd", "1",
+           "--speed-feature", "cdef_level=0"]
+    clip, origin = TEXTURE
+    primary = ["--preset", "8", "--hierarchical-levels", "3", "--sb-size", "64", "--aq", "1",
+               "--aq-segments", "on", "--speed-feature"]
+    return [
+        Case((176, 144), 10, 145, [*screen, "--palette", "0"], frames=5, screen=True),
+        Case((176, 144), 10, 145, [*screen, "--palette", "1"], frames=5, screen=True, smaller_than=first),
+        Case((384, 264), 10, 145, [*tiles, "--aq-segments", "on"], frames=5, clip=clip, origin=origin),
+        Case((384, 264), 10, 145, [*tiles, *filters, "--aq-segments", "off"], frames=5, clip=clip, origin=origin),
+        Case((384, 264), 10, 145, [*tiles, *filters, "--aq-segments", "on"], frames=5, clip=clip, origin=origin,
+             unfiltered=first + 2, differs_from=first + 3),
+        Case((176, 144), 10, 145, [*tip, "--tip-output", "0"], frames=9, clip=clip, origin=origin, cut_at=4),
+        Case((176, 144), 10, 145, [*tip, "--tip-output", "1"], frames=9, clip=clip, origin=origin, cut_at=4,
+             smaller_than=first + 5),
+        # A forced alternative recodes the tile from a different segment predictor.
+        Case((176, 144), 10, 125, [*primary, "primary_ref_search=0"], frames=9, clip=clip, origin=origin),
+        Case((176, 144), 10, 125, [*primary, "primary_ref_search=3"], frames=9, clip=clip, origin=origin,
+             differs_from=first + 7),
+    ]
 
 
 def quantizer_cases(first: int) -> list[Case]:
@@ -516,6 +605,17 @@ def intra_tool_cases(first: int) -> list[Case]:
     return matrix
 
 
+def screen_frames(size: tuple[int, int], count: int) -> list[bytes]:
+    """Moving four-colour patches on a neutral chroma background."""
+    width, height = size
+    frames = []
+    for i in range(count):
+        luma = [(72, 332, 736, 920)[((x + i) // 5 + y // 7) % 4]
+                for y in range(height) for x in range(width)]
+        frames.append(struct.pack(f"<{len(luma)}H", *luma) + b"\x00\x02" * (len(luma) // 2))
+    return frames
+
+
 def faded(fmt: conformance.FrameFormat, frames: list[bytes], weights: tuple[int, ...]) -> list[bytes]:
     """A cross-fade from the first 10-bit frame to the same frame upside down: frame i is
     ((16 - weights[i]) * first + weights[i] * flipped + 8) >> 4."""
@@ -675,7 +775,7 @@ def rate_cases(first: int) -> list[Case]:
     small, odd = (176, 144), (202, 118)
     ra_crf = first
     ld_crf = first + 4
-    return [
+    matrix = [
         # A target over the stream, without a lookahead and with one that holds two mini-GOPs,
         # and a cap on the constant quantizer's bitrate.
         Case(small, 8, QPS[0], [*ra3, "--lookahead", "0"], frames=17, pan=(4, 2)),
@@ -689,32 +789,51 @@ def rate_cases(first: int) -> list[Case]:
                                "--buf-optimal-sz", "100"], frames=13, pan=(6, 2), differs_from=ld_crf),
         Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "5000", "--cbr-padding", "1"],
              frames=13, pan=(6, 2)),
+        Case(odd, 10, QPS[0], [*ld2, "--rc", "cbr", "--tbr", "5000"],
+             frames=13, pan=(6, 2), smaller_than=first + 6),
         # Key pictures where a scene cut would place them: inside a mini-GOP, which ends before
         # the key; two in a row; as an open GOP's key, with leading pictures; and in low delay.
         Case(small, 10, QPS[0], [*ra3, "--force-key", "5,6,14"], frames=17, pan=(4, 2)),
         Case(odd, 8, QPS[0], [*ra3, "--keyint", "8", "--open-gop", "1", "--force-key", "5,13"], frames=19),
         Case(small, 8, QPS[1], [*ld2, "--force-key", "3,7"], frames=9),
+        # Matched controls for flash handling and shortening a mini-GOP on fast motion.
+        Case(small, 10, QPS[0], [*ra3, "--keyint", "4"], frames=9, pan=(4, 2), flash=4),
         Case(small, 10, QPS[0], [*ra3, "--scene-transitions", "1", "--keyint", "4"],
-             frames=9, pan=(4, 2), flash=4),
+             frames=9, pan=(4, 2), flash=4, differs_from=first + 11),
+        Case(small, 8, QPS[0], ["--hierarchical-levels", "4"], frames=17, pan=(12, 4)),
         Case(small, 8, QPS[0], ["--hierarchical-levels", "4", "--adaptive-mini-gop", "1"],
-             frames=17, pan=(12, 4)),
-        Case(odd, 10, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "400", "--mbr", "500", "--buf-sz", "160"],
+             frames=17, pan=(12, 4), differs_from=first + 13),
+        Case(odd, 10, QPS[0], [*ra3, "--lookahead", "16", "--rc", "vbr", "--tbr", "400",
+                               "--mbr", "500", "--buf-sz", "160"],
              frames=19, pan=(6, 2), differs_from=first + 3),
-        Case(small, 8, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "150", "--stats-in", "{stats}"],
-             frames=17, pan=(4, 2), differs_from=ra_crf),
+        Case(small, 8, QPS[0], [*ra3, "--lookahead", "0", "--rc", "vbr", "--tbr", "150", "--stats-in", "{stats}"],
+             frames=17, pan=(4, 2), differs_from=first + 1),
         # With no coding lookahead the saved records still show the return at 6.
         Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--rc", "vbr", "--tbr", "150",
                                  "--stats-in", "{stats}", "--scene-transitions", "1"],
              frames=9, pan=(0, 0), repeated_flash=True),
+    ]
+    forced = first + len(matrix)
+    matrix += [
         # A single successor reproduces the former closed keys at 4 and 6.
         # With three successors the live detector can see the return at 6.
         Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--scd", "0", "--force-key", "4,6"],
              frames=9, pan=(0, 0), repeated_flash=True),
         Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--scd-horizon", "1"],
-             frames=9, pan=(0, 0), repeated_flash=True, same_stream_as=first + 15),
+             frames=9, pan=(0, 0), repeated_flash=True, same_stream_as=forced),
         Case(small, 10, QPS[0], [*ra3, "--lookahead", "0"],
-             frames=9, pan=(0, 0), repeated_flash=True, differs_from=first + 16),
+             frames=9, pan=(0, 0), repeated_flash=True, differs_from=forced + 1),
     ]
+    # A misplaced index can make an inactive option pass by comparing
+    # different clips. Only the options and the comparison may differ.
+    def source(case: Case) -> Case:
+        return replace(case, extra=[], same_stream_as=None, differs_from=None, smaller_than=None)
+
+    for case in matrix:
+        for index in (case.same_stream_as, case.differs_from, case.smaller_than):
+            if index is not None and source(case) != source(matrix[index - first]):
+                raise conformance.HarnessError(f"rate comparison with case {index} uses different input")
+    return matrix
 
 
 STREET = "old_town_cross_1080p50-48f-10b.y4m"
@@ -1304,6 +1423,12 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
     cut_frames = cut_frames[: case.frames]
     if case.pan is not None or case.origin is not None:
         cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, case.pan or (0, 0), case.edges, case.origin)
+    if case.screen:
+        cut_fmt = conformance.FrameFormat(*size, 10)
+        cut_frames = screen_frames(size, case.frames)
+    if case.cut_at is not None:
+        grey = b"\x00\x02" * (len(cut_frames[0]) // 2)
+        cut_frames = [cut_frames[0]] * case.cut_at + [grey] * (case.frames - case.cut_at)
     if case.chroma_from_luma:
         if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
@@ -1362,9 +1487,11 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             "{log}": scratch / f"log-{threads}.tsv",
         }
         extra = [str(files.get(option, option)) for option in case.extra]
-        if case.repeated_flash:
+        if case.repeated_flash or case.cut_at is not None:
             extra += ["--stats", str(scratch / "second.stats")]
         encode(setup["encoder"], cut, stream, recon, qp, threads, extra)
+        if case.cut_at is not None and detected_cuts(scratch / "second.stats") != {case.cut_at}:
+            return Outcome(conformance.FAIL, [f"{label}: expected a single scene cut at {case.cut_at}"])
         if case.repeated_flash:
             if "{stats}" in case.extra and detected_cuts(scratch / "pass.stats") != {4, 6}:
                 return Outcome(conformance.FAIL, [f"{label}: expected first-pass flash cuts at 4 and 6"])
@@ -1424,14 +1551,30 @@ def selected(every_case: list[Case], ranges: str | None) -> list[int]:
     return sorted(index for index in chosen if index < len(every_case))
 
 
+def check_cli(encoder: Path) -> str:
+    """The help action succeeds on stdout and invalid options fail on stderr."""
+    default = subprocess.run([encoder], capture_output=True)
+    help_text = subprocess.run([encoder, "--help"], capture_output=True)
+    if (default.returncode or default.stderr or b"usage:" not in default.stdout
+            or help_text.returncode or help_text.stderr or help_text.stdout != default.stdout):
+        raise conformance.HarnessError("--help must print usage on stdout and exit successfully")
+    unknown = subprocess.run([encoder, "--unknown", "0"], capture_output=True)
+    if not unknown.returncode or unknown.stdout or b"unknown option --unknown" not in unknown.stderr:
+        raise conformance.HarnessError("an unknown option must fail with a diagnostic on stderr")
+    return help_text.stdout.decode()
+
+
 def check(args: argparse.Namespace) -> int:
     encoder = Path(args.encoder)
     if not encoder.is_file():
         raise conformance.HarnessError(f"no encoder at {encoder}")
+    help_text = check_cli(encoder)
     avmdec = conformance.find_tool("avmdec", None, Path(args.avm_dir))
     dav2d_path = args.dav2d or Path(args.avm_dir).parent / "dav2d/build/tools/dav2d"
     dav2d = conformance.find_tool("dav2d", str(dav2d_path), Path(args.avm_dir))
     every_case = cases()
+    every_case += cross_tool_cases(len(every_case))
+    every_case += pair_cases(len(every_case), help_text)
     indices = selected(every_case, args.cases)
     if not indices:
         raise conformance.HarnessError("no matching cases")

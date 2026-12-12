@@ -332,9 +332,19 @@ struct FeatureOverride {
 // The most overrides a configuration carries.
 inline constexpr size_t max_feature_overrides = 16;
 
+// Shared by the command line, its help and the encoder configuration check.
+struct FeatureOption {
+    std::string_view name;
+    uint8_t PictureFeatures::* field;
+    uint8_t maximum;
+};
+
+[[nodiscard]] std::span<FeatureOption const> feature_options();
+[[nodiscard]] bool valid_feature_override(FeatureOverride const& value);
+
 // An override as text: `name=level`, `name@intra=level` or `name@inter=level`, where `name` is
-// a field of `PictureFeatures` that `speed_features.cpp` lists as settable and `level` is 0 to
-// 255. Nothing for any other text.
+// a settable field of `PictureFeatures` and `level` is in its inclusive range from 0 to maximum.
+// Nothing for any other text.
 [[nodiscard]] std::optional<FeatureOverride> parse_feature_override(std::string_view text);
 
 // Sets the levels the overrides name for a picture of `traits`, in order.

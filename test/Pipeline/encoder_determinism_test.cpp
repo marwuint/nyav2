@@ -43,6 +43,8 @@ struct Input {
     int noise = 0;
     // Picture from which the content is another scene.
     int second_scene = -1;
+    // Constant grey for a perfect interpolated prediction.
+    bool flat = false;
     // Two identical pictures interrupt a still shot at 4 and 5.
     bool repeated_flash = false;
 };
@@ -58,7 +60,14 @@ int jitter(int noise, int index, int plane, int x, int y) {
     return static_cast<int>(hash % static_cast<uint32_t>((2 * noise) + 1)) - noise;
 }
 
-void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second_scene) {
+void fill(
+    nyav2::Picture& picture,
+    int index,
+    bool spoil,
+    int noise,
+    bool second_scene,
+    bool flat = false
+) {
     for (int plane = 0; plane < picture.plane_count(); ++plane) {
         PlaneView const view = picture.plane(plane);
         for (int y = 0; y < view.height; ++y) {
@@ -70,7 +79,7 @@ void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second
                         : (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
                 int const value =
                     pattern + 1024 + (noise > 0 ? jitter(noise, index, plane, x, y) : 0);
-                row[static_cast<size_t>(x)] = static_cast<Sample>(value % 1024);
+                row[static_cast<size_t>(x)] = static_cast<Sample>(flat ? 512 : value % 1024);
             }
         }
     }
@@ -105,7 +114,8 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
                 input.repeated_flash ? 0 : i,
                 i == input.spoiled_picture,
                 input.noise,
-                second
+                second,
+                input.flat
             );
             picture->force_key = i == input.forced_key;
             encoder->submit(std::move(picture));
@@ -113,12 +123,6 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
         encoder->finish();
     }
     return packets;
-}
-
-bool same(Packet const& a, Packet const& b) {
-    return a.decode_order == b.decode_order && a.display_order == b.display_order
-           && a.type == b.type && a.temporal_layer == b.temporal_layer && a.qindex == b.qindex
-           && a.data == b.data && a.digest == b.digest;
 }
 
 // Decode order counts up from 0 and every input picture comes out once.
@@ -154,7 +158,7 @@ void identical_for_every_thread_count(
         for (int repeat = 0; repeat < 2; ++repeat) {
             std::vector<Packet> const packets =
                 encode(config, threads, {.picture_count = count, .noise = noise});
-            bool const equal = std::ranges::equal(reference, packets, same);
+            bool const equal = std::ranges::equal(reference, packets);
             CHECK(equal);
             if (!equal) {
                 std::println(stderr, "{}: {} threads differ from 1 thread", name, threads);
@@ -179,7 +183,7 @@ void identical_for_every_cpu_level(char const* name, EncoderConfig config, int c
     for (nyav2::CpuLevel const level : {nyav2::CpuLevel::Avx2, nyav2::CpuLevel::Avx512}) {
         config.max_cpu_level = level;
         std::vector<Packet> const packets = encode(config, hardware, {.picture_count = count});
-        bool const equal = std::ranges::equal(reference, packets, same);
+        bool const equal = std::ranges::equal(reference, packets);
         CHECK(equal);
         if (!equal) {
             std::println(stderr, "{}: a CPU level differs from scalar", name);
@@ -297,6 +301,9 @@ EncoderConfig inter_tools() {
     };
     EncoderConfig config = with_features(on, false);
     config.preset = 8;
+    // TIP interpolates complete 16x16 regions only.
+    config.width = 320;
+    config.height = 192;
     config.inter_tools.cwp = nyav2::ToolSwitch::On;
     config.inter_tools.warp_mv = nyav2::ToolSwitch::On;
     config.inter_tools.warp_delta = nyav2::ToolSwitch::On;
@@ -316,6 +323,26 @@ EncoderConfig inter_tools() {
     config.inter_tools.flex_mvres = nyav2::ToolSwitch::On;
     config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
     return config;
+}
+
+// Only TIP output can omit the tiles of a non-reference picture. The
+// sequence flag by itself can also change the key picture's bytes.
+void tip_reaches_the_leaf_pictures() {
+    EncoderConfig config = inter_tools();
+    config.hierarchical_levels = 2;
+    Input const flat{.picture_count = 5, .flat = true};
+    auto const on = encode(config, 1, flat);
+    config.inter_tools.tip_output = nyav2::ToolSwitch::Off;
+    auto const off = encode(config, 1, flat);
+    check_stream(on, flat.picture_count);
+    check_stream(off, flat.picture_count);
+    bool used = false;
+    for (size_t i = 0; i < std::min(on.size(), off.size()); ++i) {
+        if (on[i].temporal_layer == 1 && on[i].data.size() < off[i].data.size()) {
+            used = true;
+        }
+    }
+    CHECK(used);
 }
 
 // The tools the decoder derives and the frame header's choices, all on: the bank of recent
@@ -365,7 +392,7 @@ void the_decision_models_reach_the_search() {
         std::vector<Packet> const packets =
             encode(with_features(one, c.coarse), hardware, {.picture_count = count});
         check_stream(packets, count);
-        bool const changed = !std::ranges::equal(fixed, packets, same);
+        bool const changed = !std::ranges::equal(fixed, packets);
         CHECK(changed);
         if (!changed) {
             std::println(stderr, "{} leaves the stream as it was", c.feature);
@@ -424,8 +451,8 @@ void the_lambda_factors_reach_the_search() {
         std::vector<Packet> const packets = encode(layers, hardware, input);
         check_stream(packets, count);
         bool const reached = !packets.empty() && !measured.empty()
-                             && same(packets.front(), measured.front())
-                             && !std::ranges::equal(packets, measured, same);
+                             && packets.front() == measured.front()
+                             && !std::ranges::equal(packets, measured);
         CHECK(reached);
         if (!reached) {
             std::println(stderr, "the {} factor of the layers", c.name);
@@ -499,7 +526,7 @@ void the_filter_searches_change_the_stream() {
                 {.picture_count = count}
             );
             check_stream(searched, count);
-            CHECK(!std::ranges::equal(fixed, searched, same));
+            CHECK(!std::ranges::equal(fixed, searched));
         }
     }
 }
@@ -797,7 +824,7 @@ void a_scene_cut_is_a_key_picture() {
                                            11, 19, 15, 13, 12, 14, 17, 16, 18, 20}));
     std::vector<Packet> const many =
         encode(hierarchical(), 8, {.picture_count = count, .forced_key = cut});
-    CHECK(std::ranges::equal(packets, many, same));
+    CHECK(std::ranges::equal(packets, many));
 }
 
 // A scene the detector finds starts with a key picture, at any thread count, and the pictures
@@ -818,7 +845,7 @@ void a_detected_scene_starts_with_a_key_picture() {
     std::ranges::transform(packets, display.begin(), &Packet::display_order);
     CHECK((display == std::vector<int64_t>{0,  8,  4,  2,  1,  3,  6,  5,  7,  10, 9,
                                            11, 19, 15, 13, 12, 14, 17, 16, 18, 20}));
-    CHECK(std::ranges::equal(packets, encode(hierarchical(), 8, input), same));
+    CHECK(std::ranges::equal(packets, encode(hierarchical(), 8, input)));
 
     EncoderConfig undetected = hierarchical();
     undetected.scene.enabled = false;
@@ -851,7 +878,7 @@ void the_live_scene_window_sees_past_a_duplicate() {
             }
         }
         CHECK(actual == keys);
-        CHECK(std::ranges::equal(packets, encode(config, 8, input), same));
+        CHECK(std::ranges::equal(packets, encode(config, 8, input)));
     };
     Input const flash{.picture_count = 9, .repeated_flash = true};
     config.scene.horizon = 1;
@@ -951,10 +978,22 @@ void intra_prediction_is_deterministic() {
     identical_for_every_cpu_level("DIP and multiple reference lines", intra, 2);
 }
 
+void inter_prediction_is_deterministic() {
+    tip_reaches_the_leaf_pictures();
+    identical_for_every_thread_count("inter tools", inter_tools(), 12);
+    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
+    identical_for_every_thread_count(
+        "derived tools and frame choices",
+        derived_tools_and_frame_choices(),
+        20
+    );
+}
+
 } // namespace
 
 int main() {
     intra_prediction_is_deterministic();
+    inter_prediction_is_deterministic();
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
@@ -980,11 +1019,6 @@ int main() {
     dual.sdp = 3;
     identical_for_every_thread_count("separate chroma trees", dual, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
-    identical_for_every_thread_count(
-        "derived tools and frame choices",
-        derived_tools_and_frame_choices(),
-        20
-    );
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
@@ -1003,11 +1037,9 @@ int main() {
     );
     identical_for_every_thread_count(
         "gdf search",
-        with_features(std::array{"gdf_level=3"}, false),
+        with_features(std::array{"gdf_level=2"}, false),
         9
     );
-    identical_for_every_thread_count("inter tools", inter_tools(), 12);
-    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     // The filter searches: their statistics passes run rows of a picture at the same time, and
     // an inter picture starts from the offsets of a reference.

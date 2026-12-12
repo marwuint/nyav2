@@ -12,6 +12,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Searches and helpers covered by a test named for their caller or their tool.
+RELATED_TESTS = {
+    ("Codec", "adaptive_quantization"): "delta_q_test",
+    ("Codec", "ccso_search"): "loop_filter_test",
+    ("Codec", "decision_cctx"): "cctx_oracle",
+    ("Codec", "decision_inter"): "inter_decision_test",
+    ("Codec", "decision_intrabc"): "screen_conformance",
+    ("Codec", "decision_large"): "partition_policy_test",
+    ("Codec", "decision_palette"): "screen_conformance",
+    ("Codec", "decision_sdp"): "screen_conformance",
+    ("Codec", "frame_quantization"): "stream_headers_test",
+    ("Codec", "gdf_search"): "loop_filter_test",
+    ("Codec", "restoration_search"): "loop_filter_test",
+    ("Codec", "segmentation"): "delta_q_test",
+    ("Codec", "tip_prediction"): "tip_field_test",
+    ("Codec", "warp_delta"): "warp_search_test",
+    ("Filter", "cdef_search"): "cdef_frame_oracle",
+    ("Intra", "dip_pairs"): "dip_oracle",
+    ("Intra", "dip_weights"): "dip_oracle",
+}
+
 
 def changed(base: str | None) -> list[Path]:
     def paths(*args: str) -> list[Path]:
@@ -62,10 +83,11 @@ def select(files: list[Path], tests: list[dict]) -> set[str]:
             if module == "Kernel":
                 continue
         direct = {stem + "_test", stem + "_oracle", stem + "_selftest"} & suites.keys()
+        related = RELATED_TESTS.get((module, stem))
+        if related in suites:
+            direct.add(related)
         if module == "Codec" and stem.startswith("decision_"):
             direct.add("mode_decision_test")
-            if stem == "decision_inter":
-                direct.add("inter_decision_test")
         if module == "App" and not direct:
             direct.add("encode_file_test")
         if module == "Globals":
@@ -86,17 +108,27 @@ def selftest() -> int:
             ("inter_decision_test", "Codec", "Slow"),
             ("mode_decision_test", "Codec", "Slow"),
             ("rate_model_test", "Codec"),
+            ("cdef_frame_oracle", "Filter"),
+            ("loop_filter_test", "Codec"),
+            ("screen_conformance", "App"),
             ("kernel_table_test", "Kernel", "Slow"),
             ("simd_symbols_avx2", "Kernel"),
         ]
     ]
     assert select([Path("test/Common/sample_test.cpp")], tests) == {"sample_test"}
-    assert select([Path("Source/Lib/Codec/shared.hpp")], tests) == {"rate_model_test"}
+    assert select([Path("Source/Lib/Codec/shared.hpp")], tests) == {"rate_model_test", "loop_filter_test"}
     assert select([Path("Source/Lib/Codec/decision_inter.cpp")], tests) == {
         "mode_decision_test", "inter_decision_test"
     }
     assert select([Path("Source/Lib/Inter/warp_avx2.cpp")], tests) == {
         "warp_oracle", "kernel_table_test", "simd_symbols_avx2"
+    }
+    assert select([Path("Source/Lib/Codec/ccso_search.hpp")], tests) == {"loop_filter_test"}
+    assert select([Path("Source/Lib/Codec/decision_palette.cpp")], tests) == {
+        "mode_decision_test", "screen_conformance"
+    }
+    assert select([Path("Source/Lib/Filter/cdef_search_avx2.cpp")], tests) == {
+        "cdef_frame_oracle", "kernel_table_test", "simd_symbols_avx2"
     }
     assert not select([Path("Docs/verification.md")], tests)
     return 0

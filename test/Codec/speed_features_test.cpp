@@ -2,9 +2,11 @@
 #include "Codec/speed_features.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <span>
 #include <vector>
 
@@ -361,6 +363,52 @@ void refinemv_levels_name_a_plan() {
     }
 }
 
+// Every option names a different level. Check the edges through both the text
+// parser and the configuration API, then apply the override to just the named pictures.
+void every_override_has_a_range() {
+    auto const options = nyav2::feature_options();
+    CHECK(!options.empty());
+    CHECK(!nyav2::valid_feature_override({}));
+    for (auto const& option : options) {
+        CHECK(std::ranges::count(options, option.name, &nyav2::FeatureOption::name) == 1);
+        CHECK(std::ranges::count(options, option.field, &nyav2::FeatureOption::field) == 1);
+        CHECK(option.maximum > 0);
+        auto const parse = [&](int level) {
+            return nyav2::parse_feature_override(std::format("{}@inter={}", option.name, level));
+        };
+        CHECK(!parse(-1));
+        CHECK(!parse(option.maximum + 1));
+        if (option.maximum < 255) {
+            CHECK(!nyav2::valid_feature_override({
+                .field = option.field,
+                .level = static_cast<uint8_t>(option.maximum + 1),
+            }));
+        }
+        for (auto const level : {uint8_t{0}, option.maximum}) {
+            auto const parsed = checked_value(parse(level));
+            CHECK(parsed.field == option.field);
+            CHECK(nyav2::valid_feature_override(parsed));
+            if (parsed.field == nullptr) {
+                continue;
+            }
+            for (PictureTraits const traits : {key, base, leaf}) {
+                PictureFeatures set = features(8, traits);
+                PictureFeatures expected = set;
+                if (!traits.is_intra) {
+                    expected.*option.field = level;
+                }
+                nyav2::apply_feature_overrides({&parsed, 1}, traits, set);
+                CHECK(set == expected);
+            }
+        }
+        for (int p = nyav2::min_preset; p <= nyav2::max_preset; ++p) {
+            for (PictureTraits const traits : {key, base, leaf}) {
+                CHECK(features(p, traits).*option.field <= option.maximum);
+            }
+        }
+    }
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -485,6 +533,7 @@ void the_exact_stage_keeps_within_budgets() {
 
 int main() {
     the_exact_stage_keeps_within_budgets();
+    every_override_has_a_range();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();
