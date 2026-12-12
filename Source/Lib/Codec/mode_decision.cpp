@@ -39,7 +39,7 @@ void prepare_mode_decision(
     MotionFieldScratch& scratch
 ) {
     prepare_intra_picture(sequence, picture);
-    picture.rdmult = rd_multiplier(picture.qindex, sequence.bit_depth);
+    picture.lambda = lambda_factors(sequence.lambda, picture.type, picture.temporal_layer);
     picture.inter.reset();
     if (!picture.is_intra()) {
         picture.inter = make_inter_frame(sequence, picture, scratch, picture.coding->motion_field);

@@ -164,7 +164,12 @@ void SuperblockSearch::run() {
         prior.lambda_scale_q4 == 0 ? 16 : prior.lambda_scale_q4
     );
     satd_multiplier_ = satd_multiplier_q8(rdmult_);
-    trellis_rdmult_ = rdoq_multiplier(rdmult_);
+    LambdaFactors const& lambda = picture_.lambda;
+    motion_multiplier_ = satd_multiplier_q8(apply_lambda_factor(rdmult_, lambda.motion));
+    trellis_rdmult_ = {
+        rdoq_multiplier(rdmult_, lambda.trellis_luma),
+        rdoq_multiplier(rdmult_, lambda.trellis_chroma),
+    };
 
     // The whole superblock, so the final pass starts from the state the search started
     // from.

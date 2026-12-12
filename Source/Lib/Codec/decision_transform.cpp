@@ -259,7 +259,7 @@ RdoqResult SuperblockSearch::quantize(
         .depth = sequence_.bit_depth,
         .syntax = syntax,
         .rate = &rate_context,
-        .rdmult = trellis_rdmult_,
+        .rdmult = trellis_rdmult_[place.plane == 0 ? 0 : 1],
         .rounding = {.per_position = {}, .uniform = plain_rounding_offset},
         .kernels = sequence_.kernels,
     };

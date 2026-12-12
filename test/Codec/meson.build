@@ -18,6 +18,7 @@ module_tests = [
   'rdoq_test',
   'rate_control_test',
   'rate_model_test',
+  'rd_cost_test',
   'reference_manager_test',
   'scene_detection_test',
   'sequence_control_test',

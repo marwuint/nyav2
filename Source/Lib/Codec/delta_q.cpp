@@ -119,7 +119,8 @@ void prepare_superblock_quantizers(SequenceControl const& sequence, PictureContr
         picture.superblock_quantizers[i] = {
             .qindex = qindex,
             .coded_qindex = qindex,
-            .rdmult = scaled_rd_multiplier(entry.rdmult, scale),
+            .rdmult =
+                scaled_rd_multiplier(apply_lambda_factor(entry.rdmult, picture.lambda.mode), scale),
             .tables = &entry.tables,
         };
     }

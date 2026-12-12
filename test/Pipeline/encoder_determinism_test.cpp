@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <print>
 #include <span>
 #include <thread>
@@ -312,6 +313,94 @@ void the_decision_models_reach_the_search() {
         if (!changed) {
             std::println(stderr, "{} leaves the stream as it was", c.feature);
         }
+    }
+}
+
+// Each lambda factor and layer offset reaches the pictures of its class and no others: the key
+// is coded first, so a value of the inter pictures leaves its packet alone.
+void the_lambda_factors_reach_the_search() {
+    constexpr int count = 9;
+    int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    EncoderConfig base = small();
+    base.hierarchical_levels = 3;
+    base.lookahead = 0;
+    Input const input{.picture_count = count, .noise = 6};
+    std::vector<Packet> const measured = encode(base, hardware, input);
+    check_stream(measured, count);
+    auto const inter_bytes = [](std::vector<Packet> const& packets) {
+        size_t total = 0;
+        for (Packet const& packet : packets) {
+            total += packet.type == FrameType::Key ? 0 : packet.data.size();
+        }
+        return total;
+    };
+    using Row = nyav2::PerPictureClass<std::optional<int>> nyav2::TuningConfig::*;
+
+    struct Case {
+        char const* name;
+        Row row;
+        int value;
+    };
+
+    for (Case const c : {
+             Case{.name = "mode", .row = &nyav2::TuningConfig::lambda_mode, .value = 512},
+             Case{.name = "motion", .row = &nyav2::TuningConfig::lambda_motion, .value = 1024},
+             Case{
+                 .name = "trellis luma",
+                 .row = &nyav2::TuningConfig::lambda_trellis_luma,
+                 .value = 512,
+             },
+             Case{
+                 .name = "trellis chroma",
+                 .row = &nyav2::TuningConfig::lambda_trellis_chroma,
+                 .value = 512,
+             },
+         }) {
+        // On the layers only.
+        EncoderConfig layers = base;
+        for (size_t i = 1; i < nyav2::picture_class_count; ++i) {
+            (layers.tuning.*c.row)[i] = c.value;
+        }
+        std::vector<Packet> const packets = encode(layers, hardware, input);
+        check_stream(packets, count);
+        bool const reached = !packets.empty() && !measured.empty()
+                             && same(packets.front(), measured.front())
+                             && !std::ranges::equal(packets, measured, same);
+        CHECK(reached);
+        if (!reached) {
+            std::println(stderr, "the {} factor of the layers", c.name);
+        }
+        // A larger lambda of mode decision or of the trellis codes fewer bits.
+        if (c.row != &nyav2::TuningConfig::lambda_motion) {
+            CHECK(inter_bytes(packets) < inter_bytes(measured));
+        }
+        // On the key only: the motion search has nothing to do there.
+        EncoderConfig key = base;
+        (key.tuning.*c.row)[0] = c.value;
+        std::vector<Packet> const keyed = encode(key, hardware, input);
+        bool const expect_change = c.row != &nyav2::TuningConfig::lambda_motion;
+        bool const changed =
+            !keyed.empty() && !measured.empty() && keyed.front().data != measured.front().data;
+        CHECK(changed == expect_change);
+        if (changed != expect_change) {
+            std::println(stderr, "the {} factor of the key", c.name);
+        }
+    }
+    // An offset moves the quantizer index of its class by as much.
+    EncoderConfig offsets = base;
+    nyav2::LayerOffsets const table = nyav2::layer_offsets({.levels = 3});
+    offsets.tuning.qp_offsets[0] = table.key - 6;
+    offsets.tuning.qp_offsets[3] = table.layers[2] + 9;
+    std::vector<Packet> const moved = encode(offsets, hardware, input);
+    CHECK(moved.size() == measured.size());
+    for (size_t i = 0; i < moved.size() && i < measured.size(); ++i) {
+        int delta = 0;
+        if (measured[i].type == FrameType::Key) {
+            delta = -6;
+        } else if (measured[i].temporal_layer == 2) {
+            delta = 9;
+        }
+        CHECK(moved[i].qindex == measured[i].qindex + delta);
     }
 }
 
@@ -751,6 +840,7 @@ int main() {
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
     the_decision_models_reach_the_search();
+    the_lambda_factors_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     // The filter searches: their statistics passes run rows of a picture at the same time, and

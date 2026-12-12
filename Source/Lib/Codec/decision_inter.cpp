@@ -653,8 +653,9 @@ Mv SuperblockSearch::search_new_mv(
     SearchPlane const plane =
         search_plane(picture_.references[static_cast<size_t>(ref)]->reconstruction(), 0);
     MvPrecision const precision = inter_->tools.frame_precision;
-    int64_t const multiplier = satd_multiplier_;
-    // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD.
+    int64_t const multiplier = motion_multiplier_;
+    // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD,
+    // with the picture's motion factor.
     auto const mv_cost = [&](Mv const mv) -> MotionCost {
         Mv const diff = mv_difference(mv, pred, precision, false);
         Rate const rate = mv_difference_codable(diff, precision, false)
