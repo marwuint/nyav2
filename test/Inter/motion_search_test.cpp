@@ -333,6 +333,44 @@ void multi_size_finds_planted(std::mt19937& rng) {
     }
 }
 
+// Reverse the block list to force the summed-area path on the very same candidates.
+// Include flat inputs (all ties), the largest SAD and overlapping and clipped windows.
+void square_search_matches_sums(std::mt19937& rng) {
+    for (auto const depth : {BitDepth::Eight, BitDepth::Ten, BitDepth::Twelve}) {
+        Picture const ref = make_picture(128, 128, depth, Texture::Noise, rng);
+        SearchPlane const plane = nyav2::search_plane(ref, 0);
+        auto blocks = nyav2::aligned_grid_blocks(8, 8, false);
+        auto reversed = blocks;
+        std::ranges::reverse(reversed);
+        Block source(64, 64);
+        for (int trial = 0; trial < 16; ++trial) {
+            std::ranges::generate(source.samples, [&] {
+                return static_cast<Sample>(
+                    rng() & static_cast<unsigned>(nyav2::max_sample(depth))
+                );
+            });
+            SearchPlane candidate = plane;
+            Block flat(128, 128);
+            if (trial < 2) {
+                candidate = {.padded = flat.const_view(), .border_x = 0, .border_y = 0};
+                std::ranges::fill(source.samples, static_cast<Sample>(trial * UINT16_MAX));
+            }
+            SearchBlock const area{.source = source.const_view(), .x = 32, .y = 32};
+            std::array const windows{
+                SearchWindow{.centre = {.row = 1, .col = -2}, .radius = {.x = trial, .y = 2}},
+                SearchWindow{.centre = {}, .radius = {.x = 4, .y = 1}},
+                SearchWindow{.centre = {.row = -96, .col = 95}, .radius = {.x = 3, .y = 3}},
+            };
+            for (auto const rows : {nyav2::SadRows::All, nyav2::SadRows::Alternate}) {
+                nyav2::FullpelPlan const plan{.windows = windows, .rows = rows};
+                auto want = nyav2::multi_size_search(area, candidate, plan, reversed, kernels);
+                std::ranges::reverse(want);
+                CHECK(nyav2::multi_size_search(area, candidate, plan, blocks, kernels) == want);
+            }
+        }
+    }
+}
+
 // On random content: every tracked block's result equals a window search of that block alone.
 void multi_size_equals_window_search(std::mt19937& rng) {
     for (BitDepth const depth : depths) {
@@ -1444,6 +1482,7 @@ int main() {
     window_search_finds_planted(rng);
     multi_size_finds_planted(rng);
     multi_size_equals_window_search(rng);
+    square_search_matches_sums(rng);
     hierarchical_finds_planted(rng);
     hierarchical_seed_is_rounded(rng);
     pattern_finds_planted(rng);
