@@ -90,7 +90,7 @@ foreach module : [
         dependencies: dep,
       ),
       args: module == 'App' ? [meson.current_build_dir()] : [],
-      suite: module,
+      suite: slow_tests.has_key(name) ? [module, 'Slow'] : [module],
       timeout: slow_tests.get(name, 30),
     )
   endforeach

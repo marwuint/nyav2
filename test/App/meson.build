@@ -15,7 +15,7 @@ test(
   'conformance_selftest',
   find_program('python3'),
   args: ['-I', conformance, '--selftest', '--avm-dir', avm_dir, '--sources', test_sources],
-  suite: 'App',
+  suite: ['App', 'Slow'],
   timeout: 180,
 )
 
@@ -34,6 +34,6 @@ test(
     '--dav2d', dav2d,
     '--sources', test_sources,
   ],
-  suite: 'App',
+  suite: ['App', 'Slow'],
   timeout: 900,
 )
