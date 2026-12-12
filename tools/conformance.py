@@ -300,22 +300,26 @@ def write_cut_clip(path: Path, source_fmt: FrameFormat, frames: list[bytes], cro
     width, height = crop
     if source_fmt.bit_depth != 10 or width % 2 or height % 2:
         raise HarnessError("cutting needs a 10-bit source and an even crop size")
+    if width > source_fmt.width or height > source_fmt.height:
+        raise HarnessError("crop exceeds source dimensions")
     fmt = FrameFormat(width, height, bit_depth)
     with path.open("wb") as out:
         tag = "C420p10" if bit_depth == 10 else "C420"
         out.write(f"YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 {tag}\n".encode("ascii"))
         for frame in frames:
             out.write(b"FRAME\n")
-            samples = struct.unpack(f"<{len(frame) // 2}H", frame)
+            if len(frame) != source_fmt.frame_bytes:
+                raise HarnessError("incomplete source frame")
             origin = 0
             for (plane_width, plane_height), (crop_width, crop_height) in zip(
                 source_fmt.planes, fmt.planes
             ):
                 for y in range(crop_height):
-                    row = samples[origin + y * plane_width : origin + y * plane_width + crop_width]
+                    start = 2 * (origin + y * plane_width)
                     if bit_depth == 10:
-                        out.write(struct.pack(f"<{len(row)}H", *row))
+                        out.write(frame[start : start + 2 * crop_width])
                     else:
+                        row = struct.unpack_from(f"<{crop_width}H", frame, start)
                         out.write(bytes(sample >> 2 for sample in row))
                 origin += plane_width * plane_height
     return fmt
@@ -357,6 +361,17 @@ def logic_selftest() -> None:
             assert message is not None and f"frame 1, plane {PLANE_NAMES[plane]}, x 2, y 1" in message
         # A missing frame is reported when the shared frames agree.
         assert "decoded 2 frames" in (compare_decoder("d", data, data[: 2 * fmt.frame_bytes], fmt) or "")
+    # Cut the top left 4x2 from a 6x4 frame. Both chroma planes have a stride of three.
+    source = FrameFormat(6, 4)
+    samples = [i * 21 for i in range(source.frame_samples)]
+    frame = struct.pack("<36H", *samples)
+    crop = [samples[i] for i in (0, 1, 2, 3, 6, 7, 8, 9, 24, 25, 30, 31)]
+    with tempfile.TemporaryDirectory() as directory:
+        cut = Path(directory) / "cut.y4m"
+        for depth in (8, 10):
+            fmt = write_cut_clip(cut, source, [frame], (4, 2), depth)
+            expected = bytes(n >> 2 for n in crop) if depth == 8 else struct.pack("<12H", *crop)
+            assert read_y4m_frames(cut, 1) == (fmt, [expected])
     # Odd sizes round chroma up, as the encoder's picture does.
     assert FrameFormat(17, 9, 8).planes == [(17, 9), (9, 5), (9, 5)]
     try:

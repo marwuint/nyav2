@@ -1,9 +1,13 @@
 fs = import('fs')
 
-test_dep = declare_dependency(
+app_test_dep = declare_dependency(
   include_directories: include_directories('.'),
   dependencies: nyav2app_dep,
 )
+
+test_headers = app_test_dep.partial_dependency(includes: true)
+test_dep = declare_dependency(dependencies: [test_headers, nyav2_dep])
+header_tests = ['block_geometry_test', 'object_pool_test', 'sample_test']
 
 avm_dir = get_option('avm_dir')
 if avm_dir == ''
@@ -70,15 +74,23 @@ foreach module : [
 ]
   subdir(module)
   foreach name : module_tests
+    dep = test_dep
+    if name.endswith('_oracle')
+      dep = avm_oracle_dep
+    elif module == 'App'
+      dep = app_test_dep
+    elif name in header_tests
+      dep = test_headers
+    endif
     test(
       name,
       executable(
         name,
         files(module / name + '.cpp'),
-        dependencies: name.endswith('_oracle') ? avm_oracle_dep : test_dep,
+        dependencies: dep,
       ),
       args: module == 'App' ? [meson.current_build_dir()] : [],
-      suite: module,
+      suite: slow_tests.has_key(name) ? [module, 'Slow'] : [module],
       timeout: slow_tests.get(name, 30),
     )
   endforeach
