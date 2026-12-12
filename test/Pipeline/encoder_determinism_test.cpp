@@ -926,6 +926,19 @@ int main() {
         every_filter_inside_tiles(),
         12
     );
+    EncoderConfig aq = small();
+    aq.lookahead_tools.aq = true;
+    identical_for_every_thread_count("variance delta q", aq, 9);
+    aq.lookahead_tools.aq_segments = nyav2::AqSegments::On;
+    identical_for_every_thread_count("segment AQ", aq, 9);
+    aq.decisions.qm = true;
+    identical_for_every_thread_count("matrices with segment AQ", aq, 9);
+    aq.decisions.offsets = {.y_dc = -4, .u_dc = 2, .u_ac = 8, .v_dc = -3, .v_ac = -8};
+    identical_for_every_thread_count("plane offsets with matrices and segment AQ", aq, 9);
+    EncoderConfig bounded = lookahead_tools();
+    bounded.lookahead_tools.tpl_superblocks = false;
+    bounded.lookahead_tools.tpl_bounded = true;
+    identical_for_every_thread_count("bounded TPL", bounded, 9, source_noise);
     identical_for_every_thread_count("the lookahead's tools", lookahead_tools(), 30, source_noise);
     identical_for_every_thread_count(
         "the lookahead's tools in low delay",

@@ -1,3 +1,4 @@
+#include "Codec/frame_quantization.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/stream_headers.hpp"
 // The header syntax and the block syntax in one file: the limits they share are defined once.
@@ -119,9 +120,37 @@ void signals_the_configured_superblock_size() {
     }
 }
 
+void the_frame_selects_matrices_for_two_dimensional_transforms() {
+    EncoderConfig config = two_tile_columns();
+    config.decisions.qm = true;
+    auto const sequence = SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    auto const header =
+        nyav2::make_sequence_header(*sequence, false, nyav2::CflFilter::Default, {});
+    auto const frame = nyav2::make_key_frame_header(*sequence, header, 151, 0, {});
+    CHECK(frame.qm.has_value());
+    if (!frame.qm) {
+        return;
+    }
+    auto const levels = frame.qm->levels[0];
+    CHECK(levels.y == 7);
+    CHECK(levels.u == 7);
+    CHECK(levels.v == 7);
+    using nyav2::TxSize;
+    using nyav2::TxType;
+    auto const matrix = nyav2::block_matrices(levels, 0, TxSize::Tx64x64, TxType::DctDct);
+    CHECK(matrix.inverse.size() == 1024);
+    CHECK(matrix.inverse.front() != matrix.inverse.back());
+    CHECK(nyav2::block_matrices(levels, 0, TxSize::Tx8x8, TxType::Idtx).inverse.empty());
+}
+
 } // namespace
 
 int main() {
+    the_frame_selects_matrices_for_two_dimensional_transforms();
     frames_each_tile_but_the_last_with_its_size();
     signals_the_configured_superblock_size();
     screen_and_intra_settings_are_independent();

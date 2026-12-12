@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Codec/frame_quantization.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -262,13 +263,22 @@ RdoqResult SuperblockSearch::quantize(
     RdoqKnown const& known
 ) {
     size_t const coded = coeffs.size();
+    QuantMatrices matrices;
+    if (sequence_.decisions.qm) {
+        matrices = block_matrices(
+            frame_qm_levels(sequence_, picture_.qindex),
+            place.plane,
+            place.size,
+            syntax.tx_type
+        );
+    }
     RdoqBlock const block{
         .coeff = coeffs,
         .quant =
             {
                 .quantizer = quantizer_.tables->planes[static_cast<size_t>(place.plane)],
                 .log_scale = tx_scale(place.size),
-                .matrices = {},
+                .matrices = matrices,
             },
         .depth = sequence_.bit_depth,
         .syntax = syntax,

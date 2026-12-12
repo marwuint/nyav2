@@ -92,7 +92,7 @@ PictureControl make(
     return picture;
 }
 
-Picture filtered(SequenceControl const& sequence, PictureControl const& centre, int strength) {
+Picture filtered(SequenceControl const& sequence, PictureControl& centre, int strength) {
     auto out = Picture::create(sequence.width, sequence.height, sequence.format, sequence.border);
     CHECK(out.has_value());
     auto const scratch = std::make_unique<FilterScratch>();
