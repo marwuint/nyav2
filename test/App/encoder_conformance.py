@@ -143,8 +143,7 @@ class Case:
     frames: int = FRAMES
     # The decoders that judge the stream.
     judges: tuple[str, ...] = BOTH
-    # The case with every filter off on the same picture, whose reconstruction this one's must
-    # differ from.
+    # Control case without the tool under test, whose reconstruction this one's must differ from.
     unfiltered: int | None = None
     # The case whose recorded decision map `{map_in}` names, garbled first if `garble`.
     map_from: int | None = None
@@ -222,6 +221,43 @@ def cases() -> list[Case]:
     matrix.append(Case((202, 118), 10, FILTER_QP, [*TILINGS[1], *searches], frames=9, pan=(6, 2)))
     matrix.append(Case((176, 144), 8, FILTER_QP, [*TILINGS[1], *searches, "--independent-tiles", "1"],
                        frames=5, judges=("avmdec",)))
+    # Both intra streams signal enable_cctx. Only the second searches rotations on the
+    # anticorrelated chroma, so a change proves that the decision reached the stream.
+    clip, origin = TEXTURE
+    cctx = [*ALL_INTRA, "--cfl", "0", "--mhccp", "0", "--speed-feature"]
+    control = len(matrix)
+    matrix += [
+        Case((176, 144), 10, QPS[0], [*cctx, "cctx_level@inter=1"],
+             clip=clip, origin=origin, chroma_from_luma="line"),
+        Case((176, 144), 10, QPS[0], [*cctx, "cctx_level=1"],
+             clip=clip, origin=origin, chroma_from_luma="line", differs_from=control),
+        Case((202, 118), 8, QPS[0], ["--speed-feature", "cctx_level=2", "--rate-model", "exact"],
+             frames=5, clip=clip, origin=origin),
+    ]
+    # Turn off intra IST so that only an inter block can choose a secondary kernel.
+    inter_ist = ["--ist", "0", "--speed-feature", "inter_ist_level=1", "--decision-log", "{log}"]
+    matrix += [
+        Case((176, 144), 10, 125, inter_ist, frames=5, clip=clip, origin=origin,
+             chooses=(("ist", range(1)), ("ist", range(1, 2)), ("ist", range(2, 3)))),
+        Case((202, 118), 8, FILTER_QP, [*inter_ist, "--quantizer", "trellis"], frames=5),
+    ]
+    # Preset 8's inter DCT and identity never use DDT. Allow ADST in both streams
+    # and check a change to the reconstructed pictures, beyond the sequence flag.
+    adst = ["--speed-feature", "tx_type_level@inter=2"]
+    control = len(matrix)
+    matrix += [
+        Case((176, 144), 10, QPS[0], adst, frames=5, clip=clip, origin=origin),
+        Case((176, 144), 10, QPS[0], [*adst, "--inter-ddt", "1"],
+             frames=5, clip=clip, origin=origin, unfiltered=control),
+        Case((202, 118), 8, FILTER_QP, ["--speed-feature", "tx_type_level@inter=3",
+             "--inter-ddt", "1", "--speed-feature", "inter_ist_level=1",
+             "--speed-feature", "cctx_level=1"], frames=5),
+    ]
+    # At preset 8 intra searches stop at SPLIT. A four- or five-way partition
+    # in the log must therefore come from an inter residual.
+    matrix.append(Case((176, 144), 10, QPS[0],
+                       ["--speed-feature", "inter_tx_partition_level=3", "--decision-log", "{log}"],
+                       frames=5, clip=clip, origin=origin, chooses=(("tx_partition", range(4, 8)),)))
     return matrix
 
 
@@ -995,7 +1031,7 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         out.lines.append(f"{label}: the decision map or log differs between {THREADS} threads")
     out.lines.insert(0, f"{label}: {len(out.stream)} bytes, equal at {THREADS} threads")
     if case.unfiltered is not None and earlier[case.unfiltered].result().recon == out.recon:
-        out.lines.append(f"{label}: the filters left the reconstruction unchanged")
+        out.lines.append(f"{label}: the reconstruction equals case {case.unfiltered}'s")
     if case.same_stream_as is not None and earlier[case.same_stream_as].result().stream != out.stream:
         out.lines.append(f"{label}: the stream differs from case {case.same_stream_as}'s")
     if case.differs_from is not None and earlier[case.differs_from].result().stream == out.stream:

@@ -1,5 +1,6 @@
 #include "Codec/candidate_policy.hpp"
 
+#include "Codec/cctx.hpp"
 #include "Codec/learned_models.hpp"
 #include "Intra/intra_block.hpp"
 
@@ -639,9 +640,42 @@ TxTypeCandidates FullPolicy::tx_types(TxTypeFeatures const& features) const {
     return out;
 }
 
-IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& /*features*/) const {
+CctxCandidates FullPolicy::cctx_choices(
+    PictureFeatures const& /*speed*/,
+    std::span<Coeff const> /*u*/,
+    std::span<Coeff const> /*v*/
+) const {
+    return {
+        CctxType::Rotate45,
+        CctxType::Rotate30,
+        CctxType::Rotate60,
+        CctxType::RotateMinus45,
+        CctxType::RotateMinus30,
+        CctxType::RotateMinus60,
+    };
+}
+
+CctxCandidates CandidatePolicy::cctx_choices(
+    PictureFeatures const& speed,
+    std::span<Coeff const> u,
+    std::span<Coeff const> v
+) const {
+    if (speed.cctx_level >= 2) {
+        return FullPolicy{}.cctx_choices(speed, u, v);
+    }
+    if (speed.cctx_level == 1) {
+        CctxType const type = strongest_rotation(u, v);
+        if (type != CctxType::None) {
+            return {type};
+        }
+    }
+    return {};
+}
+
+IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& features) const {
     IstCandidates out;
-    for (size_t index = 0; index < ist_choice_count; ++index) {
+    size_t const count = features.is_inter ? ist_kernel_count : ist_choice_count;
+    for (size_t index = 0; index < count; ++index) {
         out.items.push_back(ist_choice_of_index(index));
     }
     return out;
@@ -886,16 +920,18 @@ CflCandidates PresetPolicy::cfl_choices(CflFeatures const& features) const {
 TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& features) const {
     PictureFeatures const& speed = features.block.picture->speed;
     TxPartitionCandidates out;
+    uint8_t const level = features.is_inter
+                              ? std::max(speed.tx_partition_level, speed.inter_tx_partition_level)
+                              : speed.tx_partition_level;
     for (size_t p = 0; p < tx_partition_count; ++p) {
         auto const partition = static_cast<TxPartition>(p);
         if (!has_bit(features.legal, p)) {
             continue;
         }
         bool const keep =
-            speed.tx_partition_level >= 3 || partition == TxPartition::None
-            || (speed.tx_partition_level >= 1 && partition == TxPartition::Split)
-            || (speed.tx_partition_level >= 2
-                && (partition == TxPartition::Horz || partition == TxPartition::Vert));
+            level >= 3 || partition == TxPartition::None
+            || (level >= 1 && partition == TxPartition::Split)
+            || (level >= 2 && (partition == TxPartition::Horz || partition == TxPartition::Vert));
         if (keep) {
             out.items.push_back(partition);
         }
@@ -904,6 +940,12 @@ TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& fea
 }
 
 IstCandidates PresetPolicy::ist_choices(TxTypeFeatures const& features) const {
+    // AV2 7.15.3 fixes the kernel set of an inter block to zero.
+    if (features.is_inter) {
+        return features.block.picture->speed.inter_ist_level != 0
+                   ? FullPolicy{}.ist_choices(features)
+                   : IstCandidates{};
+    }
     // The kernels of the most probable set from level 1, of the three most probable from
     // level 2, of every set at level 3.
     constexpr std::array<size_t, 4> sets{0, 1, 3, size_t{ist_set_count}};

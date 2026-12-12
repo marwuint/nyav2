@@ -46,8 +46,8 @@
 //                MRLS on: the reference lines to code it with besides line 0
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
-//   ist          each intra luma transform block, where the sequence turns IST on: the
-//                secondary transforms to try on its DCT_DCT and ADST_ADST types
+//   ist          secondary transforms for eligible luma blocks: DCT_DCT on inter,
+//                DCT_DCT and ADST_ADST on intra
 //   chroma mode  each coded block, after its luma decision
 //   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
 //                chroma from luma predictions to rank and how many of them to code
@@ -585,6 +585,8 @@ void take_ranked(
     }
 }
 
+using CctxCandidates = std::inplace_vector<CctxType, cctx_type_count>;
+
 class CandidatePolicy {
   public:
     CandidatePolicy() = default;
@@ -617,6 +619,12 @@ class CandidatePolicy {
     [[nodiscard]] virtual TxTypeCandidates tx_types(TxTypeFeatures const& features) const = 0;
     // The secondary transforms to try on the transform block's DCT_DCT and ADST_ADST types,
     // asked for an intra luma block where the sequence turns IST on.
+    // Rotations to compare with coding the planes separately.
+    [[nodiscard]] virtual CctxCandidates cctx_choices(
+        PictureFeatures const& speed,
+        std::span<Coeff const> u,
+        std::span<Coeff const> v
+    ) const;
     [[nodiscard]] virtual IstCandidates ist_choices(TxTypeFeatures const& features) const = 0;
     [[nodiscard]] virtual InterReferenceCandidates inter_references(
         InterFeatures const& features
@@ -655,6 +663,11 @@ class FullPolicy final : public CandidatePolicy {
         TxPartitionFeatures const& features
     ) const override;
     [[nodiscard]] TxTypeCandidates tx_types(TxTypeFeatures const& features) const override;
+    [[nodiscard]] CctxCandidates cctx_choices(
+        PictureFeatures const& speed,
+        std::span<Coeff const> u,
+        std::span<Coeff const> v
+    ) const override;
     [[nodiscard]] IstCandidates ist_choices(TxTypeFeatures const& features) const override;
     [[nodiscard]] InterReferenceCandidates inter_references(
         InterFeatures const& features

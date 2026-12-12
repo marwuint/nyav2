@@ -481,6 +481,15 @@ constexpr std::array structure_options{
         .help = "forward skip coding and intra IDTX in screen sequences (default 0)",
     },
     StructureOption{
+        .name = "--inter-ddt",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.enable_inter_ddt);
+            },
+        .help = "use data-driven transforms for inter ADST axes of length 8 or 16 (default 0)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =
@@ -749,6 +758,9 @@ constexpr std::array decision_options{
                 "ccso_level, "
                 "restoration_level, "
                 "gdf_level, "
+                "cctx_level, "
+                "inter_ist_level, "
+                "inter_tx_partition_level, "
                 "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{

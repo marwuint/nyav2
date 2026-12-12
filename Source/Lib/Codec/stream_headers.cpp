@@ -99,12 +99,12 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
     tools.enable_fsc = screen_sequence && sequence.fsc;
     tools.enable_idtx_intra = tools.enable_fsc;
     tools.enable_intra_ist = sequence.intra_tools.ist;
-    tools.enable_inter_ist = false;
+    tools.enable_inter_ist = sequence.enable_inter_ist;
     // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
     tools.enable_chroma_dctonly = true;
-    tools.enable_inter_ddt = false;
+    tools.enable_inter_ddt = sequence.enable_inter_ddt;
     tools.reduced_tx_part_set = false;
-    tools.enable_cctx = false;
+    tools.enable_cctx = sequence.enable_cctx;
     CoefficientTool const coefficient_tool = sequence.decisions.coefficient_tool;
     tools.tcq = coefficient_tool == CoefficientTool::Tcq ? TcqMode::Enabled : TcqMode::Disabled;
     tools.enable_parity_hiding = coefficient_tool == CoefficientTool::ParityHiding;
