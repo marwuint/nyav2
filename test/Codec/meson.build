@@ -3,6 +3,7 @@ module_tests = [
   'block_geometry_test',
   'cfl_filter_test',
   'bawp_search_test',
+  'cctx_oracle',
   'delta_q_test',
   'filter_search_test',
   'first_pass_test',

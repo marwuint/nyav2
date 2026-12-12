@@ -291,6 +291,8 @@ struct EncoderConfig {
     std::optional<IntraEdges> intra_edges = IntraEdges{};
     TuningConfig tuning{};
     InterToolConfig inter_tools{};
+    // Replace eligible inter ADST axes throughout the sequence (AV2 7.15.4).
+    bool enable_inter_ddt = false;
 };
 
 // Each way a configuration can be wrong has its own value and message.
@@ -402,6 +404,9 @@ class SequenceControl {
     // Empty selects edge filtering and IBP together on the first input picture.
     std::optional<IntraEdges> intra_edges = IntraEdges{};
     InterToolSet inter_tools{};
+    bool enable_cctx = false;
+    bool enable_inter_ist = false;
+    bool enable_inter_ddt = false;
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.

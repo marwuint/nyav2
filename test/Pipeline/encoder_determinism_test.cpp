@@ -863,6 +863,15 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
+    constexpr std::array transform_tools{
+        "cctx_level=1",
+        "inter_ist_level=1",
+        "tx_type_level@inter=2",
+        "inter_tx_partition_level=3",
+    };
+    EncoderConfig transforms = with_features(transform_tools, false);
+    transforms.enable_inter_ddt = true;
+    identical_for_every_thread_count("transform tools", transforms, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);

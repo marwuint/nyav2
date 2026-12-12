@@ -518,6 +518,15 @@ constexpr std::array structure_options{
         .help = "forward skip coding and intra IDTX in screen sequences (default 0)",
     },
     StructureOption{
+        .name = "--inter-ddt",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                return parse_switch(text, config.enable_inter_ddt);
+            },
+        .help = "use data-driven transforms for inter ADST axes of length 8 or 16 (default 0)",
+    },
+    StructureOption{
         .name = "--delta-q",
         .value = "<0|1>",
         .parse =
@@ -784,6 +793,7 @@ constexpr std::array decision_options{
         .help = "set a speed feature's level in place of the preset's, in every picture or in "
                 "intra or inter pictures only; repeatable. Features: partition_none_stop, "
                 "ccso_level, cdef_level, deblock_level, gdf_level, restoration_level, "
+                "cctx_level, inter_ist_level, inter_tx_partition_level, "
                 "inter_cwp_level, inter_wedge_level, inter_joint_search, intra_dip_level, "
                 "intra_mrl_level, subpel_search_level, tx_type_level, tx_type_net_inter, "
                 "tx_type_net_intra",
