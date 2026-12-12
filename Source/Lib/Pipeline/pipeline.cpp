@@ -112,6 +112,7 @@ class Pipeline::StageEmitter final : public Emitter {
         , stage_(stage) {}
 
     void emit(PicturePtr picture) override {
+        NY_TRACE("emit", picture->display_order, static_cast<int64_t>(stage_));
         pipeline_.deliver(stage_ + 1, std::move(picture));
     }
 

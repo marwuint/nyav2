@@ -3,11 +3,12 @@
 
     python3 tools/worker_trace.py FILE [--timeline intervals.csv] [--json]
 
-The timeline has one row per change of state. For per-worker units, sort the original
-records by time. Times there are steady-clock nanoseconds, followed by worker (-1 for
-input), event, display picture, stage, row and column. Negative rows denote ordered
-process (-1), finish or wake (-2), flush (-3). admit carries decode order and layer,
-ref and cdf carry the source display number in the stage field.
+The timeline has one row per change of state. A worker column holds a queue state or
+stage(picture,row,col). Times in the original records are steady-clock nanoseconds,
+followed by worker (-1 for input), event, display picture, stage, row and column.
+Negative rows denote ordered process (-1), finish or wake (-2), flush (-3).
+admit carries decode order and layer. ref and cdf carry the source display number
+in the stage field.
 """
 import argparse
 import collections
@@ -62,7 +63,7 @@ def critical_path(units, order, dependencies):
     return dict(chain=chain, span_ms=round(span / MS, 3), picture_ms=pictures)
 
 
-def cause(active, waiting, pooled, eos):
+def cause(active, waiting, pooled, held, eos):
     # A worker has no assigned picture while idle. Attribute unused capacity to the
     # executing frontier, keeping the manager's reason for holding other pictures.
     if pooled:
@@ -80,7 +81,18 @@ def cause(active, waiting, pooled, eos):
             return STAGES[i]
     if waiting:
         return 'references'
+    for stage in (4, 2):
+        if held[stage]:
+            return f'{STAGES[stage]} hold'
     return 'scheduler' if eos else 'reader'
+
+
+def worker_state(worker, current, begin):
+    state = current.get(worker, 'starting')
+    if worker not in begin or state in ('submit', 'lock'):
+        return state
+    _, picture, stage, row, col = begin[worker]
+    return f'{STAGES[stage]}({picture},{row},{col})'
 
 
 def analyze(records, timeline=None):
@@ -94,6 +106,9 @@ def analyze(records, timeline=None):
     active = collections.Counter()
     pictures = collections.Counter()
     waiting, pooled = set(), set()
+    held = {2: set(), 4: set()}
+    track_holds = any(e[2] == 'emit' for e in records)
+    serial = collections.Counter()
     idle = collections.Counter()
     busy = collections.Counter()
     work = collections.Counter()
@@ -108,13 +123,15 @@ def analyze(records, timeline=None):
     queue = 0
     if timeline:
         timeline.writerow(['start_ms', 'duration_ms', 'runnable', 'queued', 'waiting',
-                           'reference_blocked', 'pool_blocked', 'frontier', 'encdec_pictures'])
+                           'reference_blocked', 'pool_blocked', 'decision_pending',
+                           'lookahead_pending', 'frontier', 'encdec_pictures',
+                           *(f'worker_{i}' for i in range(workers))])
     for t, worker, kind, picture, stage, row, col in records:
         if t > last:
             break
         if t > previous:
             dt = t - previous
-            reason = cause(active, waiting, pooled, eos)
+            reason = cause(active, waiting, pooled, held, eos)
             sleeping = states['wait']
             dispatch = min(sleeping, queue)
             idle[reason] += (sleeping - dispatch) * dt
@@ -125,8 +142,9 @@ def analyze(records, timeline=None):
             front[sum(n > 0 for n in pictures.values())] += dt
             if timeline:
                 timeline.writerow([(previous-first)/MS, dt/MS, running, queue, sleeping,
-                                   len(waiting), len(pooled), reason,
-                                   ' '.join(str(p) for p in pictures if pictures[p])])
+                                   len(waiting), len(pooled), len(held[2]), len(held[4]), reason,
+                                   ' '.join(str(p) for p in pictures if pictures[p]),
+                                   *(worker_state(i, current, begin) for i in range(workers))])
             previous = t
         if kind == 'eos':
             eos = True
@@ -142,7 +160,11 @@ def analyze(records, timeline=None):
                 pooled.add(picture)
             else:
                 pooled.discard(picture)
+        elif kind == 'emit' and stage in held:
+            held[stage].discard(picture)
         elif kind == 'begin':
+            if track_holds and stage in held and row == -1:
+                held[stage].add(picture)
             begin[worker] = t, picture, stage, row, col
             active[stage] += 1
             active[stage, row] += 1
@@ -155,6 +177,10 @@ def analyze(records, timeline=None):
             if s == 9:
                 pictures[p] -= 1
             work[STAGES[s]] += t - start
+            # Ordered calls, joins, source operations, configuration and one
+            # tile writer for the single-tile Amdahl estimate.
+            if r < 0 or s in (5, 8) or (s == 20 and r == 0):
+                serial[STAGES[s]] += t - start
             if 7 <= s <= 20:
                 units[p, s][r, c] = t - start
                 bounds[p, s] = min(bounds.get((p, s), (start,))[0], start), t
@@ -169,6 +195,8 @@ def analyze(records, timeline=None):
     total_idle = sum(idle.values())
     assert total_idle + sum(n * dt for n, dt in busy.items()) == elapsed * workers
     filters = {p: round((bounds[p, 19][1] - bounds[p, 9][1])/MS, 3) for p in order}
+    barriers = {STAGES[s]: {p: round((bounds[p, s][1] - bounds[p, s-1][1])/MS, 3)
+                            for p in order} for s in range(10, 20)}
     return dict(workers=workers, elapsed_ms=round(elapsed/MS, 3),
                 runnable=round(workers-total_idle/elapsed, 3),
                 runnable_ms={n: round(dt/MS, 3) for n, dt in sorted(busy.items())},
@@ -176,7 +204,9 @@ def analyze(records, timeline=None):
                 idle_ms={k: round(dt/MS, 3) for k, dt in idle.most_common() if dt},
                 idle_pct={k: round(100*dt/total_idle, 2) for k, dt in idle.most_common() if dt},
                 work_ms={k: round(dt/MS, 3) for k, dt in work.most_common()},
-                filter_chain_ms=filters, critical=critical_path(units, order, dependencies))
+                serial_ms={k: round(dt/MS, 3) for k, dt in serial.most_common()},
+                filter_chain_ms=filters, filter_barriers_ms=barriers,
+                critical=critical_path(units, order, dependencies))
 
 
 def main():
@@ -195,7 +225,7 @@ def main():
         print(json.dumps(result, indent=2))
     else:
         for key, value in result.items():
-            if key != 'critical':
+            if key not in ('critical', 'filter_barriers_ms'):
                 print(key, value)
         critical = result['critical']
         print('critical path (ms)', critical['span_ms'], 'pictures', critical['chain'])

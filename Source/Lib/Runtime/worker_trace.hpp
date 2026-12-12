@@ -4,6 +4,7 @@
 // No clocks, buffers or environment checks in a normal build.
 #ifdef NYAV2_TRACE
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
