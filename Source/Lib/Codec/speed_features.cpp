@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <utility>
 
 namespace nyav2 {
 
@@ -105,34 +104,46 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 22> settable{
+constexpr auto settable = std::to_array<FeatureOption>({
+    {.name = "ccso_level", .field = &PictureFeatures::ccso_level, .maximum = 3},
+    {.name = "cdef_level", .field = &PictureFeatures::cdef_level, .maximum = 5},
+    {.name = "deblock_level", .field = &PictureFeatures::deblock_level, .maximum = 4},
+    {.name = "gdf_level", .field = &PictureFeatures::gdf_level, .maximum = 2},
+    {.name = "restoration_level", .field = &PictureFeatures::restoration_level, .maximum = 3},
+    {.name = "inter_cwp_level", .field = &PictureFeatures::inter_cwp_level, .maximum = 3},
+    {.name = "inter_wedge_level", .field = &PictureFeatures::inter_wedge_level, .maximum = 3},
+    {.name = "inter_refinemv_level", .field = &PictureFeatures::inter_refinemv_level, .maximum = 3},
+    {.name = "inter_joint_search", .field = &PictureFeatures::inter_joint_search, .maximum = 3},
+    {.name = "inter_frame_filter", .field = &PictureFeatures::inter_frame_filter, .maximum = 6},
+    {.name = "intra_dip_level", .field = &PictureFeatures::intra_dip_level, .maximum = 2},
+    {.name = "intra_mrl_level", .field = &PictureFeatures::intra_mrl_level, .maximum = 2},
+    {.name = "large_blocks", .field = &PictureFeatures::large_blocks, .maximum = 2},
+    {.name = "partition_none_stop", .field = &PictureFeatures::partition_none_stop, .maximum = 255},
+    {.name = "primary_ref_search", .field = &PictureFeatures::primary_ref_search, .maximum = 3},
+    {.name = "subpel_search_level", .field = &PictureFeatures::subpel_search_level, .maximum = 3},
+    {.name = "cctx_level", .field = &PictureFeatures::cctx_level, .maximum = 2},
+    {.name = "inter_ist_level", .field = &PictureFeatures::inter_ist_level, .maximum = 1},
     {
-        {"ccso_level", &PictureFeatures::ccso_level},
-        {"cdef_level", &PictureFeatures::cdef_level},
-        {"deblock_level", &PictureFeatures::deblock_level},
-        {"gdf_level", &PictureFeatures::gdf_level},
-        {"restoration_level", &PictureFeatures::restoration_level},
-        {"inter_cwp_level", &PictureFeatures::inter_cwp_level},
-        {"inter_wedge_level", &PictureFeatures::inter_wedge_level},
-        {"inter_refinemv_level", &PictureFeatures::inter_refinemv_level},
-        {"inter_joint_search", &PictureFeatures::inter_joint_search},
-        {"inter_frame_filter", &PictureFeatures::inter_frame_filter},
-        {"intra_dip_level", &PictureFeatures::intra_dip_level},
-        {"intra_mrl_level", &PictureFeatures::intra_mrl_level},
-        {"large_blocks", &PictureFeatures::large_blocks},
-        {"partition_none_stop", &PictureFeatures::partition_none_stop},
-        {"primary_ref_search", &PictureFeatures::primary_ref_search},
-        {"subpel_search_level", &PictureFeatures::subpel_search_level},
-        {"cctx_level", &PictureFeatures::cctx_level},
-        {"inter_ist_level", &PictureFeatures::inter_ist_level},
-        {"inter_tx_partition_level", &PictureFeatures::inter_tx_partition_level},
-        {"tx_type_level", &PictureFeatures::tx_type_level},
-        {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
-        {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra},
+        .name = "inter_tx_partition_level",
+        .field = &PictureFeatures::inter_tx_partition_level,
+        .maximum = 3,
     },
-};
+    {.name = "tx_type_level", .field = &PictureFeatures::tx_type_level, .maximum = 3},
+    {.name = "tx_type_net_inter", .field = &PictureFeatures::tx_type_net_inter, .maximum = 255},
+    {.name = "tx_type_net_intra", .field = &PictureFeatures::tx_type_net_intra, .maximum = 255},
+});
 
 } // namespace
+
+std::span<FeatureOption const> feature_options() {
+    return settable;
+}
+
+bool valid_feature_override(FeatureOverride const& value) {
+    auto const* const option = std::ranges::find(settable, value.field, &FeatureOption::field);
+    return option != settable.end() && value.level <= option->maximum
+           && value.pictures <= FeaturePictures::Inter;
+}
 
 std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
     size_t const equals = text.find('=');
@@ -153,14 +164,13 @@ std::optional<FeatureOverride> parse_feature_override(std::string_view text) {
         }
         name = name.substr(0, at);
     }
-    auto const* const field = std::ranges::find(settable, name, [](auto const& entry) {
-        return entry.first;
-    });
+    auto const* const option = std::ranges::find(settable, name, &FeatureOption::name);
     auto const [end, error] = std::from_chars(level.data(), level.data() + level.size(), out.level);
-    if (field == settable.end() || error != std::errc{} || end != level.data() + level.size()) {
+    if (option == settable.end() || error != std::errc{} || end != level.data() + level.size()
+        || out.level > option->maximum) {
         return std::nullopt;
     }
-    out.field = field->second;
+    out.field = option->field;
     return out;
 }
 

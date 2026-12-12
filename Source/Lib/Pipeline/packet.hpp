@@ -25,6 +25,8 @@ struct Packet {
     // Skeleton only: a hash of everything the stages computed for this picture and for the
     // pictures before it in decode order.
     uint64_t digest = 0;
+
+    friend bool operator==(Packet const&, Packet const&) = default;
 };
 
 // From the packetization stage to the application thread.

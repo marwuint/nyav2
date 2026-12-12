@@ -49,9 +49,9 @@ namespace nyav2 {
 // The header of `picture` with `filters`, from its plan at its quantizer index and OrderHint:
 // `make_key_frame_header` for a closed key, an open loop key that refreshes the plan's slot and
 // is output implicitly, or an inter frame (a leading one in a leading tile group) with the
-// plan's references in ref_frame_idx, the primary reference derived (PRIMARY_REF_CHOOSE), the
-// regular 8-tap filter for every block, and the vector precision, compound references, skip
-// mode and motion vectors from the references `picture.frame.inter` names.
+// plan's references in ref_frame_idx. The picture chooses its primary reference, frame or
+// switchable interpolation filter, vector precision, compound references, skip mode and
+// reference motion fields. TIP output carries no tiles.
 [[nodiscard]] FrameHeader make_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
