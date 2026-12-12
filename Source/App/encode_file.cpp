@@ -737,7 +737,16 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_kbps(text, options.max_bitrate);
             },
-        .help = "maximum bitrate of --rc crf: constant quality, coarser where it would exceed it",
+        .help = "maximum bitrate for capped CRF or VBR (at least --tbr)",
+    },
+    RateOption{
+        .name = "--cbr-padding",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.buffer.padding);
+            },
+        .help = "fill unused CBR bandwidth with padding OBUs (default 0)",
     },
     RateOption{
         .name = "--buf-sz",
@@ -746,13 +755,14 @@ constexpr std::array rate_options{
             [](std::string_view text, EncodeOptions& options) {
                 return parse_number(text, options.config.buffer.size_ms);
             },
-        .help = "decoder buffer of --rc cbr, 20 to 10000 ms of the bitrate (default 1000)",
+        .help = "decoder buffer for --mbr or CBR, 20 to 10000 ms of channel rate (default 1000)",
     },
     RateOption{
         .name = "--buf-initial-sz",
         .value = "<ms>",
         .parse =
             [](std::string_view text, EncodeOptions& options) {
+                options.initial_buffer_set = true;
                 return parse_number(text, options.config.buffer.initial_ms);
             },
         .help = "level of the buffer when decoding starts (default 600)",
@@ -767,6 +777,15 @@ constexpr std::array rate_options{
         .help = "level of the buffer the controller steers to (default 600)",
     },
     RateOption{
+        .name = "--adaptive-mini-gop",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.adaptive_mini_gop);
+            },
+        .help = "shorten random-access mini-GOPs on fast motion (default 0)",
+    },
+    RateOption{
         .name = "--scd",
         .value = "<0|1>",
         .parse =
@@ -774,6 +793,15 @@ constexpr std::array rate_options{
                 return parse_switch(text, options.config.scene.enabled);
             },
         .help = "detect scene cuts and start each scene with a key picture (default 1)",
+    },
+    RateOption{
+        .name = "--scene-transitions",
+        .value = "<0|1>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_switch(text, options.config.scene.transitions);
+            },
+        .help = "with --scd, track fades and exclude flashes from references (default 0)",
     },
     RateOption{
         .name = "--scd-threshold",
@@ -810,6 +838,16 @@ constexpr std::array rate_options{
                 });
             },
         .help = "pictures, counted from 0, to code as key pictures",
+    },
+    RateOption{
+        .name = "--stats-in",
+        .value = "<path>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.stats_input = text;
+                return !text.empty();
+            },
+        .help = "two-pass VBR: read --stats from the same clip (a faster preset is fine)",
     },
     RateOption{
         .name = "--stats",
@@ -974,11 +1012,31 @@ void print_packet(Packet const& packet) {
 [[nodiscard]] std::expected<void, std::string> settle_rate_control(EncodeOptions& options) {
     bool const targets = options.config.rate_control_mode == RateControlMode::Vbr
                          || options.config.rate_control_mode == RateControlMode::Cbr;
+    if (options.config.buffer.padding && options.config.rate_control_mode != RateControlMode::Cbr) {
+        return std::unexpected("--cbr-padding needs --rc cbr");
+    }
+    if (!options.stats_input.empty() && options.config.rate_control_mode != RateControlMode::Vbr) {
+        return std::unexpected("--stats-in needs --rc vbr");
+    }
     if (targets && options.target_bitrate == 0) {
         return std::unexpected("--rc vbr and --rc cbr need a target bitrate; give one with --tbr");
     }
-    if (targets && options.max_bitrate != 0) {
-        return std::unexpected("--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+    if (options.max_bitrate != 0) {
+        if (options.config.rate_control_mode == RateControlMode::Cbr) {
+            return std::unexpected("--rc cbr takes --tbr only");
+        }
+        if (options.max_bitrate < options.target_bitrate) {
+            return std::unexpected("--mbr must be at least --tbr");
+        }
+        BufferConfig& buffer = options.config.buffer;
+        if (!options.initial_buffer_set) {
+            buffer.initial_ms = std::min(buffer.initial_ms, buffer.size_ms);
+        }
+        // Only CBR steers to an optimal level.
+        buffer.optimal_ms = std::min(buffer.optimal_ms, buffer.size_ms);
+        if (targets) {
+            buffer.max_rate = options.max_bitrate;
+        }
     }
     if (!targets && options.target_bitrate != 0) {
         return std::unexpected("--tbr needs --rc vbr or --rc cbr");
@@ -999,6 +1057,55 @@ void print_packet(Packet const& packet) {
         return in_file;
     }
     return in_file == 0 ? limit : std::min(in_file, limit);
+}
+
+// Decode order may change between passes. Index the previous encode by display order.
+[[nodiscard]] std::expected<void, std::string> configure_input(
+    EncodeOptions const& options,
+    Y4mReader const& reader,
+    EncoderConfig& config,
+    std::vector<PassRecord>& records
+) {
+    Y4mInfo const& info = reader.info();
+    config.width = info.width;
+    config.height = info.height;
+    config.format = info.chroma_format;
+    config.bit_depth = info.bit_depth;
+    config.frame_rate_num = info.frame_rate_num;
+    config.frame_rate_den = info.frame_rate_den;
+    config.picture_count = picture_count(reader.frame_count(), options.frame_limit);
+
+    if (options.stats_input.empty()) {
+        return {};
+    }
+    if (options.stats_input == options.stats_path || options.stats_input == options.output_path
+        || options.stats_input == options.reconstruction_path) {
+        return std::unexpected("--stats-in needs a path separate from the outputs");
+    }
+    std::ifstream input(options.stats_input);
+    if (!input) {
+        return std::unexpected(options.stats_input + ": cannot open the pass statistics");
+    }
+    std::string const text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    auto parsed = parse_pass_file(text);
+    if (!parsed) {
+        return std::unexpected(options.stats_input + ": " + parsed.error());
+    }
+    records = std::move(*parsed);
+    if (records.empty()
+        || (config.picture_count != 0 && std::ssize(records) != config.picture_count)) {
+        return std::unexpected("--stats-in: expected one record per input picture");
+    }
+    int64_t decode = 0;
+    for (PassRecord const& record : records) {
+        if (record.decode_order != decode++) {
+            return std::unexpected("--stats-in: expected consecutive decode order");
+        }
+    }
+    std::ranges::sort(records, {}, &PassRecord::display_order);
+    config.picture_count = std::ssize(records);
+    config.first_pass = records;
+    return {};
 }
 
 // The file of `--stats`: a record per packet. Without a path it does nothing.
@@ -1276,14 +1383,10 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     }
     Y4mInfo const& info = reader->info();
     EncoderConfig config = options.config;
-    config.width = info.width;
-    config.height = info.height;
-    config.format = info.chroma_format;
-    config.bit_depth = info.bit_depth;
-    config.frame_rate_num = info.frame_rate_num;
-    config.frame_rate_den = info.frame_rate_den;
-    config.picture_count = picture_count(reader->frame_count(), options.frame_limit);
-
+    std::vector<PassRecord> records;
+    if (auto const done = configure_input(options, *reader, config, records); !done) {
+        return std::unexpected(done.error());
+    }
     auto decision_io = open_decision_io(options, config.decisions);
     if (!decision_io) {
         return std::unexpected(decision_io.error());
@@ -1337,6 +1440,9 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
         }
     }
     encoder->finish();
+    if (!records.empty() && submitted != std::ssize(records)) {
+        return std::unexpected("--stats-in: input length differs from the first pass");
+    }
 
     EncodeSummary summary{
         .thread_count = encoder->sequence().thread_count,
@@ -1345,6 +1451,10 @@ std::expected<EncodeSummary, std::string> encode_file(EncodeOptions const& optio
     while (auto const packet = encoder->next_packet()) {
         if (options.verbose) {
             print_packet(*packet);
+        }
+        if (!records.empty()
+            && records[static_cast<size_t>(packet->display_order)].stats != packet->first_pass) {
+            return std::unexpected("--stats-in: input pictures differ from the first pass");
         }
         stats.add(*packet);
         ++summary.pictures;

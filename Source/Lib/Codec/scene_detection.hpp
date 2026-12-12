@@ -32,6 +32,8 @@ struct SceneConfig {
     // Percent, x264's --scenecut scale: a cut needs inter_cost >= (100 - threshold)% of
     // intra_cost. 0 turns the cost test off.
     int threshold = 20;
+    // Track larger, sustained brightness ramps and keep flashes out of the reference set.
+    bool transitions = false;
 };
 
 [[nodiscard]] constexpr bool is_valid(SceneConfig const& config) {
@@ -59,6 +61,7 @@ class SceneDetector {
         std::array<uint32_t, scene_histogram_bins> bins{};
         uint32_t running_distance = 0;
         uint8_t mean = 0;
+        int previous_step = 0;
     };
 
     void remember(FirstPassPicture const& picture);

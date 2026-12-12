@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitstream/frame_type.hpp"
+#include "Codec/first_pass.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Common/sample.hpp"
 #include "Globals/contracts.hpp"
@@ -24,19 +25,24 @@ enum class RateControlMode : uint8_t {
     // Constant quality with a maximum bitrate: `--qp`, or coarser where the stream would
     // exceed the bitrate.
     CappedCrf,
-    // A target bitrate over the stream, one pass, planned over the pictures the lookahead holds.
+    // A target bitrate over the stream, planned with lookahead or a complete first pass.
     Vbr,
     // A target bitrate through a decoder buffer of a given size, picture by picture. Low delay.
     Cbr,
 };
 
-// The decoder buffer of `Cbr`, in milliseconds of the target bitrate: its size, its level
+// The decoder buffer, in milliseconds of the channel bitrate: its size, its level
 // when decoding starts and the level the controller steers to (SVT-AV1's --buf-sz,
 // --buf-initial-sz and --buf-optimal-sz).
 struct BufferConfig {
     int size_ms = 1000;
     int initial_ms = 600;
     int optimal_ms = 600;
+    // VBR peak in bits per second. Zero disables VBV for VBR. Capped CRF and CBR use
+    // their configured bitrate as the channel rate.
+    int64_t max_rate = 0;
+    // Fill an unused cumulative CBR budget with AV2 padding OBUs.
+    bool padding = false;
 };
 
 [[nodiscard]] constexpr bool is_valid(BufferConfig const& buffer) {
@@ -80,12 +86,18 @@ struct RateControlConfig {
     int lookahead = 0;
     // Blocks the first pass measures in a picture (`FirstPassStats::blocks`).
     int32_t first_pass_blocks = 0;
+    // In display order. Empty for one pass. The caller owns these records.
+    std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
+                                              // designated initializers may omit it.
 };
+
+[[nodiscard]] bool valid_first_pass(RateControlConfig const& config, BitDepth depth);
 
 // What the rate model knows of a picture before it is coded: its place in the structure and
 // the costs the first pass measured (Codec/first_pass.hpp).
 struct RatePicture {
     int64_t decode_order = 0;
+    int64_t display_order = 0;
     FrameType type = FrameType::Key;
     uint8_t temporal_layer = 0;
     int64_t intra_cost = 0;
@@ -142,13 +154,23 @@ assign_qp(RateControlConfig const& config, RateControlInput const& input) NY_PRE
 struct RateStatus {
     int64_t pictures = 0;
     int64_t bits = 0;
-    // `Cbr`: the level of the decoder buffer in bits, and the pictures that found it short
-    // of their bits (an underflow: the decoder would have to wait) or left it full (an
+    // With a channel rate: the level of the decoder buffer in bits, and the pictures that found it
+    // short of their bits (an underflow: the decoder would have to wait) or left it full (an
     // overflow: the channel would have to idle or carry padding).
     int64_t buffer_level = 0;
+    int64_t padding_bits = 0;
     int64_t underflows = 0;
     int64_t overflows = 0;
 };
+
+// Called in decode order, before publishing a packet. bits_before includes earlier
+// padding. The model learns from the unpadded size and debits the same padded size.
+void pad_cbr(
+    RateControlConfig const& config,
+    int64_t decode_order,
+    int64_t bits_before,
+    std::vector<uint8_t>& unit
+);
 
 // The rate controller of the bitrate modes. It lives in the picture manager, which calls it
 // in decode order.
@@ -187,6 +209,15 @@ struct RateStatus {
 // by a bounded step, because the model is least reliable at quantizers finer than it has seen.
 // `CappedCrf` takes the coarser of that base and `--qp`, and banks nothing while it is under
 // the cap.
+//
+// VBV for VBR with a peak and for capped CRF. The channel delivers at most max_rate
+// (the cap for capped CRF) and idles at capacity. Starting at initial_ms, remove one
+// complete temporal unit at each decode tick, then refill for one frame period. Thus no
+// picture may cost more than the level before removal. Before each decision simulate the
+// mini-GOP with a margin for size error and raise its base until every removal fits. The
+// actual sizes update the level, including any debt. This is a fixed-cadence encoder
+// constraint, not AV2 Annex E signalling or level verification. A prediction error or
+// even the coarsest quantizer costing too much can still cause a reported underflow.
 //
 // `Cbr` decides at every picture, with the target size and the buffer of libaom's one-pass
 // CBR (av1_calc_pframe_target_size_one_pass_cbr, av1_calc_iframe_target_size_one_pass_cbr,
@@ -244,7 +275,28 @@ class RateController {
         int64_t measured_q8 = 0;
         int tpl_offset = 0;
         bool has_tpl = false;
+        int64_t pass_prediction = 0;
     };
+
+    // The first pass may have used a different hierarchy. Match by display order.
+    struct Estimate {
+        size_t rate_class = 0;
+        int qindex = 0;
+        int64_t content_q16 = 0;
+        int64_t overhead = 0;
+        int64_t weight = 0;
+
+        [[nodiscard]] int64_t bits(int index, int64_t correction_q16 = 0) const;
+    };
+
+    void allocate_pass();
+    [[nodiscard]] int two_pass_qp(
+        std::span<RatePicture const> horizon,
+        std::optional<int> retained_q16
+    ) const;
+    std::vector<Estimate> estimates_;
+    std::array<int64_t, class_count> pass_correction_q16_{};
+    int64_t remaining_weight_ = 0;
 
     [[nodiscard]] int64_t budget(int64_t pictures) const;
     // The level of a class at a quantizer index of 8-bit video.
@@ -266,6 +318,11 @@ class RateController {
         std::span<RatePicture const> horizon,
         std::optional<int> retained_q16
     ) const;
+    [[nodiscard]] int64_t refill(int64_t tick) const;
+    [[nodiscard]] int vbv_qp(
+        std::span<RatePicture const> horizon,
+        std::optional<int> retained_q16
+    ) const;
     [[nodiscard]] int buffered_qp(
         RatePicture const& picture,
         std::optional<int> retained_q16
@@ -282,7 +339,8 @@ class RateController {
     int64_t since_key_ = 0;
     // The pictures started of the current mini-GOP of inter pictures, from its head.
     std::vector<RatePicture> group_;
-    // The buffer of `Cbr`, in bits.
+    // Channel rate in bits per second, buffer in bits.
+    int64_t channel_rate_ = 0;
     int64_t buffer_size_ = 0;
     int64_t buffer_optimal_ = 0;
     RateStatus status_;

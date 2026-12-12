@@ -15,6 +15,8 @@
 
 namespace nyav2 {
 
+struct FirstPassPicture;
+
 inline constexpr int max_hierarchical_levels = 6;
 // Slots of the decoded picture buffer the encoder uses (NumRefFrames).
 inline constexpr int reference_slot_count = 8;
@@ -43,6 +45,8 @@ struct StructureConfig {
     int max_references = 4;
     // Pictures from a key to the earliest key a scene cut may place. 0: a cut always places one.
     int min_key_interval = 0;
+    // The configured hierarchy is an upper bound. Motion may shorten a mini-GOP.
+    bool adaptive_mini_gop = false;
 };
 
 [[nodiscard]] bool is_valid(StructureConfig const& config);
@@ -59,6 +63,8 @@ enum class KeyRequest : uint8_t {
     // own. The picture is a closed key, or, within `min_key_interval` of the last key, an
     // ordinary picture of the mini-GOP the cut starts.
     SceneCut,
+    // Code the picture immediately and keep the last reference across it.
+    Flash,
 };
 
 enum class PictureKind : uint8_t {
@@ -102,7 +108,12 @@ class StructurePlanner {
 
     // The next picture in display order. The key interval counts from a key the request
     // places. Appends the pictures that can now be planned to `out`.
-    void push(int64_t display_order, KeyRequest request, std::vector<PicturePlan>& out);
+    void push(
+        int64_t display_order,
+        KeyRequest request,
+        std::vector<PicturePlan>& out,
+        FirstPassPicture const* analysis = nullptr
+    );
 
     // No picture follows.
     void finish(std::vector<PicturePlan>& out);
@@ -131,10 +142,12 @@ class StructurePlanner {
     StructureConfig config_;
     int64_t next_decode_order_ = 0;
     int64_t last_key_ = -1;
-    // The last base or key picture: the left end of the next mini-GOP.
+    // Display position just before the next mini-GOP. After a flash the reference
+    // at its left end is older than this position.
     int64_t anchor_ = -1;
     // Pictures after `anchor_` waiting for their mini-GOP.
     std::vector<int64_t> pending_;
+    int active_pictures_ = 0;
     // Reference pictures kept for later mini-GOPs, newest last: the latest base pictures, or
     // with low delay the latest reference pictures.
     std::vector<int64_t> kept_;

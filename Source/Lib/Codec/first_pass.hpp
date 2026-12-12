@@ -67,6 +67,9 @@ struct FirstPassPicture {
     std::array<RegionHistogram, scene_region_count> regions{};
     // Each block's spatial cost, in raster order.
     std::vector<uint32_t> block_costs;
+    // Transient motion evidence for the planner. The second pass repeats the same
+    // motion search even when the statistics file came from a different preset.
+    int32_t fast_blocks = 0;
     int block_cols = 0;
     int block_rows = 0;
 
@@ -112,7 +115,7 @@ void first_pass_inter(
 ) NY_PRE(search_plane_valid(plane) && search_plane_valid(previous)) NY_PRE(first_pass_fits(plane, picture));
 
 // One picture's line of the statistics file: what the first pass measured, how the picture
-// was planned and what coding it cost. A two-pass mode will read the file of an earlier encode.
+// was planned and what coding it cost. Two-pass VBR reads the file of an earlier encode.
 struct PassRecord {
     int64_t display_order = 0;
     int64_t decode_order = 0;

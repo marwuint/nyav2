@@ -214,6 +214,18 @@ void writes_the_pass_statistics(std::string const& dir) {
         CHECK(std::cmp_equal(records->size(), frames));
     }
 
+    EncodeOptions second = options;
+    second.config.rate_control_mode = nyav2::RateControlMode::Vbr;
+    second.config.bitrate = 100'000;
+    second.stats_input = stats_path;
+    CHECK(!nyav2::encode_file(second).has_value());
+    second.stats_path.clear();
+    CHECK(nyav2::encode_file(second).has_value());
+    second.frame_limit = frames - 1;
+    CHECK(!nyav2::encode_file(second).has_value());
+    second.stats_input = stats_path + ".missing";
+    CHECK(!nyav2::encode_file(second).has_value());
+
     options.stats_path = dir + "/no_such_directory/pass.stats";
     auto const failed = nyav2::encode_file(options);
     CHECK(!failed.has_value());
@@ -437,7 +449,7 @@ void rejects_bad_rate_control_options() {
     }
     // The bitrate may come after the mode, or before it.
     CHECK(parse({"-i", "clip.y4m", "--tbr", "500", "--rc", "cbr"}).has_value());
-    // A target and a maximum belong to different modes, in either order.
+    // VBR takes a peak in either order.
     for (std::vector<char const*> const& arguments : {
              std::vector<char const*>{"--rc", "vbr", "--tbr", "500", "--mbr", "900"},
              std::vector<char const*>{"--mbr", "900", "--tbr", "500", "--rc", "vbr"},
@@ -445,11 +457,14 @@ void rejects_bad_rate_control_options() {
         std::vector<char const*> all{"-i", "clip.y4m"};
         all.insert(all.end(), arguments.begin(), arguments.end());
         auto const both = parse(all);
-        CHECK(!both.has_value());
-        if (!both) {
-            CHECK(both.error() == "--mbr caps --rc crf; --rc vbr and --rc cbr take --tbr");
+        CHECK(both.has_value());
+        if (both) {
+            CHECK(both->config.bitrate == 500'000);
+            CHECK(both->config.buffer.max_rate == 900'000);
         }
     }
+    CHECK(!parse({"-i", "clip.y4m", "--rc", "cbr", "--tbr", "500", "--mbr", "900"}));
+    CHECK(!parse({"-i", "clip.y4m", "--rc", "vbr", "--tbr", "500", "--mbr", "400"}));
     auto const stray_target = parse({"-i", "clip.y4m", "--tbr", "500"});
     CHECK(!stray_target.has_value());
     if (!stray_target) {

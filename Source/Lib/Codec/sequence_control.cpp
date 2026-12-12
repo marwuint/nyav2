@@ -172,6 +172,13 @@ constexpr int picture_border = 288;
     bool const cbr = config.rate_control_mode == RateControlMode::Cbr;
     if ((!crf && (config.bitrate < min_bitrate || config.bitrate > max_bitrate))
         || (cbr && config.prediction_structure != StructureKind::LowDelay)
+        || (config.buffer.padding
+            && (!cbr
+                || int64_t{config.buffer.initial_ms} * config.frame_rate_num
+                       < int64_t{1000} * config.frame_rate_den))
+        || (config.buffer.max_rate != 0
+            && (config.rate_control_mode != RateControlMode::Vbr
+                || config.buffer.max_rate < config.bitrate || config.buffer.max_rate > max_bitrate))
         || !is_valid(config.buffer) || config.picture_count < 0) {
         return std::unexpected(ConfigError::RateControl);
     }
@@ -256,10 +263,13 @@ std::string_view config_error_message(ConfigError error) {
     case ConfigError::SceneDetection:
         return "the scene cut threshold must be between 0 and 100, and the minimum key interval "
                "must not be negative";
+    case ConfigError::FirstPass:
+        return "two-pass VBR needs valid statistics for each picture at this resolution and depth";
     case ConfigError::RateControl:
-        return "a bitrate mode needs a bitrate between 1 kbps and 4 Gbps, cbr needs the low "
+        return "bitrates must be between 1 kbps and 4 Gbps, a VBR maximum must be at least "
+               "the target, cbr needs the low "
                "delay structure, and the buffer levels must be between 20 ms and its size, "
-               "which is at most 10000 ms";
+               "which is at most 10000 ms. Padded CBR needs at least one frame of initial buffer";
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
     case ConfigError::SuperblockSize:
@@ -352,6 +362,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         .open_gop = config.open_gop,
         .max_references = config.max_references,
         .min_key_interval = config.min_key_interval,
+        .adaptive_mini_gop = config.adaptive_mini_gop,
     };
     seq.scene = config.scene;
     seq.cdf_averaging = config.cdf_averaging;
@@ -372,8 +383,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         // The controller plans a mini-GOP ahead; `Cbr` adds no delay.
         .lookahead = planned ? mini_gop_size(seq.structure) : 0,
         .first_pass_blocks = first_pass_blocks(seq.mi_cols * 4, seq.mi_rows * 4),
+        .first_pass = config.first_pass,
     };
     seq.lambda = tuned_lambda({}, config.tuning);
+    if (!valid_first_pass(seq.rate_control, seq.bit_depth)) {
+        return std::unexpected(ConfigError::FirstPass);
+    }
     seq.kernels = &select_kernel_table(config.max_cpu_level);
 
     // Every hardware thread, SMT siblings included. A second thread on each core shortened a

@@ -235,11 +235,15 @@ struct EncoderConfig {
     // earliest key a scene cut may place.
     SceneConfig scene{};
     int min_key_interval = 0;
+    bool adaptive_mini_gop = false;
     // Rate control (Codec/rate_control.hpp): the mode, the bitrate in bits per second that
-    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer of `Cbr`.
+    // `Vbr` and `Cbr` target and `CappedCrf` does not exceed, and the decoder buffer.
     RateControlMode rate_control_mode = RateControlMode::Crf;
     int64_t bitrate = 0;
     BufferConfig buffer{};
+    // Previous pass in display order, owned by the caller for the life of the encoder.
+    std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
+                                              // designated initializers may omit it.
     // Pictures the caller will submit, when it knows; 0 when it does not. A rate target is then
     // met over the stream instead of over a moving window.
     int64_t picture_count = 0;
@@ -276,6 +280,7 @@ enum class ConfigError : uint8_t {
     Lookahead,
     SceneDetection,
     RateControl,
+    FirstPass,
     ThreadCount,
     SuperblockSize,
     TileCount,

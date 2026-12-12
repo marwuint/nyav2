@@ -163,6 +163,7 @@ ModelStream model_stream(
             int64_t const wobble = 16 + (plan.display_order * 7 % 5);
             stream.pictures.push_back({
                 .decode_order = plan.decode_order,
+                .display_order = plan.display_order,
                 .type = plan.is_key() ? FrameType::Key : FrameType::Inter,
                 .temporal_layer = plan.temporal_layer,
                 .intra_cost = int64_t{4} * model_blocks * intra * wobble / 18,
@@ -446,6 +447,52 @@ void a_scene_cut_starts_the_model_again() {
     }
 }
 
+// Even when the lookahead sees only the cheap scene, the expensive one changes the first
+// decision. A target equal to the first pass should reproduce its split between scenes.
+void two_pass_divides_by_complexity() {
+    StructureConfig const structure{.levels = 4};
+    constexpr std::array<int64_t, 1> cuts{16};
+    ModelStream stream = model_stream(structure, 33, 300, 60, {}, cuts);
+    for (RatePicture& picture : std::span(stream.pictures).subspan(16)) {
+        picture.intra_cost *= 6;
+        picture.inter_cost *= 6;
+    }
+    RateControlConfig config = model_config(RateControlMode::Crf, structure, 0, 33);
+    Outcome const first = code(config, stream, ModelCoder{});
+    std::vector<PassRecord> records;
+    for (size_t i = 0; i < stream.pictures.size(); ++i) {
+        RatePicture const& picture = stream.pictures[i];
+        records.push_back({
+            .display_order = stream.display[i],
+            .decode_order = picture.decode_order,
+            .frame_type = picture.type == FrameType::Key ? 0 : 1,
+            .temporal_layer = picture.temporal_layer,
+            .scene_cut = picture.scene_cut,
+            .qindex = qindex(config, picture.type, picture.temporal_layer, BitDepth::Ten),
+            .bits = (first.sizes[i] / 8) * 8,
+            .stats = {.blocks = model_blocks},
+        });
+    }
+    config.mode = RateControlMode::Vbr;
+    config.bitrate = (first.bits * 50) / 33;
+    std::ranges::sort(records, {}, &PassRecord::display_order);
+    config.first_pass = records;
+    CHECK(valid_first_pass(config, BitDepth::Ten));
+    Outcome const second = code(config, stream, ModelCoder{});
+    CHECK(near_target(second, config, 5, 0));
+    CHECK(std::abs(second.bases.front() - config.qp) <= 1);
+    CHECK(second.bases == code(config, stream, ModelCoder{}, true).bases);
+    for (PassRecord& record : std::span(records).subspan(16)) {
+        record.bits *= 4;
+    }
+    CHECK(code(config, stream, ModelCoder{}).bases.front() > second.bases.front());
+    records.back().display_order = 0;
+    CHECK(!valid_first_pass(config, BitDepth::Ten));
+    records.back().display_order = 32;
+    records.back().bits = -8;
+    CHECK(!valid_first_pass(config, BitDepth::Ten));
+}
+
 // The choice of a base depends on the sizes of the pictures before the decision, not on when
 // between two decisions the pipeline reported them.
 void decisions_do_not_depend_on_when_sizes_arrive() {
@@ -489,6 +536,34 @@ void a_cap_only_coarsens() {
     }
 }
 
+// A peak is a decode-order limit. The first key must fit the initial level and
+// successive pictures must fit even when several share a quantizer decision.
+void vbv_limits_bursts() {
+    StructureConfig const structure{.levels = 4};
+    ModelStream const stream = model_stream(structure, 33, 300, 60);
+    for (RateControlMode const mode : {RateControlMode::CappedCrf, RateControlMode::Vbr}) {
+        RateControlConfig config = model_config(mode, structure, 3'000'000, 33);
+        if (mode == RateControlMode::Vbr) {
+            config.buffer.max_rate = 4'000'000;
+        }
+        Outcome const loose = code(config, stream, ModelCoder{});
+        config.buffer.size_ms = 200;
+        config.buffer.initial_ms = 80;
+        config.buffer.optimal_ms = 80;
+        Outcome const tight = code(config, stream, ModelCoder{});
+        CHECK(tight.bases.front() > loose.bases.front());
+        CHECK(tight.status.underflows == 0);
+        CHECK(tight.bases == code(config, stream, ModelCoder{}, true).bases);
+        int64_t const rate = mode == RateControlMode::Vbr ? config.buffer.max_rate : config.bitrate;
+        int64_t level = (rate * config.buffer.initial_ms) / 1000;
+        for (int64_t const size : tight.sizes) {
+            CHECK(size <= level);
+            level = std::min((rate * config.buffer.size_ms) / 1000, level - size + (rate / 50));
+        }
+        CHECK(level == tight.status.buffer_level);
+    }
+}
+
 // `Cbr` keeps the decoder's buffer from running empty: through the first key, a key in the
 // middle of the stream and a scene three times as costly, and it still spends the bitrate
 // within 10% once the stream is long.
@@ -528,6 +603,53 @@ void cbr_fits_a_small_buffer() {
     }
 }
 
+// A large key followed by cheap pictures. The channel runs at a fractional
+// number of bytes per tick for long enough to expose drift or a lost carry.
+void cbr_pads_only_the_cumulative_deficit() {
+    StructureConfig const structure{.kind = StructureKind::LowDelay};
+    RateControlConfig config = model_config(RateControlMode::Cbr, structure, 810'000, 0);
+    config.buffer.padding = true;
+    config.frame_rate_num = 30000;
+    config.frame_rate_den = 1001;
+    RateController controller(config, BitDepth::Ten);
+    int64_t sent = 0;
+    for (RatePicture const& picture : model_stream(structure, 1001, 0, 0).pictures) {
+        CHECK(controller.start(picture, std::span(&picture, 1), std::nullopt).has_value());
+        std::vector<uint8_t> unit(picture.decode_order == 0 ? 18000 : 100);
+        controller.finish(8 * std::ssize(unit));
+        pad_cbr(config, picture.decode_order, sent, unit);
+        sent += 8 * std::ssize(unit);
+        CHECK(sent == controller.status().bits);
+        if (picture.decode_order > 5) {
+            int64_t const expected = (config.bitrate * (picture.decode_order + 1) * 1001) / 30000;
+            CHECK(sent <= expected);
+            CHECK(expected - sent < 16);
+        } else if (picture.decode_order < 5) {
+            CHECK(controller.status().padding_bits == 0);
+        }
+    }
+    CHECK(controller.status().underflows == 0);
+    CHECK(controller.status().overflows == 0);
+    CHECK(controller.status().padding_bits > 0);
+}
+
+// A leb128 size field can grow by one byte exactly where the remaining payload
+// shrinks below its boundary. Two padding OBUs fill those lengths exactly.
+void cbr_padding_handles_leb_boundaries() {
+    StructureConfig const structure{.kind = StructureKind::LowDelay};
+    for (int const bytes : {1, 2, 3, 127, 128, 129, 130, 16385, 16386, 16387, 2097155}) {
+        RateControlConfig config =
+            model_config(RateControlMode::Cbr, structure, int64_t{bytes} * 400, 0);
+        config.buffer.padding = true;
+        std::vector<uint8_t> unit;
+        pad_cbr(config, 0, 0, unit);
+        CHECK(std::ssize(unit) == (bytes == 1 ? 0 : bytes));
+        if (bytes > 2) {
+            CHECK(unit.back() == 0x80);
+        }
+    }
+}
+
 // The arithmetic holds at the largest bitrate and a fractional frame rate.
 void large_targets_do_not_overflow() {
     StructureConfig const structure{.levels = 4};
@@ -553,10 +675,14 @@ int main() {
     vbr_meets_its_target();
     vbr_holds_its_target_without_a_length();
     a_scene_cut_starts_the_model_again();
+    two_pass_divides_by_complexity();
     decisions_do_not_depend_on_when_sizes_arrive();
     a_cap_only_coarsens();
+    vbv_limits_bursts();
     cbr_never_empties_the_buffer();
     cbr_fits_a_small_buffer();
+    cbr_pads_only_the_cumulative_deficit();
+    cbr_padding_handles_leb_boundaries();
     large_targets_do_not_overflow();
     return check_result();
 }
