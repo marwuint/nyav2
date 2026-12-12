@@ -98,6 +98,17 @@ void sequence_features_are_valid() {
             nyav2::derive_sequence_features(Preset{preset});
         CHECK(features.hierarchical_levels >= 1);
         CHECK(features.hierarchical_levels <= 6);
+        CHECK(features.inter_tools == nyav2::InterToolSet{});
+        CHECK(!features.derived_tools.ref_mv_bank);
+        CHECK(features.derived_tools.chroma_tx_types == (preset == 6));
+        PictureFeatures const picture = nyav2::derive_picture_features(
+            Preset{preset},
+            base,
+            features.intra_tools,
+            features.inter_tools
+        );
+        CHECK(picture.inter_frame_filter == 0);
+        CHECK(picture.primary_ref_search == 0);
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;
         CHECK(valid_size);

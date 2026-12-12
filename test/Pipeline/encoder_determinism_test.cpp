@@ -302,6 +302,7 @@ EncoderConfig inter_tools() {
     config.inter_tools.adaptive_mvd = nyav2::ToolSwitch::On;
     config.inter_tools.jmvd = nyav2::ToolSwitch::On;
     config.inter_tools.flex_mvres = nyav2::ToolSwitch::On;
+    config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
     return config;
 }
 

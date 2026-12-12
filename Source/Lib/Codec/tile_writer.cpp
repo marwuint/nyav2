@@ -571,9 +571,8 @@ class TileWriter {
             return;
         }
         int eob_u = 0;
-        auto const uv = static_cast<UvPredictionMode>(info->uv_mode);
         for_each_tx_block(partition_picture_, block, tx_partition, [&](TxBlockPlace const& place) {
-            eob_u = write_tx_block(block, luma, uv, info->is_inter, info->fsc_mode, place, eob_u);
+            eob_u = write_tx_block(block, luma, *info, place, eob_u);
         });
     }
 
@@ -582,12 +581,12 @@ class TileWriter {
     int write_tx_block(
         PartitionBlock const& block,
         LumaMode luma,
-        UvPredictionMode uv,
-        bool is_inter,
-        bool fsc,
+        BlockModeInfo const& info,
         TxBlockPlace const& place,
         int eob_u
     ) {
+        bool const is_inter = info.is_inter;
+        bool const fsc = info.fsc_mode;
         auto const plane = static_cast<size_t>(place.plane);
         int const ss_x = place.plane == 0 ? 0 : partition_picture_.ss_x;
         int const ss_y = place.plane == 0 ? 0 : partition_picture_.ss_y;
@@ -623,7 +622,7 @@ class TileWriter {
                 is_inter,
                 !sequence_.derived_tools.chroma_tx_types,
                 first_luma_type_,
-                chroma_intra_dir(uv, luma, place.size)
+                chroma_intra_dir(static_cast<UvPredictionMode>(info.uv_mode), luma, place.size)
             );
         }
         TxType const tx_type = transform.type;

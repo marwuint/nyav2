@@ -128,8 +128,9 @@ MvPredBlock SuperblockSearch::prediction_block(
         .size = block.size,
         .ref_frame = {ref_frame(refs[0]), ref_frame(refs[1])},
         .skip_mode = skip_mode,
-        .derive_wrl =
-            (sequence_.inter_tools.warp_mv || sequence_.inter_tools.warp_delta) && refs[0] != tip_frame && refs[1] == no_ref_frame && warp_search_size(block.size),
+        .derive_wrl = (sequence_.inter_tools.warp_mv || sequence_.inter_tools.warp_delta)
+                      && refs[0] != tip_frame && refs[1] == no_ref_frame
+                      && warp_search_size(block.size),
         .tile = mi_tile(tile_),
     };
 }
@@ -144,8 +145,13 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::reference_prediction(
         false
     );
     return {
-        .stack =
-            find_mv_stack(target, inter_->prediction, motion_grid_, coding_.motion_field, motion_banks()),
+        .stack = find_mv_stack(
+            target,
+            inter_->prediction,
+            motion_grid_,
+            coding_.motion_field,
+            motion_banks()
+        ),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
         .warp = inter_->tools.allow_warpmv_mode
                     ? warp_context(target, inter_->prediction, motion_grid_)
@@ -162,8 +168,13 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::pair_prediction(
 ) const {
     MvPredBlock const target = prediction_block(block, refs, skip_mode);
     ReferencePrediction out{
-        .stack =
-            find_mv_stack(target, inter_->prediction, motion_grid_, coding_.motion_field, motion_banks()),
+        .stack = find_mv_stack(
+            target,
+            inter_->prediction,
+            motion_grid_,
+            coding_.motion_field,
+            motion_banks()
+        ),
         .new_mv_context = new_mv_context(target, inter_->prediction, motion_grid_),
         .warp = {.found = {first.warp.found[0], second.warp.found[0]}},
         .list_counts = {first.stack.count, second.stack.count},
@@ -1441,7 +1452,8 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((blends || differences || precision || weights || wedges || warp || bawp) && !candidates.empty()) {
+    if ((blends || differences || precision || weights || wedges || warp || bawp)
+        && !candidates.empty()) {
         size_t const plain = candidates.size();
         if (warp) {
             add_warp_candidates(block);

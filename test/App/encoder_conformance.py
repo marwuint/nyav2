@@ -851,6 +851,15 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case((176, 144), 8, 125, ["--preset", "6", "--jmvd", "1", "--adaptive-mvd", "1"], frames=5),
         Case(size, 10, 145, [*ra, "--flex-mvres", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case((176, 144), 8, 125, ["--preset", "6", "--flex-mvres", "1"], frames=5),
+        # Both banks share the row reset and the rollback of a trial partition. Exercise
+        # the tile boundary and the saved models on a zoom as well as a moving scene.
+        Case(size, 10, 125, [*ra, "--ref-mv-bank", "1", "--warp-mv", "1", "--warp-delta", "1",
+                              "--warp-extend", "1"], frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ra, "--ref-mv-bank", "1", "--warp-mv", "1", "--warp-delta", "1",
+                              "--warp-extend", "1", "--local-warp", "1", "--global-motion", "1", "--bawp", "1",
+                              "--tip", "1", "--inter-intra", "1", "--switchable-filter", "1", "--flex-mvres", "1",
+                              "--jmvd", "1", "--adaptive-mvd", "1", "--mvd-sign-derive", "1",
+                              "--tile-columns", "2", "--sb-size", "64"], frames=9, clip=clip, origin=origin),
     ]
 
 

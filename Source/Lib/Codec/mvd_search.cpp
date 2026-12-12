@@ -91,6 +91,7 @@ void SuperblockSearch::settle_differences(
         choice = codable_vectors(choice, prediction);
         if (!mvd_sign_derivation_allowed({
                 .enable_mvd_sign_derive = tools.enable_mvd_sign_derive,
+                .allow_screen_content_tools = tools_.allow_screen_content_tools,
                 .frame_precision = tools.frame_precision,
                 .precision = choice.precision,
                 .mode = choice.mode,

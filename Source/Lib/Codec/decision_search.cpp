@@ -166,7 +166,14 @@ void SuperblockSearch::run() {
         if (sb_col_ == tile_rect_.sb_col_begin) {
             clear_mv_banks(*banks_);
         }
-        reset_refmv_bank(*banks_, motion_grid_, inter_->prediction, root_.mi_row, root_.mi_col, top);
+        reset_refmv_bank(
+            *banks_,
+            motion_grid_,
+            inter_->prediction,
+            root_.mi_row,
+            root_.mi_col,
+            top
+        );
     }
     SuperblockPrior const prior = policy_.superblock(sb_features);
     record(

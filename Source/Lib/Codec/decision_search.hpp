@@ -1888,10 +1888,12 @@ class SuperblockSearch {
     // Both banks follow the decode order. When neither is in use, the stacks
     // read a shared empty state and there is nothing to checkpoint.
     MvBanks* banks_ = nullptr;
+
     [[nodiscard]] MvBanks const& motion_banks() const {
         static constexpr MvBanks empty{};
         return banks_ != nullptr ? *banks_ : empty;
     }
+
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;

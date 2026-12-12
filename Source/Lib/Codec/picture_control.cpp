@@ -59,7 +59,8 @@ DecisionContexts::DecisionContexts(SequenceControl const& sequence)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
     auto const& tools = sequence.inter_tools;
-    if (sequence.derived_tools.ref_mv_bank || tools.warp_mv || tools.warp_delta || tools.local_warp || tools.warp_extend) {
+    if (sequence.derived_tools.ref_mv_bank || tools.warp_mv || tools.warp_delta || tools.local_warp
+        || tools.warp_extend) {
         banks.resize(entropy.size() / 2);
     }
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
