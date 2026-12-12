@@ -499,6 +499,11 @@ void luma_pruning_by_rank() {
     picture.speed.intra_rank_pruning = 2;
     picture.speed.intra_refine_margin = 10;
     CHECK(nyav2::PresetPolicy{}.luma_modes(request).refine_margin == 10);
+    picture.speed = features(8, key);
+    auto const key_modes = nyav2::PresetPolicy{}.luma_modes(request);
+    CHECK(key_modes.exact_margin == 33);
+    CHECK(key_modes.refine_margin == 15);
+    CHECK(features(8, base).intra_rank_pruning == 0);
 }
 
 void transform_bound_after_rounding() {

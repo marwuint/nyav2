@@ -105,6 +105,7 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 constexpr Ladder<uint8_t> two_refs_top_layers_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> partition_refinement_ladder{ 0,   0,   0,   0,   0,   0,   2,   2,   3,   3,   3,   3,   0,   0};
 constexpr Ladder<uint8_t> intra_rank_ladder{           0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> intra_pic_rank_pruning_ladder{0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   0,   0,   0};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -374,6 +375,7 @@ PictureFeatures derive_picture_features(
         features.partition_none_stop = inter_pic_none_stop_ladder[p];
     }
     if (traits.is_intra) {
+        features.intra_rank_pruning = intra_pic_rank_pruning_ladder[p];
         features.motion_search_level = 0;
         features.inter_reference_count = 0;
         features.inter_compound_count = 0;

@@ -653,6 +653,11 @@ void the_inter_rates_agree_with_the_writer() {
         EncoderConfig config = low_delay(160, 96);
         config.lookahead_tools.temporal_filter = false;
         config.decisions.feature_overrides.push_back(full_key_shapes);
+        config.decisions.feature_overrides.push_back({
+            .field = &nyav2::PictureFeatures::intra_rank_pruning,
+            .level = 0,
+            .pictures = nyav2::FeaturePictures::Intra,
+        });
         config.prediction_structure = StructureKind::RandomAccess;
         config.hierarchical_levels = 3;
         config.max_references = 4;
