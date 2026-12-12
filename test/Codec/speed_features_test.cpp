@@ -165,6 +165,7 @@ void sequence_features_are_valid() {
             CHECK(picture.primary_ref_search == 0);
             CHECK(picture.screen_scroll == (preset < 12 ? 1 : 0));
             CHECK(picture.tcq_start_pruning == (preset >= 6 ? 1 : 0));
+            CHECK(picture.single_tx_trellis == (preset == 8 || preset == 9 ? 1 : 0));
         }
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;

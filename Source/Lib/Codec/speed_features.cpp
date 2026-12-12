@@ -76,6 +76,7 @@ constexpr Ladder<uint8_t> tx_type_exit_ladder{         0,   0,   0,   0,   1,   
 constexpr Ladder<uint8_t> tx_type_trellis_ladder{    255, 255, 255,   4,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> quantizer_ladder{            3,   3,   3,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> tcq_start_pruning_ladder{    0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> single_tx_trellis_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_radius_ladder{       24,  24,  16,  16,  16,  12,   8,   8,   4,   4,   8,   6,   6,   4};
 constexpr Ladder<uint8_t> subpel_search_ladder{        0,   0,   0,   0,   0,   0,   0,   0,   3,   3,   1,   0,   0,   0};
@@ -172,6 +173,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     },
     {.name = "single_new_mv", .field = &PictureFeatures::single_new_mv, .maximum = 1},
     {.name = "intra_inter_pruning", .field = &PictureFeatures::intra_inter_pruning, .maximum = 2},
+    {.name = "single_tx_trellis", .field = &PictureFeatures::single_tx_trellis, .maximum = 1},
 });
 
 void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
@@ -349,6 +351,7 @@ PictureFeatures derive_picture_features(
         .tx_type_trellis_count = tx_type_trellis_ladder[p],
         .quantizer_level = quantizer_ladder[p],
         .tcq_start_pruning = tcq_start_pruning_ladder[p],
+        .single_tx_trellis = single_tx_trellis_ladder[p],
         .motion_search_level = motion_search_ladder[p],
         .motion_search_radius = motion_radius_ladder[p],
         .subpel_search_level = subpel_search_ladder[p],

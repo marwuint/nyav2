@@ -651,6 +651,7 @@ struct SuperblockSearch::TxBlockSearch {
     bool best_known = false;
     bool tried_empty = false;
     bool tried_dct = false;
+    bool trellis_only = false;
     // The primary types whose slot of `type_coeffs` holds this block's transform, one bit each.
     uint32_t transformed = 0;
     int64_t best_rounding = 0;
@@ -785,8 +786,7 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
 bool SuperblockSearch::first_tx_pass(TxBlockSearch& tx, TxChoice const choice) {
     TxTypeSearch const& search = tx.search;
     tx.tried_dct = tx.tried_dct || choice == TxChoice{};
-    TxTried const tried =
-        try_tx_levels(tx, choice, search.quantizer == TxQuantizer::Trellis, nullptr);
+    TxTried const tried = try_tx_levels(tx, choice, tx.trellis_only, nullptr);
     if (!tried.costed) {
         return false;
     }
@@ -811,6 +811,13 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .rounded_last = std::nullopt,
         .rounded = {},
     };
+    // With no other type to rank, the quantizer can compare its alternatives in
+    // the transform domain. Keep rounding for the margin test and forward scan.
+    tx.trellis_only =
+        search.quantizer == TxQuantizer::Trellis
+        || (picture_.features.single_tx_trellis != 0 && search.quantizer == TxQuantizer::Search
+            && search.types.size() == 1 && search.refine_margin == no_margin && quantizer_level_ > 0
+            && search.trellis_count != 0 && search.types.front().type != TxType::Idtx);
     init_quantized(tx);
     if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
         census<"tx_size">(to_index(place.size));
@@ -854,7 +861,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         static_cast<void>(first_tx_pass(tx, TxChoice{}));
     }
     // The trellis runs on empty roundings too; skipping them costs rate.
-    if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
+    if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0 && !tx.trellis_only) {
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
         refine_order(tx.rounded, survivors, &RoundedTx::cost);
         for (size_t i = 0; i < survivors; ++i) {

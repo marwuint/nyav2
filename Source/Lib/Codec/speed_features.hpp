@@ -236,6 +236,9 @@ struct PictureFeatures {
     // Whole-block TCQ starts at the last coefficient reaching a quarter step at level 0
     // or half a step at level 1.
     uint8_t tcq_start_pruning = 0;
+    // 1: when there is one transform and no margin test, let the trellis choose
+    // between its levels, rounding and zero before reconstructing the block.
+    uint8_t single_tx_trellis = 0;
     // Motion estimation ahead of mode decision (Codec/motion_estimation.hpp): 0 none (intra
     // pictures), otherwise search the aligned blocks around the best `motion_search_level`
     // centres from the hierarchical search.
