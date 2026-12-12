@@ -83,7 +83,6 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
     if (inter_ == nullptr) {
         return search_intra(block, features, infeasible_cost, bound, out);
     }
-    push_checkpoint(block, 0, planes_);
     BestState saved;
     RdCost best = infeasible_cost;
     if (picture_.features.intra_after_inter != 0) {
@@ -115,7 +114,6 @@ RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, 
     } else {
         restore_checkpoint();
     }
-    pop_checkpoint();
     return kept ? best : infeasible_cost;
 }
 
@@ -408,7 +406,6 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     PartitionCandidates answer;
     DecisionKey const partition_key = key(DecisionKind::Partition, block);
     bool const decides = legal.size() > 1;
-    // Where the recorded answers hold this block's.
     size_t answer_slot = 0;
     PartitionFeatures features;
     if (decides) {
@@ -445,10 +442,8 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     RdCost best_cost = infeasible_cost;
     bool first = true;
     BestState saved;
-    // The policy ended the search after PARTITION_NONE (`stop_after_none`).
     bool stopped = false;
     RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
-    // Returns whether the search of the block ends here.
     auto const evaluate = [&](PartitionType partition) {
         if (!first) {
             restore_checkpoint(saved);
@@ -471,7 +466,9 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         if (total < best_cost) {
             best_cost = total;
             best = {.partition = partition, .leaf = leaf.leaf};
-            keep_best(saved, block, 0, planes_);
+            if (depth != 0) {
+                keep_best(saved, block, 0, planes_);
+            }
         }
         if (partition != PartitionType::None || total >= infeasible_cost) {
             return false;

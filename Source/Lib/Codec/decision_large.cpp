@@ -102,7 +102,6 @@ RdCost SuperblockSearch::search_large(PartitionBlock const& block, RdCost bound,
     }
     // Motion estimation measures squares up to 64. Use the decoder's predictors
     // directly here, without treating one quadrant's SAD as the whole block's.
-    push_checkpoint(block, 0, planes_);
     BestState saved;
     RdCost best = bound;
     auto const offer = [&](InterChoice choice, bool skip) {
@@ -138,7 +137,6 @@ RdCost SuperblockSearch::search_large(PartitionBlock const& block, RdCost bound,
     } else {
         restore_checkpoint();
     }
-    pop_checkpoint();
     return best < bound ? best : infeasible_cost;
 }
 

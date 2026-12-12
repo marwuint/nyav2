@@ -142,7 +142,6 @@ RdCost SuperblockSearch::search_copy(
     if (mv == Mv{}) {
         return search_intra(block, features, infeasible_cost, bound, out);
     }
-    push_checkpoint(block, 0, planes_);
     BestState saved;
     LeafDecision copy{.is_inter = true, .skip = true};
     copy.inter.refs = {static_cast<int8_t>(intra_frame), static_cast<int8_t>(no_ref_frame)};
@@ -159,7 +158,6 @@ RdCost SuperblockSearch::search_copy(
         out = {.leaf = copy, .has_coefficients = false};
     }
     take_best(saved);
-    pop_checkpoint();
     return std::min(copy_cost, normal);
 }
 

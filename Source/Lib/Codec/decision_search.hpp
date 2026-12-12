@@ -331,9 +331,11 @@ struct ModeDecisionScratch::Buffers {
         // In inter pictures, where the rectangle's motion units and records start.
         size_t units = 0;
         size_t motion = 0;
-        // Whether the checkpoint holds the banks of recent vectors (`StateStack::banks`): a
-        // checkpoint of every plane, in a picture that uses them. A block changes the banks
-        // once, when it is finished, so a checkpoint of some planes never sees them change.
+        // A plane search changes only coefficient contexts. A partition search
+        // also finishes blocks, updating the mode grids and partition contexts.
+        bool partition = false;
+        // Only finish_block changes the motion grid and banks, after the plane searches.
+        bool motion_grid = false;
         bool banks = false;
         int planes_begin = 0;
         int planes_end = 0;
@@ -474,9 +476,8 @@ struct ModeDecisionScratch::Buffers {
         , rdoq(std::make_unique<RdoqWorkspace>())
         , inter(std::make_unique_for_overwrite<InterWorkspace>())
         , area_motion(size_t{max_motion_areas} * motion_square_count) {
-        // A 256x256 root is saved twice. Each split at least halves the
-        // area. A leaf (up to 128x128) has its own mode checkpoints, so
-        // allow more levels of full-sized copies for the smaller roots.
+        // Each split at least halves the area. A leaf (up to 128x128) has its own mode
+        // checkpoints, so allow more levels of full-sized copies for the smaller roots.
         size_t const units = side * side;
         size_t const capacity = (side == decision::max_sb_mi ? 4 : 6) * units;
         for (StateStack* stack : {&saved, &best}) {
@@ -861,12 +862,10 @@ class SuperblockSearch {
 
     static void pop_state(StateStack& stack);
 
-    // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
-    // as writable bytes, always in the same order: the partition and coefficient contexts over
-    // its columns and rows (chroma rounded out to whole units) and its cells of the mode grids.
+    // Visits the runs of `context_` the checkpoint covers, always in the same order.
     // The runs together are at most `sizeof(BlockContext)` bytes.
     template<typename Visit>
-    void for_each_context_run(BlockRect const& rect, Visit const& visit);
+    void for_each_context_run(Checkpoint const& checkpoint, Visit const& visit);
 
     // The rows of `rect` in `plane` that lie in the coded picture, as `visit(row)` sees them
     // top to bottom in the reconstruction.
@@ -1486,7 +1485,7 @@ class SuperblockSearch {
         LeafOutcome& out
     );
 
-    // Searches the modes of a block; leaves it coded with the best. In an inter picture with
+    // The leaf searches share the partition checkpoint. In an inter picture with
     // `intra_after_inter` the inter candidates come first.
     RdCost search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
 
@@ -1898,9 +1897,8 @@ class SuperblockSearch {
         LeafOutcome const& leaf,
         RdCost total
     ) const;
-    // Searches the partition tree of `block` and leaves it coded with the best. The search
-    // recurses from a 256x256 superblock to 4x4; an explicit stack would carry every level's
-    // checkpoint, candidates and best by hand.
+    // Leaves a child coded with its best partition. At the root, restores the initial
+    // state for the final coding pass.
     RdCost search(PartitionBlock const& block, int depth, int rect_depth);
 
     SequenceControl const& sequence_;
