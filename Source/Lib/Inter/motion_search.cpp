@@ -257,8 +257,22 @@ struct SquareSearch {
     std::array<uint32_t, count> costs{};
     std::array<FullpelMv, count> vectors{};
 
+    template<size_t Side>
+    static auto parent_sads(uint32_t const* grid) {
+        constexpr size_t half = Side / 2;
+        std::array<uint32_t, half * half> parent{};
+        for (size_t r = 0; r < half; ++r) {
+            for (size_t c = 0; c < half; ++c) {
+                size_t const i = 2 * ((r * Side) + c);
+                parent[(r * half) + c] =
+                    grid[i] + grid[i + 1] + grid[i + Side] + grid[i + Side + 1];
+            }
+        }
+        return parent;
+    }
+
     template<size_t Side, size_t Offset = 0>
-    void consider(FullpelMv const mv, uint32_t const* grid) {
+    void update(FullpelMv const mv, uint32_t const* grid) {
         static_assert(Offset + (Side * Side) <= count);
         for (size_t i = 0; i < Side * Side; ++i) {
             if (grid[i] < costs[Offset + i]) {
@@ -266,25 +280,17 @@ struct SquareSearch {
                 vectors[Offset + i] = mv;
             }
         }
+    }
+
+    template<size_t Side, size_t Offset = 0>
+    void consider(FullpelMv const mv, uint32_t const* grid) {
+        update<Side, Offset>(mv, grid);
         if constexpr (Side > 1) {
-            constexpr size_t half = Side / 2;
-            std::array<uint32_t, half * half> parent{};
-            for (size_t r = 0; r < half; ++r) {
-                for (size_t c = 0; c < half; ++c) {
-                    size_t const i = 2 * ((r * Side) + c);
-                    parent[(r * half) + c] =
-                        grid[i] + grid[i + 1] + grid[i + Side] + grid[i + Side + 1];
-                }
-            }
-            consider<half, Offset + (Side * Side)>(mv, parent.data());
+            auto const parent = parent_sads<Side>(grid);
+            consider<Side / 2, Offset + (Side * Side)>(mv, parent.data());
         }
     }
 };
-
-[[nodiscard]] bool full_squares(int cols, int rows, std::span<GridBlock const> blocks) {
-    static GridBlocks const squares = aligned_grid_blocks(8, 8, false);
-    return cols == 8 && rows == 8 && std::ranges::equal(blocks, squares);
-}
 
 // Summed-area table of a grid of cell SADs: sums[(r * (cols + 1)) + c] is the sum of the cells
 // above and left of (r, c).
@@ -351,7 +357,10 @@ GridMatches multi_size_search(
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<uint32_t, cell_slots> cells;
     GridSums sums;
-    bool const squares = full_squares(cols, rows, blocks);
+    static GridBlocks const aligned = aligned_grid_blocks(8, 8, false);
+    bool const full = cols == 8 && rows == 8;
+    bool const squares = full && std::ranges::equal(blocks, aligned);
+    bool const only_16 = full && std::ranges::equal(blocks, std::span(aligned).subspan(64, 16));
     SquareSearch search{};
     search.costs.fill(UINT32_MAX);
     bool any = false;
@@ -360,6 +369,11 @@ GridMatches multi_size_search(
         any = true;
         if (squares) {
             search.consider<8>(mv, grid.data());
+            return;
+        }
+        if (only_16) {
+            auto const parent = SquareSearch::parent_sads<8>(grid.data());
+            search.update<4>(mv, parent.data());
             return;
         }
         sums.build(grid, cols, rows);
@@ -412,8 +426,8 @@ GridMatches multi_size_search(
         FullpelMv const centre = clamp_to(bounds, plan.windows.front().centre);
         score_run(centre.row, centre.col, 1);
     }
-    if (squares) {
-        for (size_t i = 0; i < SquareSearch::count; ++i) {
+    if (squares || only_16) {
+        for (size_t i = 0; i < blocks.size(); ++i) {
             best[i] = {.mv = search.vectors[i], .cost = search.costs[i] * row_weight};
         }
     }

@@ -64,6 +64,19 @@ MotionEstimationPlan motion_estimation_plan(PictureFeatures const& speed, int co
     return plan;
 }
 
+MotionEstimationPlan lookahead_motion_plan(int const levels) {
+    MotionEstimationPlan plan = motion_estimation_plan(
+        {
+            .motion_search_level = 1,
+            .motion_search_radius = 4,
+            .inter_reference_count = refs_per_frame,
+        },
+        levels
+    );
+    plan.lookahead = true;
+    return plan;
+}
+
 SuperblockMotion::SuperblockMotion()
     : areas_(static_cast<size_t>(max_motion_areas) * refs_per_frame) {}
 
@@ -114,7 +127,14 @@ void SuperblockMotion::estimate(
                         .radius = {.x = plan.window_radius, .y = plan.window_radius},
                     });
                 }
-                GridBlocks const blocks = aligned_grid_blocks(area.cols, area.rows, false);
+                GridBlocks const squares = aligned_grid_blocks(area.cols, area.rows, false);
+                area.only_16 = plan.lookahead && area.cols == motion_area_cells
+                               && area.rows == motion_area_cells;
+                std::span<GridBlock const> blocks = squares;
+                if (area.only_16) {
+                    blocks =
+                        blocks.subspan<square_offsets[1], square_offsets[2] - square_offsets[1]>();
+                }
                 GridMatches const matches = multi_size_search(
                     {
                         .source = source.subview(search.x, search.y, search.width, search.height),
@@ -165,6 +185,9 @@ std::optional<MotionEstimate> SuperblockMotion::find(
     };
     while (kind > 0 && !fits(kind)) {
         --kind;
+    }
+    if (area.only_16 && kind != 1) {
+        return std::nullopt;
     }
     return MotionEstimate{
         .match = area.squares[square_slot(kind, col, row)],

@@ -16,10 +16,8 @@
 #include <span>
 #include <vector>
 
-// Hierarchical search over luma pyramids, then a window search for every aligned square from 8
-// to 64 samples. Each reference is searched on its reconstruction: prediction reads that, and
-// the reference's source need not outlive the picture. The source pyramid is built once per
-// picture; a reference's is built when its reconstruction is published.
+// Mode decision searches aligned squares from 8 to 64 samples against the reconstruction.
+// Lookahead searches 16x16 blocks against the sources, using 8x8 matches at partial edges.
 
 namespace nyav2 {
 
@@ -55,6 +53,8 @@ struct MotionEstimationPlan {
     int window_radius = 8;
     // The references searched, nearest first.
     int references = 1;
+    // Lookahead reads just 16x16 matches (8x8 where a picture edge cuts a block).
+    bool lookahead = false;
 };
 
 [[nodiscard]] MotionEstimationPlan motion_estimation_plan(
@@ -62,7 +62,11 @@ struct MotionEstimationPlan {
     int levels
 ) NY_PRE(levels >= 1 && levels <= max_pyramid_levels);
 
-// A reference's reconstruction luma and its pyramid.
+[[nodiscard]] MotionEstimationPlan lookahead_motion_plan(int levels) NY_PRE(
+    levels >= 1 && levels <= max_pyramid_levels
+);
+
+// A reference's luma and its pyramid.
 struct MotionReference {
     int ref = 0; // its position, LAST_FRAME 0
     SearchPlane plane;
@@ -93,7 +97,7 @@ class SuperblockMotion {
 
     void clear();
 
-    // None where `ref` was not searched.
+    // None where the reference or square was not searched.
     [[nodiscard]] std::optional<MotionEstimate> find(
         int ref,
         int x,
@@ -109,6 +113,7 @@ class SuperblockMotion {
         // The cells of the area inside the coded picture.
         uint8_t cols = 0;
         uint8_t rows = 0;
+        bool only_16 = false;
     };
 
     PlaneRect rect_{};

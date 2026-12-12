@@ -353,6 +353,14 @@ void square_search_matches_sums(std::mt19937& rng) {
                 auto want = nyav2::multi_size_search(area, candidate, plan, reversed, kernels);
                 std::ranges::reverse(want);
                 CHECK(nyav2::multi_size_search(area, candidate, plan, blocks, kernels) == want);
+                auto const lookahead = nyav2::multi_size_search(
+                    area,
+                    candidate,
+                    plan,
+                    std::span(blocks).subspan(64, 16),
+                    kernels
+                );
+                CHECK(std::ranges::equal(lookahead, std::span(want).subspan(64, 16)));
             }
         }
     }

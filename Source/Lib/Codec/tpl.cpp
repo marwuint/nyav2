@@ -3,7 +3,6 @@
 #include "Codec/adaptive_quantization.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
-#include "Codec/speed_features.hpp"
 #include "Intra/intra_predictors.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantizer.hpp"
@@ -123,19 +122,6 @@ constexpr size_t block_samples = static_cast<size_t>(tpl_block_side) * tpl_block
         best = std::min(best, block_hadamard_cost(source, prediction, kernels));
     }
     return std::max<uint32_t>(best, 1);
-}
-
-// The motion search of the analysis: one kept vector per level and a small window around it,
-// as the fastest presets search.
-[[nodiscard]] MotionEstimationPlan tpl_motion_plan(int const levels) {
-    return motion_estimation_plan(
-        {
-            .motion_search_level = 1,
-            .motion_search_radius = 4,
-            .inter_reference_count = max_tpl_references,
-        },
-        levels
-    );
 }
 
 [[nodiscard]] int floor_div(int const value, int const divisor) {
@@ -452,7 +438,7 @@ void analyse_tpl_strip(
     }
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture.source_pyramid.planes(search_plane(own, 0));
-    MotionEstimationPlan const plan = tpl_motion_plan(picture.source_pyramid.levels());
+    MotionEstimationPlan const plan = lookahead_motion_plan(picture.source_pyramid.levels());
 
     int const top = strip * tpl_strip_side;
     int const height = std::min(tpl_strip_side, plane.height - top);

@@ -2,7 +2,6 @@
 
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
-#include "Codec/speed_features.hpp"
 #include "Inter/convolve.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantizer.hpp"
@@ -54,18 +53,6 @@ constexpr uint16_t centre_weight = 32;
         return -1;
     }
     return noise_q8 < 1024 ? 0 : 1;
-}
-
-// The motion search of the filter: the analysis's (Codec/tpl.cpp).
-[[nodiscard]] MotionEstimationPlan filter_motion_plan(int const levels) {
-    return motion_estimation_plan(
-        {
-            .motion_search_level = 1,
-            .motion_search_radius = 4,
-            .inter_reference_count = refs_per_frame,
-        },
-        levels
-    );
 }
 
 // The neighbours as references of the motion search, in the order of `filter_neighbours`.
@@ -252,7 +239,7 @@ void filter_strip(
         neighbour_references(picture);
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture.source_pyramid.planes(search_plane(centre, 0));
-    MotionEstimationPlan const plan = filter_motion_plan(picture.source_pyramid.levels());
+    MotionEstimationPlan const plan = lookahead_motion_plan(picture.source_pyramid.levels());
     MotionSearchKernels const search_kernels = motion_kernels(kernels);
     ConvolveKernels const convolve = convolve_kernels(kernels, &scratch.inter);
 

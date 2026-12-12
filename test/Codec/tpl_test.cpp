@@ -242,6 +242,10 @@ void the_analysis_finds_motion_between_sources() {
     for (int strip = 0; strip < tpl_strip_count(*sequence); ++strip) {
         analyse_tpl_strip(*sequence, moved, strip, motion);
     }
+    // The scratch still holds the last complete area.
+    CHECK(motion.find(0, 192, 64, 16, 16));
+    CHECK(!motion.find(0, 192, 64, 8, 8));
+    CHECK(!motion.find(0, 192, 64, 32, 32));
     int inside = 0;
     int found = 0;
     for (int row = 1; row + 1 < moved.tpl.rows; ++row) {
