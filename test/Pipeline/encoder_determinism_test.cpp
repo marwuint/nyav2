@@ -344,6 +344,9 @@ void the_lambda_factors_reach_the_search() {
     EncoderConfig base = small();
     base.hierarchical_levels = 3;
     base.lookahead = 0;
+    // Keep CDEF fixed. Searching different strengths changes the references
+    // and can obscure the rate change from the trellis multiplier.
+    base.filters.cdef_search = false;
     Input const input{.picture_count = count, .noise = 6};
     std::vector<Packet> const measured = encode(base, hardware, input);
     check_stream(measured, count);
