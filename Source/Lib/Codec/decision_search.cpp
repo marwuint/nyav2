@@ -256,6 +256,11 @@ void SuperblockSearch::load_entropy() {
     *buffers_.frozen = running();
     buffers_.tables->refresh(*buffers_.frozen);
     rates_.set_context(*buffers_.frozen);
+    if (inter_ != nullptr && !tools_.segmentation_enabled
+        && sequence_.decisions.rate_model == RateModelKind::Estimated
+        && InterModeRates::supported(inter_->tools)) {
+        inter_rates_.emplace(*buffers_.frozen, inter_->tools.max_drl_bits);
+    }
     if (report_exact_ && sequence_.decisions.rate_model != RateModelKind::Exact) {
         buffers_.exact.set_context(*buffers_.frozen);
     }

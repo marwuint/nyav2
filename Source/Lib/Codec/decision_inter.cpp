@@ -1413,11 +1413,112 @@ void SuperblockSearch::search_compounds(
     }
 }
 
+Rate SuperblockSearch::plain_inter_rate(
+    InterModeRates const& tables,
+    BlockSize const size,
+    InterChoice const& choice,
+    ReferencePrediction const& prediction
+) {
+    using enum PredictionMode;
+    if (choice.skip_mode) {
+        return tables.skip_drl[choice.drl[0]];
+    }
+    auto const ctx = static_cast<size_t>(prediction.new_mv_context);
+    PredictionMode const mode = choice.mode;
+    Rate rate;
+    if (is_compound(choice)) {
+        NY_ASSERT(mode >= NearNearMv && mode <= NewNewMv);
+        rate.value = tables.compound[ctx][to_index(mode) - to_index(NearNearMv)];
+        if (mode == GlobalGlobalMv) {
+            return rate;
+        }
+        if (mode != NearNearMv && reads_refinemv(inter_->tools, choice, size)) {
+            // The initial candidates decline explicit refinement, with no optical flow.
+            auto const index = 1 + to_index(mode) - to_index(NearNearMv);
+            rate += symbol_rate(buffers_.frozen->refinemv_flag_cdf[index], 0, 2);
+        }
+    } else {
+        NY_ASSERT(mode >= NearMv && mode <= NewMv);
+        rate.value = tables.single[ctx][to_index(mode) - to_index(NearMv)];
+        if (mode == GlobalMv) {
+            return rate;
+        }
+    }
+    rate += tables.drl[ctx][choice.drl[0]];
+    if (has_second_drl(choice)) {
+        rate += tables.drl[ctx][choice.drl[1]];
+    }
+    auto const difference = [&](size_t list, Mv pred) {
+        Mv const diff = mv_difference(choice.mv[list], pred, choice.precision, false);
+        return mv_difference_estimate(diff, choice.precision)
+               + Rate::bits(int{diff.row != 0} + int{diff.col != 0});
+    };
+    auto const& pair = prediction.stack.candidates[choice.drl[0]].mv;
+    if (mode == NewMv || mode == NewNearMv || mode == NewNewMv) {
+        rate += difference(0, pair[0]);
+    }
+    if (mode == NewNewMv) {
+        rate += difference(1, pair[1]);
+    } else if (mode == NearNewMv) {
+        rate += difference(1, prediction.list_mvs[1][choice.drl[1]]);
+    }
+    return rate;
+}
+
+void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
+    auto& candidates = buffers_.inter_candidates;
+    if (!inter_rates_) {
+        for (InterCandidate& candidate : candidates) {
+            candidate.score = inter_prediction_cost(block, candidate);
+        }
+        return;
+    }
+    InterModeRates const& tables = *inter_rates_;
+    // Before sorting, modes of each reference or pair are contiguous. Skip mode can
+    // share a prediction slot with an ordinary compound but has its own header.
+    InterBlockSyntax syntax =
+        inter_frame_syntax(mode_syntax(block, {}, UvPredictionMode::Dc, planes_ > 1));
+    syntax.is_inter = true;
+    size_t previous = prediction_slots;
+    Rate prefix;
+    for (InterCandidate& candidate : candidates) {
+        InterChoice const& choice = candidate.choice;
+        size_t const slot = choice.skip_mode ? skip_mode_prediction : candidate.prediction;
+        if (slot != previous) {
+            previous = slot;
+            syntax.inter.ref_frames = {choice.refs[0], choice.refs[1]};
+            syntax.skip_mode = choice.skip_mode;
+            syntax.block.skip = choice.skip_mode;
+            prefix = inter_reference_rate(*buffers_.frozen, syntax);
+        }
+        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
+        Rate const rate = prefix + plain_inter_rate(tables, block.size, choice, prediction);
+        NY_ASSERT(
+            rate
+            == rates_.inter_frame_mode_info(
+                inter_block_syntax(block, choice, choice.skip_mode, prediction)
+            )
+        );
+        candidate.score = inter_prediction_cost(block, candidate, rate);
+    }
+}
+
 RdCost SuperblockSearch::inter_prediction_cost(
     PartitionBlock const& block,
     InterCandidate const& candidate
 ) {
     ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
+    Rate const rate = rates_.inter_frame_mode_info(
+        inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
+    );
+    return inter_prediction_cost(block, candidate, rate);
+}
+
+RdCost SuperblockSearch::inter_prediction_cost(
+    PartitionBlock const& block,
+    InterCandidate const& candidate,
+    Rate const rate
+) {
     // Rank implicit refinement on the shared list predictions. Keep the coded
     // choice for its rate and the decoder's prediction for exact evaluation.
     if (picture_.features.inter_refinemv_level < 3 && candidate.choice.refinemv == RefineMv::On
@@ -1428,9 +1529,6 @@ RdCost SuperblockSearch::inter_prediction_cost(
     } else {
         predict_inter_block(block, candidate.choice, 1);
     }
-    Rate const rate = rates_.inter_frame_mode_info(
-        inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
-    );
     return satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
 }
 
@@ -1743,9 +1841,7 @@ void SuperblockSearch::rank_inter_candidates(
         && !wedges && !joint && !warp && !bawp && !refines) {
         return;
     }
-    for (InterCandidate& candidate : candidates) {
-        candidate.score = inter_prediction_cost(block, candidate);
-    }
+    rank_plain_inter(block);
     buffers_.sort_inter_candidates();
     if (joint && refine_joint_candidates(block, plan)) {
         buffers_.sort_inter_candidates();

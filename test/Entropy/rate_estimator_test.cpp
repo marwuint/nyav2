@@ -9,6 +9,7 @@
 // each element kind into adaptation within the item (adapted - estimate) and the range coder's
 // arithmetic (real - adapted), and each part has a stated bound.
 
+#include "Entropy/inter_mode_rate.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/level_map_rate.hpp"
@@ -927,6 +928,56 @@ void check_syntax_streams(uint32_t const seed, int const base_qindex, int const 
     );
 }
 
+// Check all DRL lengths, including the unterminated last index and paired indices.
+void check_inter_mode_rates() {
+    FrameContext fc = default_context(145);
+    nyav2::InterBlockSyntax b;
+    b.block.tools.frame_is_intra = false;
+    b.block.size = BlockSize::Block16x16;
+    b.block.chroma_size = b.block.size;
+    b.is_inter = true;
+    b.tools.reference_select = true;
+    b.tools.interpolation_filter = nyav2::InterpFilter::EightTap;
+    b.tools.skip_mode_present = true;
+    b.tools.num_total_refs = 3;
+    CHECK(nyav2::InterModeRates::supported(b.tools));
+    for (int limit = 1; limit < nyav2::max_ref_mv_stack_size; ++limit) {
+        b.tools.max_drl_bits = limit;
+        nyav2::InterModeRates const rates(fc, limit);
+        for (size_t ctx = 0; ctx < rates.drl.size(); ++ctx) {
+            b.inter.new_mv_context = static_cast<int>(ctx);
+            for (int i = 0; i <= limit; ++i) {
+                auto const index = static_cast<size_t>(i);
+                b.inter.ref_mv_idx = {i, 0};
+                b.skip_mode = false;
+                b.block.skip = false;
+                b.inter.interp_filter = nyav2::InterpFilter::EightTap;
+                b.inter.mode = nyav2::PredictionMode::NearMv;
+                b.inter.ref_frames = {1, nyav2::no_ref_frame};
+                Rate const single = nyav2::inter_reference_rate(fc, b)
+                                    + Rate{.value = rates.single[ctx][0]} + rates.drl[ctx][index];
+                CHECK(single == nyav2::inter_frame_mode_info_rate(fc, b));
+
+                b.inter.mode = nyav2::PredictionMode::NearNearMv;
+                b.inter.ref_frames = {0, 2};
+                b.inter.ref_mv_idx[1] = limit - i;
+                Rate const compound =
+                    nyav2::inter_reference_rate(fc, b) + Rate{.value = rates.compound[ctx][0]}
+                    + rates.drl[ctx][index] + rates.drl[ctx][static_cast<size_t>(limit - i)];
+                CHECK(compound == nyav2::inter_frame_mode_info_rate(fc, b));
+
+                b.skip_mode = true;
+                b.block.skip = true;
+                b.inter.ref_frames = {0, 0};
+                b.inter.ref_mv_idx[1] = 0;
+                b.inter.interp_filter = nyav2::InterpFilter::EightTapSharp;
+                Rate const skip = nyav2::inter_reference_rate(fc, b) + rates.skip_drl[index];
+                CHECK(skip == nyav2::inter_frame_mode_info_rate(fc, b));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Report and bounds.
 
@@ -1001,6 +1052,7 @@ void report_and_check_bounds() {
 int main() {
     check_prob_rate_table();
     check_symbol_rates(1);
+    check_inter_mode_rates();
     check_non_zero_range(5);
     check_trellis_pieces(7);
     check_coefficient_stream(1, 60, 20000);

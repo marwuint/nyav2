@@ -11,6 +11,7 @@
 #include "Common/mv.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/inter_mode_rate.hpp"
 #include "Entropy/intra_mode_writer.hpp"
 #include "Entropy/mv_writer.hpp"
 #include "Entropy/range_encoder.hpp"
@@ -1231,9 +1232,11 @@ WedgeSymbols wedge_symbols(int const wedge_index) {
     return {};
 }
 
-// AV2 spec 5.20.7.1 (AVM write_inter_frame_mode_info and pack_inter_mode_mvs).
+namespace {
+
+// AV2 spec 5.20.7.1 up to the start of the intra or inter mode info.
 template<class Encoder>
-void write_inter_frame_mode_info(Encoder& encoder, FrameContext& fc, InterBlockSyntax const& b) {
+void write_inter_header(Encoder& encoder, FrameContext& fc, InterBlockSyntax const& b) {
     IntraBlockSyntax const& block = b.block;
     write_inter_segment_id(encoder, fc, b, true);
 
@@ -1278,7 +1281,56 @@ void write_inter_frame_mode_info(Encoder& encoder, FrameContext& fc, InterBlockS
         write_inter_segment_id(encoder, fc, b, false);
     }
     write_block_filters(encoder, fc, block);
+}
 
+} // namespace
+
+bool InterModeRates::supported(InterFrameTools const& t) {
+    return t.interpolation_filter && !t.tip_enabled && !t.allow_warpmv_mode && !t.allow_bawp
+           && !t.per_block_precision && !t.enable_adaptive_mvd && !t.enable_mvd_sign_derive
+           && !t.enable_masked_compound && !t.enable_cwp && t.opfl_refine == OpflRefine::None
+           && !std::ranges::contains(t.enabled_motion_modes, true);
+}
+
+InterModeRates::InterModeRates(FrameContext const& fc, int const max_drl_bits) {
+    // Each index below the limit terminates with a zero. The last index is all ones.
+    auto const fill = [&](DrlRates& rates, auto const& cdf) {
+        Rate prefix;
+        for (int i = 0; i < max_drl_bits; ++i) {
+            auto const& row = cdf(static_cast<size_t>(std::min(i, drl_cdf_types - 1)));
+            rates[static_cast<size_t>(i)] = prefix + symbol_rate(row, 0, 2);
+            prefix += symbol_rate(row, 1, 2);
+        }
+        rates[static_cast<size_t>(max_drl_bits)] = prefix;
+    };
+    fill(skip_drl, [&](size_t i) -> auto const& {
+        return fc.skip_drl_cdf[i];
+    });
+    for (size_t ctx = 0; ctx < drl.size(); ++ctx) {
+        fill(drl[ctx], [&](size_t i) -> auto const& {
+            return fc.drl_cdf[i][ctx];
+        });
+        symbol_rates(fc.inter_single_mode_cdf[ctx], 3, single[ctx]);
+        symbol_rates(fc.inter_compound_mode_non_joint_type_cdf[ctx], 5, compound[ctx]);
+    }
+}
+
+Rate inter_reference_rate(FrameContext& fc, InterBlockSyntax const& block) {
+    CostCounter counter;
+    write_inter_header(counter, fc, block);
+    write_ref_frames(counter, fc, block);
+    if (!block.skip_mode && is_compound(block.inter)) {
+        NY_ASSERT(block.inter.ref_frames[0] != block.inter.ref_frames[1]);
+        auto const ctx = static_cast<size_t>(is_joint_context(block));
+        counter.encode_flag(false, fc.inter_compound_mode_is_joint_cdf[ctx]);
+    }
+    return counter.rate();
+}
+
+template<class Encoder>
+void write_inter_frame_mode_info(Encoder& encoder, FrameContext& fc, InterBlockSyntax const& b) {
+    IntraBlockSyntax const& block = b.block;
+    write_inter_header(encoder, fc, b);
     if (block.use_intrabc) {
         NY_ASSERT(intrabc_syntax_codable(block.intrabc) && !block.intrabc.tools.morph_pred_allowed);
         write_intrabc_info(encoder, fc, block.intrabc);

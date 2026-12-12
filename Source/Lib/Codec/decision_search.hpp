@@ -20,6 +20,7 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/inter_mode_rate.hpp"
 #include "Entropy/inter_mode_writer.hpp"
 #include "Entropy/intra_mode_writer.hpp"
 #include "Entropy/partition_writer.hpp"
@@ -1742,11 +1743,26 @@ class SuperblockSearch {
         InterToolPlan const& plan
     );
 
+    void rank_plain_inter(PartitionBlock const& block);
+
+    [[nodiscard]] Rate plain_inter_rate(
+        InterModeRates const& tables,
+        BlockSize size,
+        InterChoice const& choice,
+        ReferencePrediction const& prediction
+    );
+
     // The prediction cost of a candidate: luma SATD and the mode info rate of its residual
     // form.
     [[nodiscard]] RdCost inter_prediction_cost(
         PartitionBlock const& block,
         InterCandidate const& candidate
+    );
+
+    [[nodiscard]] RdCost inter_prediction_cost(
+        PartitionBlock const& block,
+        InterCandidate const& candidate,
+        Rate rate
     );
 
     // Joint refinement: searches the new vectors of the compound candidates nearest the best
@@ -1904,6 +1920,7 @@ class SuperblockSearch {
     bool full_search_;
     CandidatePolicy const& policy_;
     RateModel& rates_;
+    std::optional<InterModeRates> inter_rates_;
     DecisionPicture decision_picture_;
     IntraFrameTools tools_;
     // The inter values of an inter picture, null in an intra one, and the mode info grid as
