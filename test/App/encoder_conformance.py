@@ -318,8 +318,8 @@ def cases() -> list[Case]:
                        [*sb256, "--hierarchical-levels", "3", "--lookahead", "8",
                         "--tf", "1", "--tpl", "1", "--tpl-bounded", "1"],
                        frames=9, clip=clip, origin=origin))
-    # In each of two inter rows the first tile carries both banks to its
-    # next superblock. The second tile starts with empty banks.
+    # In each inter row the second tile starts with empty banks and
+    # carries both banks to its next superblock.
     matrix.append(Case((640, 288), 10, 145,
                        [*sb256, "--tile-columns", "2", "--ref-mv-bank", "1", "--warp-mv", "1",
                         "--warp-delta", "1", "--warp-extend", "1", "--speed-feature", "large_blocks=1",
