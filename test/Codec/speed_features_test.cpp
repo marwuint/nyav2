@@ -156,6 +156,9 @@ void sequence_features_are_valid() {
             bool const search = compound_search && !traits.is_intra;
             CHECK(picture.inter_joint_search == (search ? joint : 0));
             CHECK(picture.single_new_mv == search);
+            if (preset == 8 || preset == 9) {
+                CHECK(picture.subpel_search_level == 3);
+            }
             CHECK(picture.inter_refinemv_level == (refine && !traits.is_intra ? 2 : 0));
             CHECK(picture.inter_frame_filter == 0);
             CHECK(picture.primary_ref_search == 0);
