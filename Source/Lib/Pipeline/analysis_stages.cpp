@@ -128,8 +128,19 @@ class PictureDecision final : public OrderedStage {
                 first_pass_plane(*latest_),
                 *sequence_.kernels,
                 picture->first_pass,
-                motion_
+                motion_,
+                &second_
             );
+            // Save N-1 for N+1 only around candidates. Two passes can also
+            // see a candidate at N+1 in time to measure its own second reference.
+            auto const records = sequence_.rate_control.first_pass;
+            size_t const after = static_cast<size_t>(picture->display_order) + 1;
+            if (detector_.needs_reference(
+                    picture->first_pass.stats,
+                    after < records.size() ? &records[after].stats : nullptr
+                )) {
+                second_.save(first_pass_plane(*latest_));
+            }
             plan(std::move(latest_), picture.get(), out);
         }
         latest_ = std::move(picture);
@@ -147,6 +158,18 @@ class PictureDecision final : public OrderedStage {
   private:
     // Hands `picture` to the structure. `next` is the picture after it, null for none.
     void plan(PicturePtr picture, PictureControl const* next, Emitter& out) {
+        PassRecord live;
+        std::span<PassRecord const> following;
+        if (next != nullptr) {
+            auto const records = sequence_.rate_control.first_pass;
+            auto const start = static_cast<size_t>(next->display_order);
+            if (start < records.size()) {
+                following = records.subspan(start, std::min<size_t>(16, records.size() - start));
+            } else {
+                live.stats = next->first_pass.stats;
+                following = std::span(&live, 1);
+            }
+        }
         SceneChange const change = detector_.judge(
             picture->first_pass,
             next != nullptr ? &next->first_pass : nullptr,
@@ -154,7 +177,8 @@ class PictureDecision final : public OrderedStage {
                 .distance = picture->display_order - planner_.last_key(),
                 .min_key_interval = sequence_.structure.min_key_interval,
                 .key_interval = sequence_.structure.key_interval,
-            }
+            },
+            following
         );
         picture->scene_cut = sequence_.scene.enabled && change == SceneChange::Cut;
         FirstPassStats const& stats = picture->first_pass.stats;
@@ -323,6 +347,7 @@ class PictureDecision final : public OrderedStage {
     // The picture the scene detector has not judged yet, and the first pass's scratch.
     PicturePtr latest_;
     std::vector<int8_t> motion_;
+    FirstPassReference second_;
     // Pictures the structure has not planned yet, in display order.
     std::vector<PicturePtr> held_;
     std::vector<PicturePlan> plans_;

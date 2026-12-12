@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 // What the scene detector promises: which pictures it names the first of a scene, which it
@@ -230,6 +231,93 @@ void a_hard_cut_can_follow_a_key_by_two_pictures() {
         CHECK(detector.judge(duplicate, &hard, {.distance = 1}) == none);
         CHECK(detector.judge(hard, &after, {.distance = 2}) == cut);
     }
+}
+
+// Cost alone misses this early edit. Good prediction after the candidate can
+// confirm it, while a return to the older reference argues against it.
+void a_following_window_can_confirm_a_cut() {
+    std::array<PassRecord, 16> records{};
+    FirstPassPicture after = flat(200, 4500);
+    after.stats.intra_blocks = 2;
+    for (PassRecord& record : records) {
+        record.stats = after.stats;
+    }
+    auto const result = [&](size_t count, int wins, int64_t cost) {
+        SceneDetector detector({});
+        FirstPassPicture candidate = flat(200, cost);
+        candidate.second_ref_blocks = wins;
+        CHECK(detector.judge(flat(50), &candidate) == none);
+        return detector.judge(candidate, &after, {.distance = 5}, std::span(records).first(count));
+    };
+    CHECK(result(1, 0, 9800) == none);
+    for (size_t const count : {3U, 8U, 16U}) {
+        CHECK(result(count, 9, 9800) == cut);
+        CHECK(result(count, 10, 9800) == none);
+    }
+    after.second_ref_blocks = 10;
+    CHECK(result(16, 0, 9800) == none);
+    after.second_ref_blocks = 0;
+    records[2].stats.intra_blocks = 100;
+    CHECK(result(16, 0, 9800) == none);
+    // A hard cut into fast motion survives a failed boost test.
+    CHECK(result(16, 0, 9950) == cut);
+}
+
+void a_flash_can_return_to_a_different_brightness() {
+    FirstPassPicture const before = flat(100);
+    FirstPassPicture const during = flat(210, intra);
+    FirstPassPicture back = flat(110, intra);
+    back.second_ref_blocks = 70;
+    back.second_ref_cost = intra / 2;
+    SceneDetector detector({});
+    CHECK(!detector.needs_reference(before.stats, nullptr));
+    CHECK(detector.needs_reference(before.stats, &during.stats));
+    CHECK(detector.needs_reference(during.stats, nullptr));
+    CHECK(!SceneDetector({.enabled = false}).needs_reference(during.stats, nullptr));
+    CHECK(!SceneDetector({.threshold = 0}).needs_reference(during.stats, nullptr));
+    CHECK(detector.judge(before, &during) == none);
+    CHECK(detector.judge(during, &back, {.distance = 8}) == flash);
+    CHECK(detector.judge(back, nullptr, {.distance = 9}) == none);
+}
+
+void two_pictures_of_flash_are_one_transition() {
+    FirstPassPicture const before = flat(100);
+    FirstPassPicture const during = flat(210, intra);
+    FirstPassPicture const repeat = flat(210, 0);
+    FirstPassPicture const back = flat(100, intra);
+    std::array<PassRecord, 2> records{};
+    records[0].stats = repeat.stats;
+    records[1].stats = back.stats;
+    SceneDetector detector({});
+    CHECK(detector.judge(before, &during) == none);
+    CHECK(detector.judge(during, &repeat, {.distance = 8}, records) == flash);
+    CHECK(detector.judge(repeat, &back, {.distance = 9}) == flash);
+    CHECK(detector.judge(back, nullptr, {.distance = 10}) == none);
+
+    SceneDetector different({});
+    records[0].stats.intra_cost = 0;
+    FirstPassPicture const flat_next = picture(uniform(210), 0, 0);
+    CHECK(different.judge(before, &during) == none);
+    CHECK(different.judge(during, &flat_next, {.distance = 8}, records) == cut);
+}
+
+void motion_resuming_after_a_hold_is_no_cut() {
+    FirstPassPicture const held = mixed(155, 17383804, 0, 0);
+    FirstPassPicture const resumed = mixed(150, 16791790, 15734068, 1549);
+    FirstPassPicture const after = mixed(139, 15999257, 14601546, 1476);
+    std::array<PassRecord, 1> following{};
+    following[0].stats = after.stats;
+    SceneDetector detector({});
+    CHECK(detector.judge(held, &resumed) == none);
+    CHECK(detector.judge(resumed, &after, {.distance = 250}, following) == none);
+}
+
+void fading_texture_and_luma_together_clear_a_cut() {
+    FirstPassPicture const black = picture(uniform(16), 0, 0);
+    FirstPassPicture const first = picture(uniform(22), 1000, 1000);
+    FirstPassPicture const second = picture(uniform(28), 2000, 2000);
+    CHECK(judge_all({}, {black, first, second})[1] == fade);
+    CHECK(judge_all({}, {second, first, black})[1] == fade);
 }
 
 // A higher threshold makes a cut easier to find: the same picture is a cut at 50 and not at 20.
@@ -488,6 +576,11 @@ int main() {
     a_duplicate_then_fast_motion_is_one_scene();
     the_cost_threshold_grows_from_the_last_key();
     a_hard_cut_can_follow_a_key_by_two_pictures();
+    a_following_window_can_confirm_a_cut();
+    a_flash_can_return_to_a_different_brightness();
+    two_pictures_of_flash_are_one_transition();
+    motion_resuming_after_a_hold_is_no_cut();
+    fading_texture_and_luma_together_clear_a_cut();
     a_larger_threshold_finds_more_cuts();
     a_cheap_prediction_is_no_cut();
     the_histogram_test_finds_a_cut_with_the_cost_test_off();
