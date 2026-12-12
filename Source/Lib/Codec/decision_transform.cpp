@@ -180,8 +180,9 @@ SecondaryTxBlock SuperblockSearch::secondary_block(
         .tx_size = place.size,
         .tx_type = choice.type,
         .sec_tx_type = choice.sec_tx_type,
-        .kernel_set = stx_kernel_set(place.size, choice.type, false, intra_dir, choice.stx_set),
-        .is_inter = false,
+        .kernel_set =
+            stx_kernel_set(place.size, choice.type, inter_block_, intra_dir, choice.stx_set),
+        .is_inter = inter_block_,
         .intra_mode = intra_dir,
         .bit_depth = sequence_.bit_depth,
     };

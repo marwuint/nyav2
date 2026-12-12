@@ -570,12 +570,15 @@ class TileWriter {
         auto const write_type = [&](int const coded) {
             if (place.plane == 0) {
                 TxTypeSyntax const type{
-                    .context = is_inter ? TxTypeContext{.tx_size = place.size, .is_inter = true}
-                                        : TxTypeContext{
-                                              .tx_size = place.size,
-                                              .enable_intra_ist = sequence_.intra_tools.ist,
-                                              .intra_mode = intra_dir(luma, place.size),
-                                          },
+                    .context =
+                        {
+                            .tx_size = place.size,
+                            .is_inter = is_inter,
+                            .enable_intra_ist = sequence_.intra_tools.ist,
+                            .enable_inter_ist = sequence_.enable_inter_ist,
+                            .intra_mode =
+                                is_inter ? PredictionMode::Dc : intra_dir(luma, place.size),
+                        },
                     .tx_type = tx_type,
                     .sec_tx_type = transform.sec_tx_type,
                     .most_probable_stx_set = transform.stx_set,

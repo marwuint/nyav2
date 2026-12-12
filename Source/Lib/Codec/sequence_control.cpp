@@ -265,6 +265,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     }
     seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
     seq.decisions = config.decisions;
+    seq.enable_inter_ist = seq.picture_features({.is_intra = false}).inter_ist_level != 0;
     // The sequence must allow the symbol in both picture classes even if only one searches.
     seq.enable_cctx = seq.format != ChromaFormat::Yuv400
                       && (seq.picture_features({.is_intra = true}).cctx_level != 0

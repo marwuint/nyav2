@@ -97,7 +97,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     tools.enable_fsc = false;
     tools.enable_idtx_intra = false;
     tools.enable_intra_ist = sequence.intra_tools.ist;
-    tools.enable_inter_ist = false;
+    tools.enable_inter_ist = sequence.enable_inter_ist;
     // Mode decision codes chroma with DCT_DCT only, so the decoder need not derive the type.
     tools.enable_chroma_dctonly = true;
     tools.enable_inter_ddt = false;

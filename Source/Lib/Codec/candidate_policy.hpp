@@ -46,8 +46,8 @@
 //                MRLS on: the reference lines to code it with besides line 0
 //   tx partition each luma mode that reaches the exact stage
 //   tx type      each luma transform block of each transform partition tried
-//   ist          each intra luma transform block, where the sequence turns IST on: the
-//                secondary transforms to try on its DCT_DCT and ADST_ADST types
+//   ist          secondary transforms for eligible luma blocks: DCT_DCT on inter,
+//                DCT_DCT and ADST_ADST on intra
 //   chroma mode  each coded block, after its luma decision
 //   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
 //                chroma from luma predictions to rank and how many of them to code

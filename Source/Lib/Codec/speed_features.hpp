@@ -159,6 +159,8 @@ struct PictureFeatures {
     uint8_t inter_exact_margin = 255;
     // Cross-chroma transform: 0 off, 1 the strongest rotation, 2 all six rotations.
     uint8_t cctx_level = 0;
+    // Secondary transforms of inter luma blocks: 0 off, 1 all three kernels of set 0.
+    uint8_t inter_ist_level = 0;
     // Transform partitions: 0 none, 1 adds SPLIT, 2 adds HORZ and VERT, 3 every partition.
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.

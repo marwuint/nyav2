@@ -345,6 +345,7 @@ class SequenceControl {
     // The intra tools the sequence header turns on.
     IntraToolSet intra_tools{};
     bool enable_cctx = false;
+    bool enable_inter_ist = false;
 
     // Mode decision: the policy every superblock asks, the decision models a policy may run,
     // and the configuration it came from.

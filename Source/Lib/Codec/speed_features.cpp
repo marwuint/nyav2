@@ -57,7 +57,8 @@ constexpr Ladder<uint8_t> intra_after_inter_ladder{       0,   0,   0,   0,   1,
 constexpr Ladder<uint8_t> intra_mode_reduction_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   2,   2};
 constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255, 255, 255, 255,  10,  10,  10,  10,   0,   0};
 constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30};
-constexpr Ladder<uint8_t> cctx_level_ladder{   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> cctx_level_ladder{             0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_ist_level_ladder{        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_net_inter_ladder{    0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0};
@@ -89,11 +90,12 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 6> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 7> settable{
     {
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"subpel_search_level", &PictureFeatures::subpel_search_level},
         {"cctx_level", &PictureFeatures::cctx_level},
+        {"inter_ist_level", &PictureFeatures::inter_ist_level},
         {"tx_type_level", &PictureFeatures::tx_type_level},
         {"tx_type_net_inter", &PictureFeatures::tx_type_net_inter},
         {"tx_type_net_intra", &PictureFeatures::tx_type_net_intra},
@@ -194,6 +196,7 @@ PictureFeatures derive_picture_features(
         .intra_mrl_level = mrl_ladder[p],
         .intra_ist_level = ist_ladder[p],
         .cctx_level = cctx_level_ladder[p],
+        .inter_ist_level = inter_ist_level_ladder[p],
         .tx_partition_level = tx_partition_ladder[p],
         .tx_type_level = tx_type_ladder[p],
         .tx_type_net_inter = tx_type_net_inter_ladder[p],

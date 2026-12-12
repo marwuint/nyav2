@@ -660,9 +660,10 @@ CctxCandidates CandidatePolicy::cctx_choices(
     return {};
 }
 
-IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& /*features*/) const {
+IstCandidates FullPolicy::ist_choices(TxTypeFeatures const& features) const {
     IstCandidates out;
-    for (size_t index = 0; index < ist_choice_count; ++index) {
+    size_t const count = features.is_inter ? ist_kernel_count : ist_choice_count;
+    for (size_t index = 0; index < count; ++index) {
         out.items.push_back(ist_choice_of_index(index));
     }
     return out;
@@ -925,6 +926,12 @@ TxPartitionCandidates PresetPolicy::tx_partitions(TxPartitionFeatures const& fea
 }
 
 IstCandidates PresetPolicy::ist_choices(TxTypeFeatures const& features) const {
+    // AV2 7.15.3 fixes the kernel set of an inter block to zero.
+    if (features.is_inter) {
+        return features.block.picture->speed.inter_ist_level != 0
+                   ? FullPolicy{}.ist_choices(features)
+                   : IstCandidates{};
+    }
     // The kernels of the most probable set from level 1, of the three most probable from
     // level 2, of every set at level 3.
     constexpr std::array<size_t, 4> sets{0, 1, 3, size_t{ist_set_count}};

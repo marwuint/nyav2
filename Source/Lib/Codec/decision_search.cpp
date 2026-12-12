@@ -817,7 +817,7 @@ BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition)
 
 TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) const {
     if (inter_block_) {
-        return {.tx_size = size, .is_inter = true};
+        return {.tx_size = size, .is_inter = true, .enable_inter_ist = sequence_.enable_inter_ist};
     }
     return {
         .tx_size = size,

@@ -711,7 +711,7 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
-    constexpr std::array transform_tools{"cctx_level=1"};
+    constexpr std::array transform_tools{"cctx_level=1", "inter_ist_level=1"};
     identical_for_every_thread_count("transform tools", with_features(transform_tools, false), 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);

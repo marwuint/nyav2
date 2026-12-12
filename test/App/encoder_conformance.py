@@ -203,6 +203,13 @@ def cases() -> list[Case]:
         Case((202, 118), 8, QPS[0], ["--speed-feature", "cctx_level=2", "--rate-model", "exact"],
              frames=5, clip=clip, origin=origin),
     ]
+    # Turn off intra IST so that only an inter block can choose a secondary kernel.
+    inter_ist = ["--ist", "0", "--speed-feature", "inter_ist_level=1", "--decision-log", "{log}"]
+    matrix += [
+        Case((176, 144), 10, 125, inter_ist, frames=5, clip=clip, origin=origin,
+             chooses=(("ist", range(1)), ("ist", range(1, 2)), ("ist", range(2, 3)))),
+        Case((202, 118), 8, FILTER_QP, [*inter_ist, "--quantizer", "trellis"], frames=5),
+    ]
     return matrix
 
 
