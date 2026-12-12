@@ -1487,12 +1487,20 @@ void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
     InterBlockSyntax syntax =
         inter_frame_syntax(mode_syntax(block, {}, UvPredictionMode::Dc, planes_ > 1));
     syntax.is_inter = true;
+
+    struct RankedPrediction {
+        MvPair mv;
+        int64_t distortion;
+    };
+
+    std::inplace_vector<RankedPrediction, 8> ranked;
     size_t previous = prediction_slots;
     Rate prefix;
     for (InterCandidate& candidate : candidates) {
         InterChoice const& choice = candidate.choice;
         size_t const slot = choice.skip_mode ? skip_mode_prediction : candidate.prediction;
         if (slot != previous) {
+            ranked.clear();
             previous = slot;
             syntax.inter.ref_frames = {choice.refs[0], choice.refs[1]};
             syntax.skip_mode = choice.skip_mode;
@@ -1507,7 +1515,25 @@ void SuperblockSearch::rank_plain_inter(PartitionBlock const& block) {
                 inter_block_syntax(block, choice, choice.skip_mode, prediction)
             )
         );
-        candidate.score = inter_prediction_cost(block, candidate, rate);
+        // The plain modes of one slot share the filter and compound weights.
+        // Different DRL indices and modes can signal the same translation.
+        if (choice.refinemv != RefineMv::Off
+            || (choice.mode == PredictionMode::GlobalMv && inter_->tools.global_motion[slot])) {
+            candidate.score = inter_prediction_cost(block, candidate, rate);
+            continue;
+        }
+        auto const match = std::ranges::find(ranked, choice.mv, &RankedPrediction::mv);
+        if (match != ranked.end()) {
+            candidate.score =
+                satd_cost(satd_multiplier_ * inter_rank_rate_scale, rate, match->distortion);
+            continue;
+        }
+        predict_inter_block(block, choice, 1);
+        int64_t const distortion = inter_luma_satd(block);
+        candidate.score = satd_cost(satd_multiplier_ * inter_rank_rate_scale, rate, distortion);
+        if (ranked.size() < decltype(ranked)::capacity()) {
+            ranked.push_back({.mv = choice.mv, .distortion = distortion});
+        }
     }
 }
 
