@@ -34,9 +34,8 @@
 // The map policy validates every answer against what the syntax allows, so a missing, stale
 // or wrong map changes the search's choices but never makes the stream illegal.
 //
-// Ticket 54 defines tensors and their file I/O for neural models; the grid layer here is plain
-// arrays with the same shape a tensor would have (cells x channels), so the two can be unified
-// by giving `cells` and `superblocks` a tensor view once that module exists.
+// The grid is plain arrays with a tensor's shape (cells by channels). `Nn/tensor_file.hpp`
+// is a separate container. This file is still `SVTDMAP2`, not that container.
 
 namespace nyav2 {
 
