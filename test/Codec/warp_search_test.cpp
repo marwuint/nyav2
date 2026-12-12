@@ -5,6 +5,8 @@
 namespace {
 using namespace nyav2;
 
+constexpr RefFrame first_reference = inter_ref(0);
+
 void fit_neighbours() {
     ModeInfoGrid grid(16, 16);
     MvPredFrame const frame{.mi_rows = 16, .mi_cols = 16};
@@ -12,7 +14,7 @@ void fit_neighbours() {
         .mi_row = 4,
         .mi_col = 4,
         .size = BlockSize::Block16x16,
-        .ref_frame = {RefFrame{0}, RefFrame::None},
+        .ref_frame = {first_reference, RefFrame::None},
         .tile = {.row_start = 0, .row_end = 16, .col_start = 0, .col_end = 16},
     };
     auto const context = [&] {
@@ -87,7 +89,7 @@ void gradient_solve() {
     CHECK(affine.params[5] == warpedmodel_one + 4096);
     MvPredBlock const target{
         .size = block.size,
-        .ref_frame = {RefFrame{0}, RefFrame::None},
+        .ref_frame = {first_reference, RefFrame::None},
         .tile = {.row_start = 0, .row_end = 8, .col_start = 0, .col_end = 8},
     };
     CHECK(warp_predictor_mv(model, target, {.mi_rows = 8, .mi_cols = 8}) == Mv{});
@@ -105,8 +107,8 @@ void subblock_centres() {
     for (int row = 0; row < 4; ++row) {
         for (int col = 0; col < 4; ++col) {
             auto const mv = grid.mv_ref_grid().unit(row, col).sub_mv[0];
-            CHECK(mv.row == (row / 2) * 2 + 1);
-            CHECK(mv.col == (col / 2) * 2 + 1);
+            CHECK(mv.row == ((row / 2) * 2) + 1);
+            CHECK(mv.col == ((col / 2) * 2) + 1);
         }
     }
 }

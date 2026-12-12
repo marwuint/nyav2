@@ -20,6 +20,29 @@ namespace {
     return index < 0 ? RefFrame::None : inter_ref(index);
 }
 
+void set_motion_models(InterFrame& frame, InterFrameParams const& params) {
+    frame.tools.enabled_motion_modes = {
+        false,
+        params.motion_modes.interintra,
+        params.motion_modes.local_warp,
+        params.motion_modes.delta_warp,
+        params.motion_modes.extend_warp,
+    };
+    if (!params.global_motion) {
+        return;
+    }
+    for (size_t i = 0; std::cmp_less(i, frame.tools.num_total_refs); ++i) {
+        auto const& model = params.global_motion->models[i];
+        if (model.type != GlobalMotionType::Identity) {
+            frame.tools.global_motion[i] = true;
+            frame.prediction.gm_type[i] = model.type == GlobalMotionType::RotZoom
+                                              ? WarpModelType::RotZoom
+                                              : WarpModelType::Affine;
+            frame.prediction.gm_params[i].params = model.params;
+        }
+    }
+}
+
 } // namespace
 
 InterFrame make_inter_frame(
@@ -55,13 +78,7 @@ InterFrame make_inter_frame(
     tools.skip_mode_present = params.skip_mode_present;
     tools.allow_warpmv_mode = params.allow_warpmv_mode;
     tools.enable_six_param_warp_delta = seq.enable_six_param_warp_delta;
-    tools.enabled_motion_modes = {
-        false,
-        params.motion_modes.interintra,
-        params.motion_modes.local_warp,
-        params.motion_modes.delta_warp,
-        params.motion_modes.extend_warp
-    };
+    set_motion_models(out, params);
     tools.opfl_refine = params.opfl_refine;
     tools.enable_refinemv = seq.enable_refinemv;
     tools.enable_cwp = seq.enable_cwp;
@@ -82,16 +99,6 @@ InterFrame make_inter_frame(
     prediction.sb_size = sequence.superblock_size;
     prediction.order_hint = static_cast<int>(frame.order_hint);
     for (size_t i = 0; std::cmp_less(i, refs); ++i) {
-        if (params.global_motion) {
-            auto const& gm = params.global_motion->models[i];
-            if (gm.type != GlobalMotionType::Identity) {
-                tools.global_motion[i] = true;
-                prediction.gm_type[i] = gm.type == GlobalMotionType::RotZoom
-                                            ? WarpModelType::RotZoom
-                                            : WarpModelType::Affine;
-                prediction.gm_params[i].params = gm.params;
-            }
-        }
         int const hint = derived.order_hints[i];
         prediction.order_hints[i] = hint;
         int const distance = relative_dist(prediction.order_hint, hint);
