@@ -4,6 +4,7 @@
 #include "Common/prediction_mode.hpp"
 #include "Entropy/cdf.hpp"
 #include "Entropy/frame_context.hpp"
+#include "Entropy/mv_rate.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Globals/contracts.hpp"
@@ -229,6 +230,76 @@ void write_mv_magnitudes(
     if (shell_index > 0) {
         write_col(encoder, ctx, shell_index, shell_class, col);
     }
+}
+
+MvMagnitudeRates::MvMagnitudeRates(NmvContext& context, MvPrecision const precision)
+    : context_(context)
+    , precision_(precision) {
+    auto const& flags = context.col_mv_greater_flags_cdf;
+    pair_[1][0] = symbol_rate(flags[0], 0, 2);
+    pair_[2][0] = pair_[1][0];
+    pair_[1][1] = symbol_rate(flags[0], 1, 2);
+    pair_[2][1] = pair_[1][1] + symbol_rate(flags[1], 0, 2);
+    pair_[2][2] = pair_[1][1] + symbol_rate(flags[1], 1, 2);
+    for (size_t i = 0; i < direction_.size(); ++i) {
+        direction_[i][0] = symbol_rate(context.col_mv_index_cdf[i], 0, 2);
+        direction_[i][1] = symbol_rate(context.col_mv_index_cdf[i], 1, 2);
+        // Equal magnitudes omit col_mv_index.
+    }
+}
+
+Rate MvMagnitudeRates::rate(Mv const diff) {
+    if (!is_precision_compliant(diff, precision_)) {
+        return Rate::bits(64);
+    }
+    int const shift = precision_shift(precision_);
+    auto const row = std::abs(int64_t{diff.row}) >> shift;
+    auto const col = std::abs(int64_t{diff.col}) >> shift;
+    if (row + col >= static_cast<int64_t>(shells_.size())) {
+        return row + col < (int64_t{1} << shell_class_count(precision_))
+                   ? mv_difference_rate(context_, diff, precision_)
+                   : Rate::bits(64);
+    }
+    auto const r = static_cast<unsigned>(row);
+    auto const c = static_cast<unsigned>(col);
+    if (r >= side || c >= side) {
+        return split_rate(r, c);
+    }
+    // Every shell codes at least one flag with nonzero cost.
+    Rate& cached = small_[r][c];
+    if (cached.value == 0) {
+        cached = split_rate(r, c);
+    }
+    return cached;
+}
+
+Rate MvMagnitudeRates::split_rate(unsigned const row, unsigned const col) {
+    unsigned const shell = row + col;
+    int const cls = std::bit_width(shell | 1U) - 1;
+    Rate& base = shells_[shell];
+    if (base.value == 0) {
+        CostCounter counter;
+        write_shell_class(counter, context_, cls, precision_);
+        write_shell_offset(
+            counter,
+            context_,
+            cls,
+            static_cast<int>(shell) - (cls > 0 ? 1 << cls : 0)
+        );
+        base = counter.rate();
+    }
+    unsigned const half = shell / 2;
+    unsigned const pair = std::min(row, col);
+    Rate cost = base + pair_[std::min(half, 2U)][std::min(pair, 2U)];
+    if (half > 2 && pair >= 2) {
+        // NS(half - 1) codes pair - 2. Values below the cutoff use one bit less.
+        int const width = std::bit_width(half - 1);
+        unsigned const cutoff = (1U << width) - (half - 1);
+        cost += Rate::bits(width - int{pair - 2 < cutoff});
+    }
+    return cost
+           + direction_[static_cast<size_t>(std::min(cls, 3))]
+                       [row == col ? 2U : unsigned{col > row}];
 }
 
 std::optional<DerivedSign> derived_sign(MvdSyntax const& syntax) {

@@ -261,7 +261,9 @@ void SuperblockSearch::load_entropy() {
         buffers_.exact.set_context(*buffers_.frozen);
     }
     buffers_.memo.clear();
-    buffers_.mv_memo.clear();
+    if (inter_ != nullptr) {
+        mv_rates_.emplace(buffers_.frozen->nmvc, inter_->tools.frame_precision);
+    }
 }
 
 void SuperblockSearch::store_entropy() {

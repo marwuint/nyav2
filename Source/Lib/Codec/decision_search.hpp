@@ -23,6 +23,7 @@
 #include "Entropy/inter_mode_rate.hpp"
 #include "Entropy/inter_mode_writer.hpp"
 #include "Entropy/intra_mode_writer.hpp"
+#include "Entropy/mv_rate.hpp"
 #include "Entropy/partition_writer.hpp"
 #include "Entropy/scan.hpp"
 #include "Entropy/tx_writer.hpp"
@@ -538,8 +539,6 @@ struct ModeDecisionScratch::Buffers {
     EstimatedRateModel estimated;
     ExactRateModel exact;
     RateMemo memo;
-    // The rates of motion vector differences, by difference and precision.
-    RateMemo mv_memo;
     SymbolCounter counter;
     // The entropy state the superblock's search reads.
     std::unique_ptr<FrameContext> frozen;
@@ -1706,10 +1705,6 @@ class SuperblockSearch {
         BlockFeatures const& features
     ) const;
 
-    // The frozen state costs a difference the same for the whole superblock, and its blocks
-    // ask for the same few again, so the rates are kept (`Buffers::mv_memo`).
-    [[nodiscard]] Rate mv_difference_estimate(Mv diff, MvPrecision precision);
-
     [[nodiscard]] Mv search_new_mv(
         PartitionBlock const& block,
         int ref,
@@ -1973,6 +1968,7 @@ class SuperblockSearch {
     CandidatePolicy const& policy_;
     RateModel& rates_;
     std::optional<InterModeRates> inter_rates_;
+    std::optional<MvMagnitudeRates> mv_rates_;
     DecisionPicture decision_picture_;
     IntraFrameTools tools_;
     // The inter values of an inter picture, null in an intra one, and the mode info grid as

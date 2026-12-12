@@ -1082,21 +1082,6 @@ void SuperblockSearch::estimate_motion() {
     );
 }
 
-Rate SuperblockSearch::mv_difference_estimate(Mv const diff, MvPrecision const precision) {
-    // The magnitudes are coded apart from the signs (`write_mv_magnitudes`), so the four
-    // differences of the same magnitudes share a rate. A component is far inside 28 bits
-    // (MV_LOW to MV_UPP).
-    uint64_t const key = (static_cast<uint64_t>(std::to_underlying(precision)) << 56U)
-                         | (static_cast<uint64_t>(std::abs(diff.row)) << 28U)
-                         | static_cast<uint64_t>(std::abs(diff.col));
-    if (Rate const* const known = buffers_.mv_memo.find(key)) {
-        return *known;
-    }
-    Rate const rate = mv_difference_rate(buffers_.frozen->nmvc, diff, precision);
-    buffers_.mv_memo.insert(key, rate);
-    return rate;
-}
-
 Mv SuperblockSearch::search_vector(
     SearchBlock const& target,
     int const ref,
@@ -1109,12 +1094,11 @@ Mv SuperblockSearch::search_vector(
     int64_t const multiplier = motion_multiplier_ * search.rate_scale;
     // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD,
     // with the picture's motion factor.
+    Mv const base = new_mv_predictor(pred, precision);
     auto const mv_cost = [&](Mv const mv) -> MotionCost {
         census<"mv_points">();
-        Mv const diff = mv_difference(mv, pred, precision, false);
-        Rate const rate = mv_difference_codable(diff, precision, false)
-                              ? mv_difference_estimate(diff, precision)
-                              : Rate::bits(64);
+        Mv const diff{.row = mv.row - base.row, .col = mv.col - base.col};
+        Rate const rate = mv_rates_->rate(diff);
         return static_cast<MotionCost>(((int64_t{rate.value} * multiplier) >> rate_shift) >> 8);
     };
     MotionSearchKernels const kernels = motion_kernels(*sequence_.kernels);
@@ -1539,10 +1523,10 @@ Rate SuperblockSearch::plain_inter_rate(
     if (has_second_drl(choice)) {
         rate += tables.drl[ctx][choice.drl[1]];
     }
+    NY_ASSERT(choice.precision == inter_->tools.frame_precision);
     auto const difference = [&](size_t list, Mv pred) {
         Mv const diff = mv_difference(choice.mv[list], pred, choice.precision, false);
-        return mv_difference_estimate(diff, choice.precision)
-               + Rate::bits(int{diff.row != 0} + int{diff.col != 0});
+        return mv_rates_->rate(diff) + Rate::bits(int{diff.row != 0} + int{diff.col != 0});
     };
     auto const& pair = prediction.stack.candidates[choice.drl[0]].mv;
     if (mode == NewMv || mode == NewNearMv || mode == NewNewMv) {

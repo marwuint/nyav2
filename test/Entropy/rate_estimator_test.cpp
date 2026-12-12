@@ -10,6 +10,7 @@
 // arithmetic (real - adapted), and each part has a stated bound.
 
 #include "Entropy/inter_mode_rate.hpp"
+#include "Entropy/mv_rate.hpp"
 #include "Entropy/rate_estimator.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/level_map_rate.hpp"
@@ -928,6 +929,26 @@ void check_syntax_streams(uint32_t const seed, int const base_qindex, int const 
     );
 }
 
+void check_mv_magnitude_rates() {
+    FrameContext fc = default_context(145);
+    for (int p = 0; p < nyav2::mv_precision_count; ++p) {
+        auto const precision = static_cast<nyav2::MvPrecision>(p);
+        int const step = 1 << nyav2::precision_shift(precision);
+        nyav2::MvMagnitudeRates rates(fc.nmvc, precision);
+        for (int shell = 0; shell <= 512; ++shell) {
+            for (int col = 0; col <= shell; ++col) {
+                nyav2::Mv const diff{.row = (col - shell) * step, .col = col * step};
+                CHECK(rates.rate(diff) == nyav2::mv_difference_rate(fc.nmvc, diff, precision));
+            }
+        }
+        int const limit = step << nyav2::shell_class_count(precision);
+        CHECK(rates.rate({.row = limit / 2, .col = limit / 2}) == Rate::bits(64));
+        if (step > 1) {
+            CHECK(rates.rate({.col = 1}) == Rate::bits(64));
+        }
+    }
+}
+
 // Check all DRL lengths, including the unterminated last index and paired indices.
 void check_inter_mode_rates() {
     FrameContext fc = default_context(145);
@@ -1052,6 +1073,7 @@ void report_and_check_bounds() {
 int main() {
     check_prob_rate_table();
     check_symbol_rates(1);
+    check_mv_magnitude_rates();
     check_inter_mode_rates();
     check_non_zero_range(5);
     check_trellis_pieces(7);
