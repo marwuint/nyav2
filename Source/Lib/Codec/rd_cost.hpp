@@ -151,6 +151,11 @@ struct LambdaTable {
 // differences (the prediction-cost stage): about sqrt(lambda), in 1/256.
 [[nodiscard]] int64_t satd_multiplier_q8(int64_t rdmult) NY_PRE(rdmult > 0);
 
+// The rate weight of inter candidate ranking, as a factor of `satd_multiplier_q8`. The 8x8
+// Hadamard sum is not normalised, so the plain multiplier underweights rate: at 1 the exact
+// winner was ranked first in 52% of shortlists, at 4 in 76%.
+inline constexpr int64_t inter_rank_rate_scale = 4;
+
 // SATD + sqrt(lambda) * R, in 1/256 of the SATD.
 [[nodiscard]] constexpr RdCost satd_cost(int64_t satd_multiplier_q8, Rate rate, int64_t satd) {
     return (satd << 8) + ((int64_t{rate.value} * satd_multiplier_q8) >> rate_shift);

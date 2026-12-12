@@ -1537,7 +1537,7 @@ RdCost SuperblockSearch::inter_prediction_cost(
     } else {
         predict_inter_block(block, candidate.choice, 1);
     }
-    return satd_cost(satd_multiplier_, rate, inter_luma_satd(block));
+    return satd_cost(satd_multiplier_ * inter_rank_rate_scale, rate, inter_luma_satd(block));
 }
 
 bool SuperblockSearch::refine_joint_candidates(
