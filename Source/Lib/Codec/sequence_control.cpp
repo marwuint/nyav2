@@ -378,6 +378,33 @@ void set_intra_tools(
     };
 }
 
+void set_lookahead(
+    SequenceControl& seq,
+    EncoderConfig const& config,
+    SequenceFeatures const& features
+) {
+    seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
+    seq.lookahead_tools = config.lookahead_tools;
+    if (seq.lookahead_tools.aq_segments != AqSegments::Off) {
+        seq.lookahead_tools.aq = true;
+    }
+    if (!features.two_group_tpl || !seq.lookahead_tools.tpl
+        || seq.rate_control.mode != RateControlMode::Crf
+        || seq.structure.kind != StructureKind::RandomAccess
+        || !std::cmp_equal(seq.structure.levels, features.hierarchical_levels)) {
+        return;
+    }
+    // A base picture predicts into both the mini-GOP it closes and the one after it.
+    int const group = mini_gop_size(seq.structure);
+    if (config.lookahead < 0) {
+        seq.lookahead = 2 * group;
+    }
+    // On repeated content, limit the picture boost to one mini-GOP's worth of reuse.
+    if (seq.lookahead > group) {
+        seq.rate_control.min_tpl_retained_q16 = 65536 / group;
+    }
+}
+
 void set_transform_tools(SequenceControl& seq, EncoderConfig const& config) {
     PictureFeatures const inter = seq.picture_features({.is_intra = false});
     PictureFeatures const intra = seq.picture_features({.is_intra = true});
@@ -522,12 +549,8 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.palette = config.palette;
     seq.intrabc = config.intrabc;
     seq.fsc = config.fsc;
-    seq.lookahead = config.lookahead >= 0 ? config.lookahead : features.lookahead;
-    seq.lookahead_tools = config.lookahead_tools;
-    if (seq.lookahead_tools.aq_segments != AqSegments::Off) {
-        seq.lookahead_tools.aq = true;
-    }
     seq.rate_control = rate_control_config(config, seq);
+    set_lookahead(seq, config, features);
     seq.lambda = tuned_lambda({}, config.tuning);
     if (!valid_first_pass(seq.rate_control, seq.bit_depth)) {
         return std::unexpected(ConfigError::FirstPass);

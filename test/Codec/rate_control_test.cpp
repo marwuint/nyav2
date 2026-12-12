@@ -130,6 +130,30 @@ void the_model_refines_the_table() {
     }
 }
 
+void a_long_window_limits_the_picture_boost() {
+    for (BitDepth const depth : depths) {
+        RateControlConfig config{
+            .qp = 150,
+            .offsets = layer_offsets({.levels = 5}),
+            .min_tpl_retained_q16 = 65536 / 16,
+        };
+        int const leaf = config.qp + ((bit_count(depth) - 8) * 24);
+        auto const index = [&](int retained) {
+            return assign_qp(
+                       config,
+                       {.type = FrameType::Inter, .bit_depth = depth, .retained_q16 = retained}
+            )
+                .qindex;
+        };
+        CHECK(index(1) == leaf - 48);
+        CHECK(index(65536 / 16) == leaf - 48);
+        CHECK(index(65536 / 4) == leaf - 24);
+        CHECK(index(65536) == leaf - 16);
+        config.offsets.layers[0] = -60;
+        CHECK(index(1) == leaf - 60);
+    }
+}
+
 // ---- The rate controller against a model coder ---------------------------------------------
 
 constexpr int32_t model_blocks = 1980;
@@ -706,6 +730,7 @@ int main() {
     intra_only_streams_use_the_base();
     every_qp_gives_a_valid_index();
     the_model_refines_the_table();
+    a_long_window_limits_the_picture_boost();
     constant_quality_leaves_the_base_alone();
     vbr_meets_its_target();
     vbr_holds_its_target_without_a_length();

@@ -78,6 +78,8 @@ struct SequenceFeatures {
     uint8_t hierarchical_levels = 1;
     // Pictures the encoder may look at beyond the current one, in decode order.
     uint8_t lookahead = 0;
+    // Extend constant-quality random access TPL to two mini-GOPs and limit its picture boost.
+    bool two_group_tpl = false;
     // Superblock width in samples: 64, 128 or 256.
     uint16_t superblock_size = 128;
     // Coding tools the sequence header turns on. A tool that is off here is off for every

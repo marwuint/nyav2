@@ -106,6 +106,44 @@ void pool_sizes_cover_the_structure() {
     CHECK(sequence->scene.horizon == 1);
 }
 
+void random_access_tpl_covers_both_sides_of_the_anchor() {
+    EncoderConfig config = valid();
+    for (int const preset : {6, 7, 8, 9}) {
+        config.preset = preset;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        CHECK(sequence->lookahead == 2 * nyav2::mini_gop_size(sequence->structure));
+        CHECK(sequence->rate_control.min_tpl_retained_q16 == 65536 / 16);
+    }
+    for (int const preset : {4, 5}) {
+        config.preset = preset;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence->lookahead == 32);
+        CHECK(sequence->rate_control.min_tpl_retained_q16 == 1);
+    }
+
+    config = valid();
+    config.lookahead = 16;
+    auto const shorter = SequenceControl::create(config);
+    CHECK(shorter->lookahead == 16);
+    CHECK(shorter->rate_control.min_tpl_retained_q16 == 1);
+
+    config.lookahead = 24;
+    auto const explicit_window = SequenceControl::create(config);
+    CHECK(explicit_window->lookahead == 24);
+    CHECK(explicit_window->rate_control.min_tpl_retained_q16 == 65536 / 16);
+
+    config = valid();
+    config.prediction_structure = nyav2::StructureKind::LowDelay;
+    auto const low_delay = SequenceControl::create(config);
+    CHECK(low_delay->lookahead == 16);
+    CHECK(low_delay->rate_control.min_tpl_retained_q16 == 1);
+
+    config = valid();
+    config.lookahead_tools.tpl = false;
+    CHECK(SequenceControl::create(config)->lookahead == 16);
+}
+
 void only_live_random_access_needs_extra_pictures() {
     EncoderConfig config = valid();
     config.scene.horizon = 1;
@@ -511,6 +549,7 @@ void tuning_replaces_single_table_values() {
 int main() {
     derives_the_block_grid();
     pool_sizes_cover_the_structure();
+    random_access_tpl_covers_both_sides_of_the_anchor();
     only_live_random_access_needs_extra_pictures();
     rejects_each_bad_setting();
     rejects_bad_scene_and_rate_settings();

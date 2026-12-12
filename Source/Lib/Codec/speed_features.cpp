@@ -15,6 +15,7 @@ using Ladder = std::array<T, max_preset + 1>;
 //                                              0    1    2    3    4    5    6    7    8    9   10   11   12   13
 constexpr Ladder<uint8_t> hierarchical_levels_ladder{  6,   6,   6,   6,   5,   5,   5,   5,   5,   5,   4,   4,   4,   4};
 constexpr Ladder<uint8_t> lookahead_ladder{           48,  48,  40,  40,  32,  32,  24,  24,  16,  16,   8,   8,   0,   0};
+constexpr Ladder<uint8_t> two_group_tpl_ladder{       0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint16_t> superblock_size_ladder{   256, 256, 256, 256, 256, 128, 128, 128, 128, 128,  64,  64,  64,  64};
 constexpr Ladder<uint8_t> ext_partitions_ladder{       1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> uneven_4way_ladder{          1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
@@ -218,6 +219,7 @@ SequenceFeatures derive_sequence_features(Preset preset) {
     return {
         .hierarchical_levels = hierarchical_levels_ladder[p],
         .lookahead = lookahead_ladder[p],
+        .two_group_tpl = two_group_tpl_ladder[p] != 0,
         .superblock_size = superblock_size_ladder[p],
         .ext_partitions = ext_partitions_ladder[p] != 0,
         .uneven_4way_partitions = ext_partitions_ladder[p] != 0 && uneven_4way_ladder[p] != 0,

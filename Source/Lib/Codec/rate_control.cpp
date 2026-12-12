@@ -77,7 +77,8 @@ QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& in
     }
     // The model may code a picture finer than the table, never coarser.
     int const leaf = std::clamp(qp + depth_offset, lowest, highest);
-    int const modelled = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth);
+    int const retained = std::max(*input.retained_q16, config.min_tpl_retained_q16);
+    int const modelled = leaf + tpl_picture_offset(retained, leaf, input.bit_depth);
     return {.qindex = std::min(table, modelled)};
 }
 

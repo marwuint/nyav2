@@ -72,6 +72,8 @@ struct RateControlConfig {
     RateControlMode mode = RateControlMode::Crf;
     int qp = 160;
     LayerOffsets offsets;
+    // Floor on the retained share for the picture quantizer only, in 1/65536.
+    int min_tpl_retained_q16 = 1;
     // Bits per second: the target of `Vbr` and `Cbr`, the maximum of `CappedCrf`.
     int64_t bitrate = 0;
     BufferConfig buffer{};
@@ -130,8 +132,8 @@ struct RateControlInput {
     BitDepth bit_depth = BitDepth::Ten;
     // The share of the picture that no later picture inherits, in 1/65536, from the temporal
     // dependency model (Codec/tpl.hpp); nullopt where the model has no data. It refines the
-    // layer table: the picture's step is the `--qp` base's times its square root, or the
-    // table's when that is finer.
+    // layer table: the picture's step is the `--qp` base's times the square root of the
+    // share (at least `min_tpl_retained_q16`), or the table's when that is finer.
     std::optional<int> retained_q16;
 };
 
