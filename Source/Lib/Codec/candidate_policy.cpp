@@ -458,6 +458,8 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
     bool const vertical = stats.gradient_x > stats.gradient_y;
     bool const strong = std::max(stats.gradient_x, stats.gradient_y)
                         > 2 * std::min(stats.gradient_x, stats.gradient_y);
+    bool const prune_rectangles = level == 2;
+    bool const single_direction = prune_rectangles || (level == 3 && width < 128);
     PartitionType const preferred = vertical ? Vert : Horz;
     PartitionType const towards_square = width > height ? Vert : Horz;
     bool const has_path = std::ranges::contains(out.items, square ? preferred : towards_square);
@@ -469,14 +471,14 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
             return false;
         }
         if (p == None) {
-            return !square && level >= 2 && (!strong || (width < height) != vertical);
+            return !square && prune_rectangles && (!strong || (width < height) != vertical);
         }
         if (square && (p == Vert || p == Horz)) {
-            return (level >= 2 || strong) && p != preferred;
+            return (single_direction || strong) && p != preferred;
         }
         // Extended shapes and splits that make a rectangle thinner.
         bool const splits_vertically = p == Vert || p == Vert3 || p == Vert4A || p == Vert4B;
-        return level >= 2 || !strong || splits_vertically != vertical;
+        return prune_rectangles || !strong || splits_vertically != vertical;
     });
 }
 

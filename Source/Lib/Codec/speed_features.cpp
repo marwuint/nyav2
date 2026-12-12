@@ -111,6 +111,7 @@ constexpr Ladder<uint8_t> intra_rank_ladder{           0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> intra_pic_rank_pruning_ladder{0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   0,   0,   0};
 constexpr Ladder<uint8_t> single_new_mv_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> intra_inter_pruning_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> intra_pic_shape_ladder{      0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   0,   0,   0,   0};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -142,7 +143,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {
         .name = "partition_shape_pruning",
         .field = &PictureFeatures::partition_shape_pruning,
-        .maximum = 2,
+        .maximum = 3,
     },
     {.name = "ref_sad_pruning", .field = &PictureFeatures::ref_sad_pruning, .maximum = 2},
     {.name = "partition_refinement", .field = &PictureFeatures::partition_refinement, .maximum = 3},
@@ -398,6 +399,7 @@ PictureFeatures derive_picture_features(
     }
     if (traits.is_intra) {
         features.intra_rank_pruning = intra_pic_rank_pruning_ladder[p];
+        features.partition_shape_pruning = intra_pic_shape_ladder[p];
         features.motion_search_level = 0;
         features.inter_reference_count = 0;
         features.inter_compound_count = 0;

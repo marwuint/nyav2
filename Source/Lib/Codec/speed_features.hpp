@@ -151,7 +151,9 @@ struct PictureFeatures {
     uint8_t partition_flat_exit = 0;
     // Drop references far behind the best pre-search SAD before full motion search.
     uint8_t ref_sad_pruning = 0;
-    // Limit elongated and competing splits by the direction of the source gradient.
+    // 1 prunes competing splits on a strong gradient. 2 chooses one direction and
+    // limits rectangular leaves. 3 chooses one direction below 128 without cutting
+    // rectangular leaves or thin splits beyond level 1.
     uint8_t partition_shape_pruning = 0;
     // End type search before refinement if even the best rounding is far beyond the bound.
     uint8_t tx_bound_pruning = 0;

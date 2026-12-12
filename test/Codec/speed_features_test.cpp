@@ -554,11 +554,30 @@ void shape_pruning_preserves_a_split() {
         return std::ranges::contains(nyav2::PresetPolicy{}.partitions(request).items, p);
     };
     CHECK(keeps(Vert3));
-    picture.speed.partition_shape_pruning = features(8, key).partition_shape_pruning;
+    for (int p = nyav2::min_preset; p <= nyav2::max_preset; ++p) {
+        CHECK(features(p, key).partition_shape_pruning == (p >= 6 && p <= 9 ? 3 : 0));
+        for (PictureTraits const traits : {base, leaf}) {
+            CHECK(features(p, traits).partition_shape_pruning == (p >= 6 && p <= 8 ? 1 : 0));
+        }
+    }
+    picture.speed.partition_shape_pruning = features(8, base).partition_shape_pruning;
     CHECK(picture.speed.partition_shape_pruning == 1);
     CHECK(keeps(Horz));
     CHECK(keeps(Vert));
     CHECK(!keeps(Vert3));
+    picture.speed.partition_shape_pruning = features(8, key).partition_shape_pruning;
+    CHECK(picture.speed.partition_shape_pruning == 3);
+    CHECK(keeps(Horz));
+    CHECK(!keeps(Vert));
+    request.block.luma.gradient_x = 100;
+    request.block.luma.gradient_y = 90;
+    CHECK(!keeps(Horz));
+    CHECK(keeps(Vert));
+    request.block.rect.size = nyav2::BlockSize::Block128x128;
+    CHECK(keeps(Horz) && keeps(Vert));
+    request.block.rect.size = nyav2::BlockSize::Block32x16;
+    CHECK(keeps(None) && keeps(Vert));
+    request.block.rect.size = nyav2::BlockSize::Block32x32;
     request.block.luma.gradient_x = 200;
     request.block.luma.gradient_y = 90;
     CHECK(!keeps(Horz));
