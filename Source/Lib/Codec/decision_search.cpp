@@ -123,6 +123,20 @@ SuperblockSearch::SuperblockSearch(
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
+        if (!coding_.decisions.warp_banks.empty()) {
+            warp_banks_ = &coding_.decisions.warp_banks[entropy_slot(sb_row_, false) / 2];
+            if (root_.mi_col == tile_.col_begin) {
+                clear_mv_banks(*warp_banks_);
+            }
+            reset_refmv_bank(
+                *warp_banks_,
+                motion_grid_,
+                inter_->prediction,
+                root_.mi_row,
+                root_.mi_col,
+                root_.mi_row == tile_.row_begin
+            );
+        }
     }
     auto const index = static_cast<size_t>(sb_index_);
     if (!picture.decision_log.empty()) {
@@ -560,11 +574,24 @@ void SuperblockSearch::push_state(
         used += run.size();
     });
     stack.context.resize_down(checkpoint.context + used);
+    if (warp_banks_ != nullptr) {
+        auto const& b = *warp_banks_;
+        stack.warp_banks.push_back(
+            {.models = b.warp, .size = b.warp_size, .start = b.warp_start, .hits = b.warp_hits}
+        );
+    }
     stack.checkpoints.push_back(checkpoint);
 }
 
 void SuperblockSearch::restore_state(StateStack const& stack) {
     Checkpoint const& checkpoint = stack.checkpoints.back();
+    if (warp_banks_ != nullptr) {
+        auto const& b = stack.warp_banks.back();
+        warp_banks_->warp = b.models;
+        warp_banks_->warp_size = b.size;
+        warp_banks_->warp_start = b.start;
+        warp_banks_->warp_hits = b.hits;
+    }
     std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
     for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
         for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
@@ -603,6 +630,9 @@ void SuperblockSearch::pop_state(StateStack& stack) {
     stack.context.resize_down(checkpoint.context);
     stack.units.resize_down(checkpoint.units);
     stack.motion.resize(checkpoint.motion);
+    if (warp_banks_ != nullptr) {
+        stack.warp_banks.pop_back();
+    }
     stack.checkpoints.pop_back();
 }
 
@@ -908,6 +938,7 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         | flag_if(intra && leaf.luma.mrl_index > 0, CellFlag::UsesMrl)
         | flag_if(leaf.fsc, CellFlag::Fsc) | flag_if(leaf.skip, CellFlag::Skip)
         | flag_if(leaf.is_inter && leaf.inter.skip_mode, CellFlag::SkipMode)
+        | flag_if(leaf.is_inter && leaf.inter.wedge >= 0, CellFlag::MaskedCompound)
     );
     for (int r = 0; r < block_height_mi(block.size); ++r) {
         for (int c = 0; c < block_width_mi(block.size); ++c) {
@@ -919,7 +950,11 @@ void SuperblockSearch::finish_block(PartitionBlock const& block, LeafDecision co
         }
     }
     if (inter_ != nullptr || tools_.allow_intrabc) {
-        coding_.mode_info.record_motion(motion_record(block, leaf));
+        auto const motion = motion_record(block, leaf);
+        coding_.mode_info.record_motion(motion);
+        if ((warp_banks_ != nullptr) && motion.is_warp) {
+            update_warp_param_bank(*warp_banks_, motion.ref_frame, {motion.warp, {}}, false);
+        }
     }
 }
 
@@ -967,6 +1002,13 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             info.ref_frame = leaf.inter.refs;
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
+            info.cwp = leaf.inter.cwp;
+            info.wedge = leaf.inter.wedge < 0
+                             ? no_wedge
+                             : static_cast<uint8_t>(
+                                   static_cast<unsigned>(leaf.inter.wedge)
+                                   | (leaf.inter.wedge_sign ? unsigned{wedge_sign_bit} : 0U)
+                               );
         }
         record_filter_block(
             sequence_,

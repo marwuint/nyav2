@@ -1246,6 +1246,7 @@ void the_preset_policy_reduces_the_luma_modes() {
     picture.speed = nyav2::derive_picture_features(
         nyav2::Preset{8},
         {.is_intra = false, .is_reference = true, .temporal_layer = 1},
+        {},
         {}
     );
     LumaModeFeatures features;

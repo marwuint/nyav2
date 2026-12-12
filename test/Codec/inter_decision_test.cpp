@@ -405,9 +405,174 @@ void a_cross_fade_takes_both_references() {
     CHECK(compound * 10 >= total * 9);
 }
 
+// An uneven cross-fade: the middle picture is three parts the picture before and one part the
+// picture after. With compound weights most of it takes a weight that is not the plain
+// average's and the picture costs less; without them in the sequence no block has one.
+void an_uneven_cross_fade_takes_a_weight() {
+    constexpr int width = 128;
+    constexpr int height = 128;
+    std::array<int64_t, 2> weighted{};
+    std::array<int64_t, 2> cost{};
+    for (bool const on : {false, true}) {
+        EncoderConfig config = low_delay(width, height);
+        config.prediction_structure = StructureKind::RandomAccess;
+        config.hierarchical_levels = 2;
+        config.max_references = 2;
+        config.inter_tools.cwp = on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+        // The step to the middle picture is a third of the step from it.
+        config.scene.enabled = false;
+        // Every weight of every pair: the fast levels try a weight only where the plain
+        // average is near the best candidate, and here one reference alone predicts as well.
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::inter_cwp_level, .level = 3}
+        );
+        std::vector<PictureDecisions> const pictures =
+            encode(config, 3, [](int frame, int plane, int x, int y) {
+                int const from = texture(plane, x, y);
+                int const to = cells(plane, x, y);
+                switch (frame) {
+                case 0:
+                    return from;
+                case 1:
+                    return ((3 * from) + to + 2) / 4;
+                default:
+                    return to;
+                }
+            });
+        CHECK(pictures.size() == 3);
+        if (pictures.size() != 3) {
+            return;
+        }
+        for (BlockModeInfo const& block : pictures[1].blocks) {
+            bool const compound = block.is_inter && block.ref_frame[1] != nyav2::no_ref_frame;
+            if (!compound) {
+                CHECK(block.cwp == nyav2::cwp_equal);
+            }
+            weighted[static_cast<size_t>(on)] += block.cwp != nyav2::cwp_equal ? area(block) : 0;
+        }
+        for (SuperblockRates const& rates : pictures[1].superblocks) {
+            cost[static_cast<size_t>(on)] += rates.cost;
+        }
+    }
+    std::println(
+        "uneven cross-fade: {} of {} samples weighted, cost {} against {} without weights",
+        weighted[1],
+        width * height,
+        cost[1],
+        cost[0]
+    );
+    CHECK(weighted[0] == 0);
+    CHECK(weighted[1] * 10 >= int64_t{width} * height * 8);
+    CHECK(cost[1] * 10 < cost[0] * 9);
+}
+
+// A picture divided along a slanted line: left of it the picture before, right of it the
+// picture after, which is another texture. A block on the line predicts each side from
+// another reference: with wedge compounds some blocks take a wedge and the picture costs
+// less; without them in the sequence no block has one.
+void a_divided_picture_takes_wedges() {
+    constexpr int width = 128;
+    constexpr int height = 128;
+    std::array<int64_t, 2> wedged{};
+    std::array<int64_t, 2> cost{};
+    for (bool const on : {false, true}) {
+        EncoderConfig config = low_delay(width, height);
+        config.prediction_structure = StructureKind::RandomAccess;
+        config.hierarchical_levels = 2;
+        config.max_references = 2;
+        config.scene.enabled = false;
+        config.inter_tools.wedge = on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::inter_wedge_level, .level = 3}
+        );
+        std::vector<PictureDecisions> const pictures =
+            encode(config, 3, [](int frame, int plane, int x, int y) {
+                // The line runs from 5/8 of the top edge to 3/8 of the bottom edge.
+                int const side = plane == 0 ? 128 : 64;
+                bool const left = 8 * x * side < (5 * side * side) - (2 * side * y);
+                bool const first = frame == 0 || (frame == 1 && left);
+                return first ? texture(plane, x, y) : cells(plane, x, y);
+            });
+        CHECK(pictures.size() == 3);
+        if (pictures.size() != 3) {
+            return;
+        }
+        for (BlockModeInfo const& block : pictures[1].blocks) {
+            bool const compound = block.is_inter && block.ref_frame[1] != nyav2::no_ref_frame;
+            if (!compound) {
+                CHECK(block.wedge == nyav2::no_wedge);
+            }
+            wedged[static_cast<size_t>(on)] += block.wedge != nyav2::no_wedge ? area(block) : 0;
+        }
+        for (SuperblockRates const& rates : pictures[1].superblocks) {
+            cost[static_cast<size_t>(on)] += rates.cost;
+        }
+    }
+    std::println(
+        "divided picture: {} of {} samples in wedge blocks, cost {} against {} without wedges",
+        wedged[1],
+        width * height,
+        cost[1],
+        cost[0]
+    );
+    CHECK(wedged[0] == 0);
+    CHECK(wedged[1] > 0);
+    CHECK(cost[1] < cost[0]);
+}
+
 [[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
     // `bits` in 1/512 bit, times 256.
     return std::abs(a - b) * 256 <= (of * share_q8) + (bits * nyav2::rate_per_bit * 256);
+}
+
+// A zoom of 1/32 per picture. Bilinear samples give the warp filter a
+// measurable advantage over translating the complete block.
+void zoom_uses_warp(nyav2::InterToolConfig tools, PredictionMode expected) {
+    EncoderConfig config = low_delay(256, 192);
+    config.inter_tools = tools;
+    auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
+        int const u = x * (32 - frame);
+        int const v = y * (32 - frame);
+        auto const horizontal = [&](int row) {
+            return (texture(plane, u / 32, row) * (32 - (u % 32)))
+                   + (texture(plane, (u / 32) + 1, row) * (u % 32));
+        };
+        return ((horizontal(v / 32) * (32 - (v % 32))) + (horizontal((v / 32) + 1) * (v % 32))
+                + 512)
+               / 1024;
+    });
+    int warped = 0;
+    for (auto const& picture : pictures) {
+        for (auto const& block : picture.blocks) {
+            if (block.inter_mode == expected
+                && (expected != PredictionMode::GlobalMv || block.mv[0] != Mv{})) {
+                ++warped;
+            }
+        }
+        for (auto const& sb : picture.superblocks) {
+            CHECK(within(sb.written.value, sb.committed.value, sb.committed.value, 10, 48));
+        }
+    }
+    std::println("zoom mode {} uses {} warped blocks", static_cast<int>(expected), warped);
+    CHECK(warped > 0);
+}
+
+void brightness_ramp() {
+    std::array<int64_t, 2> cost{};
+    for (size_t on = 0; on < 2; ++on) {
+        auto config = low_delay(192, 128);
+        config.inter_tools.bawp = on == 0 ? nyav2::ToolSwitch::Off : nyav2::ToolSwitch::On;
+        auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
+            return texture(plane, x, y) + (frame * 48);
+        });
+        for (auto const& picture : pictures) {
+            for (auto const& sb : picture.superblocks) {
+                cost[on] += sb.cost;
+                CHECK(within(sb.written.value, sb.committed.value, sb.committed.value, 10, 48));
+            }
+        }
+    }
+    CHECK(cost[1] < cost[0]);
 }
 
 // The rates of inter superblocks: what the search estimated, what the final pass committed and
@@ -491,6 +656,15 @@ int main() {
     an_appearing_patch_is_coded_intra(8);
     an_appearing_patch_is_coded_intra(13);
     a_cross_fade_takes_both_references();
+    an_uneven_cross_fade_takes_a_weight();
+    a_divided_picture_takes_wedges();
+    constexpr auto on = nyav2::ToolSwitch::On;
+    zoom_uses_warp({.local_warp = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_delta = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_extend = on}, PredictionMode::WarpNewMv);
+    zoom_uses_warp({.warp_mv = on}, PredictionMode::WarpMv);
+    zoom_uses_warp({.global_motion = on}, PredictionMode::GlobalMv);
+    brightness_ramp();
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

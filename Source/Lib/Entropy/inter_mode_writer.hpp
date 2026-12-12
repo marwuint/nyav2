@@ -44,8 +44,6 @@
 
 namespace nyav2 {
 
-// Spec MAX_CWP_NUM: cwp_idx codes at most this minus one bits.
-inline constexpr int max_cwp_count = 5;
 // AVM JOINT_NEWMV_SCALE_FACTOR_CNT and JOINT_AMVD_SCALE_FACTOR_CNT: values of jmvd_scale_mode.
 inline constexpr int jmvd_scale_mode_count = 5;
 inline constexpr int jmvd_amvd_scale_mode_count = 3;

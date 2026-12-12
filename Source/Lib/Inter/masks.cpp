@@ -131,12 +131,16 @@ constexpr std::array<uint8_t, ii_weights_size> ii_weights_1d{
 } // namespace
 
 void wedge_mask(BlockSize size, int wedge_index, int sign, MaskView out) {
+    wedge_mask_at(size, wedge_index, sign, 0, 0, out);
+}
+
+void wedge_mask_at(BlockSize size, int wedge_index, int sign, int x, int y, MaskView out) {
     int const width = block_width(size);
     int const height = block_height(size);
     WedgeBoundary const boundary = wedge_boundary(size);
     WedgeCode const& code = wedge_codebook[static_cast<size_t>(wedge_index)];
-    int const x_offset = (wedge_master_size / 2) - ((code.x_offset * width) / 8);
-    int const y_offset = (wedge_master_size / 2) - ((code.y_offset * height) / 8);
+    int const x_offset = (wedge_master_size / 2) - ((code.x_offset * width) / 8) + x;
+    int const y_offset = (wedge_master_size / 2) - ((code.y_offset * height) / 8) + y;
     for (int i = 0; i < out.height; ++i) {
         std::span<MaskWeight> const row = out.row(i);
         for (int j = 0; j < out.width; ++j) {
@@ -145,6 +149,62 @@ void wedge_mask(BlockSize size, int wedge_index, int sign, MaskView out) {
                 static_cast<MaskWeight>(sign == 0 ? weight : mask_weight_max - weight);
         }
     }
+}
+
+namespace {
+
+// The rows of every wedge of every block size that carries one, a block size's wedges at
+// `first[size]`, `block_height` runs each.
+struct WedgeRunTable {
+    // The heights of the sixteen sizes of `wedge_allowed` sum to 480.
+    static constexpr size_t rows = size_t{480} * wedge_count;
+    std::array<WedgeRun, rows> runs{};
+    std::array<uint32_t, block_size_count> first{};
+};
+
+[[nodiscard]] WedgeRunTable build_wedge_runs() {
+    WedgeRunTable table;
+    size_t next = 0;
+    std::array<MaskWeight, 64> weights{};
+    for (size_t index = 0; index < block_size_count; ++index) {
+        auto const size = static_cast<BlockSize>(index);
+        if (!wedge_allowed(size)) {
+            continue;
+        }
+        table.first[index] = static_cast<uint32_t>(next);
+        int const width = block_width(size);
+        for (int wedge = 0; wedge < wedge_count; ++wedge) {
+            for (int row = 0; row < block_height(size); ++row) {
+                wedge_mask_at(size, wedge, 0, 0, row, MaskView(weights.data(), width, width, 1));
+                auto const first = [&](int x) {
+                    return weights[static_cast<size_t>(x)] > mask_weight_max / 2;
+                };
+                int begin = 0;
+                while (begin < width && !first(begin)) {
+                    ++begin;
+                }
+                int end = begin;
+                while (end < width && first(end)) {
+                    ++end;
+                }
+                table.runs[next++] = {
+                    .begin = static_cast<uint8_t>(begin),
+                    .end = static_cast<uint8_t>(end),
+                };
+            }
+        }
+    }
+    NY_ASSERT(next == WedgeRunTable::rows);
+    return table;
+}
+
+} // namespace
+
+std::span<WedgeRun const> wedge_runs(BlockSize size, int wedge_index) {
+    static WedgeRunTable const table = build_wedge_runs();
+    auto const height = static_cast<size_t>(block_height(size));
+    return std::span(table.runs)
+        .subspan(table.first[to_index(size)] + (static_cast<size_t>(wedge_index) * height), height);
 }
 
 void diff_weight_mask(

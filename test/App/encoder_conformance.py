@@ -174,6 +174,17 @@ class Case:
     qindex_map: tuple[int, int, int] | None = None
     # The case whose stream this one's must differ from.
     differs_from: int | None = None
+    # Every frame is a blend of the cut's first frame and that frame upside down: the weight of
+    # the second in each frame, of 16 (see faded).
+    fade: tuple[int, ...] = ()
+    # The pictures between the first and the last are the first picture on one side of a
+    # slanted line and the last picture, which is the first upside down, on the other (see
+    # divided).
+    divided: bool = False
+    zoom: bool = False
+    brighten: bool = False
+    # The case whose stream this one's must be smaller than.
+    smaller_than: int | None = None
 
 
 def cases() -> list[Case]:
@@ -193,6 +204,7 @@ def cases() -> list[Case]:
     )
     matrix += decision_cases(len(matrix))
     matrix += inter_cases(len(matrix))
+    matrix += inter_tool_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
     matrix += rate_cases(len(matrix))
@@ -313,6 +325,64 @@ def intra_tool_cases(first: int) -> list[Case]:
              origin=origin, map_from=ist_record, same_stream_as=ist_record),
     ]
     return matrix
+
+
+def faded(fmt: conformance.FrameFormat, frames: list[bytes], weights: tuple[int, ...]) -> list[bytes]:
+    """A cross-fade from the first 10-bit frame to the same frame upside down: frame i is
+    ((16 - weights[i]) * first + weights[i] * flipped + 8) >> 4."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    flipped = []
+    origin = 0
+    for width, height in fmt.planes:
+        for row in reversed(range(height)):
+            flipped += first[origin + row * width : origin + (row + 1) * width]
+        origin += width * height
+    return [
+        struct.pack(f"<{len(first)}H", *(((16 - w) * a + w * b + 8) >> 4 for a, b in zip(first, flipped)))
+        for w in weights
+    ]
+
+
+def zoomed(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
+    """Bilinear zoom into the first 10-bit picture by 1/64 per frame."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    out = [frames[0]]
+    for index in range(1, len(frames)):
+        samples = []
+        origin = 0
+        for width, height in fmt.planes:
+            for y in range(height):
+                row, v = divmod(y * (64 - index), 64)
+                for x in range(width):
+                    col, u = divmod(x * (64 - index), 64)
+                    i = origin + row * width + col
+                    top = first[i] * (64 - u) + first[i + 1] * u
+                    bottom = first[i + width] * (64 - u) + first[i + width + 1] * u
+                    samples.append((top * (64 - v) + bottom * v + 2048) >> 12)
+            origin += width * height
+        out.append(struct.pack(f"<{len(first)}H", *samples))
+    return out
+
+
+def divided(fmt: conformance.FrameFormat, frames: list[bytes]) -> list[bytes]:
+    """The first 10-bit frame, then frames that hold it left of a slanted line and the same
+    frame upside down right of the line, then the frame upside down: a block on the line
+    predicts each side from another picture."""
+    first = struct.unpack(f"<{len(frames[0]) // 2}H", frames[0])
+    flipped = []
+    middle = []
+    origin = 0
+    for width, height in fmt.planes:
+        for row in reversed(range(height)):
+            flipped += first[origin + row * width : origin + (row + 1) * width]
+        for row in range(height):
+            # The line runs from 5/8 of the top edge to 3/8 of the bottom edge.
+            edge = (5 * width * height - 2 * width * row) // (8 * height)
+            start = origin + row * width
+            middle += first[start : start + edge] + tuple(flipped[start + edge : start + width])
+        origin += width * height
+    pack = struct.Struct(f"<{len(first)}H")
+    return [pack.pack(*first), *[pack.pack(*middle)] * (len(frames) - 2), pack.pack(*flipped)]
 
 
 def chroma_from_luma(fmt: conformance.FrameFormat, frames: list[bytes], shape: str) -> list[bytes]:
@@ -577,6 +647,70 @@ def inter_cases(first: int) -> list[Case]:
     ]
 
 
+# Street content whose blocks choose compounds, for the inter tools.
+STREET = ("old_town_cross_1080p50-48f-10b.y4m", (1280, 824))
+
+
+def inter_tool_cases(first: int) -> list[Case]:
+    """Streams with an inter tool forced on by its speed feature, each against the stream
+    without it; `first` is the index of the first."""
+    ra = ["--pred-structure", "ra", "--hierarchical-levels", "3", "--preset", "8"]
+    ld = ["--pred-structure", "ld", "--hierarchical-levels", "2", "--preset", "8"]
+    clip, origin = STREET
+    size = (384, 256)
+
+    def forced(structure: list[str], feature: str, plain: int, frames: int) -> Case:
+        return Case(size, 10, 145, [*structure, "--speed-feature", feature], frames=frames, clip=clip,
+                    origin=origin, differs_from=plain)
+
+    # A fade in which each picture of a mini-GOP of four is three parts its nearer reference
+    # and one part the farther: the weights 12 and 4 predict it, the plain average does not.
+    fade = (0, 1, 4, 7, 16)
+    cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
+    wedge = ["--wedge", "1", "--speed-feature", "inter_wedge_level=3"]
+    middle = ["--pred-structure", "ra", "--hierarchical-levels", "2", "--preset", "8", "--scd", "0"]
+    return [
+        Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
+        Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
+        # Joint refinement of compound vectors, at its widest level.
+        forced(ra, "inter_joint_search=3", first, 9),
+        forced(ld, "inter_joint_search=3", first + 1, 7),
+        # Compound weights: every pair and weight tried. Low delay has both references on one
+        # side, with the weights 20 and -4.
+        Case(size, 10, 145, [*ra, *cwp], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, *cwp], frames=7, clip=clip, origin=origin, differs_from=first + 1),
+        Case((176, 144), 10, 145, ra, frames=5, fade=fade),
+        Case((176, 144), 10, 145, [*ra, *cwp], frames=5, fade=fade, smaller_than=first + 6),
+        Case((202, 118), 8, QPS[0], [*ra, *cwp, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             frames=9, pan=(12, 6)),
+        # Wedge compounds: every pair tried, four wedges each. The middle picture of the divided
+        # clip has the picture before left of a line and the picture after right of it. With
+        # the temporal vectors on (the default), later pictures read what the wedge blocks
+        # saved.
+        Case(size, 10, 145, [*ra, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, *wedge], frames=7, clip=clip, origin=origin, differs_from=first + 1),
+        Case((176, 144), 10, 145, middle, frames=3, divided=True),
+        Case((176, 144), 10, 145, [*middle, *wedge], frames=3, divided=True, smaller_than=first + 11),
+        Case((202, 118), 8, QPS[0], [*ra, *wedge, "--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"],
+             frames=9, pan=(12, 6)),
+        Case(size, 10, 145, [*ra, "--local-warp", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, "--warp-delta", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, "--warp-extend", "1"], frames=7, clip=clip, origin=origin, differs_from=first+1),
+        Case(size, 10, 145, [*ra, "--warp-mv", "1", "--warp-delta", "1", "--warp-extend", "1",
+                             "--local-warp", "1", "--tile-columns", "2", "--sb-size", "64"], frames=9,
+             clip=clip, origin=origin),
+        Case(size, 10, 125, [*ra, "--warp-mv", "1", "--warp-delta", "1", "--warp-extend", "1"],
+             frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ra, "--global-motion", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 125, [*ra, "--global-motion", "1"], frames=5, clip=clip, origin=origin, zoom=True),
+        Case(size, 10, 145, [*ld, "--bawp", "1", "--scd", "0"], frames=5, clip=clip, origin=origin, brighten=True),
+        Case(size, 8, 125, [*ra, "--bawp", "1", "--scd", "0", "--sb-size", "64", "--tile-columns", "2"],
+             frames=5, clip=clip, origin=origin, brighten=True),
+        # The two together: a wedge block codes no weight, its neighbours may.
+        Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+    ]
+
+
 def panned(source_fmt: conformance.FrameFormat, frames: list[bytes], size: tuple[int, int],
            step: tuple[int, int], edges: bool,
            origin: tuple[int, int] | None = None) -> tuple[conformance.FrameFormat, list[bytes]]:
@@ -784,6 +918,24 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         cut_frames[case.flash + 1] = cut_frames[case.flash - 1]
         pixels = cut_fmt.width * cut_fmt.height
         cut_frames[case.flash] = b"\xff\x03" * pixels + b"\x00\x02" * (pixels // 2)
+    if case.fade:
+        if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
+            cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
+        cut_frames = faded(cut_fmt, cut_frames, case.fade)
+        label += f" faded by {','.join(map(str, case.fade))}"
+    if case.brighten:
+        samples = struct.unpack(f"<{len(cut_frames[0]) // 2}H", cut_frames[0])
+        cut_frames = [struct.pack(f"<{len(samples)}H", *(min(1023, s + i * 32) for s in samples))
+                      for i in range(case.frames)]
+        label += " with a brightness ramp"
+    if case.zoom:
+        cut_frames = zoomed(cut_fmt, cut_frames)
+        label += " with a zoom"
+    if case.divided:
+        if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
+            cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
+        cut_frames = divided(cut_fmt, cut_frames)
+        label += " divided along a line"
     fmt = conformance.write_cut_clip(cut, cut_fmt, cut_frames, size, depth)
     map_in = setup["scratch"] / f"case{case.map_from}" / f"map-{THREADS[0]}.bin"
     if case.map_from is not None:
@@ -827,6 +979,8 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         out.lines.append(f"{label}: the stream differs from case {case.same_stream_as}'s")
     if case.differs_from is not None and earlier[case.differs_from].result().stream == out.stream:
         out.lines.append(f"{label}: the stream equals case {case.differs_from}'s")
+    if case.smaller_than is not None and len(out.stream) >= len(earlier[case.smaller_than].result().stream):
+        out.lines.append(f"{label}: the stream is not smaller than case {case.smaller_than}'s")
     if case.sampled and not {"0", "1"} <= full_search_marks(scratch / f"log-{THREADS[0]}.tsv"):
         out.lines.append(f"{label}: the log does not mark some superblocks sampled and some not")
     for kind, values in case.chooses:
@@ -853,7 +1007,7 @@ def selected(every_case: list[Case], ranges: str | None) -> list[int]:
     pending = sorted(index for index in chosen if index < len(every_case))
     while pending:
         case = every_case[pending.pop()]
-        for other in (case.unfiltered, case.map_from, case.same_stream_as, case.differs_from):
+        for other in (case.unfiltered, case.map_from, case.same_stream_as, case.differs_from, case.smaller_than):
             if other is not None and other not in chosen:
                 chosen.add(other)
                 pending.append(other)

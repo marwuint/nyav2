@@ -128,36 +128,38 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
     };
     header.film_grain_params_present = false;
     // The references are the planner's slots (`ref_frame_idx`). Inter mode decision codes
-    // translational prediction from one reference or the plain average of two, with one
-    // interpolation filter and one vector precision per frame; every tool it does not search
-    // is off, so no block codes its syntax: TIP, global motion, BRU, the warp and inter-intra
-    // motion modes, masked compounds and their implicit masks, compound weights, optical flow,
-    // vector refinement, the adaptive and sign-derived differences, per-block precision and
-    // the bank of recent vectors.
+    // translational and warped prediction from one reference or compounds of two, with one
+    // interpolation filter and one vector precision per frame, and the tools of the
+    // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
+    // syntax: TIP, BRU, inter-intra, the implicit
+    // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
+    // differences, per-block precision and the bank of recent vectors.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
     inter.enabled_motion_modes = {
         .interintra = false,
-        .local_warp = false,
-        .delta_warp = false,
-        .extend_warp = false,
+        .local_warp = sequence.inter_tools.local_warp,
+        // Single-reference LOCALWARP is a WARP_NEWMV, gated by DELTAWARP.
+        .delta_warp = sequence.inter_tools.local_warp || sequence.inter_tools.warp_delta
+                      || sequence.inter_tools.warp_mv || sequence.inter_tools.warp_extend,
+        .extend_warp = sequence.inter_tools.warp_extend,
     };
-    inter.enable_six_param_warp_delta = false;
-    inter.enable_masked_compound = false;
+    inter.enable_six_param_warp_delta = sequence.inter_tools.warp_delta;
+    inter.enable_masked_compound = sequence.inter_tools.wedge;
     inter.enable_refmvbank = false;
     inter.tip = TipMode::Disabled;
     inter.enable_tip_hole_fill = false;
     inter.enable_tip_refinemv = false;
-    inter.enable_bawp = false;
-    inter.enable_cwp = false;
+    inter.enable_bawp = sequence.inter_tools.bawp;
+    inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
     inter.enable_refinemv = false;
     inter.enable_adaptive_mvd = false;
     inter.enable_mvd_sign_derive = false;
     inter.enable_flex_mvres = false;
-    inter.enable_global_motion = false;
+    inter.enable_global_motion = sequence.inter_tools.global_motion;
     inter.enable_bru = false;
     return header;
 }
@@ -245,6 +247,9 @@ FrameHeader make_frame_header(
     inter.mv_precision = choice.mv_precision;
     inter.interpolation_filter = InterpolationFilter::EightTap;
     inter.motion_modes = header.inter.enabled_motion_modes;
+    inter.allow_warpmv_mode = inter.motion_modes.delta_warp;
+    inter.global_motion = choice.global_motion;
+    inter.allow_bawp = choice.allow_bawp;
     inter.reference_select = choice.reference_select;
     inter.skip_mode_present = choice.skip_mode_present;
     return frame;

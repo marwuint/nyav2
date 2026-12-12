@@ -277,6 +277,26 @@ EncoderConfig decision_models(bool coarse) {
     return with_features(on, coarse);
 }
 
+// The inter tools at their widest levels, at a preset that tries compounds.
+EncoderConfig inter_tools() {
+    constexpr std::array<char const*, 3> on{
+        "inter_joint_search=3",
+        "inter_cwp_level=3",
+        "inter_wedge_level=3",
+    };
+    EncoderConfig config = with_features(on, false);
+    config.preset = 8;
+    config.inter_tools.cwp = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_mv = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_delta = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_extend = nyav2::ToolSwitch::On;
+    config.inter_tools.global_motion = nyav2::ToolSwitch::On;
+    config.inter_tools.bawp = nyav2::ToolSwitch::On;
+    config.inter_tools.local_warp = nyav2::ToolSwitch::On;
+    config.inter_tools.wedge = nyav2::ToolSwitch::On;
+    return config;
+}
+
 // Each model changes what the search codes: a rule that never reached its model would leave
 // the stream of the fixed rules.
 void the_decision_models_reach_the_search() {
@@ -857,6 +877,8 @@ int main() {
         with_features(std::array{"gdf_level=3"}, false),
         9
     );
+    identical_for_every_thread_count("inter tools", inter_tools(), 12);
+    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     // The filter searches: their statistics passes run rows of a picture at the same time, and
     // an inter picture starts from the offsets of a reference.

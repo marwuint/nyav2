@@ -178,6 +178,10 @@ struct InterFrameChoice {
     bool skip_mode_present = false;
     // Whether the frame projects the references' saved motion (use_ref_frame_mvs).
     bool use_ref_frame_mvs = false;
+    // Chosen after the references are reconstructed. The models always use
+    // the default predictor, so later headers need no saved parameters.
+    std::optional<GlobalMotionParams> global_motion;
+    bool allow_bawp = false;
 };
 
 // What the picture manager sets up for a picture's frame header, in decode order: the decoder
@@ -247,6 +251,8 @@ struct DecisionContexts {
     // Two entropy states per superblock row and tile column: the one the row's next
     // superblock searches with, and the one the next row starts from.
     std::vector<FrameContext> entropy;
+    // One bank per tile column and superblock row, as for the running entropy state.
+    std::vector<MvBanks> warp_banks;
 };
 
 // The state of a picture while it is being coded (SVT-AV1's child PictureControlSet): block
