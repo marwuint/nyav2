@@ -466,6 +466,48 @@ def presets() -> int:
     return 1 if failures else 0
 
 
+def speed_features() -> int:
+    """Every picture level needs a ladder, a reader and an explicit choice of public or internal."""
+    lib = ROOT / "Source" / "Lib"
+    header = (lib / "Codec/speed_features.hpp").read_text(encoding="utf-8")
+    source = (lib / "Codec/speed_features.cpp").read_text(encoding="utf-8")
+    picture = header.split("struct PictureFeatures {", 1)[1].split("\n};", 1)[0]
+    levels = set(re.findall(r"^\s*uint8_t (\w+)\b", picture, re.MULTILINE))
+    ladders = set(re.findall(r"\.(\w+)\s*=\s*[^;\n]*?_ladder\[", source))
+    # A public override takes the field's own name. The remaining levels are internal
+    # budgets, thresholds or controlled by separate tool switches.
+    public = set(re.findall(r'"(\w+)",\s*&PictureFeatures::\1\b', source))
+    internal = set("""
+        ext_partition_level rect_partition_level partition_early_exit partition_exit_cost
+        partition_child_exit partition_depth_prediction partition_depth_window partition_none_skip
+        partition_rect_motion intra_angle_delta_level intra_gradient_pruning intra_luma_exact_count
+        intra_luma_refine_count intra_chroma_level intra_chroma_exact_count intra_cfl_level
+        intra_cfl_exact_count intra_mhccp_level intra_ist_level intra_after_inter intra_mode_reduction
+        intra_refine_margin inter_exact_margin tx_partition_level tx_type_early_exit
+        tx_type_trellis_count quantizer_level motion_search_level motion_search_radius
+        inter_reference_count inter_predictor_count inter_exact_count inter_compound_count
+        inter_skip_mode inter_ref_frame_mvs inter_mv_precision
+    """.split())
+    # Exclude assignments, comments, tests and the code deriving the levels.
+    access = re.compile(r"(?:\.|->)(\w+)\b(?!\s*=(?!=))")
+    readers = set()
+    for path in lib.rglob("*.[ch]pp"):
+        if path.stem != "speed_features":
+            text = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+            readers.update(access.findall(text))
+    failures = 0
+    for reason, fields in (
+        ("missing ladder", levels - ladders),
+        ("missing reader", levels - readers),
+        ("missing settable entry", levels - public - internal),
+        ("stale internal entry", internal - levels | internal & public),
+    ):
+        for field in sorted(fields):
+            print(f"PictureFeatures::{field}: {reason}", file=sys.stderr)
+            failures += 1
+    return 1 if failures else 0
+
+
 def simd_levels() -> dict[str, list[str]]:
     """The levels of each architecture, read from `simd_levels` in Source/Lib/meson.build."""
     text = (ROOT / "Source" / "Lib" / "meson.build").read_text(encoding="utf-8")
@@ -598,6 +640,7 @@ def main() -> int:
         layers()
         or provenance()
         or presets()
+        or speed_features()
         or portability()
         or format_files(write=False)
         or jumbo()
