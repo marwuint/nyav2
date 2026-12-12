@@ -9,24 +9,11 @@
 #include <span>
 #include <vector>
 
-// The headers and OBUs of a stream: key frames and inter frames, with every coding tool off
-// that the encoder does not use yet.
-
 namespace nyav2 {
 
-// The sequence header of `sequence`: its size, format, bit depth and superblock size, one
-// layer, the in-loop filters of `sequence.filters`, and the partitions and intra tools of
-// `sequence`. The first picture supplies the CfL filter and the IBP and edge filter
-// switches when set to automatic. CfL, MHCCP, DIP, MRL and intra IST follow
-// `sequence.intra_tools`. The closed key sets `screen_sequence`, allowing per-picture
-// screen tools and enabling FSC with intra IDTX when configured. TCQ or parity
-// hiding follows `sequence.decisions.coefficient_tool`. Inter secondary transforms,
-// inter DDT, chroma transform types and CCTX follow their sequence switches.
-// The SDP level enables separate chroma trees and their extension to inter
-// pictures. Film grain stays off.
-// Inter frames name their references explicitly in 8 slots. Inter-intra and TIP
-// follow the inter tools. BRU and frame size changes with reference scaling are
-// off. No frame is a bridge or RAS frame.
+// Film grain, BRU, frame-size changes, bridge frames and RAS frames stay off. Inter frames name
+// references explicitly in eight slots. Automatic CfL, IBP and edge-filter choices come from the
+// first picture. A closed key sets `screen_sequence`.
 [[nodiscard]] SequenceHeader make_sequence_header(
     SequenceControl const& sequence,
     bool screen_sequence,
@@ -34,10 +21,8 @@ namespace nyav2 {
     IntraEdges selected_edges
 );
 
-// The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
-// the in-loop filter parameters of `filters`: one tile per tile of `sequence`,
-// TX_MODE_SELECT and the frame matrix levels when enabled. The picture's
-// segmentation or delta q is added in make_frame_header.
+// Shown closed-loop key: one tile per tile of `sequence`, TX_MODE_SELECT, and frame matrix
+// levels when enabled. Segmentation and delta q are added in `make_frame_header`.
 [[nodiscard]] FrameHeader make_key_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,
@@ -46,12 +31,8 @@ namespace nyav2 {
     LoopFilterParams const& filters
 ) NY_PRE(qindex > 0) NY_PRE(display_order >= 0);
 
-// The header of `picture` with `filters`, from its plan at its quantizer index and OrderHint:
-// `make_key_frame_header` for a closed key, an open loop key that refreshes the plan's slot and
-// is output implicitly, or an inter frame (a leading one in a leading tile group) with the
-// plan's references in ref_frame_idx. The picture chooses its primary reference, frame or
-// switchable interpolation filter, vector precision, compound references, skip mode and
-// reference motion fields. TIP output carries no tiles.
+// Closed key, an open-loop key that refreshes the plan's slot and is output implicitly, or an
+// inter frame with the plan's references. TIP output carries no tiles.
 [[nodiscard]] FrameHeader make_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,

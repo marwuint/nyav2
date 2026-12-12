@@ -19,10 +19,8 @@ namespace {
 constexpr size_t file_header_size = 32;
 constexpr size_t frame_header_size = 12;
 constexpr std::array<uint8_t, 4> signature{'D', 'K', 'I', 'F'};
-// The AV2 fourcc "AV02", written in byte order.
 constexpr std::array<uint8_t, 4> av2_fourcc{'A', 'V', '0', '2'};
 
-// Stores `value` in `out` as little-endian bytes.
 void store_le(std::span<uint8_t> out, uint64_t value) {
     for (auto& byte : out) {
         byte = static_cast<uint8_t>(value & 0xFFU);

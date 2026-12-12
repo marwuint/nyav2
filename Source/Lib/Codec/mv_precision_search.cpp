@@ -40,8 +40,8 @@ void SuperblockSearch::add_precision_candidates(
         auto const& prediction = buffers_.inter_predictions[original.prediction];
         auto const& diffs =
             inter_block_syntax(block, original.choice, false, prediction).inter.diffs;
-        // Fast AMVR (VTM EncCu): skip below two quarter samples, reuse the searched
-        // vectors, and gate further steps on the full-sample prediction cost.
+        // Skip a difference below two quarter samples. Further precisions are gated on the
+        // full-sample prediction cost.
         if (std::ranges::none_of(diffs, [](std::optional<Mv> const& diff) {
                 return diff && std::max(std::abs(diff->row), std::abs(diff->col)) >= 4;
             })) {
@@ -56,7 +56,6 @@ void SuperblockSearch::add_precision_candidates(
                 return infeasible_cost;
             }
             next.tool = InterTool::Precision;
-            // The mode writer costs both precision symbols, the shell and the signs.
             next.score = inter_prediction_cost(block, next);
             candidates.push_back(next);
             return next.score;

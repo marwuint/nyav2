@@ -213,7 +213,7 @@ Matches find_matches(ConstPlaneView src, ConstPlaneView ref) {
 }
 
 // Evaluate on a regular grid of pixels independent of the selected corners.
-// Bilinear sampling here only ranks models. Block RDO uses the warp filter.
+// Bilinear sampling only ranks models.
 int64_t error(ConstPlaneView src, ConstPlaneView ref, GlobalMotionModel const& model) {
     auto const& p = model.params;
     int64_t total = 0;

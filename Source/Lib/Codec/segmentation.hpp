@@ -15,7 +15,7 @@ struct PictureControl;
 // of skipped blocks before the in-loop filters run.
 void choose_aq_segments(SequenceControl const& sequence, PictureControl& picture);
 
-// The segment syntax the tile writer codes from the settled map.
+// Segment syntax of one block from the settled map.
 [[nodiscard]] InterSegmentSyntax segment_syntax(
     SequenceControl const& sequence,
     PictureControl const& picture,

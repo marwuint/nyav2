@@ -59,8 +59,6 @@ InterFrame make_inter_frame(
     );
     FrameHeader const frame =
         make_frame_header(sequence, header, picture, picture.coding->filters.params);
-    // An inter frame's header has inter parameters. Not a contract: the optional access
-    // checker does not see through one.
     if (!frame.inter) {
         std::unreachable();
     }

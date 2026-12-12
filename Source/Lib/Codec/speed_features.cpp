@@ -8,9 +8,6 @@ namespace nyav2 {
 
 namespace {
 
-// The speed ladder: one line per feature, one column per preset. To tune a preset, edit its
-// column. To add a feature, add a line here, a field in the header, and the search code that
-// reads the field.
 template<typename T>
 using Ladder = std::array<T, max_preset + 1>;
 
@@ -35,8 +32,6 @@ constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-// Two 1080p clips at presets 6, 8, 10 and 12. The reference and secondary
-// transform gates missed the rate budget. See the fast decisions report.
 constexpr Ladder<uint8_t> ist_group_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> ref_sad_pruning_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
@@ -57,11 +52,9 @@ constexpr Ladder<uint8_t> dip_ladder{                  2,   2,   2,   2,   2,   
 constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
-// At 8 keep the key picture's wider partition search. Its reconstruction feeds
-// the inter prediction and affects the rate estimates of later superblocks.
+// Preset 8 keeps the key picture's wider partition search because its reconstruction feeds later pictures.
 constexpr Ladder<uint8_t> inter_pic_shape_ladder{         0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_pic_flat_exit_ladder{     0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   1,   1,   1};
-// Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
 constexpr Ladder<uint8_t> inter_pic_angle_delta_ladder{   2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_pic_luma_exact_ladder{  255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
 constexpr Ladder<uint8_t> inter_pic_luma_refine_ladder{ 255, 255,   6,   4,   3,   3,   2,   2,   1,   1,   1,   1,   1,   1};
@@ -98,9 +91,6 @@ constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> inter_frame_filter_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> primary_ref_search_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
-// The filter searches, measured on four 1080p clips at presets 12, 8 and 6 (ticket 97). The
-// deblocking search gains PSNR and loses a little SSIMULACRA2 and XPSNR at each of them, so it
-// stays off. CDEF level 1 gains at each; higher levels gained nothing that is confirmed.
 constexpr Ladder<uint8_t> deblock_ladder{              0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> cdef_ladder{                 1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
@@ -115,7 +105,6 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
     return static_cast<uint8_t>(std::max<int>(level - drop, floor));
 }
 
-// The fields an override may name. A line here makes a feature reachable by option.
 constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "ccso_level", .field = &PictureFeatures::ccso_level, .maximum = 3},
     {.name = "cdef_level", .field = &PictureFeatures::cdef_level, .maximum = 5},
@@ -232,8 +221,6 @@ SequenceFeatures derive_sequence_features(Preset preset) {
         .superblock_size = superblock_size_ladder[p],
         .ext_partitions = ext_partitions_ladder[p] != 0,
         .uneven_4way_partitions = ext_partitions_ladder[p] != 0 && uneven_4way_ladder[p] != 0,
-        // Chroma from luma and MHCCP, on together where they were measured to pay. IST pays at
-        // every preset measured; MRLS at none.
         .intra_tools =
             {
                 .cfl = chroma_from_luma_ladder[p] != 0,
@@ -367,8 +354,8 @@ PictureFeatures derive_picture_features(
         features.inter_ref_frame_mvs = 0;
         features.inter_frame_filter = 0;
         features.primary_ref_search = 0;
-        // The first blocks of an intra split predict its cost poorly: abandoning on them makes
-        // the search code large blocks at many more bits (a third more at QP 60).
+        // The first blocks of an intra split predict its cost poorly, so the search does not
+        // abandon on them.
         features.partition_child_exit = 0;
     }
     if (!traits.is_reference) {

@@ -29,41 +29,9 @@
 #include <optional>
 #include <span>
 
-// The candidate policy: what mode decision asks before it searches. See "Learned and external
-// decision priors" in Docs/architecture.md.
-//
-// At each decision point the search builds one plain feature struct and asks the policy for an
-// ordered list of candidates, a count of how many survive the prediction-cost stage into the
-// exact stage, and an early-exit hint. The search then evaluates what survives exactly. It
-// never prunes on its own: every pruning rule is a policy, so a heuristic, a preset, a decision
-// map from outside or a neural model are interchangeable. The search only removes candidates
-// the syntax cannot carry, so no policy answer can make the stream illegal, and when a policy
-// leaves nothing legal the search falls back to the first legal candidate.
-//
-// Decision points, in the order the search meets them in one block:
-//   superblock   once per superblock: the lambda scale of its blocks
-//   partition    each block of the partition tree, and again once PARTITION_NONE is coded:
-//                whether the block's other partitions are still worth trying
-//   luma mode    each block mode decision codes (PARTITION_NONE)
-//   mrl          each block whose best luma mode is directional, where the sequence turns
-//                MRLS on: the reference lines to code it with besides line 0
-//   tx partition each luma mode that reaches the exact stage
-//   tx type      each luma transform block of each transform partition tried
-//   ist          secondary transforms for eligible luma blocks: DCT_DCT on inter,
-//                DCT_DCT and ADST_ADST on intra
-//   chroma mode  each coded block, after its luma decision
-//   cfl          each coded block whose chroma mode candidates include UV_CFL_PRED: the
-//                chroma from luma predictions to rank and how many of them to code
-//   inter ref    each coded block of an inter picture, before or after its intra decision
-//                (`intra_after_inter`): the references to predict from and how many
-//                candidates the search evaluates
-//
-// In an inter picture whose search tries the inter candidates first (`intra_after_inter`), the
-// best inter cost competes with the luma modes in the plain-transform stage (`refine_margin`):
-// the intra search may end there, since the block's inter candidates are legal.
-//
-// A policy is called from several superblocks at once, so its methods are `const` and keep no
-// state between calls.
+// The search removes only candidates the syntax cannot carry, and falls back to the first
+// legal candidate when a policy leaves none. A policy is called from several superblocks at
+// once, so its methods are const and keep no state between calls.
 
 namespace nyav2 {
 
@@ -125,22 +93,12 @@ enum class EarlyExit : uint8_t {
     OnZeroResidual,
 };
 
-// An ordered candidate list. The search tries `items` in this order (after ranking the first
-// stage by prediction cost where the decision has one) and evaluates the first `exact_count`
-// exactly. A luma mode is evaluated exactly with the plain transform first (one transform of
-// the largest size, DCT_DCT); the best `refine_count` of those then search their transform
-// partitions and types. Every transform type is quantized by plain rounding first; the best
-// `refine_count` of those are quantized again by the trellis when the search runs one. The other
-// kinds ignore `refine_count`. A count of 0 counts as 1.
-//
-// The margins prune by cost on top of the counts (SVT-AV1's mode decision candidate and class
-// thresholds): an inter candidate whose prediction cost exceeds the best's by more than
-// `exact_margin` percent does not reach the exact stage, and a luma mode whose plain-transform
-// cost exceeds the best of that stage by more than `refine_margin` percent is not refined. The
-// best inter candidate's exact cost counts as one of the plain-transform costs where the search
-// knows it (`intra_after_inter`), so every luma mode may drop out. The inter reference decision
-// reads `exact_margin`. Luma also uses it divided by the zero-based rank after SATD,
-// before applying `refine_margin` after the plain transform.
+// Tried in order. A count of 0 counts as 1. Kinds other than luma and transform type ignore
+// `refine_count`. The margins prune by cost on top of the counts (SVT-AV1's mode decision
+// candidate and class thresholds), as a percent above the best. The best inter candidate's
+// exact cost counts among the plain-transform costs when the search knows it. Luma divides
+// `exact_margin` by the zero-based rank after SATD, then applies `refine_margin`. The inter
+// reference decision reads `exact_margin`.
 template<typename T, size_t Capacity>
 struct Candidates {
     std::inplace_vector<T, Capacity> items;
@@ -802,8 +760,6 @@ class PresetPolicy final : public CandidatePolicy {
 // Every luma mode in the order FullPolicy lists them: the non-directional modes, then each
 // directional mode with deltas 0, -1, 1, -2, 2, -3, 3.
 [[nodiscard]] LumaModeCandidates all_luma_modes();
-
-// `SampleSums` and `sample_sums` are in Intra/sample_sums.hpp.
 
 // The statistics of `count` samples from their sums.
 [[nodiscard]] SourceStatistics source_statistics(SampleSums const& sums, int count) NY_PRE(

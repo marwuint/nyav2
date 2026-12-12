@@ -139,8 +139,6 @@ enum class QuantizerChoice : uint8_t {
 struct DecisionConfig {
     PolicyKind policy = PolicyKind::Preset;
     RateModelKind rate_model = RateModelKind::Estimated;
-    // TCQ by measurement (ticket 63): 2 to 5 points of BD-rate over no tool for 30% to 50%
-    // more time; parity hiding gains nothing over no tool.
     CoefficientTool coefficient_tool = CoefficientTool::Tcq;
     QuantizerChoice quantizer = QuantizerChoice::SpeedFeature;
     // Predefined matrices, selected by the frame's quantizer index.
@@ -233,9 +231,7 @@ struct LookaheadConfig {
     // pictures later pictures depend on finer than the layer table does.
     bool tpl = true;
     // With `tpl`, also spread the quantizer of each key and base-layer picture across its
-    // superblocks: delta q offsets, or lambda scales without `delta_q`. Off by default: on top
-    // of the temporal filter it gains 0.4% in PSNR-Y and loses 1.3% in SSIMULACRA2 and 0.5% in
-    // XPSNR (ticket 87).
+    // superblocks: delta q offsets, or lambda scales without `delta_q`.
     bool tpl_superblocks = false;
     // Alternative to tpl_superblocks. Uses the built-in temporal filter's motion errors.
     bool tpl_bounded = false;
@@ -246,8 +242,8 @@ struct LookaheadConfig {
     TemporalPrefilter const* prefilter = nullptr;
 };
 
-// Values in place of the measured tables', for measuring them again: per class of pictures
-// {key, layer 0, ..., layer 5}, nullopt for the table's value.
+// Values in place of the tables', per class of pictures {key, layer 0, ..., layer 5}, nullopt
+// for the table's value.
 struct TuningConfig {
     // Quantizer index offsets from the `--qp` base (`LayerOffsets`), -128 to 127.
     PerPictureClass<std::optional<int>> qp_offsets{};

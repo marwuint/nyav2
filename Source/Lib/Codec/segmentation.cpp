@@ -97,8 +97,8 @@ struct SegmentCosts {
     int64_t temporal = 0;
 };
 
-// One traversal in final coding order. The three alternatives have independent
-// CDFs. The tile's saved context is scratch until entropy coding starts.
+// The three alternatives have independent CDFs. The tile's saved context is scratch until
+// entropy coding starts.
 void measure_segment_tile(
     SequenceControl const& sequence,
     PictureControl& picture,
@@ -206,7 +206,7 @@ void choose_aq_segments(SequenceControl const& sequence, PictureControl& picture
         return;
     }
     auto& map = picture.reference->segments;
-    // Keep every segment lossy. A caller's decision map always uses its own lattice.
+    // Keep every segment lossy. A decision map uses its own lattice.
     if (!picture.delta_q_res || picture.qindex <= 8
         || superblock_layer(sequence, picture).data() != picture.superblock_priors.data()) {
         std::ranges::fill(map, SegmentCell{});

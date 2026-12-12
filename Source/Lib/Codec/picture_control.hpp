@@ -413,7 +413,7 @@ struct PictureControl {
     // what each superblock is coded with, its quantizer index the frame's without delta q.
     std::optional<uint8_t> delta_q_res;
     std::optional<SegmentationParams> segmentation;
-    // The primary reference used to compute the map's prediction flags.
+    // The primary reference for the map's prediction flags.
     uint8_t segment_primary = primary_ref_none;
     std::vector<SuperblockQuantizer> superblock_quantizers;
     // The frame values of an inter picture; nullopt for an intra one.

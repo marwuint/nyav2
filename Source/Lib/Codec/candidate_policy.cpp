@@ -10,15 +10,6 @@
 #include <numeric>
 #include <utility>
 
-// The `preset` rules take their ideas from SVT-AV1 (staged intra search: a cheap ranking by
-// prediction cost, then exact evaluation of the best few; presets as data) and from avm-enc
-// (intra_sf.intra_pruning_with_hog: directional luma modes pruned by a histogram of source
-// gradient directions; the transform partition and type limits of tx_sf). None of their code is
-// copied. Two rules ask AVM's models (Codec/learned_models.hpp): the transform type networks
-// choose the types tried after DCT_DCT, which AVM prunes its full list with (prune_tx_2D), and
-// avm-enc's partition MLP ends a block's search after PARTITION_NONE, where avm-enc drops a
-// rectangle with it (prune_rect_partitions).
-
 namespace nyav2 {
 
 FilterLevels filter_levels(PictureFeatures const& features, bool reference) {
@@ -57,7 +48,7 @@ constexpr std::array directional{
 // Angle deltas in the order they are tried.
 constexpr std::array<int8_t, 7> delta_order{0, -1, 1, -2, 2, -3, 3};
 
-// The order partitions are tried in by both policies.
+// The order partitions are tried in.
 constexpr std::array partition_order{
     PartitionType::None,
     PartitionType::Split,
@@ -130,8 +121,9 @@ void rank_small_list(List& items, Less less) {
     }
 }
 
-// Directional modes ordered by how much of the block's gradient energy lies along their
-// direction, strongest first, with the score of each (the bin and half of each neighbour bin).
+// avm-enc intra_sf.intra_pruning_with_hog: directional modes ordered by how much of the
+// block's gradient energy lies along their direction, strongest first, with the score of each
+// (the bin and half of each neighbour bin).
 struct DirectionScores {
     std::array<PredictionMode, directional.size()> modes{};
     std::array<uint64_t, directional.size()> scores{};
@@ -324,9 +316,9 @@ struct AreaSquare {
     return !moves_alike(squares, square, side / 2, tolerance);
 }
 
-// The types the transform type networks score highest for the residual, after DCT_DCT: the
-// best `count` of the legal ones, a tie to the lower type. False where there is no model for
-// the transform size.
+// AVM prune_tx_2D: the types the networks score highest for the residual, after DCT_DCT.
+// The best `count` of the legal ones, a tie to the lower type. False where there is no model
+// for the transform size.
 [[nodiscard]] bool net_tx_types(TxTypeFeatures const& features, int count, TxTypeCandidates& out) {
     LearnedRuntime const& learned = features.block.picture->learned;
     if (learned.models == nullptr || features.residual.data == nullptr) {
@@ -658,8 +650,6 @@ LumaModeCandidates all_luma_modes() {
     return out;
 }
 
-// FullPolicy
-
 SuperblockPrior FullPolicy::superblock(SuperblockFeatures const& /*features*/) const {
     return {};
 }
@@ -823,8 +813,6 @@ CompoundCandidates FullPolicy::compound_references(CompoundFeatures const& featu
     return out;
 }
 
-// PresetPolicy
-
 SuperblockPrior PresetPolicy::superblock(SuperblockFeatures const& /*features*/) const {
     return {};
 }
@@ -900,7 +888,8 @@ bool PresetPolicy::stop_after_none(
     if (size == BlockSize::Block16x16 && flat_reconstruction(picture, none)) {
         return true;
     }
-    // avm-enc asks its model for blocks at least 32 samples wide and high.
+    // avm-enc prune_rect_partitions: the model is asked for blocks at least 32 samples wide
+    // and high.
     if (level == 0 || picture.learned.models == nullptr || block_width(size) < 32
         || block_height(size) < 32) {
         return false;
@@ -1127,7 +1116,7 @@ TxTypeCandidates PresetPolicy::tx_types(TxTypeFeatures const& features) const {
             out.items.push_back(type);
         }
     };
-    // Two or four types; the rest of the set at level 3.
+    // SVT-AV1 tx_sf. Two or four types; the rest of the set at level 3.
     constexpr std::array<int, 4> limits{1, 2, 4, int{tx_type_count}};
     int const limit = limits[std::min<size_t>(speed.tx_type_level, 3)];
     int const net_count = std::min<int>(

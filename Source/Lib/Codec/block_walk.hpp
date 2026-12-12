@@ -15,12 +15,9 @@
 #include <inplace_vector>
 #include <utility>
 
-// The order in which a superblock's blocks and transform blocks are coded. Mode decision
-// (EncDec) and the tile writer (EntropyCoding) both walk a superblock with these functions,
-// so the decisions one stage records are the ones the other replays.
-//
-// The shared tree uses walk_partition. For SDP the search saves the interleaved
-// nodes of both trees in their coding order.
+// Coding order of a superblock's blocks and transform blocks, so a stage that records
+// decisions and a stage that replays them walk the same tree. The shared tree uses
+// walk_partition. For SDP the search saves the interleaved nodes of both trees in coding order.
 
 namespace nyav2 {
 

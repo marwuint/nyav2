@@ -322,9 +322,6 @@ bool SuperblockSearch::stop_after_none(
     return policy_.stop_after_none(features, none);
 }
 
-// The partition search recurses over the partition tree, from a 256x256
-// superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
-// and best by hand.
 // NOLINTBEGIN(misc-no-recursion)
 
 RdCost SuperblockSearch::apply(PartitionBlock const& block) {

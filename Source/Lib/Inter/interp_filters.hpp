@@ -10,9 +10,7 @@ namespace nyav2 {
 
 // Sub-sample interpolation filters of inter prediction (AV2 spec 7.13.3.18).
 
-// InterpFilter is in Common/inter_mode.hpp.
-
-// Every kernel has 8 taps. Tap t weighs the sample at offset t - 3 from the position.
+// Tap t weighs the sample at offset t - 3 from the position.
 inline constexpr int subpel_taps = 8;
 
 // Sub-sample phases: positions in 1/16 of a sample (SUBPEL_BITS = 4).

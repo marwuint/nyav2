@@ -16,14 +16,9 @@
 
 namespace nyav2 {
 
-// Translational inter prediction from one reference without scaling: the motion vector
-// scaling process (AV2 spec 7.13.3.17) at equal frame sizes, the block inter prediction
-// process (7.13.3.18) with its rounding variables (7.13.3.16), and the COMPOUND_AVERAGE
-// combination of two predictions (7.13.3.14).
-//
-// The block process is two separable passes, each a kernel the dispatch table can hold:
-// `convolve_horizontal` builds the spec's `intermediate` array, and `convolve_vertical`
-// (single prediction) or `convolve_vertical_compound` (one of two predictions) filters it.
+// Translational inter prediction without scaling: motion-vector scaling (AV2 spec 7.13.3.17)
+// at equal frame sizes, block inter prediction (7.13.3.18) with rounding (7.13.3.16), and
+// COMPOUND_AVERAGE (7.13.3.14).
 
 // The largest block side the prediction kernels take (MAX_SB_SIZE).
 inline constexpr int max_inter_block_size = 256;
@@ -48,7 +43,7 @@ inline constexpr int cwp_weight_max = 20;
     return size >= 1 && size <= max_inter_block_size;
 }
 
-// Kernels. Samples lie in [0, max_sample(depth)]. A kernel reads only its source view.
+// Samples lie in [0, max_sample(depth)]. A kernel reads only its source view.
 
 // `src` holds the reference samples from 3 columns left of the block to 4 columns right of
 // it, so it is `dst.width + 7` wide; `dst` may be up to `max_inter_block_size + 7` rows.
@@ -118,7 +113,7 @@ void compound_average(
     BitDepth depth
 ) NY_PRE(compound_average_args_valid(pred0, pred1, weight, dst));
 
-// The AVX2 variants (convolve_avx2.cpp): the same contracts and output at every bit depth.
+// Same contracts and output at every bit depth.
 namespace avx2 {
 
 void convolve_horizontal(
@@ -142,7 +137,6 @@ void convolve_vertical_compound(
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
-// blend_avx2.cpp.
 void compound_average(
     ConstInterPredView pred0,
     ConstInterPredView pred1,
@@ -153,7 +147,7 @@ void compound_average(
 
 } // namespace avx2
 
-// The AVX-512 variants (convolve_avx512.cpp): the same contracts and output at every bit depth.
+// Same contracts and output at every bit depth.
 namespace avx512 {
 
 void convolve_horizontal(
@@ -177,7 +171,6 @@ void convolve_vertical_compound(
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
-// blend_avx512.cpp.
 void compound_average(
     ConstInterPredView pred0,
     ConstInterPredView pred1,
@@ -187,8 +180,6 @@ void compound_average(
 ) NY_PRE(compound_average_args_valid(pred0, pred1, weight, dst));
 
 } // namespace avx512
-
-// Positions.
 
 // Units of the `Mv` given to `inter_position`: the spec's `prescaled` 0 (1/8 of a luma
 // sample, every coded vector) or 1 (1/16 of a luma sample, the refined vectors of optical
@@ -279,9 +270,6 @@ struct InterWorkspace {
     alignas(32) std::array<InterIntermediate, size_t{tile_source_side} * tile_side> intermediate;
 };
 
-// The passes `predict_inter` and `predict_inter_compound` run: the scalar kernels by default,
-// the encoder's dispatch table's when it passes them (`convolve_kernels` in
-// Kernel/kernel_table.hpp; Inter cannot include Kernel).
 struct ConvolveKernels {
     void (*horizontal)(ConstPlaneView, SubpelKernel, InterIntermediateView, BitDepth) =
         convolve_horizontal;

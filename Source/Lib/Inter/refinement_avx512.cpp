@@ -6,12 +6,10 @@
 // clang-format on
 //
 // The AVX-512 variant of `apply_bawp` (refinement.cpp is its specification), for blocks at
-// least 16 samples wide; narrower blocks run the AVX2 variant (refinement_avx2.cpp). AVM has
-// no AVX-512 routine, so this is the AVX2 one on 16 samples a register: the 32-bit lanes
-// are 16 wide, the clamp to the sample range is `max` with 0 and `min` with the largest
-// sample (replacing the AVX2 variant's saturating pack, `min_epu16` and the permute that puts
-// the lanes back), and the narrowing is a truncating `cvtepi32_epi16`, which keeps the order
-// of the lanes. The last, partial chunk of a row is a masked load and store.
+// least 16 samples wide; narrower blocks run the AVX2 variant. AVM has no AVX-512 routine.
+// The clamp is `max` with 0 and `min` with the largest sample. Narrowing is a truncating
+// `cvtepi32_epi16`, which keeps lane order. The last partial chunk of a row is a masked load
+// and store.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -30,8 +28,7 @@ namespace {
 
 constexpr int refine_chunk = 16;
 
-// In a function of its own so that `apply_bawp` below is a compare and a tail jump: a narrow
-// block then pays for none of the wide path's prologue.
+// Split out so a narrow block does not pay the wide path's prologue.
 [[gnu::noinline]] void refine_bawp_wide(
     PlaneView const prediction,
     BawpParams const params,

@@ -496,8 +496,8 @@ void StackBuilder::temporal_sample(int const delta_row, int const delta_col) {
     int const x8 = mv_col >> 1;
     int const y8 = mv_row >> 1;
     // The spec stops where MotionFieldValid is 0. AVM also uses a position whose trajectories
-    // reach every reference of the block, which 7.9.2 fills between sampled positions; a
-    // stream made the spec's way decodes differently there (Docs/avm-spec-divergences.md).
+    // reach every reference of the block, which 7.9.2 fills between sampled positions; a stream
+    // made the spec's way decodes differently there.
     bool const trajectory = field_.traj_at(ref0_, y8, x8).valid
                             && (!is_compound_ || field_.traj_at(ref1_, y8, x8).valid);
     if (!field_.at(y8, x8).valid && !trajectory) {
@@ -944,7 +944,7 @@ void StackBuilder::extra_search() {
         }
     }
     // The spec adds the mixed candidates for intra block copy too; AVM does not, and a stream
-    // made the spec's way decodes differently there (Docs/avm-spec-divergences.md).
+    // made the spec's way decodes differently there.
     if (!block_.use_intrabc && block_width(block_.size) > 32 && block_height(block_.size) > 32) {
         int const num = out_.count;
         if (num > 1) {

@@ -107,9 +107,8 @@ void predict_warp(
 
 namespace decision {
 
-// Both ranking and replay go through the decoder's model derivation. A changed
-// stack can make a cached choice unusable, in which case settle_inter falls
-// back to the translational mode with the same vector predictor.
+// Derive the model on both the search and the final pass. A changed stack can make a cached
+// choice unusable.
 bool SuperblockSearch::derive_warp(
     PartitionBlock const& block,
     InterChoice& choice,

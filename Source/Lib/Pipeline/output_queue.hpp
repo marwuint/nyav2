@@ -20,7 +20,6 @@ class OutputQueue {
         changed_.notify_one();
     }
 
-    // No value follows.
     void close() {
         {
             std::scoped_lock const lock(mutex_);
@@ -29,7 +28,7 @@ class OutputQueue {
         changed_.notify_all();
     }
 
-    // Blocks until a value is there. Empty once the queue is closed and drained.
+    // Blocks until a value is there; empty once the queue is closed and drained.
     [[nodiscard]] std::optional<T> pop() {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [this] {
@@ -38,7 +37,6 @@ class OutputQueue {
         return take();
     }
 
-    // Does not block. Empty when no value is there now.
     [[nodiscard]] std::optional<T> try_pop() {
         std::scoped_lock const lock(mutex_);
         return take();

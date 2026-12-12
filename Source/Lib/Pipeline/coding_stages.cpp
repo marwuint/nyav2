@@ -25,17 +25,12 @@
 #include <utility>
 #include <variant>
 
-// The stages that code a picture, from rate control through block decisions,
-// in-loop filtering and entropy coding to packetization.
-
 namespace nyav2 {
 
 namespace {
 
-// Constant quality: the picture manager chose the quantizer, in decode order, because later
-// frame headers read it (RefBaseQIdx). This stage runs what needs it: the temporal filter of a
-// key or base-layer picture (Codec/temporal_filter.hpp), one strip per unit, and then the
-// superblock priors of the temporal dependency model (Codec/tpl.hpp).
+// The picture manager already chose the quantizer, in decode order, because later frame headers
+// read it (RefBaseQIdx).
 class RateControl final : public ParallelStage {
   public:
     explicit RateControl(SequenceControl const& sequence)
@@ -122,8 +117,6 @@ class RateControl final : public ParallelStage {
     mutable ObjectPool<FilterScratch> scratch_;
 };
 
-// Per-picture setup of mode decision: the quantizer tables and lambda, the decision map, later
-// the motion-field projection.
 class ModeDecisionConfiguration final : public ParallelStage {
   public:
     explicit ModeDecisionConfiguration(SequenceControl const& sequence)
@@ -184,7 +177,6 @@ class ModeDecisionConfiguration final : public ParallelStage {
     mutable ObjectPool<Scratch> scratch_;
 };
 
-// Mode decision and reconstruction, one superblock per unit, in wavefront order.
 class EncDec final : public ParallelStage {
   public:
     explicit EncDec(SequenceControl const& sequence)
@@ -226,8 +218,6 @@ class EncDec final : public ParallelStage {
     mutable ObjectPool<ModeDecisionScratch> scratch_;
 };
 
-// Deblocking in two passes over the superblock rows: unit (row, 0) filters the row's vertical
-// edges and unit (row, 1) its horizontal edges, which reach into the row above.
 class Deblock final : public ParallelStage {
   public:
     explicit Deblock(SequenceControl const& sequence)
@@ -250,8 +240,8 @@ class Deblock final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// Each unit owns its statistics. Only finish decides the parameters and
-// saves them for later pictures, including pictures with no trials.
+// Each unit owns its statistics. Only finish decides the parameters and saves them, including
+// for pictures with no trials.
 template<class Scratch>
 class FilterSearch final : public ParallelStage {
   public:
@@ -292,8 +282,8 @@ class FilterSearch final : public ParallelStage {
     mutable ObjectPool<Scratch> scratch_;
 };
 
-// A filter whose superblock rows are independent of each other once the previous filter has
-// finished the picture (see `Codec/loop_filter.hpp`).
+// Superblock rows are independent once the previous filter has finished the picture
+// (Codec/loop_filter.hpp).
 class RowFilter : public ParallelStage {
   public:
     using Filter = void (*)(SequenceControl const&, PictureControl&, int);
@@ -324,7 +314,6 @@ class RowFilter : public ParallelStage {
     Filter filter_;
 };
 
-// Folds the coded samples of every plane into `digest`, four samples at a time.
 [[nodiscard]] uint64_t digest_samples(uint64_t digest, Picture const& picture) {
     for (int plane = 0; plane < picture.plane_count(); ++plane) {
         ConstPlaneView const view = picture.coded_plane(plane);
@@ -343,8 +332,8 @@ class RowFilter : public ParallelStage {
     return digest;
 }
 
-// The last in-loop filter. When it is done the reconstruction is final, so this stage publishes
-// it with the motion field to the pictures that refer to this one.
+// The last in-loop filter. The reconstruction is then final and is published with the motion
+// field.
 class Gdf final : public RowFilter {
   public:
     explicit Gdf(StageContext const& context)
@@ -394,8 +383,7 @@ class Gdf final : public RowFilter {
     ReconstructionQueue* reconstructions_;
 };
 
-// Writes the tile data, one tile per unit. It runs after the filters because their parameters
-// are coded inside the tiles.
+// Runs after the filters: their parameters are coded inside the tiles.
 class EntropyCoding final : public ParallelStage {
   public:
     explicit EntropyCoding(StageContext const& context)
@@ -411,8 +399,8 @@ class EntropyCoding final : public ParallelStage {
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        // The determinism digest needs the filtered samples even for all-intra.
-        // They are immutable after publication. Only finish needs the result.
+        // The determinism digest needs the filtered samples even for all-intra. They are immutable
+        // after publication; only finish needs the result.
         if (std::cmp_equal(row, sequence_.tiles.size())) {
             picture.digest = digest_samples(picture.digest, picture.reference->reconstruction());
             return;
@@ -427,8 +415,8 @@ class EntropyCoding final : public ParallelStage {
         }
     }
 
-    // The picture is coded: it gives back the coding state, lets go of its references, and
-    // then publishes its saved CDFs, which tells the picture manager it is finished.
+    // Lets go of its references, then publishes its saved CDFs, which tells the picture manager
+    // it is finished.
     void finish(PictureControl& picture) const override {
         SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
         choose_primary_reference(grid, picture);
@@ -447,11 +435,10 @@ class EntropyCoding final : public ParallelStage {
     }
 
   private:
-    // The primary reference by comparison (AVM encoder.c, the primary_ref_frame loop): where
-    // the tiles take fewer bytes from an alternative's CDFs than from the derived reference's,
-    // the frame signals the best alternative and its tiles are coded again from those CDFs,
-    // which also become the ones it saves. A tie keeps the earlier candidate. From level 3 of
-    // `primary_ref_search` the best alternative is signalled whatever the derived one takes.
+    // Primary reference by comparison (AVM encoder.c, the primary_ref_frame loop): fewer tile
+    // bytes selects an alternative, a tie keeps the earlier candidate, and the tiles are coded
+    // again from those CDFs, which it then saves. From level 3 of `primary_ref_search` the best
+    // alternative is signalled whatever the derived one takes.
     static void choose_primary_reference(SequenceControl const& grid, PictureControl& picture) {
         std::span const alternatives{picture.frame.primary_alternatives};
         CodingState const& coding = *picture.coding;
@@ -489,7 +476,6 @@ class EntropyCoding final : public ParallelStage {
     Pipeline& pipeline_;
 };
 
-// Emits packets in decode order, and hands the decisions mode decision collected to the sink.
 class Packetization final : public OrderedStage {
   public:
     Packetization(SequenceControl const& sequence, PacketQueue& output)

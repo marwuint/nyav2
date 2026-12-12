@@ -10,31 +10,15 @@
 //
 // AVX2 variants of `opfl_difference`, `opfl_gradients`, `refinemv_sad` and `apply_bawp`
 // (refinement.cpp is their specification).
-//
-// - `opfl_difference` is AVM's `av2_copy_pred_array_highbd_avx2`: the pair of predictions is
-//   interleaved, `madd` against (d0, -d1) gives d0 * p0 - d1 * p1, and the sign-magnitude
-//   rounding of 16-bit lanes brings both outputs down by the bit depth. Changes: the two
-//   outputs are views with their own strides (AVM's are packed arrays), AVM's clamp to
-//   +-OPFL_PRED_MAX is left out (the spec has none, and the values lie inside it), and a row
-//   takes 16, 8 and 4 samples a step in place of AVM's width 8 path and 16-sample tiles, so
-//   every width that is a multiple of 4 has the one path.
-// - `apply_bawp` is AVM's `av2_make_bawp_block_avx2`: a 32-bit multiply-add, an arithmetic
-//   shift, and an unsigned saturating pack. Changes: the clamp to the sample range is the
-//   saturating pack followed by `min_epu16` with the depth's largest sample, as AVM's,
-//   written for every depth, and rows take 16, 8 and 4 samples a step (AVM has a 4-wide path
-//   on four rows and an 8-wide one on two).
-// - `opfl_gradients` and `refinemv_sad` have no AVX2 routine in AVM or SVT-AV1 (AVM's
-//   `av2_bicubic_grad_interpolation_highbd_avx2` computes the gradients of the bicubic
-//   interpolation, a different stencil, and the refine-MV search's `get_refinemv_sad` is
-//   scalar), so both are from scratch. `refinemv_sad` is a row of 16-bit `abs` and `madd`
-//   against ones on every second row. `opfl_gradients` takes the five-tap stencil of the
-//   spec as `madd` against (42, -5) over the differences of the taps (so 16 bits hold the
-//   inputs, which are the |tmp| <= 768 values `opfl_difference` makes); along a column the
-//   taps are four rows, along a row they are shifted loads of the 16-sample unit with its
-//   first and last samples repeated twice on each side, which is what the spec's clamp to
-//   the unit does; the unit's end samples double (`madd` against twice the taps).
-//
-// A block whose width is not a multiple of 4 runs the scalar kernel (AV2 has none).
+// `opfl_difference` is AVM's av2_copy_pred_array_highbd_avx2. Outputs are views with their own
+// strides. No clamp to OPFL_PRED_MAX (the spec has none).
+// `apply_bawp` is AVM's av2_make_bawp_block_avx2. The clamp is a saturating pack, then
+// `min_epu16` with the depth's largest sample.
+// `opfl_gradients` and `refinemv_sad` have no AVX2 routine in AVM or SVT-AV1. Gradients are
+// `madd` against (42, -5); |tmp| <= 768, so 16 bits hold the inputs. Along a row the taps are
+// shifted loads with the first and last samples repeated, which is the spec's clamp; end
+// samples double.
+// A width that is not a multiple of 4 runs the scalar kernel.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx2.hpp"
@@ -52,8 +36,6 @@
 namespace nyav2::avx2 {
 
 namespace {
-
-// ---- opfl_difference ----
 
 // round2_signed of 16-bit lanes by `bits` (AVM's `round_power_of_two_signed_epi16`).
 [[nodiscard]] __m256i refine_round_signed_16(__m256i const v, int const bits) {
@@ -84,8 +66,6 @@ namespace {
     __m128i const hi = _mm_madd_epi16(_mm_unpackhi_epi16(p0, p1), pair);
     return _mm_packs_epi32(lo, hi);
 }
-
-// ---- opfl_gradients ----
 
 constexpr int refine_unit = opfl_grad_unit;
 

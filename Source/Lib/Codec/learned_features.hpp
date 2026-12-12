@@ -120,7 +120,6 @@ struct TxTypeNetInputs {
 // policy that cannot tell leaves the defaults, which are what AVM feeds its models when the
 // fact is missing.
 struct LearnedContext {
-    // The picture is an inter picture.
     bool inter_picture = false;
     // Whether the left and above neighbours exist and are intra blocks.
     bool left_intra = true;

@@ -19,57 +19,19 @@
 #include <optional>
 #include <span>
 
-// Rate-distortion optimised quantization: choosing the levels of one transform block by
-// D + lambda * R instead of rounding each coefficient on its own. Encoder-only code.
+// Levels of one transform block by D + lambda * R. Encoder-only.
 //
-// Four entry points share one block description (`RdoqBlock`) and one output:
-//  - `round_levels`: plain rounding with a dead zone per position (`RdoqBlock::rounding`). With
-//    TCQ it rounds to the nearer point of the quantizer the decoder's state selects. It is the
-//    baseline the searches never lose to, and what a fast preset (or a learned rounding model)
-//    uses instead of a search.
-//  - `rdoq_quantize`: the search without TCQ. Reverse scan, one survivor path, contexts exact
-//    for the path's own decisions; per coefficient the rounded level, the level below, zero
-//    and (by default) the level above; the end of block chosen by cost; an exact refinement of
-//    the first scan positions; parity hiding handled (see `rdoq_quantize`).
-//  - `tcq_quantize`: the Viterbi search over the eight TCQ states (AV2 spec 5.20.7.27
-//    `Tcq_Next_State`; a state's quantizer is its bit 1, spec 7.14.4). Each state keeps the levels
-//    of its own survivor path on the two anti-diagonals the luma 2D contexts read, so the rates are
-//    those of the path (see `tcq_quantize`).
-//  - `tcq_block_quantize`: the same search in a form made for vector code, with integer costs
-//    and two candidates per state (Quant/tcq_block_search.hpp names what it approximates).
+// A search returns the cheapest of its result, `round_levels` and the all-zero block, so it
+// never costs more than plain rounding under the same rate model. When `rounding` is set and
+// it is cheapest, the result is `RdoqChoice::Rounding` and `out` is unspecified. The
+// transform-type syntax is not in the rate (it depends on the end of block only through
+// `eob == 1` and `eob > 3`).
 //
-// Every entry point returns the levels, the end of block and the dequantised coefficients as
-// the decoder reconstructs them (`dequantize_coefficient`, and for TCQ the decoder's state
-// machine replayed over the returned levels), and the exact rate of the returned levels under
-// the rate tables (`coeff_rate`). The searches finish by comparing, at their exact cost, their
-// own result, `round_levels` and the all-zero block, and return the cheapest. So a search never
-// costs more than plain rounding under the same rate model, by construction.
+// |coeff| < 2^(bit depth + 8). Costs are int64 and do not overflow at 8 and 10 bits; at 12
+// bits they hold for |coeff| < 2^19.
 //
-// A caller that ran `round_levels` on the block before a search passes the cost it returned to
-// the search (`rounding`): the search then compares against that cost instead of rounding and
-// costing the block a second time. When rounding is the cheapest of the three, the search
-// returns `RdoqChoice::Rounding` with that cost and nothing else: no end of block, rate or
-// distortion, and `out` unspecified. The caller has all of those from `round_levels`. A sink
-// logs the levels of `out`, so it is not given with `rounding`.
-//
-// Cost. `rd_cost` (Codec/rd_cost.hpp) is avm-enc's RDCOST: `rate * rdmult / 512` (rounded) plus
-// 128 times the distortion, with the distortion `sum(((coeff - dqcoeff) << log_scale)^2)` at the
-// native bit depth (avm-enc `get_coeff_dist`). avm-enc passes its per-plane multiplier
-// (`av2_compute_rdmult_for_plane`, which carries the 4^(bit depth - 8) factor); mode decision
-// passes `rdoq_multiplier` of its own.
-//
-// Range. Coefficients are forward transform output: |coeff| < 2^(bit depth + 8). The costs are
-// int64 and do not overflow for 8 and 10 bits. At 12 bits they hold for |coeff| < 2^19.
-//
-// Not covered: forward skip coding (`useFsc`: identity luma with `fsc_mode`, or inter), luma
-// with `fsc_mode` (which the syntax codes only as forward skip) and lossless blocks; all are
-// preconditions. The transform type syntax between the end of block
-// and the levels is not in the rate (it depends on the end of block only through `eob == 1`
-// and `eob > 3`): the caller adds it.
-//
-// Ideas from avm-enc (`av2_optimize_txb_new` and `parity_hide_tb` in encodetxb.c, the TCQ
-// trellis in trellis_quant.c with its per-diagonal context tracking) and SVT-AV1
-// (`svt_av1_optimize_b`); the structure is this codebase's own.
+// avm-enc: `av2_optimize_txb_new`, `parity_hide_tb`, the trellis in trellis_quant.c.
+// SVT-AV1: `svt_av1_optimize_b`.
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
@@ -211,8 +173,7 @@ class RdoqSink {
     ~RdoqSink() = default;
 };
 
-// Scratch memory of the searches, one per thread (about 400 KB: allocate it once). The
-// searches allocate nothing.
+// Scratch of the searches, one per thread. The searches allocate nothing.
 struct RdoqWorkspace {
     // A levels buffer in the right padded layout of txb_context.hpp.
     using Levels = std::array<uint8_t, tx_pad_2d>;
@@ -222,10 +183,9 @@ struct RdoqWorkspace {
     TcqTrellis trellis;
     TcqScratch tcq;
     TcqBlockScratch tcq_block;
-    // The level buffers below, and those of `tcq`, are zero when no search runs. A workspace
-    // is value-initialized (`std::make_unique<RdoqWorkspace>()`), and a search clears the
-    // bytes it wrote before it returns, which costs what it wrote rather than a whole buffer
-    // per block. The other arrays carry nothing from one call to the next.
+    // The level buffers below, and those of `tcq`, start zero: a workspace is value-initialized.
+    // A search clears the bytes it wrote before it returns. The other arrays carry nothing
+    // from one call to the next.
     //
     // An all-zero buffer that nothing writes, the levels of the single path of
     // `rdoq_quantize`, and a scratch buffer.
@@ -268,8 +228,7 @@ enum class RdoqFacts : uint8_t {
     // It computes them.
     Compute,
     // They are in the workspace: the call before on it was `round_levels` with the workspace
-    // for this block (the same coefficients, quantizer and rate context). A checked build
-    // computes them again and compares.
+    // for this block (the same coefficients, quantizer and rate context).
     InWorkspace,
 };
 
@@ -281,21 +240,10 @@ struct RdoqKnown {
     RdoqFacts facts = RdoqFacts::Compute;
 };
 
-// The search without TCQ (`!block.rate->use_tcq`).
-//
-// In reverse scan order each coefficient chooses among the rounded level (nearest), the level
-// below, zero and the level above (`RdoqOptions::candidates`), by D + lambda * R with the
-// contexts of the levels already chosen (later in scan order): those are exact for the path.
-// Its effect on the contexts of the coefficients still to come is not counted there. Two paths
-// are kept: "nothing coded yet" and the best path with an end of block; at each coefficient,
-// ending the block there (the coefficients after it zero) replaces the second when cheaper. So
-// the end of block is chosen by cost. Then, without parity hiding, `refine_positions` re-tries
-// each early level one step closer to zero with the exact rates of everything it affects.
-//
-// Parity hiding (spec `isHidden`) is handled: when the path's other levels hide the DC parity,
-// the DC chooses among the levels of that parity with the hidden rate (`coeff_base_ph`). The
-// `parity_candidates` cheapest single changes of another level (which flip the parity or the
-// hiding itself) are tried against it, each with the DC chosen again, and the cheapest kept.
+// Reverse scan, without TCQ. Contexts are exact for levels already chosen, not for those still
+// to come. Two paths: nothing coded yet, and the best path with an end of block. Then
+// `refine_positions` re-tries each early level one step toward zero. Parity hiding (spec
+// `isHidden`): DC is chosen among the hidden parity (`coeff_base_ph`).
 RdoqResult rdoq_quantize(
     RdoqBlock const& block,
     RdoqOptions const& options,
@@ -307,28 +255,12 @@ RdoqResult rdoq_quantize(
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
     NY_PRE(sink == nullptr || !known.rounding);
 
-// The TCQ search (`block.rate->use_tcq`: luma, 2D transform class, no parity hiding).
-//
-// A Viterbi search in reverse scan order over the eight states. In each state, the candidates
-// are zero and the points of the state's quantizer around the coefficient (Q0 reconstructs
-// level L at L steps, Q1 at L - 1/2 steps); a level moves the path to
-// `next_tcq_state(state, level)`. The path cost is D + lambda * R; one survivor per state.
-// The end of block is a ninth, "nothing coded yet" path that can start a path in state 0 at
-// any coefficient. The trace back from the cheapest end state gives the levels.
-//
-// Contexts. The luma 2D `coeff_base` and `coeff_br` contexts of a coefficient on anti-diagonal
-// d read only levels on d + 1 and d + 2, and the 2D scan visits the anti-diagonals one after
-// the other. So at the start of each anti-diagonal, each state's survivor path is traced back
-// through the anti-diagonal just finished and its levels on the two that matter are written to
-// a buffer of its own; within the anti-diagonal a state uses the buffer of the state its path
-// had at the anti-diagonal's start (or an all-zero one when the path started inside it). The
-// rates are then exactly those of each path: the only approximation is Viterbi's, that a
-// survivor is chosen before the rates of the coefficients still to come are known (the
-// contexts they will have depend on the path). The escape predictor (`hr_level_avg`) is kept
-// per path too. `exact_tcq_contexts = false` gives every state the best state's buffer.
-//
-// The levels returned are dequantised by replaying the decoder's state machine over them; the
-// replay checks (`NY_ASSERT`) that it visits the states the trellis chose.
+// Viterbi over the eight TCQ states (spec 5.20.7.27 `Tcq_Next_State`, 7.14.4). Q0 reconstructs
+// level L at L steps, Q1 at L - 1/2. Luma 2D contexts on anti-diagonal d read only d + 1 and
+// d + 2, so each survivor is traced at the start of an anti-diagonal and the rates are those
+// of the path. The approximation is choosing the survivor before later rates are known.
+// `exact_tcq_contexts = false` gives every state the best state's buffer. Returned levels are
+// dequantised by replaying the decoder; the replay checks the states.
 RdoqResult tcq_quantize(
     RdoqBlock const& block,
     RdoqOptions const& options,
@@ -340,15 +272,8 @@ RdoqResult tcq_quantize(
     NY_PRE(out.qcoeff.size() == block.coeff.size() && out.dqcoeff.size() == block.coeff.size())
     NY_PRE(sink == nullptr || !known.rounding);
 
-// The whole-block search with TCQ (Quant/tcq_block_search.hpp): `tcq_quantize`'s search of
-// every position with two candidates per quantizer and each path's own contexts, on integer
-// costs of 16 bits per candidate. It has no options: `RdoqOptions` narrows a search by
-// position or by candidate, and this one pays for neither. On `rdoq_test`'s sweep its levels
-// cost 0.14% more than those of `tcq_quantize` with its full options. An encode at preset 8
-// with it takes 0.69 of the cycles for 0.2% BD-rate (ticket 90).
-//
-// Like the other searches it returns the cheapest of its own result, `round_levels` and the
-// all-zero block at their exact cost, and the replay checks the states it visits. Its scratch
+// Whole-block TCQ (`Quant/tcq_block_search.hpp`): two candidates, on 16-bit integer costs, with
+// no options. Returns the cheapest of its result, `round_levels` and the all-zero block. Scratch
 // is `RdoqWorkspace::tcq_block`, `alt_level` and `states`; it allocates nothing.
 RdoqResult
 tcq_block_quantize(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out, RdoqSink* sink = nullptr, RdoqKnown const& known = {}) NY_PRE(

@@ -100,8 +100,7 @@ void predict_tiles(
     }
 }
 
-// `predict_tiles` for a caller without a workspace. Kept out of line so that the frame of
-// `predict_block` stays small: a frame this large is probed page by page on every call.
+// Out of line so `predict_block`'s frame stays small.
 template<typename View>
 [[gnu::noinline]] void predict_with_stack_workspace(
     ConstPlaneView reference,
@@ -207,7 +206,6 @@ void convolve_vertical_compound(
     });
 }
 
-// AV2 spec 7.13.3.14, COMPOUND_AVERAGE.
 void compound_average(
     ConstInterPredView pred0,
     ConstInterPredView pred1,
@@ -230,8 +228,6 @@ void compound_average(
     }
 }
 
-// AV2 spec 7.13.3.17 with RefFrameWidth equal to FrameWidth, so xScale and yScale are
-// 1 << REF_SCALE_SHIFT.
 InterPosition inter_position(int x, int y, Mv mv, MvUnit unit, PlaneSubsampling sub) {
     constexpr int64_t scale = int64_t{1} << ref_scale_shift;
     constexpr int64_t half_sample = int64_t{1} << (subpel_bits - 1);

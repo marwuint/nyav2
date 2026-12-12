@@ -10,10 +10,8 @@
 #include <utility>
 #include <vector>
 
-// Motion field estimation (AV2 spec 7.9): projects the motion saved with the reference frames
-// onto the 8x8 grid of the current frame, and follows motion trajectories through them. The
-// result feeds the temporal candidates of find_mv_stack (7.12.2.7) and, after the TIP setup of
-// 7.10 (not here), TIP prediction.
+// Motion field estimation (AV2 spec 7.9) on the current frame's 8x8 grid. Temporal candidates
+// are find_mv_stack (7.12.2.7). TIP setup (7.10) is not here.
 namespace nyav2 {
 
 // The spec shifts signed magnitudes of at most 11 bits; C++20 defines it.
@@ -76,7 +74,7 @@ struct SavedMotionField {
 
 [[nodiscard]] bool saved_motion_field_valid(SavedMotionField const& saved);
 
-// The inputs of 7.9 that find_mv_stack does not read.
+// Inputs of AV2 spec 7.9.
 struct MotionFieldParams {
     int frame_width = 0; // FrameWidth
     int frame_height = 0; // FrameHeight
@@ -94,8 +92,7 @@ struct RecordedProjection {
     int target = -1;
 };
 
-// What the process did, for the tests: the projections it ran and how often each branch an
-// oracle has to reach was taken. No decoder output depends on it.
+// Counts of the branches 7.9 takes. No decoder output depends on them.
 struct MotionFieldTrace {
     static constexpr int max_projections = 4; // MFMV_STACK_SIZE
     std::array<RecordedProjection, max_projections> projections{};

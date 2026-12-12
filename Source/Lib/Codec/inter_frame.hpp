@@ -12,9 +12,7 @@
 #include <array>
 #include <bit>
 
-// The frame values of an inter frame that its blocks read: the block syntax's (AV2 spec 5.18.2,
-// 7.8) and motion vector prediction's (7.12), derived from the headers the stream carries, and
-// the find mode context process (7.11.2) that reads the decoded neighbours.
+// Block syntax (AV2 spec 5.18.2, 7.8) and motion vector prediction (7.12, 7.11.2).
 
 namespace nyav2 {
 
@@ -66,12 +64,9 @@ namespace nyav2 {
     InterpFilter frame_filter
 );
 
-// The interpolation filter of an inter picture whose references are reconstructed (AV2 spec
-// 5.18.5.1), by the picture's `inter_frame_filter`: the filter the level names, or the one of
-// EIGHTTAP and EIGHTTAP_SHARP with the least motion-compensated error. The error is measured on
-// the four 32x32 blocks of a sample of 64x64 areas: motion estimation finds each block's vector
-// in the nearest reference, and a sub-sample search with each filter refines it and gives that
-// filter's SAD. A tie keeps EIGHTTAP. `motion` is scratch.
+// Interpolation filter of an inter picture whose references are reconstructed (AV2 spec
+// 5.18.5.1): the named filter, or the better of EIGHTTAP and EIGHTTAP_SHARP by
+// motion-compensated error on a sample of 64x64 areas. A tie keeps EIGHTTAP. `motion` is scratch.
 [[nodiscard]] InterpFilter choose_interpolation_filter(
     SequenceControl const& sequence,
     PictureControl const& picture,

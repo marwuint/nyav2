@@ -31,9 +31,6 @@ int get_msb(int64_t value) {
 
 } // namespace
 
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.13.3.10, optflow difference process.
-
 void opfl_difference(
     ConstPlaneView pred0,
     ConstPlaneView pred1,
@@ -58,9 +55,6 @@ void opfl_difference(
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.13.3.11, compute gradient process.
 
 namespace {
 
@@ -102,9 +96,6 @@ void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.13.3.12, compute optflow motion vector process.
 
 namespace {
 
@@ -213,9 +204,6 @@ std::optional<MvPair> opfl_solve(
     };
 }
 
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.13.3.6, get_sad with downsampling.
-
 int refinemv_sad(ConstPlaneView pred0, ConstPlaneView pred1, BitDepth depth) {
     int sad = 0;
     for (int r = 0; r < pred0.height; r += 2) {
@@ -228,9 +216,6 @@ int refinemv_sad(ConstPlaneView pred0, ConstPlaneView pred1, BitDepth depth) {
     }
     return sad >> (bit_count(depth) - 8);
 }
-
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.13.3.1 to 7.13.3.14 for a refined compound block.
 
 namespace {
 
@@ -601,9 +586,6 @@ void predict_refined_compound(
     Refiner(block, mvs, pred0, pred1).run();
 }
 
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.13.3.25, block adaptive weighted prediction process.
-
 BawpParams bawp_params(
     ConstPlaneView current,
     ConstPlaneView reference,
@@ -617,10 +599,9 @@ BawpParams bawp_params(
     int const bw2 = std::min(limit, bw);
     int const bh2 = std::min(limit, bh);
     // The spec maps only 12 to 8 (width = bw2 == 12 ? 8 : bw2); a chroma side of 2 or 6 then
-    // gives a step of 0 and the spec's loop never ends. This rounds as AVM's
-    // blk_size_log2_bawp does, which equals the spec on every side the spec handles: below
-    // 3 no template, then 4, 8 and 16 (Docs/avm-spec-divergences.md). Sides are even, so the
-    // rounding never goes up and AVM's padding never applies.
+    // gives a step of 0 and the spec's loop never ends. This rounds as AVM's blk_size_log2_bawp
+    // does, which equals the spec on every side the spec handles: below 3 no template, then 4, 8
+    // and 16. Sides are even, so the rounding never goes up and AVM's padding never applies.
     auto const template_side = [](int side) {
         if (side < 3) {
             return 0;

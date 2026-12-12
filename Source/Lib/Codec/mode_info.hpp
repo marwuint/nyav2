@@ -103,10 +103,7 @@ inline constexpr size_t ist_choice_count = size_t{ist_set_count} * ist_kernel_co
     };
 }
 
-// What the bitstream says about one coded block. Mode decision fills it, entropy coding and
-// the in-loop filters read it, and later blocks read it as neighbour context.
-//
-// The mode fields are raw numbers until the mode enums are ported.
+// What the bitstream says about one coded block. Later blocks read it as neighbour context.
 // `BlockModeInfo::wedge` of a block that is not a wedge compound, and the bit of wedge_sign.
 // `refined_no_wedge` is a block without a wedge whose vectors the decoder refines
 // (use_refinemv): the record has no byte to spare, and such a block never has a wedge. Its
@@ -119,7 +116,6 @@ struct BlockModeInfo {
     uint16_t mi_row = 0;
     uint16_t mi_col = 0;
     BlockSize size = BlockSize::Invalid;
-    // How the parent was divided to produce this block.
     PartitionType partition = PartitionType::None;
     uint8_t mode = 0;
     // AngleDeltaY; AngleDeltaUV follows from it (AV2 spec 5.20.5.8).
@@ -149,8 +145,7 @@ struct BlockModeInfo {
     CflChoice cfl{};
 };
 
-// A picture holds a record per 4x4 position and plane group, so each byte costs 0.26 MB at
-// 1080p.
+// A picture holds a record per 4x4 position and plane group.
 static_assert(sizeof(BlockModeInfo) <= 40);
 
 [[nodiscard]] constexpr bool has_wedge(BlockModeInfo const& block) {
@@ -191,7 +186,6 @@ class ModeInfoGrid {
         return mi_cols_;
     }
 
-    // Forgets every block.
     void reset();
 
     // Registers a block and returns its record, with position and size filled in. The part of
@@ -229,8 +223,7 @@ class ModeInfoGrid {
     void forget_motion(BlockRect rect) NY_PRE(is_valid(rect.size));
 
     // The cell of a position, and the motion state of a cell: the unit, and the motion record
-    // of the block whose top-left lies there. Mode decision saves and restores them around
-    // its trials.
+    // of the block whose top-left lies there.
     [[nodiscard]] size_t cell(int mi_row, int mi_col) const {
         return (static_cast<size_t>(mi_row) * static_cast<size_t>(mi_cols_))
                + static_cast<size_t>(mi_col);
@@ -249,8 +242,7 @@ class ModeInfoGrid {
     // refine MV left there, which the saved motion field keeps (7.22, mvMethod 2). Written by
     // the final pass for every 8x8 position of a block with `has_refined_mvs`, and read only
     // there.
-    // The pages are untouched, so not resident, in a sequence without the tool: 16 bytes an
-    // 8x8 position, 0.5 MB at 1080p.
+    // The pages are untouched, so not resident, in a sequence without the tool.
     [[nodiscard]] std::array<Mv, 2>& refined_mv(int mi_row, int mi_col) NY_PRE(
         mi_row >= 0 && mi_row < mi_rows_ && mi_col >= 0 && mi_col < mi_cols_
     ) {

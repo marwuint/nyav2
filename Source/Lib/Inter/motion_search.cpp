@@ -25,8 +25,6 @@ namespace nyav2 {
 
 namespace {
 
-// --- Shared pieces ---------------------------------------------------------------------------
-
 // `rect` of the padded plane, in plane coordinates (0, 0 is the coded area's corner).
 ConstPlaneView padded_region(SearchPlane const ref, int x, int y, int width, int height) {
     return ref.padded.subview(x + ref.border_x, y + ref.border_y, width, height);
@@ -97,7 +95,6 @@ ClippedWindow clip_window(SearchWindow const& window, FullpelBounds const& bound
     };
 }
 
-// Evaluates `visit(mv)` for every vector of `window` inside `bounds`, in scan order.
 template<typename Visit>
 void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit visit) {
     ClippedWindow const clipped = clip_window(window, bounds);
@@ -108,7 +105,6 @@ void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit 
     }
 }
 
-// SAD + rate of one full-sample vector.
 struct FullpelEvaluator {
     SearchBlock block;
     SearchPlane ref;
@@ -149,8 +145,6 @@ SearchPlane search_plane(Picture const& picture, int const index) {
     };
 }
 
-// --- Full-sample search ------------------------------------------------------------------------
-
 FullpelMatch fullpel_search(
     SearchBlock const block,
     SearchPlane const ref,
@@ -179,8 +173,6 @@ FullpelMatch fullpel_search(
     return best.match;
 }
 
-// --- Multi-size search ---------------------------------------------------------------------
-
 GridBlocks aligned_grid_blocks(int const cols, int const rows, bool const halves) {
     GridBlocks blocks;
     auto const add = [&](int size_cols, int size_rows) {
@@ -207,11 +199,10 @@ GridBlocks aligned_grid_blocks(int const cols, int const rows, bool const halves
 
 namespace {
 
-// The full 64x64 areas of SuperblockMotion ask for just the aligned squares. Each
-// parent SAD is the sum of its four children at the same vector, as in SVT-AV1's
-// svt_ext_eight_sad_calculation_32x32_64x64_c, here in raster order at each size.
-// Even 4096 differences of 65535 fit uint32_t. Alternate rows have one common
-// positive weight, so apply it only to the winners.
+// Each parent SAD is the sum of its four children at the same vector, as in SVT-AV1's
+// svt_ext_eight_sad_calculation_32x32_64x64_c, in raster order at each size.
+// 4096 differences of 65535 fit uint32_t. Alternate rows share one positive weight, applied
+// only to the winners.
 struct SquareSearch {
     static constexpr size_t count = 64 + 16 + 4 + 1;
     std::array<uint32_t, count> costs{};
@@ -381,8 +372,6 @@ GridMatches multi_size_search(
     }
     return best;
 }
-
-// --- Hierarchical search -------------------------------------------------------------------
 
 MotionPyramid MotionPyramid::create(
     int const width,
@@ -568,8 +557,6 @@ HierarchicalMatches hierarchical_search(
     return centres;
 }
 
-// --- Pattern search ------------------------------------------------------------------------
-
 FullpelMatch pattern_search(
     SearchBlock const block,
     SearchPlane const ref,
@@ -611,11 +598,8 @@ FullpelMatch pattern_search(
     return best.match;
 }
 
-// --- Sub-sample search ---------------------------------------------------------------------
-
 namespace {
 
-// The prediction is made and compared in tiles of at most this side, so the buffers stay small.
 // Kernels are chosen from the whole block's size, so tiling does not change the prediction.
 constexpr int motion_tile_side = 64;
 // The candidates of a refinement step that lie in one column are predicted from one horizontal
@@ -624,12 +608,11 @@ constexpr int shared_pass_rows = 1;
 constexpr int motion_tile_rows = motion_tile_side + inter_extra_rows + shared_pass_rows;
 // The candidates scored together: a pattern's vectors around one centre.
 constexpr size_t subpel_batch = 16;
-// The vectors a search remembers it scored at a step. One it forgets is scored again, which
-// costs time and changes nothing.
+// Vectors remembered at a step. One forgotten is scored again and cannot change the result.
 constexpr size_t subpel_memory = 32;
 
-// The tile buffers of one search. Each tile's convolutions write the part of both buffers
-// that is then read, so neither is zeroed: 17 KB of stores per search would flush the L1 cache.
+// Each tile's convolutions write the part of both buffers that is then read, so neither is
+// zeroed.
 // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 struct SubpelScratch {
     std::array<InterIntermediate, static_cast<size_t>(motion_tile_rows) * motion_tile_side>
@@ -695,9 +678,7 @@ struct SubpelEvaluator {
         return compare(block.source, padded_region(ref, at.x0, at.y0, width, height));
     }
 
-    // Adds to `totals[m]` the distortion at `positions[m]` for each `m` of `members`. They lie in
-    // one column and start at most `shared_pass_rows` rows below `top`: each tile is filtered
-    // across once, and down once per member.
+    // Members lie in one column and start at most `shared_pass_rows` below `top`.
     void column(
         std::span<SubpelPosition const> const positions,
         std::span<uint8_t const> const members,
@@ -741,7 +722,6 @@ struct SubpelEvaluator {
         }
     }
 
-    // The distortion at each of `mvs`, at most `subpel_batch` of them.
     void distortions(std::span<Mv const> const mvs, std::span<MotionCost> const out) const {
         std::array<SubpelPosition, subpel_batch> positions{};
         std::array<bool, subpel_batch> done{};
@@ -757,8 +737,7 @@ struct SubpelEvaluator {
                 out[i] = full_sample(positions[i]);
                 continue;
             }
-            // The vectors after this one in its column that one pass reaches. `i` is the
-            // first of them left, so no other starts above `top` by more than the spread.
+            // No other vector in this column starts above `top` by more than the spread.
             int top = positions[i].y0;
             for (size_t j = i + 1; j < mvs.size(); ++j) {
                 if (!done[j] && !positions[j].full_sample()
@@ -861,7 +840,6 @@ struct SubpelSearch {
         return costs;
     }
 
-    // `SubpelShape::Pattern` around the best.
     void pattern_step(std::span<FullpelMv const> const pattern, int const step, int const moves) {
         start_step();
         for (int move = 0; move < moves; ++move) {
@@ -976,8 +954,6 @@ SubpelMatch subpel_search(
     }
     return search.best.match;
 }
-
-// --- Default candidate policy --------------------------------------------------------------
 
 SearchWindows default_search_windows(
     MotionPriorInputs const& inputs,

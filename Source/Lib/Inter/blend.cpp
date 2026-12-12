@@ -58,7 +58,6 @@ struct MaskRows {
 
 namespace {
 
-// One row of `blend_compound`.
 void blend_compound_row(
     std::span<Sample> out,
     std::span<InterPred const> row0,

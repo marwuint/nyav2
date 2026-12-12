@@ -8,19 +8,18 @@
 
 namespace nyav2 {
 
-// Whether the encoder hands the application a copy of every reconstructed picture. The
-// conformance harness compares those copies with what a decoder outputs.
+// Whether the encoder hands the application a copy of every reconstructed picture.
 enum class ReconstructionOutput : uint8_t {
     Disabled,
     Enabled,
 };
 
-// The final reconstruction of one picture, after the last in-loop filter. It is not part of the
-// packet: it exists to be compared with a decoder's output, and only when asked for.
+// The final reconstruction after the last in-loop filter. Separate from the packet, and only
+// when asked for.
 struct ReconstructedPicture {
     int64_t display_order = 0;
-    // The visible area of each plane in turn, row by row with no padding. Chroma planes follow
-    // luma; a monochrome picture has luma only.
+    // Visible area of each plane, row by row, no padding: chroma after luma, luma only when
+    // monochrome.
     std::vector<Sample> samples;
 };
 

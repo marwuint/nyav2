@@ -10,19 +10,11 @@
 // Derived from avm: avm_dsp/x86/convolve_avx2.h (highbd_comp_avg, highbd_convolve_rounding)
 // Derived from svt-av1: Source/Lib/ASM_AVX2/blend_a64_mask_avx2.c
 //
-// AVX-512 variants of the compound average, the compound mask blend and the inter-intra blend,
-// widening blend_avx2.cpp (the changes from AVM and SVT-AV1 are listed there); the scalar
-// kernels in convolve.cpp and blend.cpp are their specification. SVT-AV1's AVX-512 blends take
-// 8-bit samples. What the widening changes:
-// - A step is 32 samples: the compound predictions are two registers of 16 32-bit values, the
-//   result is clipped and packed to 16 bits with the lane order restored by one quadword
-//   permute. A row's last, partial step (and a block of 16 to 31 samples) is the same code
-//   under masks, kept out of the loop of full steps: masked loads of the 32-bit predictions
-//   and the mask bytes, and a masked store, replace the AVX2 steps of 8 and 4 samples and its
-//   scalar tail, so no width has a path of its own.
-// - The mask's weights of 32 columns are widened from bytes (`cvtepu8`), or averaged from two
-//   columns (and two rows) with `maddubs` as in AVX2.
-// - A block narrower than 16 samples runs the AVX2 variants.
+// AVX-512 variants of the compound average, the compound mask blend and the inter-intra blend
+// (AV2 spec 7.13.3.14 and 7.13.3.30); the scalar kernels in convolve.cpp and blend.cpp are
+// their specification. SVT-AV1's AVX-512 blends take 8-bit samples.
+// A partial step is a masked load and store, so nothing is read or written past the row.
+// Blocks narrower than 32 samples run the AVX2 variants.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -44,11 +36,9 @@ namespace nyav2::avx512 {
 
 namespace {
 
-// Samples a step, and the 32-bit values of a register.
 constexpr int blend512_step = 32;
 constexpr int blend512_half = 16;
 
-// The narrowest block of these variants.
 constexpr int blend512_min_width = 32;
 
 // The first `count` (0 to 32) 32-bit predictions at `p` in the two registers of a step, 16
@@ -106,7 +96,6 @@ void blend512_store_clip(Sample* dst, Blend512Pair v, __m512i max_value, int cou
     return _mm512_srai_epi32(sum, static_cast<unsigned>(shift));
 }
 
-// The loop of every blend over the rows' steps: full steps, then the last partial one.
 template<typename Step>
 void blend512_for_each_step(int width, Step const& f) {
     int c = 0;
@@ -119,8 +108,6 @@ void blend512_for_each_step(int width, Step const& f) {
 }
 
 } // namespace
-
-// --- compound_average ----------------------------------------------------------------------
 
 void compound_average(
     ConstInterPredView pred0,
@@ -173,8 +160,6 @@ void compound_average(
 
 namespace {
 
-// --- Mask weights --------------------------------------------------------------------------
-
 // The weights of the first `count` (1 to 32) columns of a plane row as 16-bit values. The mask
 // row `m` is the first of the rows that cover the plane row; the call reads exactly the
 // `count << sub.x` bytes the columns cover in each of its sub.y + 1 rows. A sample takes the
@@ -206,8 +191,6 @@ namespace {
     return _mm512_srli_epi16(_mm512_add_epi16(pairs, _mm512_set1_epi16(2)), 2);
 }
 
-// --- blend_compound ------------------------------------------------------------------------
-
 // The 32 16-bit weights of a step as two registers of 16 32-bit ones.
 [[nodiscard]] Blend512Pair blend512_widen_weights(__m512i w) {
     return {
@@ -216,7 +199,6 @@ namespace {
     };
 }
 
-// The blend of a step's 32 predictions under 32 mask weights.
 [[nodiscard]] Blend512Pair blend512_weighted_pair(
     Blend512Pair a,
     Blend512Pair b,
@@ -259,8 +241,6 @@ void blend512_blend_compound_rows(
         });
     }
 }
-
-// --- blend_inter_intra ---------------------------------------------------------------------
 
 // 16-bit samples in [0, 4095] and weights in [0, 64] let a `madd` form m * intra + (64 - m) *
 // inter on pairs of samples, as the high bit depth mask blend of AVM's SSE4.1 file does.

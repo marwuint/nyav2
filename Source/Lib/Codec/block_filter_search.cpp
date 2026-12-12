@@ -6,8 +6,6 @@
 
 namespace nyav2::decision {
 
-// Each survivor keeps one slot. Compare the three filters by luma SATD and mode
-// rate (including the filter context) before the exact stage tries the residual.
 void SuperblockSearch::choose_block_filters(PartitionBlock const& block) {
     auto& candidates = buffers_.inter_candidates;
     for (InterCandidate& candidate : candidates) {
@@ -25,7 +23,7 @@ void SuperblockSearch::choose_block_filters(PartitionBlock const& block) {
             }
         }
     }
-    // Only a few survivors. Keep ranking order on ties without a temporary buffer.
+    // Keep ranking order on ties without a temporary buffer.
     for (auto it = candidates.begin(); it != candidates.end(); ++it) {
         auto const pos = std::upper_bound(
             candidates.begin(),

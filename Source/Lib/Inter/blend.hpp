@@ -7,15 +7,11 @@
 
 namespace nyav2 {
 
-// The mask blend process of AV2 spec 7.13.3.30: two predictions combined with a mask.
-//
-// A mask has one weight per luma sample of the block, except the smooth inter-intra mask,
-// which has one per sample of the plane it is built for. The mask's subsampling says how many
-// mask weights cover one sample of the plane: a plane of `w` x `h` samples reads a mask of at
-// least `w << x` x `h << y` weights, and a sample takes the rounded average of the weights it
-// covers. The caller passes the subsampling of the plane for a mask built from luma (wedge or
-// difference weight mask, a chroma plane) and {0, 0} for luma or a smooth inter-intra mask.
-// A mask subsampled vertically only does not occur (there is no 4:4:0 stream).
+// AV2 spec 7.13.3.30. One weight per luma sample, except a smooth inter-intra mask has one
+// per sample of its plane. Subsampling is how many weights cover one plane sample: a plane of
+// `w` x `h` reads at least (`w << x`) by (`h << y`) weights, and a sample takes their rounded
+// average. Plane subsampling for a luma-built mask on chroma, {0, 0} for luma or a smooth
+// inter-intra mask. No vertically-only subsampling (no 4:4:0).
 [[nodiscard]] constexpr bool mask_subsampling_valid(PlaneSubsampling sub) {
     return plane_subsampling_valid(sub) && (sub.y == 0 || sub.x == 1);
 }
@@ -25,8 +21,6 @@ namespace nyav2 {
     return shift == 0 ? size : size * 2;
 }
 
-// True when `blend_compound` accepts these arguments: the two predictions have the size of
-// `dst`, and the mask covers it at the given subsampling. O(1).
 [[nodiscard]] constexpr bool blend_compound_args_valid(
     PlaneView dst,
     ConstInterPredView pred0,
@@ -52,8 +46,6 @@ void blend_compound(
     BitDepth depth
 ) NY_PRE(blend_compound_args_valid(dst, pred0, pred1, mask, mask_subsampling));
 
-// True when `blend_inter_intra` accepts these arguments: the intra prediction has the size of
-// `dst`, and the mask covers it at the given subsampling. O(1).
 [[nodiscard]] constexpr bool blend_inter_intra_args_valid(
     PlaneView dst,
     ConstPlaneView intra,
@@ -78,8 +70,7 @@ void blend_inter_intra(
     PlaneSubsampling subsampling
 ) NY_PRE(blend_inter_intra_args_valid(dst, intra, mask, subsampling));
 
-// The AVX2 variants (blend_avx2.cpp): the same contracts and output at every bit depth. Samples
-// lie in [0, max_sample(depth)], at most 12 bits.
+// Same contracts and output. Samples lie in [0, max_sample(depth)], at most 12 bits.
 namespace avx2 {
 
 void blend_compound(
@@ -100,8 +91,7 @@ void blend_inter_intra(
 
 } // namespace avx2
 
-// The AVX-512 variants (blend_avx512.cpp): the same contracts and output; blocks narrower than
-// 16 samples run the AVX2 ones.
+// Same contracts and output. Blocks narrower than 32 samples run the AVX2 variants.
 namespace avx512 {
 
 void blend_compound(

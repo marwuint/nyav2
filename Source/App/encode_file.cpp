@@ -111,7 +111,7 @@ template<typename T>
     return true;
 }
 
-// Calls `parse` on each `separator`-separated part of `text`, and fails on an empty part.
+// Fails on an empty part.
 template<typename Parse>
 [[nodiscard]] bool parse_list(std::string_view text, char separator, Parse parse) {
     return std::ranges::all_of(std::views::split(text, separator), [&](auto const part) {
@@ -120,7 +120,7 @@ template<typename Parse>
     });
 }
 
-// Exactly N `separator`-separated entries, each read by `parse` into the next element.
+// Exactly N entries.
 template<typename T, size_t N, typename Parse>
 [[nodiscard]] bool parse_fields(
     std::string_view text,
@@ -152,7 +152,6 @@ template<typename T, size_t N, typename Parse>
     });
 }
 
-// The value `names` gives `text`.
 template<typename T, size_t N>
 [[nodiscard]] bool parse_name(
     std::string_view text,
@@ -199,8 +198,7 @@ template<typename T, size_t N>
     });
 }
 
-// An in-loop filter option. `parse` reads the value into the configuration; the ranges are
-// checked when the encoder is created.
+// Ranges are checked when the encoder is created.
 struct FilterOption {
     std::string_view name;
     std::string_view value;
@@ -399,8 +397,6 @@ constexpr std::array<std::pair<std::string_view, QuantizerChoice>, 5> quantizer_
     },
 };
 
-// Mode decision's options: they fill `EncoderConfig::decisions` and the decision file paths.
-// An option of the prediction structure or the entropy state across frames.
 struct StructureOption {
     std::string_view name;
     std::string_view value;
@@ -1010,7 +1006,6 @@ constexpr std::array decision_options{
     },
 };
 
-// The options of rate control, scene detection and the key pictures.
 struct RateOption {
     std::string_view name;
     std::string_view value;
@@ -1194,8 +1189,7 @@ constexpr std::array rate_options{
     },
 };
 
-// Writes what mode decision reports: the decision maps of --decision-map-out and the log of
-// --decision-log. The encoder calls it from one thread at a time.
+// The encoder calls it from one thread at a time.
 class DecisionFiles final : public DecisionSink {
   public:
     [[nodiscard]] static std::expected<std::unique_ptr<DecisionFiles>, std::string> open(
@@ -1270,7 +1264,6 @@ class DecisionFiles final : public DecisionSink {
     std::ofstream log_;
 };
 
-// The decision maps of `path`.
 [[nodiscard]] std::expected<std::unique_ptr<StoredDecisionMaps>, std::string> read_decision_maps(
     std::string const& path
 ) {
@@ -1289,13 +1282,12 @@ class DecisionFiles final : public DecisionSink {
     return std::make_unique<StoredDecisionMaps>(std::move(*parsed));
 }
 
-// The decision maps a run reads and the files it reports to. Both outlive the encoder.
+// Both outlive the encoder.
 struct DecisionIo {
     std::unique_ptr<StoredDecisionMaps> maps;
     std::unique_ptr<DecisionFiles> files;
 };
 
-// Opens what `options` names and points `decisions` at it.
 [[nodiscard]] std::expected<DecisionIo, std::string> open_decision_io(
     EncodeOptions const& options,
     DecisionConfig& decisions
@@ -1308,7 +1300,7 @@ struct DecisionIo {
         }
         out.maps = std::move(*read);
         decisions.maps = out.maps.get();
-        // The maps are data the run reads, like the pictures: the stream follows from them.
+        // The stream follows from the maps.
         decisions.maps_reproducible = true;
     }
     if (!options.decision_map_output.empty() || !options.decision_log_path.empty()) {
@@ -1341,7 +1333,6 @@ void print_packet(Packet const& packet) {
     );
 }
 
-// `--tbr` and `--mbr` settled with `--rc` into the mode and its bitrate.
 [[nodiscard]] std::expected<void, std::string> settle_rate_control(EncodeOptions& options) {
     bool const targets = options.config.rate_control_mode == RateControlMode::Vbr
                          || options.config.rate_control_mode == RateControlMode::Cbr;
@@ -1383,8 +1374,8 @@ void print_packet(Packet const& packet) {
     return {};
 }
 
-// The pictures the encoder will get: those the file holds (0 when it cannot tell), or fewer
-// on request. A rate target is met over them.
+// Pictures in the file, 0 when it cannot tell, or fewer on request. A rate target is met over
+// them.
 [[nodiscard]] int64_t picture_count(int64_t in_file, int64_t limit) {
     if (limit == 0) {
         return in_file;
@@ -1451,7 +1442,7 @@ void print_packet(Packet const& packet) {
     return {};
 }
 
-// The file of `--stats`: a record per packet. Without a path it does nothing.
+// A record per packet. Without a path it does nothing.
 class PassStatsFile {
   public:
     explicit PassStatsFile(std::string const& path)
@@ -1478,7 +1469,7 @@ class PassStatsFile {
         });
     }
 
-    // Whether everything was written. A file that did not open wrote nothing.
+    // True when everything was written. A file that did not open wrote nothing.
     [[nodiscard]] bool close() {
         if (!wanted_) {
             return true;
@@ -1492,7 +1483,6 @@ class PassStatsFile {
     std::ofstream file_;
 };
 
-// Hands every reconstruction the encoder has finished to the writer, if there is one.
 [[nodiscard]] std::expected<void, std::string> write_reconstructions(
     Encoder& encoder,
     std::optional<ReconstructionWriter>& writer
@@ -1508,7 +1498,7 @@ class PassStatsFile {
     return {};
 }
 
-// The IVF file the stream goes to, or nothing when `path` is empty.
+// Nothing when `path` is empty.
 [[nodiscard]] std::expected<std::optional<IvfWriter>, std::string> open_stream(
     std::string const& path,
     Y4mInfo const& info

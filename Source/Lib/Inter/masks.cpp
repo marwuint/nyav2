@@ -15,7 +15,7 @@ namespace nyav2 {
 
 namespace {
 
-// ----- Wedge mask tables, as defined in 7.13.3.27 -----
+// AV2 spec 7.13.3.27.
 
 // The spec's wedge angle names are the angle in degrees.
 enum WedgeAngle : uint8_t {
@@ -115,7 +115,7 @@ static_assert(wedge_codebook.size() == wedge_count);
     return weight * 4;
 }
 
-// ----- Intra mode variant mask table, as defined in 7.13.3.29 -----
+// AV2 spec 7.13.3.29.
 
 constexpr int ii_weights_size = 128;
 

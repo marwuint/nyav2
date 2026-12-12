@@ -11,10 +11,6 @@
 namespace nyav2 {
 
 // Speed preset, 0 (slowest, best compression) to 13 (fastest), numbered as in SVT-AV1.
-//
-// Only `speed_features.cpp` and the code that parses the user's configuration may name this
-// type; `lint` enforces it. Everything else reads the feature levels derived from it, so
-// tuning a preset never means editing search code.
 struct Preset {
     int value = 8;
 };
@@ -101,35 +97,25 @@ struct PictureTraits {
     uint8_t temporal_layer = 0;
 };
 
-// Feature levels of one picture. 0 turns a tool off. A higher level searches more. The
-// meaning of each level belongs to the code that reads it: the pruning knobs (`intra_*`,
-// `tx_*`, `*_partition_*`) are read only by the `preset` candidate policy
-// (`Codec/candidate_policy.cpp`), never by the search itself.
+// Feature levels of one picture. 0 turns a tool off; a higher level searches more.
 struct PictureFeatures {
-    // Extended partition types to test: 0 none, 1 adds the 3-way types, 2 adds the 4-way types.
-    // Only where the sequence turns them on.
+    // 0 none, 1 the 3-way types, 2 the 4-way types, only where the sequence turns them on.
     uint8_t ext_partition_level = 0;
-    // HORZ and VERT, the only way down the tree below 128x128. 0: a quadtree (a square is
-    // coded whole or split by HORZ into rectangles that split into squares). From 1 a
-    // rectangle may be coded whole, and the split that makes it thinner is tried 1 never, 2
-    // one level below a square block, 3 two levels, 4 at every level.
+    // 0: quadtree only below 128. 1-4: a rectangle may be coded whole; the thinner split is
+    // tried never, one level below a square, two levels, or at every level.
     uint8_t rect_partition_level = 1;
     // 1: stop trying partitions of a block once PARTITION_NONE codes no coefficient.
     uint8_t partition_early_exit = 0;
-    // How cheap a PARTITION_NONE without coefficients must be to end the search
-    // (`partition_early_exit`; avm-enc's partition_search_breakout): 0 any; 1 to 3 at most
-    // about 8, 4 or 2 bits per sample at the search's lambda. An inter skip that leaves a large
-    // error behind is no reason to stop splitting.
+    // 0 any cost; 1 to 3 at most about 8, 4 or 2 bits per sample at the search's lambda
+    // (avm-enc partition_search_breakout, with `partition_early_exit`), and an inter skip that
+    // leaves a large error is no reason to stop splitting.
     uint8_t partition_exit_cost = 0;
-    // A partition of several blocks abandoned once its blocks before the last cost more per
-    // sample than the best partition so far, scaled (SVT-AV1's early_exit_th, the ticket's
-    // "first children already cost more than the parent"): 0 never; 1 to 3 at 7/8, 3/4 or 5/8
-    // of it.
+    // 0 never; 1 to 3 abandon a multi-block partition once the blocks before the last cost more
+    // than 7/8, 3/4 or 5/8 of the best so far per sample (SVT-AV1 early_exit_th).
     uint8_t partition_child_exit = 0;
-    // The block sides motion estimation predicts for each area of an inter picture: an aligned
-    // square is predicted whole where its squared SAD per sample is at most a fraction of the
-    // squared error a bit is worth at the search's lambda. 0 no prediction; 1 to 3 at 1, 2 or 4
-    // times that error.
+    // 0 no prediction; 1 to 3 predict an aligned square of an inter picture whole where its
+    // squared SAD per sample is at most 1, 2 or 4 times the squared error a bit is worth at the
+    // search's lambda.
     uint8_t partition_depth_prediction = 0;
     // The depths searched around the predicted sides (SVT-AV1's depth refinement), as levels
     // below the finest and above the coarsest side predicted over the block: 0 every depth;
@@ -140,20 +126,17 @@ struct PictureFeatures {
     // much smaller (avm-enc's adaptive partition search order, SVT-AV1's s_depth): 0 off; 1
     // both at most a quarter of its side; 2 both at most half of it; 3 either at most half.
     uint8_t partition_none_skip = 0;
-    // Rectangles only where motion estimation points at them, in inter pictures: a rectangle is
-    // coded whole only where the aligned squares that tile it match with one reference and
-    // vectors within a tolerance while the quadrants of the square it lies in do not; a split
-    // into rectangles is tried only where one of them is such a rectangle, and a square splits
-    // only in the directions that lead to one (HORZ when none does). 0 off; 1 to 3 a tolerance
-    // of 2, 1 or 0 full samples.
+    // 0 off; 1 to 3, in inter pictures, code a rectangle whole only where the aligned squares
+    // that tile it match one reference within 2, 1 or 0 full samples while the quadrants of its
+    // square do not, try a rectangular split only for such a rectangle, and split a square only
+    // toward one (HORZ when none does).
     uint8_t partition_rect_motion = 0;
-    // The partition model asked after PARTITION_NONE of a block at least 32 samples wide and
-    // high (avm-enc's partition MLP, Codec/learned_models.hpp): the search of the block ends
-    // there when the model scores NONE above every other partition. 0 off; from 1 the lead NONE
-    // needs, `level - 1` eighths of a logit. Intra and inter pictures take their own ladders.
+    // 0 off; from 1 end the search after PARTITION_NONE of a block at least 32 wide and high
+    // when the partition model (avm-enc partition MLP) scores NONE ahead of every other
+    // partition by `level - 1` eighths of a logit, with separate intra and inter ladders.
     uint8_t partition_none_stop = 0;
 
-    // Blocks with a side of 128. 1 tries them, 2 forces them wherever legal.
+    // Blocks with a side of 128: 1 tries them, 2 forces them wherever legal.
     uint8_t large_blocks = 0;
     // Try secondary transforms on the winning primary only, above an EOB threshold.
     uint8_t ist_group_pruning = 0;
@@ -200,11 +183,9 @@ struct PictureFeatures {
     // Secondary transforms of intra luma blocks, where the sequence turns IST on: 0 none; 1 the
     // three kernels of the most probable set; 2 of the three most probable sets; 3 of every set.
     uint8_t intra_ist_level = 1;
-    // Intra blocks of inter pictures (SVT-AV1's intra levels by picture type and its mode
-    // decision class and candidate thresholds). The intra levels above take their own ladders
-    // in inter pictures.
-    // 1: the search tries a block's inter candidates before its intra modes, so the intra search
-    // is bounded by the best inter cost, which also competes in its plain-transform stage.
+    // 1: try inter candidates before intra modes, so the intra search is bounded by the best
+    // inter cost, which also competes in the plain-transform stage; inter pictures take their
+    // own ladders for the intra levels above.
     uint8_t intra_after_inter = 0;
     // Luma modes: 0 every mode the levels above allow; 1 DC, SMOOTH, V and H; 2 DC only.
     uint8_t intra_mode_reduction = 0;
@@ -225,10 +206,9 @@ struct PictureFeatures {
     uint8_t tx_partition_level = 1;
     // Primary transform types: 0 DCT_DCT only, 1 two, 2 four, 3 every type of the set.
     uint8_t tx_type_level = 1;
-    // Primary transform types chosen by AVM's transform type networks where they cover the
-    // transform size (both sides at most 16), for inter blocks and for intra blocks: 0 the
-    // fixed list of `tx_type_level`; from 1 DCT_DCT and that many other types, the networks'
-    // best, never more types than the fixed list has. A larger transform keeps the fixed list.
+    // 0 the fixed list of `tx_type_level`; from 1, for inter and for intra blocks whose sides
+    // are both at most 16, DCT_DCT and that many other types from AVM's transform type networks,
+    // never more than the fixed list, and a larger transform keeps the fixed list.
     uint8_t tx_type_net_inter = 0;
     uint8_t tx_type_net_intra = 0;
     // 1: stop trying transform types of a block once one codes no coefficient.
@@ -264,11 +244,10 @@ struct PictureFeatures {
     // Pairs of the ranked references the inter search tries as compounds (the plain average);
     // 0 turns reference_select off.
     uint8_t inter_compound_count = 2;
-    // Joint refinement of a compound's vectors (`inter_tool_plan`), in the prediction-cost
-    // stage: each new vector searched again against the other list's prediction. 0 none: the
-    // pair takes each reference's NEWMV vector; 1 the best NEW_NEWMV candidate within 10% of
-    // the best candidate; 2 the best two within 25%, NEW_NEARMV and NEAR_NEWMV as well;
-    // 3 every such candidate, NEW_NEWMV twice round.
+    // Each new vector is searched again against the other list's prediction: 0 none, the pair
+    // taking each reference's NEWMV vector; 1 the best NEW_NEWMV within 10% of the best
+    // candidate; 2 the best two within 25%, plus NEW_NEARMV and NEAR_NEWMV; 3 every such
+    // candidate, NEW_NEWMV twice round.
     uint8_t inter_joint_search = 0;
     // Compound weights (cwp_idx, `inter_tool_plan`), tried in the prediction-cost stage on the
     // NEAR_NEARMV candidates nearest the best: 0 none; 1 the best pair, the weights in the
@@ -279,11 +258,10 @@ struct PictureFeatures {
     // 1 the best pair and its best wedge; 2 the best two pairs, two wedges each; 3 every
     // pair, four wedges each.
     uint8_t inter_wedge_level = 0;
-    // Refine MV (use_refinemv, `inter_tool_plan`): the decoder searches a compound's vectors
-    // again, a tile of 16x16 at a time, where the two references lie at equal distances on
-    // either side of the frame. 0 none; 1 NEAR_NEARMV only, which the syntax refines without
-    // a flag; 2 the best compound with a new vector, within 10% of the best candidate, is
-    // also tried refined; 3 every such compound.
+    // The decoder re-searches a compound's vectors a 16x16 tile at a time where the two
+    // references lie at equal distances on either side of the frame: 0 none; 1 NEAR_NEARMV
+    // only, which the syntax refines without a flag; 2 also the best compound with a new vector
+    // within 10% of the best candidate; 3 every such compound.
     uint8_t inter_refinemv_level = 0;
     bool inter_intra = false;
     bool switchable_filter = false;
@@ -297,18 +275,15 @@ struct PictureFeatures {
     uint8_t inter_ref_frame_mvs = 1;
     // FrameMvPrecision: 0 one sample, 1 half, 2 quarter, 3 eighth.
     uint8_t inter_mv_precision = 2;
-    // interpolation_filter of an inter frame. 0 to 3 are that value: EIGHTTAP, EIGHTTAP_SMOOTH,
-    // EIGHTTAP_SHARP, BILINEAR. From 4 it is the one of EIGHTTAP and EIGHTTAP_SHARP with the
-    // least motion-compensated error on a sample of blocks (`choose_interpolation_filter`):
-    // those of every fourth 64x64 area of every fourth row at 4, every second of every second
-    // row at 5 and every area at 6.
+    // 0 to 3 are EIGHTTAP, EIGHTTAP_SMOOTH, EIGHTTAP_SHARP, BILINEAR; from 4,
+    // `choose_interpolation_filter` picks EIGHTTAP or EIGHTTAP_SHARP by motion-compensated error
+    // on every fourth 64x64 of every fourth row at 4, every second of every second row at 5, and
+    // every area at 6.
     uint8_t inter_frame_filter = 0;
-    // primary_ref_frame of an inter frame, the reference whose saved CDFs it starts from: 0 the
-    // one the decoder derives; from 1 the one whose CDFs code the frame's tiles in the fewest
-    // bytes, among the derived one and the decoder's second choice at 1, and among every
-    // inter reference at 2. Each candidate costs one more pass of the tile writer. 3 signals
-    // the best of the other inter references even where the derived one is cheaper: it loses
-    // bytes, and exists so that tests reach the signalled header.
+    // 0 the reference the decoder derives; 1 the cheaper of that and the decoder's second choice
+    // by tile bytes; 2 the cheapest of every inter reference; 3 the best other inter reference
+    // even where the derived one is cheaper, so tests can reach the signalled header, and each
+    // candidate costs one more pass of the tile writer.
     uint8_t primary_ref_search = 0;
     // The search of DfDeltaQ (`preset_deblock_plan` in Codec/filter_search.hpp): 0 the
     // configured offsets, 1 to 4 a search on more pictures, rows and offsets.
@@ -344,7 +319,6 @@ struct FeatureOverride {
 // The most overrides a configuration carries.
 inline constexpr size_t max_feature_overrides = 16;
 
-// Shared by the command line, its help and the encoder configuration check.
 struct FeatureOption {
     std::string_view name;
     uint8_t PictureFeatures::* field;

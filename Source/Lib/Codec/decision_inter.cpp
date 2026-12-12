@@ -120,7 +120,6 @@ namespace {
     )];
 }
 
-// The full-sample vector nearest to `mv`.
 // Whole samples, rounded to the nearest and half away from zero.
 [[nodiscard]] FullpelMv fullpel(Mv const mv) {
     auto const round = [](int32_t v) {
@@ -268,7 +267,7 @@ std::array<InterNeighbours, 2> SuperblockSearch::inter_neighbours(
             MvRefBlock const* const at = motion_grid_.block_at(row, col);
             // Every position add_neighbor reads is decoded.
             NY_ASSERT(at != nullptr);
-            [[assume(at != nullptr)]]; // for -Wnull-dereference when contracts are off
+            [[assume(at != nullptr)]];
             size_t const cell = grid(row, col);
             return inter_neighbour(
                 context_.has(cell, CellFlag::SkipMode),
@@ -814,7 +813,6 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     bool fixed
 ) {
     InterOutcome luma_out;
-    // TxTypes at the block's top left, which its chroma transforms take.
     TxType first_coded = TxType::DctDct;
     if (fixed) {
         Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, leaf.tx_partition));

@@ -13,8 +13,6 @@ namespace nyav2 {
 
 namespace {
 
-// --- Deblocking ---------------------------------------------------------------------------------
-
 // The bits of df_delta_q_present and df_delta_q for one offset whose value without the syntax
 // element would be `inferred` (deblocking_filter_params, 5.18.5.2).
 [[nodiscard]] int offset_bits(int offset, int inferred, int par_bits) {
@@ -34,8 +32,6 @@ void keep_better(Scored& best, Scored const& candidate) {
         best = candidate;
     }
 }
-
-// --- CDEF ---------------------------------------------------------------------------------------
 
 constexpr std::array<uint8_t, 4> secondary_strengths{0, 1, 2, 4};
 
@@ -84,8 +80,7 @@ struct StrengthList {
     std::array<uint8_t, cdef_max_strengths> chroma{};
 };
 
-// The per-group tables of one setting of cdef_on_skip_txfm_frame_enable, and the search of
-// lists over them.
+// Per-group error tables for one cdef_on_skip_txfm_frame_enable setting.
 class ListSearch {
   public:
     ListSearch(CdefDecisionInput const& input, CdefDecisionScratch& scratch, bool on_skip)
@@ -106,7 +101,6 @@ class ListSearch {
         return fixed_error_;
     }
 
-    // The error of every unit left unfiltered.
     [[nodiscard]] uint64_t unfiltered_error() const {
         uint64_t total = fixed_error_;
         for (size_t g = 0; g < group_count_; ++g) {
@@ -149,7 +143,6 @@ class ListSearch {
         return best;
     }
 
-    // The rate of the groups' indexes under `list`.
     [[nodiscard]] int64_t index_rates(StrengthList const& list) const {
         int64_t rate = 0;
         for (size_t g = 0; g < group_count_; ++g) {
@@ -366,7 +359,6 @@ DeblockingParams choose_deblocking(
     }
     RdCost const luma_off = rd_cost(rdmult, Rate::bits(0), stats[0]);
 
-    // Each chroma plane by itself: its best offset, or unfiltered.
     std::array<Scored, 2> chroma;
     std::array<RdCost, 2> chroma_off{};
     std::array<bool, 2> chroma_on{};
@@ -394,7 +386,6 @@ DeblockingParams choose_deblocking(
             plane_count > 1 && !list.empty() && chroma[plane].cost <= chroma_off[plane];
     }
 
-    // Chroma can be filtered only with luma: luma goes off if that is cheaper in all.
     RdCost with_luma = luma.cost;
     RdCost without_luma = luma_off;
     if (plane_count > 1) {

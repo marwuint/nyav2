@@ -526,7 +526,6 @@ class TileWriter {
         return choice.direction;
     }
 
-    // The neighbours whose modes give the contexts of the block's intra mode syntax.
     [[nodiscard]] auto mode_neighbours(PartitionBlock const& block) const {
         return intra_mode_neighbours(
             block.mi_row,

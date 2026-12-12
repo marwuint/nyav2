@@ -13,8 +13,6 @@
 #include <utility>
 #include <vector>
 
-// See Codec/decision_search.hpp for how the search works.
-
 namespace nyav2 {
 
 namespace {

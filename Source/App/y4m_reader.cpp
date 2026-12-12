@@ -81,7 +81,6 @@ template<typename T>
     return Ratio{.num = *num, .den = *den};
 }
 
-// Reads one '\n'-terminated line, at most max_line_length bytes long, without the newline.
 [[nodiscard]] std::expected<std::string, std::string> read_line(
     std::istream& in,
     std::string_view what
@@ -102,8 +101,7 @@ template<typename T>
     }
 }
 
-// Parses the tags of a YUV4MPEG2 header line. Tags are space-separated, each starts with a
-// one-letter key. Unknown keys are errors.
+// Space-separated tags, each a one-letter key. Unknown keys are errors.
 [[nodiscard]] std::expected<Y4mInfo, std::string> parse_header(std::string_view line) {
     if (!has_tag(line, magic)) {
         return std::unexpected{std::string{"not a YUV4MPEG2 stream"}};
@@ -197,8 +195,6 @@ template<typename T>
     return plane.width == width && plane.height == height;
 }
 
-// Reads `plane.height` rows of little-endian samples (one byte at 8-bit, two otherwise) and
-// widens them to Sample.
 [[nodiscard]] std::expected<void, std::string> read_plane(
     std::istream& in,
     PlaneView plane,
@@ -273,7 +269,6 @@ std::expected<Y4mReader, std::string> Y4mReader::open(std::string const& path) {
         return std::unexpected{info.error()};
     }
     Y4mReader reader{std::move(stream), *info};
-    // The rest of the file is frames: a "FRAME\n" tag and the samples of every plane.
     std::streampos const start = reader.stream_.tellg();
     reader.stream_.seekg(0, std::ios::end);
     std::streampos const end = reader.stream_.tellg();

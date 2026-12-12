@@ -13,25 +13,11 @@ namespace nyav2 {
 
 namespace {
 
-// Takes pictures in in decode order and starts each one when the pictures it refers to are
-// published: their reconstructions after the in-loop filters, and the saved CDFs of those its
-// entropy state starts from after entropy coding. It is the only stage that waits for anything
-// but its own input.
-//
-// Taking a picture in applies its decoded picture buffer update (`ReferenceManager`), in decode
-// order, so what a picture refers to never depends on timing. Only the moment it starts does,
-// and a picture may start before pictures that precede it in decode order.
-//
-// The manager takes a picture in only while fewer than `SequenceControl::decode_window`
-// pictures are in flight from the earliest one not finished on. Everything a picture in flight
-// can hold then comes from the slots before the earliest one or from the window itself, which
-// bounds the reference entries and reconstructions in use (see `SequenceControl`), so starting
-// a picture never finds either pool empty.
-//
-// It also runs the rate controller (Codec/rate_control.hpp), in decode order: each picture taken
-// in gets its quantizer base, and each finished picture's size goes back to the controller.
-// Where the controller decides from the sizes of the pictures before, the manager takes the
-// picture in only once all of them are coded, so the decision does not depend on timing.
+// Admitted in decode order once referenced reconstructions and saved CDFs are published, and
+// only while fewer than `SequenceControl::decode_window` pictures are in flight, so the pools
+// are not empty. The decoded-picture-buffer update and the rate controller
+// (Codec/rate_control.hpp) run in that order; a quantizer that needs earlier sizes waits until
+// those pictures are coded.
 class PictureManager final : public OrderedStage {
   public:
     PictureManager(SequenceControl const& sequence, EncoderPools& pools)
@@ -73,8 +59,7 @@ class PictureManager final : public OrderedStage {
             PicturePtr picture = std::move(arrived_.front());
             arrived_.pop_front();
             PoolPtr<ReferenceEntry> entry = pools_.reference_entries.try_acquire();
-            // The window bounds the entries in use. Not a contract: with contracts ignored the
-            // compiler would see a null dereference.
+            // The window bounds the entries in use.
             if (!entry) {
                 std::unreachable();
             }
@@ -182,8 +167,8 @@ class PictureManager final : public OrderedStage {
     ReferenceManager references_;
     RateController rate_;
     bool ended_ = false;
-    // In decode order: pictures not taken in yet, the entries of the pictures in flight from the
-    // earliest one not finished on, and the pictures taken in that have not started.
+    // In decode order: pictures not taken in yet, entries in flight from the earliest unfinished
+    // one, then pictures taken in that have not started.
     std::deque<PicturePtr> arrived_;
     std::deque<PoolRef<ReferenceEntry const>> in_flight_;
     std::vector<PicturePtr> waiting_;

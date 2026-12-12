@@ -489,7 +489,7 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     ChromaChoice best;
     bool first = true;
     BestState saved;
-    // Codes one candidate from the checkpoint. Returns its cost.
+    // Codes one candidate from the checkpoint.
     auto const attempt = [&](UvPredictionMode uv, Rate rate, CflChoice cfl) {
         if (!first) {
             restore_checkpoint(saved);

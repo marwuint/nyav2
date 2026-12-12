@@ -78,7 +78,6 @@ int64_t SuperblockSearch::predict(
         return residual_sse(place, prediction);
     }
     if (inter_block_) {
-        // The transform block's part of the block's inter prediction.
         auto const p = static_cast<size_t>(place.plane);
         int const stride = block_width(block.size) >> ss_x(place.plane);
         int const x = place.x - ((block.mi_col >> ss_x(place.plane)) * 4);
@@ -460,7 +459,6 @@ namespace {
     return static_cast<size_t>(tx_width(size)) * static_cast<size_t>(tx_height(size));
 }
 
-// Empties `Buffers::quantized_tx`.
 void clear_quantized(ModeDecisionScratch::Buffers& buffers) {
     buffers.quantized_tx.clear();
     buffers.quantized_residual.clear();
@@ -851,8 +849,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     if (tx.rounded.empty() && !tx.tried_dct) {
         static_cast<void>(first_tx_pass(tx, TxChoice{}));
     }
-    // The trellis runs on empty roundings too: skipping them (as svt-av1 does) saves 2% of the
-    // time at preset 8 and costs 0.5% BD-rate, 1.8% on one clip (ticket 63).
+    // The trellis runs on empty roundings too; skipping them costs rate.
     if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
         refine_order(tx.rounded, survivors, &RoundedTx::cost);

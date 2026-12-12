@@ -19,8 +19,7 @@
 #include <span>
 #include <utility>
 
-// Warped motion: the affine model, its shear decomposition, the local least squares fit, and
-// the two warp filters (AV2 spec 7.13.3.19 to 7.13.3.24).
+// Warped motion (AV2 spec 7.13.3.19 to 7.13.3.24).
 //
 // The spec's arithmetic shifts signed values (Round2 of negative sums, arithmetic right
 // shifts of positions); C++20 defines both.
@@ -138,9 +137,9 @@ struct Divisor {
 
 } // namespace detail::warp
 
-// AV2 spec 7.13.3.21, setup_shear. AVM: av2_get_shear_params, without its scaled reference
-// case, which the caller decides (`uses_extended_warp`). Defined in warp.cpp so that the
-// variant files (warp_avx2.cpp), which include this header, do not emit a copy of it.
+// AV2 spec 7.13.3.21, setup_shear. AVM: av2_get_shear_params, without its scaled-reference
+// case (`uses_extended_warp`). Defined in warp.cpp so a variant file that includes this header
+// does not emit a copy.
 [[nodiscard]] ShearParams setup_shear(WarpModel const& model) NY_PRE(warp_model_in_range(model));
 
 // AV2 spec 7.13.3.23, reduce_warp_model. AVM: av2_reduce_warp_model.
@@ -189,8 +188,7 @@ struct WarpSample {
 
 // AV2 spec 7.13.3.23, the warp estimation process after find warp samples: the least squares
 // fit of a model to `samples` that moves the centre of `block` by `mv` (1/8 luma samples).
-// The result is reduced
-// and carries its translation. AVM: av2_find_projection.
+// The result is reduced and carries its translation. AVM: av2_find_projection.
 [[nodiscard]] WarpModel estimate_local_warp(
     std::span<WarpSample const> samples,
     WarpBlock block,
@@ -199,17 +197,13 @@ struct WarpSample {
 
 // AV2 spec 7.13.3.24 from extendWarpParams on: the model that continues `neighbour` across the
 // block's top edge (`neighbour_is_above`) or left edge and moves the centre of the block by
-// `mv` (1/8 luma samples). Choosing the neighbour and its parameters is the caller's. AVM:
-// av2_extend_warp_model.
+// `mv` (1/8 luma samples). AVM: av2_extend_warp_model.
 [[nodiscard]] WarpModel extend_warp_model(
     WarpModel const& neighbour,
     bool neighbour_is_above,
     WarpBlock block,
     Mv mv
 ) NY_PRE(warp_block_valid(block));
-
-// ---------------------------------------------------------------------------------------------
-// Prediction
 
 // Reference scaling factors of spec 7.13.3.17 (xScale, yScale), in 1 / 2^ref_scale_shift.
 // AV2 allows a reference from half to 16 times the frame size, so a factor lies in
@@ -239,8 +233,7 @@ struct RefScale {
 }
 
 // The reference samples one 8x8 unit of an extended warp may read, inclusive, in samples of
-// the plane (spec 7.13.3.20, the bounding box). The caller derives it from the unit's motion
-// vector; it must lie inside the reference plane.
+// the plane (spec 7.13.3.20, the bounding box). It must lie inside the reference plane.
 struct WarpBox {
     int first_x = 0;
     int first_y = 0;
@@ -323,9 +316,6 @@ void warp_extended(
     InterRounding rounding
 ) NY_PRE(extended_warp_args_valid(ref, model, target, scale, boxes, rounding));
 
-// The two warp filters `warp_predict` runs: the scalar kernels by default, the encoder's
-// dispatch table's when it passes them (`warp_kernels` in Kernel/kernel_table.hpp; Inter cannot
-// include Kernel).
 struct WarpKernels {
     void (*affine)(ConstPlaneView, WarpModel const&, WarpTarget const&, InterRounding) =
         warp_affine;
@@ -367,7 +357,7 @@ void warp_predict(
     WarpKernels const& kernels = {}
 ) NY_PRE(warp_predict_args_valid(ref, model, target, scale, boxes, rounding));
 
-// The AVX2 variants (warp_avx2.cpp): the same contracts and output at every bit depth.
+// Same contracts and output at every bit depth.
 namespace avx2 {
 
 void warp_affine(

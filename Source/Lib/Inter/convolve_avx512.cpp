@@ -14,28 +14,14 @@
 // (CONVOLVE_HORIZ_FILTER_6TAP and _4TAP), av2/common/filter.h (get_filter_tap)
 //
 // AVX-512 variants of the sub-pixel filter passes (AV2 spec 7.13.3.18); the scalar kernels in
-// convolve.cpp are their specification, and convolve_avx2.cpp, which this file widens, has the
-// changes from SVT-AV1 that both share (separate passes with no offset, the tap count from the
-// kernel's zero end taps, no access outside the views).
-//
-// SVT-AV1's AVX-512 convolutions (convolve_avx512.c, convolve_2d_avx512.c, jnt_convolve_*) take
-// 8-bit samples: their loads, their `maddubs` and their packs do not carry to 16-bit samples
-// and the 32-bit `InterPred`, so the arithmetic is the AVX2 highbd routines' (`madd` of
-// sample pairs against coefficient pairs, two rounds to 32 bits), on 512-bit registers. What the
-// widening changes:
-// - A strip is 32 columns of one row, not 8 columns of two. Four 128-bit lanes each take eight
-//   columns: the horizontal pass loads samples 0 to 31 and samples 8 to 39 of the row into two
-//   registers, which are upstream's two halves of a row (`r0`, `r1`) in every lane, and runs
-//   upstream's even and odd outputs per lane unchanged. The vertical passes interleave pairs
-//   of rows (`unpacklo` and `unpackhi`) in the same lanes. A row that ends inside a strip is
-//   loaded and stored under a mask, so nothing outside a view is touched and a width that is
-//   not a multiple of 32 has no path of its own.
-// - The vertical passes slide the window one output row at a time, interleaving each new
-//   pair of rows once and using it by all four taps pairs that contain it (AVX2 does two
-//   output rows a step on the two halves of a register).
-// - The horizontal pass packs the even and odd results with one `packs` and one byte shuffle
-//   where AVX2 has two `packs` and an unpack.
-// - Blocks narrower than 32 samples run the AVX2 variants.
+// convolve.cpp are their specification. Shared with convolve_avx2.cpp: no offset, tap count from
+// zero end taps, no access outside the views.
+// SVT-AV1's AVX-512 convolutions take 8-bit samples, so this is the AVX2 highbd arithmetic
+// (`madd` of sample pairs, two rounds to 32 bits) on 512-bit registers.
+// A row that ends inside a strip is loaded and stored under a mask, so nothing outside a view
+// is touched.
+// The horizontal pass packs even and odd results with one `packs` and one byte shuffle.
+// Blocks narrower than 32 samples run the AVX2 variants.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -52,14 +38,13 @@
 #include <cstring>
 
 // The intrinsics are the point of an AVX-512 file.
-// Register arrays are C arrays as upstream's: std::array drops __m512i's alignment attribute.
+// C arrays keep __m512i alignment; std::array drops it.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {
 
 namespace {
 
-// Columns a strip covers.
 constexpr int strip = 32;
 
 [[nodiscard]] constexpr size_t as_size(int v) {
@@ -122,8 +107,8 @@ struct Rounding {
     }
 };
 
-// Upstream's "Horizontal filter" block for one lane: `r0` holds samples 0 to 7 of the lane's
-// eight columns and `r1` samples 8 to 15. Returns the eight outputs, in order, in every lane.
+// `r0` holds samples 0 to 7 of the lane's eight columns and `r1` samples 8 to 15. The eight
+// outputs are in order in every lane.
 template<int Taps>
 [[nodiscard]] __m512i horizontal_lanes(
     __m512i r0,
@@ -196,10 +181,9 @@ void convolve_horizontal_taps(
     }
 }
 
-// Upstream's "Vertical filter" block for one strip, one output row at a time. `lo[t]` and
-// `hi[t]` hold rows i + t and i + t + 1 of the intermediate array interleaved (columns 0 to 3
-// and 4 to 7 of every lane), t = 0 to Taps - 2; the output row i takes the pairs t = 0, 2, ...
-// `Store` takes the two rounded results (columns 0 to 3 and 4 to 7 of every lane) of row i.
+// `lo[t]` and `hi[t]` hold rows i + t and i + t + 1 interleaved (columns 0 to 3 and 4 to 7 of
+// every lane), t = 0 to Taps - 2; row i takes pairs t = 0, 2, .... `Store` takes columns 0 to 3
+// and 4 to 7 of row i.
 template<int Taps, typename Store>
 void vertical_strip(
     ConstInterIntermediateView src,

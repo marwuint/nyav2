@@ -12,30 +12,12 @@
 // (svt_av1_highbd_warp_affine_avx2: the same routine, the one AVM's file descends from)
 //
 // AVX2 variants of the two warp filters (AV2 spec 7.13.3.19 and 7.13.3.20); the scalar kernels
-// in warp.cpp are their specification. What the port changes:
-// - The spec's values carry no offset, so the unsigned offsets upstream adds to keep its
-//   16-bit intermediate positive (`offset_bits_horiz`, `res_add_const`, the `res_sub_const`
-//   undone at the end) are gone; the intermediate is signed 16 bits and the packs are signed
-//   (`packs_epi32`). It lies in [-6015, 22395] for the block warp and [-3455, 19835] for the
-//   extended one at every bit depth, so 16 bits hold it. The result is the 32-bit `InterPred`
-//   of the spec: the single and the compound rounding differ only in the shifts and neither
-//   clips, so upstream's compound / average / single stores are one store of the rounded sum.
-// - Upstream reads past the block's reference rows (16 samples at ix4 - 7, shuffled with
-//   `warp_pad_left` and `warp_pad_right` where the window crosses the plane). A unit whose
-//   window lies inside the plane takes the same loads; any other unit copies the clamped
-//   window into a small stack array, which the same code then reads. The two shuffle tables
-//   are not needed. The window is the 17 samples the two shifted loads touch, so the inside
-//   test is stricter than upstream's by two columns.
-// - The four horizontal and four vertical branches on alpha, beta, gamma and delta of upstream
-//   (each a copy of the loop) are one loop that prepares the coefficients once or per row
-//   according to beta and delta. The coefficients of equal filters (`alpha == 0`,
-//   `gamma == 0`) use the one-filter preparation as upstream's do, with
-//   `_mm256_shuffle_epi32` in place of its four byte-shuffle masks.
-// - A unit narrower than 8 stores its four columns only (the block's width is a multiple of 4).
-// - The extended warp has an AVX2 file in neither SVT-AV1 nor AVM: AVM's SSE4.1 routine, whose
-//   intrinsics are VEX encoded here. It reads 16 bytes of an extended filter, which has 6
-//   taps (12 bytes) here, so the filter is loaded in two parts. A scaled block runs the scalar
-//   kernel, as AVM's does (it has no SIMD version of the scaled filter).
+// in warp.cpp are their specification.
+// No unsigned offset; signed 16-bit intermediate, ranges [-6015, 22395] and [-3455, 19835];
+// 32-bit InterPred result, no clip.
+// A window that is not inside the plane is copied clamped; no read past the plane.
+// Extended warp is the SSE4.1 routine, VEX-encoded; 6-tap filter loaded in two parts; scaled
+// blocks use the scalar kernel.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx2.hpp"
@@ -51,7 +33,7 @@
 #include <span>
 
 // The intrinsics are the point of an AVX2 file.
-// Register arrays are C arrays as upstream's: std::array drops __m256i's alignment attribute.
+// C arrays keep __m256i alignment; std::array drops it.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -87,8 +69,6 @@ alignas(32) constexpr std::array<uint8_t, 32> shuffle_input_mask{
     0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15,
     0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15,
 };
-
-// --- Block warp ----------------------------------------------------------------------------
 
 // The filter of every column is the one at `s >> warpeddiff_prec_bits`:
 // c0 c1 c0 c1 ... | c2 c3 c2 c3 ... | c4 c5 ... | c6 c7 ..., each in both lanes.
@@ -282,7 +262,6 @@ void affine_unit(
     __m256i coeffs[8];
     __m256i src[8];
 
-    // Horizontal filter, rows -7 to the last row the unit's vertical filter reads.
     bool const inside = ix4 - 7 >= 0 && ix4 - 7 + affine_window <= ref.width;
     bool coeffs_ready = false;
     for (int k = -7; k < unit.height; ++k) {
@@ -310,7 +289,6 @@ void affine_unit(
         tmp[k + 7] = filter_src_pixels_horiz_avx2(src, coeffs, round_horiz, reduce_bits_horiz);
     }
 
-    // Vertical filter.
     bool const same_rows = delta == 0;
     if (same_rows) {
         prepare_coeffs(sy4, gamma, coeffs);
@@ -345,8 +323,6 @@ void affine_unit(
         );
     }
 }
-
-// --- Extended warp -------------------------------------------------------------------------
 
 // The 6 taps of an extended filter as 8 values, the last two zero, from the 12 bytes of a
 // filter without reading past it.
@@ -485,8 +461,8 @@ void ext_unit(
     __m128i coeff[3];
     ext_highbd_filter_coeff(offs_x, coeff);
 
-    // Horizontal filter. If every sample of a row, once clamped, comes from one column, the
-    // filter is skipped: the taps sum to 128.
+    // If every sample of a row, once clamped, comes from one column, the filter is skipped: the
+    // taps sum to 128.
     bool const inside = ix4 - 4 >= box.first_x && ix4 + 4 <= box.last_x;
     for (int k = -4; k < 5; ++k) {
         Sample const* const row =
@@ -514,7 +490,6 @@ void ext_unit(
         tmp[k + 4] = _mm_packs_epi32(tmp[k + 4], tmp[k + 5]);
     }
 
-    // Vertical filter.
     ext_highbd_filter_coeff(offs_y, coeff);
     __m128i const shuffle_mask = xx_loadu_128(shuffle_pattern.data());
     // s00 s10 s01 s11 s02 s12 s03 s13

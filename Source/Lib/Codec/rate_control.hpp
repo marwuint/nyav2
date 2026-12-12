@@ -62,7 +62,7 @@ struct LayerOffsets {
     std::array<int, max_hierarchical_levels> layers{};
 };
 
-// The offsets of a prediction structure, from the measured table in `rate_control.cpp`. When
+// The offsets of a prediction structure, from the table in `rate_control.cpp`. When
 // every picture is a key (`key_interval` 1) none is offset.
 [[nodiscard]] LayerOffsets layer_offsets(StructureConfig const& structure) NY_PRE(
     is_valid(structure)
@@ -172,63 +172,24 @@ void pad_cbr(
     std::vector<uint8_t>& unit
 );
 
-// The rate controller of the bitrate modes. It lives in the picture manager, which calls it
-// in decode order.
+// Called in decode order. A decision reads the sizes of every picture before it.
 //
-// The rate model. A picture's size is predicted from its class (a key, or an inter picture of
-// a temporal layer), its first-pass cost per block and its quantizer index:
-//     bits = overhead + blocks * (cost per block + floor) * 2^(level - slope * qindex)
-// Bits fall with the quantizer at a rate that depends on the content: by half for each
-// doubling of the step for most pictures, and three times as fast where a picture is noise
-// that a coarser step stops coding (ticket 88 measured both on the 1080p clips). So each class
-// keeps a point and two slopes, not a factor. The point is the level at the quantizer index
-// the class last coded at, corrected by half of each coded picture's error in log2 as x264's
-// predictors (ratecontrol.c, update_predictor) and libaom's rate correction factors are. The
-// less of a picture's predicted size the first pass measured, the less of its error the level
-// takes: a black picture teaches nothing. The slopes are the one below the point and the one
-// above it, each learned between two pictures coded at least 8 indices apart. What makes one
-// layer steeper below a quantizer than its constants is noise, which every layer has, so the
-// other inter classes take the excess too. A class starts from measured constants, and an
-// inter class that has coded nothing takes the mean distance of the other inter classes from
-// theirs. A scene cut starts every class from its constants again. Everything is integer, so
-// the decisions are the same on every machine.
+// bits = overhead + blocks * (cost per block + floor) * 2^(level - slope * qindex).
+// Each class keeps a point and two slopes, in integers, so decisions match on every machine.
+// The point is the level at the last quantizer, corrected by half of each picture's log2 error
+// (x264 `update_predictor`, libaom's rate correction factors). A picture whose first pass
+// measured little of its size moves the level less. Slopes are learned between pictures at
+// least 8 indices apart. A scene cut restores every class to its constants.
 //
-// `Vbr` and `CappedCrf` decide at the pictures `rate_decision_at` names: the first of a
-// mini-GOP in decode order and the pictures of the layers below the top two. Each waits for the
-// sizes of the pictures before it, the most expensive of the mini-GOP. For a decision, picture
-// decision and initial rate control list the pictures known then
-// (`PictureControl::rate_horizon`): the rest of the mini-GOP and the lookahead behind it. The
-// controller picks the `--qp` base at which the model predicts that a window of pictures meets
-// its budget: the listed mini-GOP, then pictures like the first listed inter mini-GOP up to the
-// window's end, and the keys the key interval places there. The window is the rest of the
-// stream when its length is known, else the key interval or four seconds, and its budget is its
-// share of the bitrate less what the stream is over so far. So a key is paid for over the
-// window, not by the mini-GOP after it, and a wrong prediction is corrected over the window,
-// not at once: between corrections the stream is coded as constant quality is, with the layer
-// table and the temporal dependency model on top of the chosen base. A decision lowers the base
-// by a bounded step, because the model is least reliable at quantizers finer than it has seen.
-// `CappedCrf` takes the coarser of that base and `--qp`, and banks nothing while it is under
-// the cap.
+// `CappedCrf` takes the coarser of the chosen base and `--qp`. A decision lowers the base by a
+// bounded step: the model is least reliable at quantizers finer than it has seen. VBV removes
+// one temporal unit per decode tick, then refills; a picture may not cost more than the level
+// before removal. It is a fixed-cadence encoder constraint, not AV2 Annex E, and a picture can
+// still underflow.
 //
-// VBV for VBR with a peak and for capped CRF. The channel delivers at most max_rate
-// (the cap for capped CRF) and idles at capacity. Starting at initial_ms, remove one
-// complete temporal unit at each decode tick, then refill for one frame period. Thus no
-// picture may cost more than the level before removal. Before each decision simulate the
-// mini-GOP with a margin for size error and raise its base until every removal fits. The
-// actual sizes update the level, including any debt. This is a fixed-cadence encoder
-// constraint, not AV2 Annex E signalling or level verification. A prediction error or
-// even the coarsest quantizer costing too much can still cause a reported underflow.
-//
-// `Cbr` decides at every picture, with the target size and the buffer of libaom's one-pass
-// CBR (av1_calc_pframe_target_size_one_pass_cbr, av1_calc_iframe_target_size_one_pass_cbr,
-// update_buffer_level): the picture's share of the bitrate, moved by up to half with the
-// buffer's distance from its optimal level. The base is the one at which a period of the
-// low-delay layers meets that target per picture, made coarser until the picture itself is
-// predicted to take at most half of what the buffer holds, or a quarter for the first picture
-// of its class, whose size nothing has checked the model against. A key takes that much.
-//
-// Determinism. A decision reads the sizes of every picture before it in decode order, and
-// the picture manager takes such a picture in only when they are all known.
+// `Cbr` follows libaom's one-pass CBR (`av1_calc_pframe_target_size_one_pass_cbr`,
+// `av1_calc_iframe_target_size_one_pass_cbr`, `update_buffer_level`): the picture's share of
+// the bitrate, moved by up to half with the buffer.
 class RateController {
   public:
     RateController(RateControlConfig const& config, BitDepth depth);

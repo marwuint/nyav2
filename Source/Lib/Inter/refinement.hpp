@@ -14,32 +14,10 @@
 #include <optional>
 
 // Decoder-side refinement of a compound inter prediction, and block adaptive weighted
-// prediction:
-// - optical flow (AV2 spec 7.13.3.8 to 7.13.3.12): a bilinear prediction from each reference,
-//   their gradients, a least squares solve per 4x4 or 8x8 sub-block for a vector offset in
-//   1/16 of a sample, then the prediction of each sub-block with the refined vectors;
-// - refine-MV (7.13.3.3 to 7.13.3.6): per 16x16 luma tile, a search of integer offsets in
-//   [-2, 2] that moves the two vectors in opposite directions, scored by the SAD of the two
-//   bilinear predictions;
-// - BAWP (7.13.3.25 and 7.13.3.26): a linear model fitted to the row above and the column
-//   left of the block in the current and the reference picture, applied to the prediction.
-//
-// What a caller provides:
-// - Both tools of a compound block: the block's position and size in the plane, its two
-//   vectors (Mvs[ candRow ][ candCol ], 1/8 luma), the coded planes of both references
-//   (RefMiCols * MI_SIZE >> subX by RefMiRows * MI_SIZE >> subY, as `predict_inter` takes
-//   them), the order hint distances to both references (relative_dist( OrderHint,
-//   OrderHints[ refFrames[ i ] ] )) and whether the search may keep the centre
-//   (!is_switchable_refinemv()). Luma before chroma: chroma reads the vectors luma stored in
-//   `RefinedMvs`. The result is the spec's Preds[ 0 ] and Preds[ 1 ]; the caller combines them
-//   (COMPOUND_AVERAGE with `compound_average`).
-// - BAWP: the reconstructed current plane around the block (the row above and the column
-//   left, CurrFrame before loop filtering), the reference plane (or the current plane for
-//   intra block copy), the block's prediction, whether the above and left neighbours are
-//   available, and for chroma the luma alpha (BawpAlpha).
-//
-// Not here: TIP (7.13.3.2 and the build TIP paths), reference scaling (every reference has the
-// current frame's size), and the imp_msk_bld border-aware blend.
+// prediction: optical flow (AV2 spec 7.13.3.8 to 7.13.3.12), refine-MV (7.13.3.3 to 7.13.3.6),
+// and BAWP (7.13.3.25 and 7.13.3.26).
+// Not here: TIP (7.13.3.2), reference scaling (every reference has the current frame's size),
+// and the imp_msk_bld border-aware blend.
 
 // Shifts of signed sums and positions are the spec's arithmetic shifts (floor).
 // NOLINTBEGIN(bugprone-signed-bitwise)
@@ -59,7 +37,6 @@ inline constexpr int opfl_mv_max = (1 << 17) - 1;
 // OPFL_GRAD_UNIT: the gradient stencil does not reach across these squares of the block.
 inline constexpr int opfl_grad_unit = 16;
 
-// MAX_LS_BITS.
 inline constexpr int max_ls_bits = 26;
 
 // The luma tile of refine-MV (16 >> subX by 16 >> subY in a chroma plane), and its search
@@ -69,9 +46,6 @@ inline constexpr int refinemv_search_range = 2;
 
 // One vector per reference list (the spec's mvs[ 2 ], candMvs, offsetMvs).
 using MvPair = std::array<Mv, 2>;
-
-// ---------------------------------------------------------------------------------------
-// Optical flow kernels.
 
 // The order hint distances of 7.13.3.9, reduced to 1 or 2 with their ratio's sign and order.
 struct OpflDistances {
@@ -105,10 +79,8 @@ struct OpflDistances {
 }
 
 // The tmp, pDiff, xGrad and yGrad values of 7.13.3.10 and 7.13.3.11. With reduced distances
-// (|d0| + |d1| <= 3) and samples scaled to 8 bits, tmp spans at most 768 values and
-// |tmp| <= 768, |pDiff| <= 256, and a gradient, whose positive stencil weights sum to at most
-// 2 * 42, satisfies |gradient| <= 84 * 768 / 128 = 504 (`refinement_oracle` checks it), so
-// 16 bits hold them.
+// (|d0| + |d1| <= 3) and samples scaled to 8 bits: |tmp| <= 768, |pDiff| <= 256,
+// |gradient| <= 504, so 16 bits hold them.
 using OpflValue = int16_t;
 using OpflView = BasicPlaneView<OpflValue>;
 using ConstOpflView = BasicPlaneView<OpflValue const>;
@@ -182,9 +154,6 @@ void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) NY_PRE(
     OpflDistances dist
 ) NY_PRE(opfl_solve_args_valid(x_grad, y_grad, pdiff, dist));
 
-// ---------------------------------------------------------------------------------------
-// Refine-MV kernel.
-
 // The search scores blocks of 12 or 20 samples a side (an 8 or 16 tile and 2 on each side).
 [[nodiscard]] constexpr bool refinemv_sad_args_valid(ConstPlaneView pred0, ConstPlaneView pred1) {
     return pred0.width >= 1 && pred0.width <= refinemv_tile_side + (2 * refinemv_search_range)
@@ -197,9 +166,6 @@ void opfl_gradients(ConstOpflView tmp, OpflView x_grad, OpflView y_grad) NY_PRE(
 [[nodiscard]] int refinemv_sad(ConstPlaneView pred0, ConstPlaneView pred1, BitDepth depth) NY_PRE(
     refinemv_sad_args_valid(pred0, pred1)
 );
-
-// ---------------------------------------------------------------------------------------
-// Reference areas.
 
 // RefFirstX, RefFirstY, RefLastX and RefLastY of 7.13.3.5: the samples a prediction may read.
 struct InterReferenceArea {
@@ -245,9 +211,6 @@ struct RefinementKernels {
     OpflGradientsFn opfl_gradients = nyav2::opfl_gradients;
     RefinemvSadFn refinemv_sad = nyav2::refinemv_sad;
 };
-
-// ---------------------------------------------------------------------------------------
-// Refinement of a compound block.
 
 // The vectors the refinement leaves for each 4x4 luma unit of the block, counted from the
 // block's top-left unit (the spec's RefineMvs, OpflMvs and MvDeltas):
@@ -338,9 +301,6 @@ struct SubblockSize {
 void predict_refined_compound(RefinedCompoundBlock const& block, RefinedMvs& mvs, InterPredView pred0, InterPredView pred1) NY_PRE(refined_compound_block_valid(block)) NY_PRE(
     pred0.width == block.width && pred0.height == block.height
 ) NY_PRE(pred1.width == block.width && pred1.height == block.height);
-
-// ---------------------------------------------------------------------------------------
-// Block adaptive weighted prediction.
 
 // The fixed point of alpha: alpha 1 << bawp_shift keeps the prediction's scale.
 inline constexpr int bawp_shift = 8;
@@ -466,8 +426,7 @@ void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
 
 using ApplyBawpFn = void (*)(PlaneView, BawpParams, BitDepth);
 
-// The AVX2 variants (refinement_avx2.cpp): the same contracts and results, for the inputs
-// the notes name.
+// Same contracts and results.
 namespace avx2 {
 
 void opfl_difference(
@@ -493,7 +452,6 @@ void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(
 
 } // namespace avx2
 
-// The AVX-512 variant (refinement_avx512.cpp).
 namespace avx512 {
 
 void apply_bawp(PlaneView prediction, BawpParams params, BitDepth depth) NY_PRE(

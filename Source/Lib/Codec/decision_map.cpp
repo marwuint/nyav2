@@ -556,8 +556,6 @@ MotionCentres MapPolicy::motion_centres(MotionFeatures const& features) const {
     return out;
 }
 
-// The file.
-
 namespace {
 
 void put_u8(std::vector<uint8_t>& out, uint8_t value) {

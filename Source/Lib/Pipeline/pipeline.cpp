@@ -46,13 +46,10 @@ void ParallelStage::finish(PictureControl& /*picture*/) const {}
 
 namespace {
 
-// Keep the manager and preparation of newly released pictures from waiting
-// behind all the superblocks of an older picture. Lower layers unlock more
-// pictures. Within a layer, advance the least advanced wavefront first.
+// The picture manager and newly released pictures must not wait behind every superblock of an
+// older picture. Lower layers, then the least advanced wavefront, go first.
 [[nodiscard]] TaskPriority priority(int workers, size_t stage, int64_t order, int layer, int step) {
-    // Small pools can stay busy draining older pictures first. Spreading
-    // eight workers across all eight coding states touched 217 MiB more
-    // at 1080p without a measurable improvement in throughput.
+    // Small pools stay busy draining older pictures first.
     if (workers <= 8) {
         return {.stage = static_cast<int32_t>(stage), .order = order};
     }
@@ -70,10 +67,6 @@ namespace {
     return {.stage = static_cast<int32_t>(stage), .order = order};
 }
 
-// Units that become ready when `unit` finishes. Wavefront: the one to its right and the one
-// below and to its left; in the last column the unit below waits for it too, having no unit
-// above right. TwoPass: a first pass unit releases the second pass of its row and of the row
-// below.
 template<typename Visit>
 void for_each_dependent(WorkShape shape, int unit, Visit visit) {
     int const row = unit / shape.cols;
@@ -222,8 +215,7 @@ void Pipeline::schedule_locked(size_t stage) {
     );
 }
 
-// Runs an ordered stage until it has nothing to do. `running` keeps a second drain of the same
-// stage from starting, so the stage needs no lock of its own. Stage code runs unlocked.
+// `running` keeps a second drain from starting, so stage code runs unlocked.
 void Pipeline::drain(size_t stage) {
     Node& node = nodes_[stage];
     StageEmitter out(*this, stage);
@@ -325,8 +317,8 @@ void Pipeline::run_unit(Job& job, int unit) {
 void Pipeline::release_unit(Job& job, int unit) {
     for_each_dependent(job.shape, unit, [&](int dependent) {
         if (job.pending[static_cast<size_t>(dependent)].fetch_sub(1) == 1) {
-            // The dependent still counts against the job, so we are
-            // returning to the queue unless another worker takes it.
+            // The dependent still counts against the job, so this returns to the queue unless
+            // another worker takes it.
             submit_unit(job, dependent, true);
         }
     });

@@ -9,7 +9,7 @@ namespace nyav2 {
 struct PictureControl;
 class SequenceControl;
 
-// PictureAnalysis sums the variances of 8x8 luma probes on a 16x16 grid, at 8 bits.
+// 8-bit variances of 8x8 luma probes on a 16x16 grid.
 inline constexpr int probe_size = 8;
 inline constexpr int probe_step = 16;
 
@@ -20,8 +20,7 @@ void balance_offsets(
     std::span<uint8_t const> limits = {}
 );
 
-// Add the activity term to any lookahead offsets before decision maps take precedence.
-// Pass the analysis grid so the probes can be grouped by coded superblock.
+// Add the activity term to lookahead offsets before a decision map takes precedence.
 void adaptive_quantization(SequenceControl const& sequence, PictureControl& picture);
 
 } // namespace nyav2

@@ -13,23 +13,12 @@
 // (get_filter_tap)
 //
 // AVX2 variants of the sub-pixel filter passes (AV2 spec 7.13.3.18); the scalar kernels in
-// convolve.cpp are their specification. What the port changes:
-// - The passes are separate table entries, as `predict_block` runs them, so the horizontal
-//   pass writes the caller's intermediate view and the vertical passes read it. Upstream
-//   fuses them over strips of 8 columns with a scratch `im_block` of stride 8; each pass here
-//   keeps upstream's loop over those strips and over pairs of rows.
-// - AV2's intermediate and compound prediction are the spec's values with no offset, so the
-//   rounding constants lose upstream's `1 << (bd + FILTER_BITS - 1)` and its subtraction, and
-//   the compound pass stores the 32-bit `InterPred` where upstream packs an offset
-//   CONV_BUF_TYPE and averages. The single prediction's second shift (`bits`) is 0 at every
-//   depth of `inter_rounding`, so it is left out.
-// - The tap count comes from the kernel's zero end taps (AVM's get_filter_tap), with AVM's
-//   6-tap and 4-tap paths; upstream SVT-AV1's highbd 2D path always runs 8 taps.
-// - No access outside the views: the last strip of a row loads only the samples it has,
-//   a strip narrower than 8 stores only its columns (upstream stores 8, 4 or 2), and with an
-//   odd number of rows the second row of the last pair is neither loaded past the view nor
-//   stored. 12-bit blocks take the same paths: InterRound0 of 5 keeps the intermediate in
-//   16 bits there.
+// convolve.cpp are their specification.
+// No offset: the rounding drops the `1 << (bd + FILTER_BITS - 1)` term and its subtraction.
+// The compound pass stores 32-bit InterPred. The single prediction's second shift is 0 at
+// every depth of `inter_rounding`, so it is left out.
+// The tap count is AVM's get_filter_tap. No access outside the views.
+// At 12 bits, InterRound0 of 5 keeps the intermediate in 16 bits.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx2.hpp"
@@ -46,7 +35,7 @@
 #include <cstring>
 
 // The intrinsics are the point of an AVX2 file.
-// Register arrays are C arrays as upstream's: std::array drops __m256i's alignment attribute.
+// C arrays keep __m256i alignment; std::array drops it.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -173,8 +162,8 @@ constexpr std::array<std::array<uint8_t, 16>, 9> shift_down_samples = [] {
     return t;
 }();
 
-// Upstream's row loads take 16 samples (`_mm256_loadu_si256`); a row of a strip has `n`
-// (at least 1). Loads them with zeros above, reading nothing past them.
+// A row of a strip has `n` samples (at least 1). Loads them with zeros above, reading nothing
+// past them.
 class RowLoad {
   public:
     explicit RowLoad(int n)
@@ -203,8 +192,7 @@ class RowLoad {
     __m128i shift_;
 };
 
-// One row of a strip of the intermediate array, `m` (1 to 8) of its 8 values; upstream reads
-// 8 from its `im_block`.
+// One row of a strip, `m` (1 to 8) of its 8 values, reading nothing past them.
 [[nodiscard]] __m128i load_im_row(InterIntermediate const* p, int m) {
     if (m >= 8) {
         return xx_loadu_128(p);
@@ -219,8 +207,7 @@ class RowLoad {
     return xx_loadu_128(row.data());
 }
 
-// The first `m` (1 to 8) of the eight 16-bit values of v; upstream stores 8 (when more than 4
-// columns are left), 4 or 2.
+// The first `m` (1 to 8) of the eight 16-bit values of v.
 template<typename T>
 void store_row_16(T* p, __m128i v, int m) {
     if (m >= 8) {
@@ -267,8 +254,8 @@ struct Rounding {
     }
 };
 
-// Upstream's "Horizontal filter" block for two rows: the 8 outputs of each, row0's in the low
-// half. `r0` holds samples 0 to 7 of both rows and `r1` samples 8 to 15.
+// Eight outputs of each of two rows, row0 in the low half. `r0` holds samples 0 to 7 of both
+// rows and `r1` samples 8 to 15.
 template<int Taps>
 [[nodiscard]] __m256i horizontal_two_rows(
     __m256i row0,
@@ -338,10 +325,9 @@ void convolve_horizontal_taps(
     }
 }
 
-// Upstream's "Vertical filter" block for one strip: before each pair of output rows, `s`
-// holds the pairs of intermediate rows interleaved, those of the first output row in the
-// low halves, columns 0 to 3 in s[0 .. pairs - 1] and 4 to 7 in s[pairs ..]. `Store` takes
-// the two rounded results (columns 0 to 3 and 4 to 7) of rows i and i + 1.
+// Before each pair of output rows, `s` holds interleaved intermediate rows, the first output
+// row in the low halves: columns 0 to 3 in s[0 .. pairs - 1] and 4 to 7 in s[pairs ..].
+// `Store` takes columns 0 to 3 and 4 to 7 of rows i and i + 1.
 template<int Taps, typename Store>
 void vertical_strip(
     ConstInterIntermediateView src,

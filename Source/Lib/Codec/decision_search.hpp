@@ -49,47 +49,8 @@
 #include <utility>
 #include <vector>
 
-// The superblock search of mode decision, shared by its files: decision_search.cpp (setup, the
-// hand-over between superblocks, checkpoints, rates, syntax and coding a known block),
-// decision_partition.cpp, decision_luma.cpp, decision_chroma.cpp, decision_inter.cpp and
-// decision_transform.cpp. mode_decision.cpp holds the interface.
-//
-// How the search works.
-//
-// Partition. `search(block)` tries the policy's partitions of a block in order. PARTITION_NONE
-// searches the block's modes (`search_leaf`); any other partition searches its children
-// recursively. The best is kept, the state is put back as it was before the block and the best
-// is coded again (`apply`), so the search leaves behind exactly what the best choice codes.
-// Different partition paths reach the same rectangle; the first visit searches it and stores
-// its best subtree in a cache, and a later visit codes the cached subtree again in its own
-// context, so every cost the search compares is exact for the context it is compared in. A
-// partition whose cost already exceeds the best stops early: that changes no choice.
-//
-// Block. Luma first: the policy's luma modes, ranked by SATD + sqrt(lambda) * rate of their
-// prediction when the policy lets fewer than all reach the exact stage; then for each survivor
-// the policy's transform partitions, and for each transform block the policy's transform types,
-// each evaluated exactly: transform, quantize, the rate of the coefficients, reconstruct, SSE.
-// Then chroma: the policy's chroma modes for the chosen luma mode, ranked and evaluated the same
-// way (one transform type: DCT_DCT, or with the sequence's chroma types the one the decoder
-// derives from the chroma mode, or for an inter block from its first luma transform).
-//
-// Rates. Every rate is the rate model's (`EstimatedRateModel`, or the real writers' bit count
-// with `ExactRateModel`) with the entropy state the superblock starts from, frozen for the whole
-// search; the estimator's coefficient tables are refreshed from that state, so they too depend
-// only on the superblock's position, not on the threads. Once the superblock is decided,
-// a final pass codes the chosen tree again with the real writers on the state of the superblock
-// row, which adapts symbol by symbol as the tile writer's does, and that state is what the
-// next superblock of the row starts from. A row starts from the state its row above had after
-// its second superblock (the first superblock of a tile row from the default state), which the
-// wavefront order has finished whatever the thread count.
-//
-// State. Coding a block changes the reconstruction, the partition and coefficient contexts at
-// its edges, the mode of each 4x4 unit (read by the luma mode contexts and the edge filter)
-// and which 4x4 units are decoded (read by the intra edge availability). All of it lives in a
-// superblock-sized `BlockContext` plus the reconstruction. Coding inside a block changes
-// only the context runs over the block's columns, rows and cells, so a checkpoint copies those
-// runs (`for_each_context_run`) and the reconstruction of the block's area, and restoring it
-// puts both back byte for byte.
+// Search rates use the entropy state frozen at the superblock start; the final pass adapts on
+// the row state. A row starts from the state the row above had after its second superblock.
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -132,8 +93,8 @@ class JointModeCell {
 
 static_assert(sizeof(JointModeCell) == 1);
 
-// Bits of a mode grid cell's flags byte. Skips and SkipModes are set in inter pictures, whose
-// syntax reads them from later blocks (their references live in the mode info grid).
+// Skips and SkipModes are set in inter pictures, whose syntax reads them from later blocks
+// (their references live in the mode info grid).
 enum class CellFlag : uint8_t {
     YSmooth = 1U << 0U, // YMode is smooth
     UvSmooth = 1U << 1U, // UVMode is smooth
@@ -198,8 +159,7 @@ void shortlist(
     order.resize(count);
 }
 
-// The second pass starts in an earlier stage's order. Move each cheapest
-// choice to the front of the remainder without reordering ties.
+// The second pass starts in an earlier stage's order and does not reorder ties.
 template<class T, size_t N, class Score>
 void refine_order(std::inplace_vector<T, N>& choices, size_t count, Score score) NY_PRE(
     count <= choices.size()
@@ -218,9 +178,8 @@ void refine_order(std::inplace_vector<T, N>& choices, size_t count, Score score)
 } // namespace decision
 
 struct ModeDecisionScratch::Buffers {
-    // How the luma transform blocks of a block were coded, in coding order.
+    // In coding order.
     struct LumaTx {
-        // The transform each block was quantized with.
         std::array<TxChoice, max_tx_partition_blocks> types{};
         // The blocks whose levels came from the trellis rather than from plain rounding, one
         // bit per block: coding the block again runs only that quantizer.
@@ -293,9 +252,7 @@ struct ModeDecisionScratch::Buffers {
         std::array<int, 2> list_counts{};
     };
 
-    // An inter candidate of the block being searched, the prediction it was made with (an
-    // index into `inter_predictions`), its prediction cost and the tool whose exact-stage
-    // budget it counts against.
+    // `prediction` indexes `inter_predictions`. `tool` counts against the exact-stage budget.
     struct InterCandidate {
         InterChoice choice;
         size_t prediction = 0;
@@ -304,7 +261,6 @@ struct ModeDecisionScratch::Buffers {
         uint16_t order = 0; // tie break, refreshed before each ranking pass
     };
 
-    // One luma list prediction of the block being searched: reference, vector and filter.
     struct ListKey {
         Mv mv{};
         int8_t ref = 0;
@@ -313,8 +269,8 @@ struct ModeDecisionScratch::Buffers {
         friend constexpr bool operator==(ListKey const&, ListKey const&) = default;
     };
 
-    // The decisions of one coded block. An inter block codes no luma or chroma mode (`luma`
-    // and `uv` stay DC_PRED); a skipped one no transform partition or coefficients.
+    // An inter block codes no luma or chroma mode (`luma` and `uv` stay DC_PRED); a skipped
+    // one no transform partition or coefficients.
     struct LeafDecision {
         LumaMode luma{};
         UvPredictionMode uv = UvPredictionMode::Dc;
@@ -412,7 +368,6 @@ struct ModeDecisionScratch::Buffers {
             return out;
         }
 
-        // The values from `begin` to the top.
         [[nodiscard]] std::span<T const> from(size_t begin) const NY_PRE(begin <= size()) {
             return {values_.get() + begin, size_ - begin};
         }
@@ -531,9 +486,7 @@ struct ModeDecisionScratch::Buffers {
             stack->motion.reserve(capacity);
             stack->banks.reserve(24);
         }
-        // Enumerating the distinct (position, size) pairs reachable by
-        // every partition gives at most 9.5 per 4x4 unit in 4:4:4, 3.9 in
-        // 4:2:2 and 1.71 in 4:2:0. Chroma sharing is excluded in search.
+        // Chroma sharing is excluded in search.
         size_t const subsampled = format == ChromaFormat::Yuv422 ? 4 : 2;
         size_t const per_unit = format == ChromaFormat::Yuv444 ? 10 : subsampled;
         nodes.reserve(per_unit * units);
@@ -595,7 +548,6 @@ struct ModeDecisionScratch::Buffers {
         CflNeighbours neighbours;
         // L - lumaAvg, `place.width` per row.
         std::array<int16_t, decision::max_tx_samples> ac{};
-        // U and V.
         std::array<std::array<Sample, decision::max_tx_samples>, 2> dc{};
         std::array<int, 2> derived_alpha{};
         // `CflFeatures::fitted`.
@@ -622,7 +574,6 @@ struct ModeDecisionScratch::Buffers {
     };
 
     std::array<ChromaPlane, 2> chroma_pair{};
-    // One transform block's work.
     std::array<Sample, decision::max_tx_samples> prediction{};
     ColorMap color_map;
     std::array<Sample, decision::max_tx_samples> reconstruction{};
@@ -640,11 +591,8 @@ struct ModeDecisionScratch::Buffers {
     std::array<Coeff, decision::max_coded_coeffs> dqcoeff{};
     std::array<Coeff, decision::max_coded_coeffs> best_qcoeff{};
 
-    // The luma transform blocks the superblock's search quantized, each with the levels that
-    // its type search kept, for a later stage that quantizes the same residual the same way:
-    // the stage that refines a mode rounds again what the plain stage rounded, and the final
-    // pass quantizes the chosen blocks again. The levels, their cost and the reconstruction
-    // follow from the key and the residual alone.
+    // The levels, cost and reconstruction follow from the key and the residual alone, so a
+    // later stage that quantizes the same residual the same way reuses them.
     struct QuantizedTxKey {
         int x = 0;
         int y = 0;
@@ -687,16 +635,12 @@ struct ModeDecisionScratch::Buffers {
     // The last entry of each bucket of positions, or -1.
     std::array<int32_t, 256> quantized_heads{};
     // At most this many samples are kept; a block that does not fit empties the store first.
-    // A 64x64 superblock at preset 12 keeps at most 65 000. A 128x128 one at preset 8 fills
-    // it several times: kept whole (up to 5 MB) the store missed L1 9% more often and saved
-    // no cycles; at this size (1.5 MB at most) the final pass finds fewer of its blocks but
-    // the copies stay in cache.
+    // Above this bound the copies miss cache.
     static constexpr size_t quantized_tx_samples = size_t{1} << 18U;
     // The inter prediction of the block being coded, per plane, its width per row.
     std::array<std::vector<Sample>, 3> inter_prediction;
     // A compound's prediction of each list (Preds) of one plane, before the average.
     std::array<std::vector<InterPred>, 2> compound_prediction;
-    // Motion estimation's vectors for the superblock.
     SuperblockMotion motion;
     // Per 64x64 area of the superblock in raster order, motion estimation's best match for each
     // aligned square in it (`motion_square_slot`).
@@ -712,11 +656,10 @@ struct ModeDecisionScratch::Buffers {
     std::inplace_vector<InterCandidate, 2048> inter_candidates;
     void sort_inter_candidates();
     // The luma list predictions (Preds[ list ], before the two are combined) of the block being
-    // searched, by reference, vector and filter: the compound candidates of a block share
-    // them (NEW_NEWMV, NEW_NEARMV and NEAR_NEWMV of a pair, every pair with the reference, and
-    // every weight and mask on a pair), and the exact stage reads what the ranking predicted.
-    // `list_slots` blocks of at most 64x64 samples, 256 KB a worker; a search with more
-    // predictions than slots predicts the rest again each time (`compound_prediction`).
+    // searched, by reference, vector and filter. Compound candidates of a block share them, and
+    // the exact stage reads what the ranking predicted. `list_slots` blocks of at most 64x64
+    // samples; a search with more predictions than slots predicts the rest again
+    // (`compound_prediction`).
     static constexpr size_t list_slots = 16;
     static constexpr size_t list_slot_samples = size_t{64} * 64;
     std::inplace_vector<ListKey, list_slots> list_keys;
@@ -726,11 +669,11 @@ struct ModeDecisionScratch::Buffers {
     std::vector<Sample> joint_target;
     // The wedge mask of the block being predicted, a block of at most 64x64 weights, and the
     // prefix sums of the rows of a pair's difference of errors that rank its wedges
-    // (`add_wedge_candidates`): 64 rows of 65 sums. 4 KB and 17 KB a worker.
+    // (`add_wedge_candidates`): 64 rows of 65 sums.
     std::vector<MaskWeight> wedge_mask;
     std::vector<int32_t> wedge_prefix;
     // RefineMvs of the block being predicted with use_refinemv: luma writes them, chroma and
-    // the final pass read them. Made on a worker's first refined block, 197 KB.
+    // the final pass read them. Made on a worker's first refined block.
     std::unique_ptr<RefinedMvs> refined_mvs;
 };
 
@@ -750,7 +693,6 @@ using StateStack = ModeDecisionScratch::Buffers::StateStack;
 // The motion record decode_block stores for both the spatial grid and the vector bank.
 [[nodiscard]] MvRefBlock motion_record(PartitionBlock const& block, LeafDecision const& leaf);
 
-// The legal set's bits, for the log.
 [[nodiscard]] inline uint16_t partition_bits(PartitionSet set) {
     uint16_t bits = 0;
     for (size_t p = 0; p < partition_type_count; ++p) {
@@ -788,7 +730,6 @@ class DecisionNote {
         }
     }
 
-    // The candidates as `values`, with the hints of the policy's `answer`.
     template<typename Values, typename Answer>
     void candidates(Values const& values, Answer const& answer) {
         if (log_ == nullptr) {
@@ -862,8 +803,6 @@ class SuperblockSearch {
     void run();
 
   private:
-    // ---- Setup and hand-over between superblocks.
-
     [[nodiscard]] static uint16_t mi16(int value);
 
     [[nodiscard]] size_t row_slot(int sb_row) const;
@@ -892,15 +831,11 @@ class SuperblockSearch {
     // Per 4x4 luma unit of the superblock inside the picture.
     void compute_sums();
 
-    // ---- Features.
-
     [[nodiscard]] SourceStatistics statistics(PartitionBlock const& block) const;
 
     [[nodiscard]] static BlockSize neighbour_size(BlockSize size);
 
     [[nodiscard]] BlockFeatures block_features(PartitionBlock const& block) const;
-
-    // ---- Decisions the configuration collects.
 
     void record(DecisionKey const& key, DecisionAnswer const& answer);
 
@@ -912,8 +847,6 @@ class SuperblockSearch {
         PartitionBlock const& block,
         uint16_t sub = 0
     );
-
-    // ---- Checkpoints.
 
     void push_state(
         StateStack& stack,
@@ -955,7 +888,6 @@ class SuperblockSearch {
             Copied,
         };
         Where where = Where::None;
-        // What `keep_best` named: the area and planes of the state.
         PartitionBlock block{};
         int planes_begin = 0;
         int planes_end = 0;
@@ -978,16 +910,11 @@ class SuperblockSearch {
     // The samples of `rect` in `plane` that lie in the coded picture.
     [[nodiscard]] PlaneRect plane_area(BlockRect const& rect, int plane) const;
 
-    // ---- Cache.
-
     [[nodiscard]] size_t cache_cell(PartitionBlock const& block) const;
 
     [[nodiscard]] CacheNode const* cached(PartitionBlock const& block) const;
 
     void cache(PartitionBlock const& block, CacheNode const& node);
-
-    // ---- Rates: queried with the frozen state while searching; in the final pass also
-    // committed to the row's state.
 
     [[nodiscard]] Rate partition_rate(PartitionSyntax const& syntax);
 
@@ -1011,8 +938,6 @@ class SuperblockSearch {
 
     [[nodiscard]] RdCost cost(Rate rate, int64_t sse) const;
 
-    // ---- Syntax.
-
     [[nodiscard]] PartitionSyntax partition_syntax(
         PartitionBlock const& block,
         PartitionType partition
@@ -1030,8 +955,6 @@ class SuperblockSearch {
     [[nodiscard]] BlockTxSyntax tx_syntax(BlockSize size, TxPartition partition) const;
 
     [[nodiscard]] TxTypeContext tx_type_context(TxSize size, LumaMode luma) const;
-
-    // ---- Transform blocks.
 
     [[nodiscard]] IntraBlockContext intra_context(
         PartitionBlock const& block,
@@ -1062,14 +985,12 @@ class SuperblockSearch {
         // but coding the block again must use this one: DCT_DCT may keep coefficients.
         TxChoice choice;
         int eob = 0;
-        // Whether the levels came from the trellis.
         bool trellis = false;
         // The rate in `cost` (the coefficients and the transform type syntax), which the
         // committed block accounts for without costing the levels again.
         Rate rate;
     };
 
-    // How `finish_tx_block` finds the levels of a type.
     enum class TxQuantizer : uint8_t {
         // Plain rounding ranks the types, then the trellis quantizes the best that coded
         // something again (when the search runs one: `quantizer_level_`).
@@ -1079,7 +1000,6 @@ class SuperblockSearch {
         Trellis,
     };
 
-    // What `finish_tx_block` tries for one transform block.
     struct TxTypeSearch {
         // Luma: the transforms to try, in order, each secondary one after its primary type.
         // Chroma codes DCT_DCT.
@@ -1101,7 +1021,6 @@ class SuperblockSearch {
         DecisionNote* ist_note = nullptr;
     };
 
-    // The coefficient context bytes above and left of a transform block.
     struct CoefficientContexts {
         std::span<uint8_t> above;
         std::span<uint8_t> left;
@@ -1151,7 +1070,6 @@ class SuperblockSearch {
         RdoqKnown const& known = {}
     );
 
-    // What one quantization of a transform block costs.
     struct TxCandidate {
         RdCost cost = infeasible_cost;
         // The rate in `cost`: the coefficients and the transform type syntax.
@@ -1192,14 +1110,10 @@ class SuperblockSearch {
         PredictionMode intra_dir = PredictionMode::Dc
     );
 
-    // Keeps the levels and reconstruction of the transform block just coded as the best.
     void keep_best_tx(TxBlockPlace const& place);
 
-    // The luma transform blocks the search quantized (`Buffers::quantized_tx`): the key of
-    // `place` quantized with `choice` (`trellis` or by rounding); the entry that holds it with
-    // the residual now in the residual buffer, null if none; its levels and reconstruction put back
-    // in the buffers that quantizing writes, and its cost; and keeping the best levels,
-    // reconstruction and cost just chosen for a block.
+    // A stored block matches the key and the residual now in the residual buffer, or there is
+    // none. Taking one puts its levels and reconstruction back in the quantize buffers.
     using QuantizedTxKey = ModeDecisionScratch::Buffers::QuantizedTxKey;
     using QuantizedTx = ModeDecisionScratch::Buffers::QuantizedTx;
     [[nodiscard]] QuantizedTxKey quantized_key(
@@ -1286,13 +1200,8 @@ class SuperblockSearch {
     // trying transforms.
     bool first_tx_pass(TxBlockSearch& tx, TxChoice choice);
 
-    // Transforms, quantizes and reconstructs the predicted transform block with each type of
-    // `search.types` (luma) or DCT_DCT (chroma), keeps the cheapest, and writes its
-    // reconstruction and context bytes. In a search each type is quantized by plain rounding;
-    // the trellis then quantizes the best `search.trellis_count` of those that coded something
-    // again, and a type keeps the cheaper of its two results, so the trellis never costs more
-    // than rounding. Stops after a type that codes nothing when `search.early_exit` says so,
-    // and at a cost of `search.bound` or more (then the block is not written).
+    // A type keeps the cheaper of rounding and the trellis, so the trellis never costs more.
+    // At `search.bound` or more the block is not written.
     TxOutcome finish_tx_block(
         PartitionBlock const& block,
         TxBlockPlace const& place,
@@ -1300,16 +1209,12 @@ class SuperblockSearch {
         TxTypeSearch const& search
     );
 
-    // ---- Luma.
-
     struct LumaOutcome {
         RdCost cost = infeasible_cost;
         LumaTx tx{};
         bool has_coefficients = false;
     };
 
-    // Codes one luma transform block with the policy's primary types for `type_features`, then
-    // the policy's secondary transforms on those that carry one; see `finish_tx_block`.
     TxOutcome search_tx_types(
         PartitionBlock const& block,
         TxBlockPlace const& place,
@@ -1368,8 +1273,6 @@ class SuperblockSearch {
         BestState& saved
     );
 
-    // ---- Chroma.
-
     // The chroma prediction of `uv` for a block whose luma mode is `luma` (AngleDeltaUV).
     [[nodiscard]] static std::pair<PredictionMode, int> chroma_prediction(
         UvPredictionMode uv,
@@ -1380,7 +1283,6 @@ class SuperblockSearch {
     // neighbours are reconstructed.
     void prepare_cfl(PartitionBlock const& block, LumaMode luma);
 
-    // The explicit and derived alphas of `prepare_cfl`.
     void prepare_cfl_alphas(PartitionBlock const& block);
 
     // Chroma from luma: the prediction of plane 1 or 2 of the block `prepare_cfl` prepared,
@@ -1416,8 +1318,8 @@ class SuperblockSearch {
         RdCost bound
     );
 
-    // Codes the chroma of the block with `uv`. Without cross-chroma transforms the
-    // quantizers can be fixed on replay. Returns the cost, infeasible from `bound` on.
+    // Without cross-chroma transforms the quantizers can be fixed on replay. Infeasible from
+    // `bound` on.
     ChromaOutcome code_chroma_blocks(
         PartitionBlock const& block,
         LumaMode luma,
@@ -1426,21 +1328,16 @@ class SuperblockSearch {
         std::optional<uint8_t> fixed = std::nullopt
     );
 
-    // ---- Blocks.
-
     // Records the block in the contexts every later block reads.
     void finish_block(PartitionBlock const& block, LeafDecision const& leaf);
 
-    // Codes a block with known decisions. Returns its cost.
     RdCost code_block(PartitionBlock const& block, LeafDecision const& decided);
 
     // Stores a final block's decisions in the mode info the writer and later blocks read.
     void place_block(PartitionBlock const& block, LeafDecision const& leaf);
 
-    // Codes an intra block with known decisions. Returns its cost.
     RdCost code_intra_block(PartitionBlock const& block, LeafDecision const& leaf);
 
-    // The candidates of a luma mode decision the search refines.
     struct LumaShortlist {
         std::inplace_vector<LumaMode, luma_candidate_count> modes;
         // The mode info rate of each mode, with DC chroma and no chroma syntax.
@@ -1494,7 +1391,6 @@ class SuperblockSearch {
         BestState& saved
     );
 
-    // The chroma from luma candidates the search codes.
     struct CflShortlist {
         std::inplace_vector<CflChoice, cfl_choice_count> choices;
         // What each adds to the luma-only mode info rate.
@@ -1505,7 +1401,6 @@ class SuperblockSearch {
         RdCost best_score = 0;
     };
 
-    // The candidates of a chroma mode decision the search codes.
     struct ChromaShortlist {
         std::inplace_vector<UvPredictionMode, chroma_candidate_capacity> modes;
         // What each mode adds to the luma-only mode info rate (UV_CFL_PRED: its best choice).
@@ -1560,7 +1455,6 @@ class SuperblockSearch {
         RdCost bound
     );
 
-    // A block's decisions, and whether they code any coefficient.
     struct LeafOutcome {
         LeafDecision leaf;
         bool has_coefficients = true;
@@ -1592,9 +1486,8 @@ class SuperblockSearch {
     // `intra_after_inter` the inter candidates come first.
     RdCost search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
 
-    // Searches the intra modes of a block (luma, then chroma next to the chosen luma); leaves
-    // it coded with the best, or infeasible from `bound` on. `inter_cost`: the best inter
-    // candidate's exact cost when the inter search ran first, infeasible otherwise.
+    // Leaves the block coded with the best, or infeasible from `bound` on. `inter_cost` is the
+    // best inter candidate's exact cost when the inter search ran first, infeasible otherwise.
     RdCost search_intra(
         PartitionBlock const& block,
         BlockFeatures const& features,
@@ -1602,8 +1495,6 @@ class SuperblockSearch {
         RdCost bound,
         LeafOutcome& out
     );
-
-    // ---- Inter blocks (decision_inter.cpp).
 
     using ReferencePrediction = ModeDecisionScratch::Buffers::ReferencePrediction;
     using InterCandidate = ModeDecisionScratch::Buffers::InterCandidate;
@@ -1657,7 +1548,6 @@ class SuperblockSearch {
     // The inter frame mode info syntax of the block `intra` describes, as an intra block.
     [[nodiscard]] InterBlockSyntax inter_frame_syntax(IntraBlockSyntax const& intra) const;
 
-    // The mode info syntax of an inter block: `choice` predicted with `prediction`.
     [[nodiscard]] InterBlockSyntax inter_block_syntax(
         PartitionBlock const& block,
         InterChoice const& choice,
@@ -1694,9 +1584,8 @@ class SuperblockSearch {
     );
 
     // Predicts the first `planes` planes of the whole block with `choice` into
-    // `inter_prediction`, as the decoder predicts it: the ranking, the exact stage and the
-    // final pass all predict here, so a tool that changes the prediction (a weight, a mask,
-    // decoder-side refinement) is applied in this one place.
+    // `inter_prediction`, as the decoder predicts it, so a tool that changes the prediction
+    // (a weight, a mask, decoder-side refinement) is applied in this one place.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
 
     // The same for a compound with use_refinemv: the decoder's search of the two vectors
@@ -1721,7 +1610,6 @@ class SuperblockSearch {
     // clears the coefficient contexts (reset_block_context). Returns the SSE of every plane.
     int64_t code_inter_skip(PartitionBlock const& block);
 
-    // The cost of a coded inter block and whether it codes a coefficient.
     struct InterOutcome {
         RdCost cost = infeasible_cost;
         bool has_coefficients = false;
@@ -1766,11 +1654,8 @@ class SuperblockSearch {
         BlockFeatures const& features
     ) const;
 
-    // Refines a NEWMV vector for reference `ref` around predictor `pred` from `centres`:
-    // full-sample pattern search, then sub-sample search to the frame's precision.
-    // The estimated rate of a codable vector difference. The frozen state costs a difference
-    // the same for the whole superblock, and the searches of its blocks ask for the same few
-    // again and again, so the rates are kept (`Buffers::mv_memo`).
+    // The frozen state costs a difference the same for the whole superblock, and its blocks
+    // ask for the same few again, so the rates are kept (`Buffers::mv_memo`).
     [[nodiscard]] Rate mv_difference_estimate(Mv diff, MvPrecision precision);
 
     [[nodiscard]] Mv search_new_mv(
@@ -1790,8 +1675,8 @@ class SuperblockSearch {
         int rate_scale = 1;
     };
 
-    // The vector of reference `ref` that predicts `target` best, coded around `pred`: a
-    // full-sample pattern search, then a sub-sample search to the frame's precision.
+    // The vector of reference `ref` that predicts `target` best, coded around `pred` to the
+    // frame's precision.
     [[nodiscard]] Mv search_vector(
         SearchBlock const& target,
         int ref,
@@ -1877,10 +1762,6 @@ class SuperblockSearch {
         InterToolPlan const& plan
     );
 
-    // Adds, for the NEAR_NEARMV candidates nearest the best (`candidates` in ascending order
-    // of prediction cost), the candidates with the other compound weights, each with its
-    // prediction cost. The two list predictions are the pair's: a weight costs one average
-    // and one SATD.
     [[nodiscard]] bool derive_warp(
         PartitionBlock const& block,
         InterChoice& choice,
@@ -1890,14 +1771,15 @@ class SuperblockSearch {
     [[nodiscard]] bool can_weight(PartitionBlock const& block, InterChoice const& choice) const;
     void add_bawp_candidates(PartitionBlock const& block);
     void add_warp_candidates(PartitionBlock const& block);
+    // A weight of a NEAR_NEARMV candidate costs one average and one SATD of the pair's list
+    // predictions.
     void add_weighted_candidates(PartitionBlock const& block, InterToolPlan const& plan);
 
     // Adds, for the compound candidates nearest the best (`candidates` in ascending order of
     // prediction cost, `count` of them), the candidates blended along their most promising
     // wedges, each with its prediction cost. A wedge is estimated without its mask: the sum of
     // absolute errors of each sample from the list that has most of it, read from prefix sums
-    // of the rows (`wedge_runs`), which gives all 68 wedges and both signs of a pair for about
-    // the cost of one prediction.
+    // of the rows (`wedge_runs`), which gives all 68 wedges and both signs of a pair.
     void add_wedge_candidates(PartitionBlock const& block, size_t count, InterToolPlan const& plan);
     void add_difference_candidates(
         PartitionBlock const& block,
@@ -1929,11 +1811,9 @@ class SuperblockSearch {
         InterToolPlan const& plan
     );
 
-    // The inter candidates of a block before or after its intra decision: the policy's
-    // references, their NEARMV and GLOBALMV vectors and refined NEWMV vectors, ranked by
-    // prediction cost; the best of them coded skipped and with the residual. Each below
-    // min(`bound`, `best`) replaces `best` and `out` and is kept on the best stack (see
-    // `keep_best`). Expects the leaf's checkpoint on top of the saved stack.
+    // The inter candidates of a block before or after its intra decision. Each result below
+    // min(`bound`, `best`) replaces `best` and `out` and is kept on the best stack. Expects the
+    // leaf's checkpoint on top of the saved stack.
     void search_inter(
         PartitionBlock const& block,
         BlockFeatures const& features,
@@ -1959,8 +1839,6 @@ class SuperblockSearch {
         ReferencePrediction const& prediction
     );
 
-    // ---- Partitions.
-
     [[nodiscard]] bool inside(PartitionBlock const& block) const;
 
     [[nodiscard]] static bool own_chroma(ChromaState state);
@@ -1975,11 +1853,7 @@ class SuperblockSearch {
     // other partition whose parts inside the picture each carry their own chroma.
     [[nodiscard]] PartitionSet legal_partitions(PartitionBlock const& block) const;
 
-    // The partition search recurses over the partition tree, from a 256x256
-    // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
-    // and best by hand.
-
-    // Codes the cached subtree of `block` again. Returns its cost.
+    // Codes the cached subtree of `block` again in this visit's context.
     RdCost apply(PartitionBlock const& block);
 
     // What a partition of a block must cost less than: `bound` in all, and its blocks before
@@ -2006,13 +1880,15 @@ class SuperblockSearch {
     // The squares of the 64x64 area holding `block` (`PartitionFeatures::motion`).
     [[nodiscard]] std::span<SquareMotion const> area_motion(PartitionBlock const& block) const;
 
-    // Searches the partition tree of `block`; leaves it coded with the best. Returns its cost.
     [[nodiscard]] bool stop_after_none(
         PartitionBlock const& block,
         PartitionFeatures const& features,
         LeafOutcome const& leaf,
         RdCost total
     ) const;
+    // Searches the partition tree of `block` and leaves it coded with the best. The search
+    // recurses from a 256x256 superblock to 4x4; an explicit stack would carry every level's
+    // checkpoint, candidates and best by hand.
     RdCost search(PartitionBlock const& block, int depth, int rect_depth);
 
     SequenceControl const& sequence_;
@@ -2052,7 +1928,6 @@ class SuperblockSearch {
     bool inter_block_ = false;
     Palette active_palette_{};
     bool fsc_ = false;
-    // The superblock's quantizer (Codec/delta_q.hpp) and lambda.
     SuperblockQuantizer const& quantizer_;
     int64_t rdmult_ = 1;
     int64_t satd_multiplier_ = 1;

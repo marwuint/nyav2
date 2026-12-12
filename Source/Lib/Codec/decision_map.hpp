@@ -19,23 +19,8 @@
 #include <utility>
 #include <vector>
 
-// Decision maps: per-picture priors that a producer outside the search fills before the picture
-// is coded, and that the `map` policy reads (see "Learned and external decision priors" in
-// Docs/architecture.md).
-//
-// A map has two layers:
-//   - a coarse grid, plain arrays on a fixed grid of 8x8 luma cells and of superblocks, that a
-//     model can fill without knowing the search: a preferred block size, the top luma modes
-//     and transform types of each cell, a lambda scale and a quantizer offset per superblock,
-//     and a motion field, a vector per cell and reference that NEWMV searches around;
-//   - exact answers keyed by decision point, which `record` writes: replaying them gives the
-//     search the answers the recorded policy gave, so it codes the same stream.
-//
-// The map policy validates every answer against what the syntax allows, so a missing, stale
-// or wrong map changes the search's choices but never makes the stream illegal.
-//
-// The grid is plain arrays with a tensor's shape (cells by channels). `Nn/tensor_file.hpp`
-// is a separate container. This file is still `SVTDMAP2`, not that container.
+// A missing, stale or wrong map changes the search's choices but never makes the stream
+// illegal. The grid is plain arrays; this file is `SVTDMAP2`, not `Nn/tensor_file.hpp`.
 
 namespace nyav2 {
 
@@ -152,7 +137,7 @@ struct DecisionCell {
 struct SuperblockCell {
     // The superblock's lambda in sixteenths of the picture's, 1 to 255; `no_entry` for none.
     uint8_t lambda_scale_q4 = no_entry;
-    // A quantizer index offset from the picture's, which delta q codes (Codec/delta_q.hpp).
+    // A quantizer index offset from the picture's, which delta q codes.
     int8_t qindex_offset = 0;
 
     friend bool operator==(SuperblockCell const&, SuperblockCell const&) = default;
@@ -205,7 +190,7 @@ struct DecisionMap {
 };
 
 // One picture's map, as a file of maps holds it: "SVTDMAP2", then per picture its display
-// order and its map, every integer little-endian (see decision_map.cpp for the layout).
+// order and its map, every integer little-endian.
 struct PictureMap {
     int64_t display_order = 0;
     DecisionMap map;

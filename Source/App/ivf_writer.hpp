@@ -16,8 +16,8 @@ struct IvfInfo {
     uint32_t frame_rate_den = 0;
 };
 
-// Writes an IVF file with the AV2 fourcc. The header is written on create(); close() rewrites
-// it with the frame count. The destructor closes the file too, but cannot report errors.
+// The header is written on create(); close() rewrites it with the frame count. The destructor
+// closes the file too, but cannot report errors.
 class IvfWriter {
   public:
     // Fails when a dimension or frame rate is zero, or when the file cannot be created.
@@ -26,7 +26,7 @@ class IvfWriter {
         IvfInfo const& info
     );
 
-    // Appends one frame. `pts` is in frame-rate units. The payload is at most UINT32_MAX bytes.
+    // `pts` is in frame-rate units. The payload is at most UINT32_MAX bytes.
     [[nodiscard]] std::expected<void, std::string> write_frame(
         uint64_t pts,
         std::span<uint8_t const> payload

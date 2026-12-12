@@ -38,12 +38,10 @@ namespace {
     return 3;
 }
 
-// The trellis options of a quantizer level from 1, without and with TCQ (level 1 searches a
-// TCQ block with `tcq_block_quantize`, which takes none). The fast ones follow
-// ticket 62's fast configuration where ticket 63 measured it worth its loss: RDOQ searches the
-// last 16 positions with two levels per coefficient, one parity change and no refinement; TCQ
-// searches every position (a position left out takes TCQ rounding, which costs far more) with
-// two points per state and the best state's contexts shared by all states.
+// The trellis options of a quantizer level from 1, without and with TCQ. Level 1 searches a
+// TCQ block with `tcq_block_quantize`, which takes none. A TCQ position left out takes TCQ
+// rounding, which costs far more, so every position is searched and the best state's contexts
+// are shared by all states.
 [[nodiscard]] RdoqOptions trellis_options(uint8_t level, bool tcq) {
     if (level >= 3) {
         return {};
@@ -200,7 +198,6 @@ void SuperblockSearch::run() {
     // The whole superblock, so the final pass starts from the state the search started
     // from.
     push_checkpoint(root_, 0, planes_);
-    // Read only by the contract checks.
     [[maybe_unused]] RdCost const cost = search(root_, 0, 0);
     NY_ASSERT(cost < infeasible_cost);
 

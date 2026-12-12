@@ -19,25 +19,14 @@
 #include <span>
 #include <vector>
 
-// The encoder's motion search (encoder only; no normative answer). The stages are SVT-AV1's:
-// a hierarchical search on downsampled pictures finds a centre for a large area, a full-sample
-// search in windows around centres finds the best vector of every block of the area in one
-// pass, a pattern search refines one block from start points, and a sub-sample search refines
-// one block to the stream's precision with the real interpolation of 7.13.3.18.
-//
-// Nothing here decides what to try. Every function takes a plan: the centres, windows, step
-// patterns and precision come from the caller (speed features today, a model's motion priors
-// later), and the function evaluates exactly what the plan names. `default_search_windows` is
-// the one place where a heuristic turns inputs into a plan, and a learned policy replaces it
-// without touching the loops.
-//
-// Determinism: every function is a pure function of its arguments. Costs are integers, ties go
-// to the candidate evaluated first, and the evaluation order is the plan's order.
+// Encoder motion search (no normative answer). Stages match SVT-AV1: hierarchical search,
+// full-sample search, pattern search, and sub-sample search with the interpolation of AV2
+// spec 7.13.3.18.
+// Each function evaluates exactly the plan it is given. Costs are integers; ties go to the
+// candidate evaluated first, in the plan's order.
 
 namespace nyav2 {
 
-// The kernels the search calls. The encoder fills this from its `KernelTable` (Inter cannot
-// include Kernel), and tests use `scalar_motion_search_kernels`.
 struct MotionSearchKernels {
     uint32_t (*sad)(ConstPlaneView a, ConstPlaneView b);
     int64_t (*sse)(ConstPlaneView a, ConstPlaneView b);
@@ -96,16 +85,14 @@ struct FullpelMv {
 // block fits 32 bits; an SSE does not.
 using MotionCost = uint64_t;
 
-// The rate term of a vector, in the units of the distortion it is added to (the caller folds
-// lambda in). It gets the full vector in 1/8 samples and returns 0 for a pure-distortion search.
+// Rate of the full vector in 1/8 samples, in distortion units (lambda already applied). Returns
+// 0 for a pure-distortion search.
 using MvCostFn = std::function_ref<MotionCost(Mv) const>;
 
-// The same for several vectors at once: `costs[i]` is the rate term of `mvs[i]`. A search calls
-// it once for the candidates it scores together.
+// `costs[i]` is the rate term of `mvs[i]`.
 using MvCostsFn =
     std::function_ref<void(std::span<Mv const> mvs, std::span<MotionCost> costs) const>;
 
-// A rate per vector as an `MvCostsFn`: `each_mv_cost(f)` costs `mvs[i]` at `f(mvs[i])`.
 template<typename Cost>
 struct EachMvCost {
     Cost cost;
@@ -230,8 +217,6 @@ struct FullpelBounds {
                    .empty();
 }
 
-// --- Full-sample search -------------------------------------------------------------------
-
 // Half the width and half the height of a window, in samples.
 struct SearchRadius {
     int x = 0;
@@ -271,8 +256,6 @@ struct FullpelMatch {
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && !plan.windows.empty());
 
-// --- Multi-size search on an 8x8 grid ------------------------------------------------------
-
 // A block of an area that `multi_size_search` tracks, in 8x8 cells of the area.
 struct GridBlock {
     uint8_t col = 0;
@@ -310,8 +293,6 @@ using GridMatches = std::inplace_vector<FullpelMatch, max_grid_blocks>;
     NY_PRE(area.source.width % 8 == 0 && area.source.height % 8 == 0)
         NY_PRE(area.source.width <= sad_grid_max_side && area.source.height <= sad_grid_max_side)
             NY_PRE(blocks.size() <= max_grid_blocks);
-
-// --- Hierarchical search -------------------------------------------------------------------
 
 // Levels of the hierarchy: the picture, half its size, a quarter of its size.
 inline constexpr int max_pyramid_levels = 3;
@@ -392,8 +373,6 @@ hierarchical_search(SearchRect area, std::span<SearchPlane const> source, std::s
     hierarchical_plan_valid(plan)
 ) NY_PRE(source.size() >= plan.radii.size() && references.size() >= plan.radii.size());
 
-// --- Pattern search ------------------------------------------------------------------------
-
 // Unit offsets of the step patterns. A step of size s evaluates centre + s * offset.
 inline constexpr std::array<FullpelMv, 4> diamond_pattern{
     {
@@ -453,8 +432,6 @@ struct PatternPlan {
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && pattern_plan_valid(plan));
 
-// --- Sub-sample search ---------------------------------------------------------------------
-
 enum class SubpelMetric : uint8_t {
     Sad,
     Sse,
@@ -503,9 +480,8 @@ struct SubpelMatch {
 };
 
 // The best vector the plan reaches, by distortion + rate. The result is a multiple of the
-// precision's step. The candidates around one centre are scored together: `mv_costs` is called
-// once for them, those in one column share the horizontal pass of their predictions, and a
-// vector the search scored before is not scored again (it cannot win: ties go to the first).
+// precision's step. Candidates around one centre are scored together: `mv_costs` is called once
+// for them, and a vector scored before is not scored again (it cannot win: ties go to the first).
 [[nodiscard]] SubpelMatch subpel_search(
     SearchBlock block,
     SearchPlane ref,
@@ -515,13 +491,9 @@ struct SubpelMatch {
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && subpel_plan_valid(plan));
 
-// --- The default candidate policy ----------------------------------------------------------
-
 inline constexpr int max_search_windows = 16;
 using SearchWindows = std::inplace_vector<SearchWindow, max_search_windows>;
 
-// What a policy may read to choose where one block is searched. A learned policy reads the
-// same struct; `hints` is where outside priors (a model, the API's motion hints) enter.
 struct MotionPriorInputs {
     // Most likely first.
     std::span<FullpelMv const> hints;
@@ -531,7 +503,6 @@ struct MotionPriorInputs {
     std::span<FullpelMv const> predictors;
 };
 
-// The knobs of the default policy: speed features, one flat struct of plain values.
 struct MotionWindowSettings {
     int hint_radius = 8;
     int coarse_radius = 16;

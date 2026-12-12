@@ -16,16 +16,10 @@
 #include <utility>
 #include <vector>
 
-// The stages that work on source pictures, before a picture is coded. They are stubs: each
-// does the bookkeeping the pipeline needs and a token amount of work on the samples.
-
 namespace nyav2 {
 
 namespace {
 
-// Receives pictures in input order and fills the coded area of each source picture beyond its
-// visible area. Later this stage owns everything that changes with the input stream: the
-// first picture's sequence header and configuration changes.
 class ResourceCoordination final : public OrderedStage {
   public:
     [[nodiscard]] StageOrder order() const override {
@@ -39,14 +33,11 @@ class ResourceCoordination final : public OrderedStage {
     }
 };
 
-// The plane of `picture` that the first pass analyses. The source's pyramid must be built.
+// The source's pyramid must be built.
 [[nodiscard]] SearchPlane first_pass_plane(PictureControl const& picture) {
     return first_pass_plane(picture.source_pyramid, search_plane(picture.source, 0));
 }
 
-// Statistics of the source picture, one superblock row per unit; then the source's borders and
-// its luma pyramid, which motion estimation and the lookahead read, and the first pass's
-// measurement of the picture by itself.
 class PictureAnalysis final : public ParallelStage {
   public:
     explicit PictureAnalysis(SequenceControl const& sequence)
@@ -101,12 +92,8 @@ class PictureAnalysis final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// Turns display order into decode order with the prediction structure: holds pictures until
-// the structure plans them, then releases each with its plan, frame type and temporal layer.
-//
-// Each arrival finishes the first pass of the newest picture. The detector
-// judges the oldest picture once the following window is available. The
-// window is in display order, independent of the coding lookahead.
+// The detector judges the oldest picture once the following window is available, in display
+// order, independent of the coding lookahead.
 class PictureDecision final : public OrderedStage {
   public:
     explicit PictureDecision(SequenceControl const& sequence)
@@ -157,8 +144,7 @@ class PictureDecision final : public OrderedStage {
             motion_,
             older || !second_.samples.empty() ? &second_ : nullptr
         );
-        // A live window with at least two predecessors already owns both
-        // pyramids. We now know whether either prediction deserves a search.
+        // A live window with two predecessors already owns both pyramids.
         if (older
             && detector_.needs_reference(previous.first_pass.stats, &picture.first_pass.stats)) {
             second_.compare(
@@ -169,8 +155,8 @@ class PictureDecision final : public OrderedStage {
                 motion_
             );
         }
-        // If we release the previous input now, keep just its coarsest level
-        // when needed on the next arrival. Saved records reveal the next cost.
+        // If the previous input is released now, keep its coarsest level when the next arrival
+        // needs it.
         if (sequence_.scene.horizon == 1 || picture.force_key) {
             auto const records = sequence_.rate_control.first_pass;
             size_t const after = static_cast<size_t>(picture.display_order) + 1;
@@ -253,14 +239,12 @@ class PictureDecision final : public OrderedStage {
         return *found;
     }
 
-    // Whether the rate controller chooses a quantizer base at the picture of `plan`.
     [[nodiscard]] bool decides_at(PicturePlan const& plan) const {
         return rate_decision_at(sequence_.rate_control, plan.temporal_layer);
     }
 
     void release(Emitter& out) {
         FollowingSources const following = following_sources();
-        // What the rate controller knows of the pictures planned together.
         batch_.clear();
         if (sequence_.rate_control.mode != RateControlMode::Crf) {
             for (PicturePlan const& plan : plans_) {
@@ -285,7 +269,6 @@ class PictureDecision final : public OrderedStage {
             NY_ASSERT(held != held_.end());
             PicturePtr picture = std::move(*held);
             held_.erase(held);
-            // Not a contract: with contracts ignored the compiler would see a null dereference.
             if (!picture) {
                 std::unreachable();
             }
@@ -314,11 +297,10 @@ class PictureDecision final : public OrderedStage {
         plans_.clear();
     }
 
-    // The first pictures in display order of the plans about to be released, for the filter of
-    // the picture before them (`PictureControl::following`): those that are not filtered
-    // themselves and that refer to that picture or to one already taken, so that none is coded,
-    // and its source recycled, before that picture is. None where they start another scene.
-    // All are still held here.
+    // First display-order pictures of the plans about to be released, for
+    // `PictureControl::following`: not filtered themselves, still held, referring to that
+    // picture or one already taken, so none is coded and its source recycled before that
+    // picture. None where they start another scene.
     [[nodiscard]] FollowingSources following_sources() const {
         FollowingSources following;
         if (plans_.empty()) {
@@ -351,8 +333,8 @@ class PictureDecision final : public OrderedStage {
         return following;
     }
 
-    // The nearest references whose sources the window rule of Codec/tpl.hpp lets the
-    // picture's analysis read: those at most `lookahead_` pictures before it in decode order.
+    // Nearest references the window rule of Codec/tpl.hpp lets analysis read: at most
+    // `lookahead_` pictures earlier in decode order.
     void attach_sources(PictureControl& picture) {
         int64_t const decode_order = picture.plan.decode_order;
         auto const kept = std::ranges::find_if(released_, [&](Released const& earlier) {
@@ -398,14 +380,14 @@ class PictureDecision final : public OrderedStage {
     std::vector<PicturePtr> held_;
     std::vector<PicturePlan> plans_;
     std::vector<RatePicture> batch_;
-    // The pictures released within the last `lookahead_` in decode order, oldest first.
     int64_t lookahead_;
-    // At most `lookahead_` + 1 entries, so it never grows past its first reservation.
+    // Released within the last `lookahead_` in decode order, oldest first. At most
+    // `lookahead_` + 1 entries, so it never grows past its first reservation.
     std::vector<Released> released_;
 };
 
-// The lookahead's analysis of each source picture against its references' sources
-// (Codec/tpl.hpp), one strip of 64 luma rows per unit.
+// Lookahead analysis against the references' sources (Codec/tpl.hpp), one strip of 64 luma
+// rows per unit.
 class MotionEstimation final : public ParallelStage {
   public:
     explicit MotionEstimation(SequenceControl const& sequence)
@@ -455,9 +437,8 @@ class MotionEstimation final : public ParallelStage {
     mutable ObjectPool<SuperblockMotion> scratch_;
 };
 
-// Holds each picture until the lookahead behind it has arrived, in decode order, and then
-// propagates the temporal dependency model over that window (Codec/tpl.hpp) and picks the
-// neighbours a key or base-layer picture is filtered with (Codec/temporal_filter.hpp).
+// Holds each picture until the lookahead behind it has arrived, in decode order
+// (Codec/tpl.hpp, Codec/temporal_filter.hpp).
 class InitialRateControl final : public OrderedStage {
   public:
     explicit InitialRateControl(SequenceControl const& sequence)
@@ -518,18 +499,17 @@ class InitialRateControl final : public OrderedStage {
         if (!picture->rate_horizon.empty()) {
             extend_horizon(picture->rate_horizon);
         }
-        // The number of pictures visible behind this one. It depends on the stream alone.
+        // Pictures visible behind this one. It depends on the stream alone.
         picture->digest = digest_mix(picture->digest, window_.size());
         out.emit(std::move(picture));
     }
 
-    // The held pictures the temporal dependency model and the filter read: those the
-    // sequence's lookahead covers. The rate controller's window may be longer.
+    // Held pictures the dependency model and the filter read: the sequence lookahead, which may
+    // be shorter than the rate controller's window.
     [[nodiscard]] std::span<PicturePtr const> analysed() const {
         return std::span(window_).first(std::min(window_.size(), analysis_lookahead_));
     }
 
-    // Adds the held pictures after those picture decision listed, in decode order.
     void extend_horizon(std::vector<RatePicture>& horizon) const {
         for (PicturePtr const& later : window_) {
             if (later->decode_order > horizon.back().decode_order
@@ -547,10 +527,9 @@ class InitialRateControl final : public OrderedStage {
         }
     }
 
-    // The neighbours of `picture`'s filter: the pictures within its reach (`filter_reach`) on
-    // each side in display order, nearest first, that the lookahead covers or that follow it
-    // in the next mini-GOP, short of the next filtered picture each way. The key of an open GOP
-    // has pictures on both sides and takes the nearest of them that the filter's weights hold.
+    // Pictures within `filter_reach` on each side in display order, nearest first, that the
+    // lookahead covers or that follow in the next mini-GOP, short of the next filtered picture.
+    // An open-GOP key has both sides and takes the nearest the filter's weights hold.
     void choose_filter_neighbours(PictureControl& picture) const {
         int64_t const centre = picture.display_order;
         int const reach = filter_reach(picture.type, picture.temporal_layer, levels_);
@@ -572,8 +551,8 @@ class InitialRateControl final : public OrderedStage {
         }
     }
 
-    // The analysed picture shown at `wanted`, or the one an analysed picture names as
-    // following `centre` (`PictureControl::following`); null for neither.
+    // The analysed picture at `wanted`, or one an analysed picture names as following `centre`
+    // (`PictureControl::following`); null for neither.
     [[nodiscard]] PictureControl const* find_source(
         int64_t const centre,
         int64_t const wanted
@@ -608,8 +587,6 @@ class InitialRateControl final : public OrderedStage {
     std::vector<int64_t> tpl_workspace_;
 };
 
-// Statistics computed from source pictures: the noise level of a picture the temporal filter
-// filters.
 class SourceBasedOperations final : public ParallelStage {
   public:
     explicit SourceBasedOperations(SequenceControl const& sequence)
@@ -625,8 +602,8 @@ class SourceBasedOperations final : public ParallelStage {
             );
             picture.digest =
                 digest_mix(picture.digest, static_cast<uint64_t>(picture.noise_q8) + 1);
-            // The encoder's filter leaves a source without noise alone; a caller's filter
-            // decides for itself.
+            // The encoder's filter leaves a source without noise alone; a caller's filter decides
+            // for itself.
             if (sequence_.lookahead_tools.prefilter == nullptr && picture.noise_q8 >= 0
                 && picture.noise_q8 < filter_noise_floor_q8) {
                 picture.filter_neighbours.clear();

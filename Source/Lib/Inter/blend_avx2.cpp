@@ -12,25 +12,12 @@
 //
 // AVX2 variants of the compound average, the compound mask blend and the inter-intra blend
 // (AV2 spec 7.13.3.14 and 7.13.3.30); the scalar kernels in convolve.cpp and blend.cpp are
-// their specification. What the port changes:
-// - The compound predictions are the 32-bit `InterPred` of the spec, with no offset, so the
-//   sources are not 16-bit words that a `madd` multiplies by the mask pair. A weighted sum is
-//   m * p0 + (64 - m) * p1 = m * (p0 - p1) + (p1 << 6) with one 32-bit multiply per 8 samples;
-//   the sum stays inside 32 bits (`compound_pred_range` times 64). Upstream's offset
-//   subtraction goes away with the offset, and the clip is a `packus` (negative to 0) and a
-//   minimum.
-// - There is no standalone compound average upstream: `highbd_comp_avg` and
-//   `highbd_convolve_rounding` are the two halves of the convolve's `do_average` step. The
-//   kernel here is that step on two predictions, with the CWP weight pair (w, 16 - w) in
-//   place of upstream's distance weights, written from them.
-// - Blocks of any width and height of the precondition. Upstream takes powers of two from 4
-//   and two rows at a time; each row here runs in steps of 16, 8 and 4 samples and the last
-//   one to three samples take the scalar formula, so no row is read or written past its end.
-// - Every subsampling the mask can have. Upstream's AVM falls back to C for a mask halved in
-//   one axis; the horizontal halving is the `sx` path of SVT-AV1 and AVM's SSE4.1 file.
-// - The inter-intra blend has no AVX2 source (AVM calls its SSE4.1 high bit depth mask
-//   blend, which takes two sources and a destination); it takes the 16-bit `madd` of that
-//   routine with the destination as the second source.
+// their specification.
+// 32-bit InterPred, no offset. The sum is m * (p0 - p1) + (p1 << 6) and stays in 32 bits
+// (`compound_pred_range` times 64). The clip is `packus` (negative to 0) and a minimum.
+// The last one to three samples of a row take the scalar formula, so nothing is read or written
+// past the row.
+// The inter-intra blend is a 16-bit `madd` with the destination as the second source.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx2.hpp"
@@ -52,14 +39,10 @@ namespace nyav2::avx2 {
 
 namespace {
 
-// The widest step is 16 samples, the narrowest vector step 4.
 constexpr int step_wide = 16;
 constexpr int step_mid = 8;
 constexpr int step_narrow = 4;
 
-// --- Stores --------------------------------------------------------------------------------
-
-// 16 results in two registers of 8 32-bit values: clamp to [0, max] and store 16 samples.
 void store_clip_16(Sample* dst, __m256i lo, __m256i hi, __m256i max_value) {
     // The pack works per 128-bit lane, [lo0..3 hi0..3 | lo4..7 hi4..7]; 0xD8 restores the order.
     __m256i const packed = _mm256_permute4x64_epi64(_mm256_packus_epi32(lo, hi), 0xD8);
@@ -75,8 +58,6 @@ void store_clip_8(Sample* dst, __m256i v, __m128i max_value) {
 void store_clip_4(Sample* dst, __m128i v, __m128i max_value) {
     xx_storel_64(dst, _mm_min_epu16(_mm_packus_epi32(v, v), max_value));
 }
-
-// --- Weighted sums -------------------------------------------------------------------------
 
 // Round2(weight * p0 + (total - weight) * p1, shift) with `total` 1 << `total_bits`, on
 // 8 values of 32 bits. `weight` is the register of the weights, `round` 1 << (shift - 1).
@@ -116,8 +97,6 @@ void store_clip_4(Sample* dst, __m128i v, __m128i max_value) {
 }
 
 } // namespace
-
-// --- compound_average ----------------------------------------------------------------------
 
 void compound_average(
     ConstInterPredView pred0,
@@ -193,8 +172,6 @@ void compound_average(
 
 namespace {
 
-// --- Mask weights --------------------------------------------------------------------------
-
 // The weights of 16 consecutive columns of a plane row as 16-bit values. The mask row `m` is
 // the first of the rows that cover the plane row; the call reads exactly the 16 << sub.x bytes
 // the columns cover in each of its sub.y + 1 rows. A sample takes the rounded mean of the
@@ -261,8 +238,6 @@ namespace {
     }
     return static_cast<int>(round2(sum, sub.x + sub.y));
 }
-
-// --- blend_compound ------------------------------------------------------------------------
 
 struct CompoundBlend {
     int shift = 0;
@@ -342,8 +317,6 @@ void blend_compound_rows(
         }
     }
 }
-
-// --- blend_inter_intra ---------------------------------------------------------------------
 
 // 16-bit samples in [0, 4095] and weights in [0, 64] let a `madd` form m * intra + (64 - m) *
 // inter on pairs of samples, as the high bit depth mask blend of AVM's SSE4.1 file does.

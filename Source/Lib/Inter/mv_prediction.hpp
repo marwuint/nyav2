@@ -66,9 +66,6 @@ enum class RefFrame : int8_t {
 // `numerator`. A denominator of zero gives the zero vector, as Div_Mult[ 0 ] does.
 [[nodiscard]] Mv get_mv_projection(Mv mv, int numerator, int denominator) NY_PRE(denominator >= 0);
 
-// ---------------------------------------------------------------------------------------------
-// Inputs
-
 // What the process reads of one decoded block of the current frame (spec arrays written in
 // decode_block, read at any 4x4 position of the block).
 struct MvRefBlock {
@@ -229,7 +226,6 @@ void reset_motion_field(MotionField& field, int mi_rows, int mi_cols) NY_PRE(
     });
 }
 
-// ---------------------------------------------------------------------------------------------
 // Banks (spec RefMvBank*, WarpBank*, their hit counters)
 
 // One RefMvBankParams entry: [ 0 ] the cwp index, [ 1 ] the reference key, [ 2..5 ] the two
@@ -274,7 +270,6 @@ void reset_refmv_bank(
 // AV2 spec update_ref_mv_count for a luma (or shared) tree block.
 void update_ref_mv_count(MvBanks& banks, BlockSize sb_size, int mi_row, int mi_col, BlockSize size);
 
-// The block a bank update comes from: its position and size feed update_ref_mv_count.
 struct BankBlock {
     BlockSize sb_size = BlockSize::Block128x128;
     int mi_row = 0;
@@ -283,8 +278,7 @@ struct BankBlock {
 };
 
 // AV2 spec update_ref_mv_bank. `from_within_sb` is 1 for a block of the current superblock;
-// then `block` feeds update_ref_mv_count. The caller checks enable_refmvbank, bru_mode and
-// MAX_RMB_SB_HITS as decode_block does.
+// then `block` feeds update_ref_mv_count.
 void update_ref_mv_bank(
     MvBanks& banks,
     std::array<RefFrame, 2> ref_frame,
@@ -309,11 +303,9 @@ void update_warp_param_bank(
     bool cand_from_sb_above
 ) NY_PRE(is_frame_ref(ref_frame[0]));
 
-// ---------------------------------------------------------------------------------------------
 // Find MV stack (spec 7.12.2)
 
-// The step of find_mv_stack that added a candidate. The syntax never reads it; it tells mode
-// decision and the tests where a candidate came from.
+// The step of find_mv_stack that added a candidate. The syntax never reads it.
 enum class MvSource : uint8_t {
     None,
     Spatial, // search stack, compound search stack (7.12.2.12, 7.12.2.13)
@@ -404,7 +396,6 @@ find_mv_stack(MvPredBlock const& block, MvPredFrame const& frame, MvRefGrid cons
     mv_pred_block_valid(block, frame) && mv_ref_grid_valid(grid)
 ) NY_PRE(grid.mi_rows == frame.mi_rows && grid.mi_cols == frame.mi_cols) NY_PRE(motion_field_valid(field, frame));
 
-// ---------------------------------------------------------------------------------------------
 // Find warp samples (spec 7.12.3)
 
 // CandList[ ref ] and NumSamples[ ref ]: samples in 1/8 luma samples of the frame.

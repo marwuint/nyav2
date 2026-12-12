@@ -23,32 +23,18 @@
 #include <variant>
 #include <vector>
 
-// The in-loop filters of a picture (AV2 spec 7.17 to 7.20) as the pipeline runs them: what each
-// filter reads about the blocks, the parameters of the picture, the buffers the filters need
-// besides the reconstruction, and one function per filter stage that filters one superblock
-// row. The filters themselves are in `Filter`; this file feeds them from `Codec`'s state.
-//
-// Buffers. The reconstruction (`PictureControl::reconstruction`) is the spec's CurrFrame. The
-// stages use it and one more picture, `LoopFilterState::cdef_frame`:
+// In-loop filters (AV2 spec 7.17 to 7.20). The reconstruction is CurrFrame. Stages also use
+// `LoopFilterState::cdef_frame`:
 //
 //   Deblock          reconstruction, in place
-//   Cdef             reconstruction -> cdef_frame (CdefFrame); saves the deblocked rows that
-//                    loop restoration and GDF read around each stripe
-//   Ccso             cdef_frame, in place, reading the deblocked luma of the reconstruction
-//   LoopRestoration  cdef_frame -> reconstruction (LrFrame)
-//   Gdf              reconstruction, in place, reading the luma of cdef_frame
+//   Cdef             reconstruction -> cdef_frame; saves the deblocked rows restoration and GDF
+//                    read around each stripe
+//   Ccso             cdef_frame, in place, reading the deblocked luma
+//   LoopRestoration  cdef_frame -> reconstruction
+//   Gdf              reconstruction, in place, reading cdef_frame's luma
 //
-// so the reconstruction holds the final picture when Gdf is done. A filter that is off copies
-// where the chain needs a copy: Cdef copies the reconstruction when CDEF is off, and
-// LoopRestoration copies cdef_frame back when restoration is off.
-//
-// Searches. A filter whose parameters are searched has a statistics pass in front of it
-// (`FilterSearchPass`): units measure in parallel what candidates would do to the picture as
-// the chain has it at that point, reading the reconstruction and the source and writing only
-// statistics in `LoopFilterState`, and one decision sets the frame's parameters before the
-// filter's first row starts. The passes keep no copy of the picture: the deblocking trials
-// filter strips of a few superblock rows in a worker's scratch, and CDEF's are measured block
-// by block.
+// An off filter copies where the next stage needs the other buffer. Search trials write only
+// statistics: deblocking uses a worker's strips, and CDEF is measured block by block.
 
 namespace nyav2 {
 
@@ -71,9 +57,8 @@ struct LoopFilterTiles {
     std::vector<int> luma_col_edges;
 };
 
-// What the filters read about each 4x4 unit of the picture, stored as the spec's decoding
-// process stores it (decode_block of 5.20.4.1 and store_tx_info of 5.20.7). Mode decision
-// writes it block by block; every unit of the picture is written once per picture.
+// What the filters read about each 4x4 unit, stored as decode_block (5.20.4.1) and
+// store_tx_info (5.20.7) store it. Every unit is written once per picture.
 struct LoopFilterFacts {
     explicit LoopFilterFacts(SequenceControl const& sequence);
 
@@ -87,8 +72,7 @@ struct LoopFilterFacts {
     std::array<std::vector<DeblockTx>, 3> deblock_tx;
 };
 
-// The filter parameters of one picture: the frame header syntax and what the blocks signal per
-// unit. `choose_loop_filters` sets them before mode decision.
+// Frame-header filter syntax and the per-unit choices the blocks signal.
 struct LoopFilterParams {
     void reset();
 
@@ -139,8 +123,7 @@ struct FilterSearchState {
 inline constexpr int deblock_search_radius = 2;
 inline constexpr size_t deblock_search_steps = (2 * size_t{deblock_search_radius}) + 1;
 
-// What one worker needs to measure a unit of a search. It grows to the sequence's sizes at its
-// first use.
+// Grows to the sequence's sizes at its first use.
 struct FilterSearchScratch {
     // Two strips of a plane at full width, a superblock row and the rows above it that its
     // edges read.
@@ -150,7 +133,7 @@ struct FilterSearchScratch {
     std::vector<DeblockEdgeRecord> horizontal_edges;
 };
 
-// Everything a picture's filters need besides the reconstruction. Part of the coding state.
+// Filter state besides the reconstruction. Part of the coding state.
 struct LoopFilterState {
     LoopFilterState(SequenceControl const& sequence, Picture cdef_frame_in);
 
@@ -189,18 +172,14 @@ struct LoopFilterState {
 // and CDEF filters skipped blocks in every frame otherwise.
 [[nodiscard]] CdefOnSkipTxfm cdef_on_skip_mode(SequenceControl const& sequence);
 
-// Sets `picture.coding->filters.params` from the sequence's `LoopFilterConfig` and
-// `picture.qindex`, by a fixed rule (see the definition for the per-unit choices), and plans
-// the searches the picture's feature levels ask for: their passes then replace the fixed
-// parameters with the chosen ones.
+// Fixed per-unit parameters from the sequence config and `picture.qindex`. A search replaces
+// them.
 void choose_loop_filters(SequenceControl const& sequence, PictureControl& picture);
 
 // What the picture's searches chose, for the pictures that refer to it.
 [[nodiscard]] FilterMemory filter_memory(PictureControl const& picture);
 
-// A statistics pass in front of a filter: `units` of work on a picture that may run at the same
-// time, each writing its own statistics. The decision also saves reference parameters when
-// the picture uses fixed settings.
+// Units of one picture that may run at the same time, each writing its own statistics.
 template<class Scratch>
 struct FilterSearchPass {
     // 0 when the picture does not search this filter.
@@ -225,9 +204,8 @@ extern FilterSearchPass<std::monostate> const ccso_search_pass;
 extern FilterSearchPass<RestorationScratch> const restoration_search_pass;
 extern FilterSearchPass<std::monostate> const gdf_search_pass;
 
-// Mode decision's record of a coded block of the shared tree, which carries its own chroma
-// (ChromaMiRow, ChromaMiCol and ChromaMiSize are the block's), at quantizer index `qindex`,
-// with its skip_flag (0 for an intra block). The block is predicted in one piece.
+// A shared-tree block that carries its own chroma, at quantizer index `qindex`. skip_flag is 0
+// for an intra block. The block is predicted in one piece.
 void record_filter_block(
     SequenceControl const& sequence,
     LoopFilterFacts& facts,
@@ -236,7 +214,6 @@ void record_filter_block(
     bool skip
 ) NY_PRE(is_valid(rect.size));
 
-// Mode decision's record of a transform block with `eob` coded coefficients.
 void record_filter_tx(
     SequenceControl const& sequence,
     LoopFilterFacts& facts,
@@ -244,8 +221,6 @@ void record_filter_tx(
     int eob
 );
 
-// One superblock row of each filter stage. See the top of the file for the buffers, and the
-// definitions for what a row reads and so what it waits for.
 void deblock_superblock_row(
     SequenceControl const& sequence,
     PictureControl& picture,

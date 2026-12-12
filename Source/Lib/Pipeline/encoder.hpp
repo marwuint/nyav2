@@ -16,13 +16,7 @@
 
 namespace nyav2 {
 
-// The encoder as one application thread drives it:
-//
-//     while there is input:  picture = acquire_picture(); fill picture->source; submit(picture)
-//     finish()
-//     while next_packet() returns a packet: write it
-//
-// `next_packet` may be called at any time from that thread or from a second one.
+// `next_packet` may be called at any time from the driving thread or from a second one.
 class Encoder {
   public:
     [[nodiscard]] static std::expected<std::unique_ptr<Encoder>, ConfigError> create(
@@ -42,23 +36,20 @@ class Encoder {
         return sequence_;
     }
 
-    // A free input picture. Blocks while every picture is in the pipeline, which is how the
-    // encoder slows the application down to its own pace.
+    // Blocks while every picture is in the pipeline.
     [[nodiscard]] PicturePtr acquire_picture() NY_PRE(!finished_);
 
     // Queues the next picture in display order.
     void submit(PicturePtr picture) NY_PRE(!finished_) NY_PRE(static_cast<bool>(picture));
 
-    // No picture follows.
     void finish() NY_PRE(!finished_);
 
-    // The next packet in decode order. Blocks until it exists. Empty after the last packet
-    // of a finished stream.
+    // Decode order. Blocks until a packet exists; empty after the last packet of a finished
+    // stream.
     [[nodiscard]] std::optional<Packet> next_packet();
 
-    // The next reconstructed picture, in the order the pictures finished, which is not display
-    // order. Does not block: empty when none is ready. After `next_packet` has returned empty,
-    // every reconstruction is ready. Always empty unless `create` was asked for them.
+    // Finish order, not display order, and it does not block. Empty when none is ready, unless
+    // `create` was asked for them; after `next_packet` returns empty, every one is ready.
     [[nodiscard]] std::optional<ReconstructedPicture> next_reconstruction();
 
   private:

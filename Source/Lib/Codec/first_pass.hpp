@@ -13,21 +13,15 @@
 #include <string_view>
 #include <vector>
 
-// The first pass: what the encoder measures of every source picture before it plans or codes
-// it. Scene-cut detection (Codec/scene_detection.hpp) and the rate model
-// (Codec/rate_control.hpp) read it, and the statistics file carries it to a later pass.
+// What is measured of every source picture before it is planned or coded. The statistics file
+// carries it to a later pass.
 //
-// It runs on the smallest level of the source's luma pyramid (a quarter of the width and of
-// the height), in 8x8 blocks, so a block stands for 32x32 luma samples:
-// - by itself (`first_pass_intra`, any thread): the luma histogram and mean of each of 4x4
-//   regions, as SVT-AV1's picture analysis gathers them, and each block's spatial cost, the
-//   Hadamard SATD of its samples without the DC term;
-// - against the picture before it in display order (`first_pass_inter`): each block's temporal
-//   cost, the SATD of its difference from the best block of a small motion search, as x264's
-//   lookahead and libaom's first pass measure a picture against the last one.
-//
-// Everything is integer and each picture is measured in one piece, so the statistics do not
-// depend on threads or on the instruction set.
+// On the smallest luma pyramid level (a quarter of each side), in 8x8 blocks, so a block stands
+// for 32x32 luma samples. Intra (`first_pass_intra`): the luma histogram and mean of each 4x4
+// region, as SVT-AV1's picture analysis, and the Hadamard SATD without the DC term. Inter: the
+// SATD against the best block of a small search of the previous picture (x264 lookahead,
+// libaom's first pass). Integer, one piece per picture, so the statistics do not depend on
+// threads or the instruction set.
 
 namespace nyav2 {
 

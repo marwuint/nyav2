@@ -85,12 +85,7 @@ void copy_rows(Picture const& from, Picture& to, RowSpan rows) {
     return params.cdef || params.ccso;
 }
 
-// --- Fixed per-unit rules ----------------------------------------------------------------------
-//
-// Without a search every choice is a function of the unit's position, chosen so that
-// neighbouring units differ: the stream then exercises every per-unit syntax element and its
-// contexts, and the filters change samples.
-
+// Without a search, each unit's choice is a function of its position so neighbouring units differ.
 [[nodiscard]] int8_t cdef_unit_index(int unit_row, int unit_col, int strengths) {
     return static_cast<int8_t>((unit_row + unit_col) % strengths);
 }
@@ -248,8 +243,6 @@ void choose_restoration(
     }
 }
 
-// --- Saved deblocked rows ----------------------------------------------------------------------
-
 // The rows GDF reads beside each stripe (`GdfPicture::above` and `below`) that lie in luma rows
 // `rows` of `deblocked`. Stripes as in `Filter/gdf_frame`: counted over the tile rows from the
 // top, stripe k of a tile row [top, bottom) spans [top + 64k - 8, top + 64k + 56), cut to the
@@ -291,8 +284,6 @@ void save_gdf_rows(
         }
     }
 }
-
-// --- Filter inputs -----------------------------------------------------------------------------
 
 [[nodiscard]] DeblockFrameParams deblock_params(
     SequenceControl const& sequence,
@@ -402,8 +393,6 @@ void save_gdf_rows(
     };
 }
 
-// --- Searches ----------------------------------------------------------------------------------
-
 // The levels of the picture's searches: 0 where the filter is off or its parameters are
 // configured by hand.
 [[nodiscard]] FilterSearchFeatures search_features(
@@ -421,8 +410,7 @@ void save_gdf_rows(
     };
 }
 
-// The levels of the two kinds of picture a sequence has. The ladders give every inter picture
-// of a preset the same level, and an override names intra or inter pictures.
+// The intra and inter feature levels. Every inter picture of a preset shares one level.
 [[nodiscard]] std::array<FilterSearchFeatures, 2> sequence_search_features(
     SequenceControl const& sequence
 ) {
@@ -536,7 +524,6 @@ void plan_cdef_search(SequenceControl const& sequence, PictureControl& picture) 
     }
     search.cdef_plan = plan;
     search.cdef_damping = cdef_damping_of(picture.qindex, sequence.bit_depth);
-    // The search's decision makes the parameters.
     state.params.cdef.reset();
     size_t const units = area(cdef_unit_rows(sequence.mi_rows), cdef_unit_cols(sequence.mi_cols));
     state.params.cdef_idx.assign(units, int8_t{-1});
@@ -548,7 +535,6 @@ void plan_cdef_search(SequenceControl const& sequence, PictureControl& picture) 
 
 using SseKernel = int64_t (*)(ConstPlaneView, ConstPlaneView);
 
-// The sum of squared differences of two areas of any size.
 [[nodiscard]] int64_t area_sse(SseKernel sse, ConstPlaneView a, ConstPlaneView b) {
     int64_t total = 0;
     for (int y = 0; y < a.height; y += max_distortion_side) {
@@ -582,7 +568,6 @@ struct Strip {
         std::ranges::copy(other.samples.first(area(width, bottom - top)), samples.begin());
     }
 
-    // The squared error of rows [from, to) against the same rows of `plane`.
     [[nodiscard]] int64_t error(SseKernel sse, ConstPlaneView plane, int from, int to) const {
         return area_sse(
             sse,
@@ -766,8 +751,6 @@ int cdef_search_units(SequenceControl const& sequence, PictureControl const& pic
     return picture.coding->filters.search.cdef_plan.search ? sequence.sb_rows : 0;
 }
 
-// Measures the units of one superblock row: reads the deblocked reconstruction as the filter
-// does for those rows, and writes the units' sums and the direction search of their blocks.
 void cdef_search_row(
     SequenceControl const& sequence,
     PictureControl& picture,

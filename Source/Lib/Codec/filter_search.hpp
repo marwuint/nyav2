@@ -14,21 +14,12 @@
 #include <span>
 #include <vector>
 
-// The parameter searches of the in-loop filters: what a search tries (a plan, which the
-// candidate policy answers from the picture's feature levels) and how the frame's parameters
-// follow from what the trials measured. Everything here is a function of its arguments: the
-// stages in `Codec/loop_filter.hpp` gather the measurements per superblock row and call the
-// decisions once per picture.
-//
-// A search is a statistics pass between two filters of the chain: units of superblock rows
-// measure in parallel into tables of the coding state, and one decision per picture reads the
-// tables before the filter that uses the parameters starts. All five in-loop filters use
-// this pattern.
+// Plans for the in-loop filter searches, and the frame parameters chosen from the measurements.
+// Superblock-row units measure in parallel; one decision per picture runs before the filter.
 
 namespace nyav2 {
 
-// What a later picture may take over from a coded one (a reference of it): the parameters its
-// searches chose. Published with the reconstruction.
+// Parameters a reference publishes with its reconstruction.
 struct FilterMemory {
     // DfDeltaQ: luma vertical edges, luma horizontal edges, U, V.
     std::array<int8_t, 4> deblocking_delta_q{};
@@ -37,7 +28,6 @@ struct FilterMemory {
     friend constexpr bool operator==(FilterMemory const&, FilterMemory const&) = default;
 };
 
-// What the plans of a picture's searches follow from.
 struct FilterSearchFeatures {
     uint8_t deblock_level = 0;
     uint8_t cdef_level = 0;
@@ -45,9 +35,6 @@ struct FilterSearchFeatures {
     uint8_t temporal_layer = 0;
 };
 
-// --- Deblocking ---------------------------------------------------------------------------------
-
-// How a picture gets its DfDeltaQ.
 struct DeblockSearchPlan {
     // Trial-filter the picture. Without it the offsets are the start's.
     bool search = false;
@@ -66,10 +53,10 @@ struct DeblockSearchPlan {
 
 inline constexpr int deblock_search_levels = 5;
 
-// The plan of the preset levels: 0 the configured offsets (as before any search); 1 a search
-// on pictures of the two lowest temporal layers, on a quarter of the rows, and the nearest
-// reference's offsets elsewhere; 2 a search on every picture, on a quarter of the rows; 3 on
-// half of the rows with split luma offsets; 4 on every row, two steps each way.
+// Preset levels: 0 the configured offsets; 1 a search on pictures of the two lowest temporal
+// layers, on a quarter of the rows, and the nearest reference's offsets elsewhere; 2 a search
+// on every picture, on a quarter of the rows; 3 on half of the rows with split luma offsets; 4
+// on every row, two steps each way.
 [[nodiscard]] DeblockSearchPlan preset_deblock_plan(FilterSearchFeatures const& features);
 
 // DfDeltaQ of the range df_par_bits can code.
@@ -117,11 +104,8 @@ struct DeblockCandidates {
     int plane_count
 ) NY_PRE(stats.size() == deblock_stats_size(candidates)) NY_PRE(!candidates.luma.empty());
 
-// --- CDEF ---------------------------------------------------------------------------------------
-
 inline constexpr size_t max_cdef_candidates = 64;
 
-// How a picture gets its CDEF strengths.
 struct CdefSearchPlan {
     bool search = false;
     // The strengths measured for luma and for chroma; entry 0 of each is no filtering.
@@ -135,16 +119,15 @@ struct CdefSearchPlan {
 
 inline constexpr int cdef_search_levels = 6;
 
-// The plan of the preset levels: 0 the configured strengths with `cdef_idx` by position (as
-// before any search); 1 to 5 a search over growing sets of strengths, 5 being all 64 of each
-// plane; 1 and 2 measure a checkerboard of the blocks. See the definition for the sets.
+// Preset levels: 0 the configured strengths with `cdef_idx` by position; 1 to 5 a search over
+// growing sets of strengths, 5 being all 64 of each plane; 1 and 2 measure a checkerboard of
+// the blocks.
 [[nodiscard]] CdefSearchPlan preset_cdef_plan(FilterSearchFeatures const& features);
 
 // CdefDamping from the quantizer, as AVM picks it (`av2_cdef_search`): 3 plus a sixty-fourth of
 // the 8-bit quantizer index, at most 6.
 [[nodiscard]] int cdef_damping_of(int qindex, BitDepth depth);
 
-// The picture's units as the strength decision sees them.
 struct CdefUnitLayout {
     int unit_rows = 0;
     int unit_cols = 0;
@@ -179,12 +162,9 @@ struct CdefDecisionScratch {
     std::vector<uint32_t> groups;
 };
 
-// The frame's CDEF parameters and each unit's cdef_idx from the measured errors: for each
-// list length up to `max_strengths` the list that a greedy search with refinement finds
-// (SVT-AV1's `joint_strength_search_dual`), with each unit on its best entry, and of those and
-// of no CDEF at all the least D + lambda * R; with `on_skip_adaptive`, the same with and
-// without CDEF on skipped blocks. Returns nullopt for cdef_frame_enable 0. `unit_idx` gets -1
-// where a unit codes no index.
+// The list from SVT-AV1's `joint_strength_search_dual` with the least D + lambda * R, or no
+// CDEF. With `on_skip_adaptive`, tries CDEF on skipped blocks both ways. Returns nullopt for
+// cdef_frame_enable 0. `unit_idx` is -1 where a unit codes no index.
 [[nodiscard]] std::optional<CdefParams> choose_cdef(
     CdefDecisionInput const& input,
     CdefDecisionScratch& scratch,

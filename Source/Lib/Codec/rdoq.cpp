@@ -500,8 +500,7 @@ struct LevelCost {
 }
 
 // The level map pass of `coeff_rate` pays from about this many coded coefficients up with the
-// vector kernels (measured by the kernel bench: `coeff_rate_map` against `coeff_rate_scan`); a
-// shorter block keeps the walk along the scan.
+// vector kernels; a shorter block keeps the walk along the scan.
 constexpr int level_map_min_eob = 6;
 
 // A finished candidate: its exact rate and distortion.
@@ -531,7 +530,7 @@ int dequantize_levels(
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
     std::span<Coeff const> indices = levels;
-    // Filled below for the block's positions (and not zeroed by the hardened build).
+    // Filled below for the block's positions.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<Coeff, rdoq_max_coeffs> tcq_indices;
     // NOLINTEND(cppcoreguidelines-pro-type-member-init)
@@ -894,9 +893,6 @@ void log_samples(
         buffer[padded(scan[as_index(c)], ctx.bwl)] = 0;
     }
 }
-
-// ------------------------------------------------------------------------------------------
-// The search without TCQ.
 
 // Whether level `b` changes what parity hiding sees against level `a`: the parity of
 // `min(level, 6)`, or whether the level is zero.
@@ -1464,8 +1460,7 @@ RdoqResult round_levels_with(
 } // namespace
 
 RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) {
-    // Filled by `compute_facts` for the block's coefficients, and left out of the hardened
-    // build's zeroing of locals.
+    // Filled by `compute_facts` for the block's coefficients.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> steps;
     [[gnu::uninitialized]] std::array<int64_t, rdoq_max_coeffs> scaled;
@@ -1526,7 +1521,6 @@ RdoqResult rdoq_quantize(
     return result;
 }
 
-// ------------------------------------------------------------------------------------------
 // The TCQ search (Quant/tcq_search.hpp).
 
 namespace {

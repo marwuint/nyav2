@@ -24,7 +24,6 @@ constexpr std::array<int, 4> square_offsets{0, 64, 80, 84};
     return static_cast<size_t>(slot);
 }
 
-// The kind of square `cols` cells on a side.
 [[nodiscard]] size_t square_kind(int const cols) {
     auto const* const at = std::ranges::find(square_sides, cols);
     NY_ASSERT(at != square_sides.end());
@@ -34,7 +33,6 @@ constexpr std::array<int, 4> square_offsets{0, 64, 80, 84};
 } // namespace
 
 int motion_pyramid_levels(int const coded_width, int const coded_height) {
-    // Each level halves the one above; the smallest keeps 16 samples on each side.
     int levels = 1;
     int width = coded_width / 2;
     int height = coded_height / 2;

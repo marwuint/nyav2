@@ -12,12 +12,9 @@
 
 namespace nyav2 {
 
-// Writes reconstructed pictures to a file in display order, as the conformance harness reads
-// them: raw planar frames, luma then chroma, the visible area only. A sample is one byte at 8
-// bits and two bytes, little-endian, at every other depth.
-//
-// Pictures finish in coding order, so one that arrives early waits until the pictures before it
-// have been written.
+// Display order, raw planar, luma then chroma, visible area only: one byte at 8 bits and two
+// little-endian bytes otherwise. Pictures finish in coding order, so an early one waits until
+// the pictures before it are written.
 class ReconstructionWriter {
   public:
     [[nodiscard]] static std::expected<ReconstructionWriter, std::string> open(
@@ -32,7 +29,6 @@ class ReconstructionWriter {
     // not mistaken for a short clip.
     [[nodiscard]] std::expected<void, std::string> finish();
 
-    // Pictures in the file so far.
     [[nodiscard]] int64_t written() const {
         return next_display_order_;
     }

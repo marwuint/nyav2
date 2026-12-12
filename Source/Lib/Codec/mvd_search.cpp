@@ -78,8 +78,8 @@ void settle_sign(MvdSyntax& syntax) {
     }
 }
 
-// Rebuild both lists after a change of stack, including in the final coding pass.
-// Joint and adaptive candidates are searched at the frame precision.
+// Rebuild both lists after a stack change. Joint and adaptive candidates use the frame
+// precision.
 void SuperblockSearch::settle_differences(
     InterChoice& choice,
     ReferencePrediction const& prediction

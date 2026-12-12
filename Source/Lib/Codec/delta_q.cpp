@@ -86,7 +86,7 @@ std::span<SuperblockCell const> superblock_layer(
     PictureControl const& picture
 ) {
     auto const count = static_cast<size_t>(sequence.superblock_count());
-    // A map for another picture size or superblock size is ignored, as the policy does.
+    // A map for another picture size or superblock size is ignored.
     if (DecisionMap const* const map = picture.decision_map;
         map != nullptr && map->mi_rows == sequence.mi_rows && map->mi_cols == sequence.mi_cols
         && map->superblock_mi == sequence.superblock_size_mi && map->superblocks.size() == count) {
@@ -104,8 +104,7 @@ void prepare_superblock_quantizers(SequenceControl const& sequence, PictureContr
     bool const offsets = sequence.lookahead_tools.delta_q && !layer.empty();
     picture.delta_q_res = offsets ? choose_delta_q_res(layer) : std::nullopt;
     int const res = picture.delta_q_res.value_or(0);
-    // The lambda scales are the priors' alone: a decision map's reach the search through the
-    // map policy.
+    // Lambda scales come from the priors only.
     bool const priors = picture.superblock_priors.size() == count;
     std::span<QindexQuantizer const> const quantizers = qindex_quantizers(sequence.bit_depth);
     picture.superblock_quantizers.resize(count);

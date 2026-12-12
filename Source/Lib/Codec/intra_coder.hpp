@@ -10,9 +10,6 @@
 #include <array>
 #include <bit>
 
-// The fixed partition rule mode decision falls back to where no candidate it searched can be
-// coded, the per-picture quantizer setup, and the coded area's padding.
-
 namespace nyav2 {
 
 // Blocks of at most this many samples on a side, inside the picture, are not split further.
@@ -32,9 +29,7 @@ void prepare_intra_picture(SequenceControl const& sequence, PictureControl& pict
     picture.qindex > 0
 );
 
-// What the intra syntax of every picture of the sequence reads of the sequence header (the
-// superblock, the format and the intra tools), with `frame_is_intra`. The loop filter values
-// are left to the caller.
+// Superblock size, format and intra tools the intra syntax reads, with `frame_is_intra`.
 [[nodiscard]] IntraFrameTools intra_frame_tools(
     SequenceControl const& sequence,
     bool frame_is_intra

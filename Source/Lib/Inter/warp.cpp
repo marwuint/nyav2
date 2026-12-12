@@ -25,8 +25,7 @@ using detail::warp::clip3;
 using detail::warp::Divisor;
 using detail::warp::resolve_divisor;
 
-// The spec's tables are external headers that our copy of the specification lacks; these are
-// AVM's, which the oracle compares entry by entry. Every row sums to 128.
+// AVM's tables. Every row sums to 128.
 // clang-format off
 std::array<std::array<int16_t, 8>, warped_filter_count> const warped_filters{{
     // [-3, -2)
@@ -629,7 +628,6 @@ int32_t round_to(int64_t sum, int bits) {
 
 } // namespace
 
-// AV2 spec 7.13.3.21, setup_shear. AVM: av2_get_shear_params.
 ShearParams setup_shear(WarpModel const& model) {
     using namespace detail::warp;
     auto const& p = model.params;
@@ -675,7 +673,6 @@ WarpModel reduce_warp_model(WarpModel const& model) {
     return reduce_params(params);
 }
 
-// AV2 spec 7.13.3.23, get_warp_translation.
 WarpModel set_warp_translation(WarpModel const& model, WarpBlock block, Mv mv) {
     auto const& p = model.params;
     BlockCentre const mid = block_centre(block);
@@ -690,7 +687,6 @@ WarpModel set_warp_translation(WarpModel const& model, WarpBlock block, Mv mv) {
     return result;
 }
 
-// AV2 spec 7.13.3.23, warp estimation, from the matrix A on.
 WarpModel estimate_local_warp(std::span<WarpSample const> samples, WarpBlock block, Mv mv) {
     int64_t a00 = 0;
     int64_t a01 = 0;
@@ -744,7 +740,6 @@ WarpModel estimate_local_warp(std::span<WarpSample const> samples, WarpBlock blo
     return set_warp_translation(reduce_params(params), block, mv);
 }
 
-// AV2 spec 7.13.3.24, extend warp estimation, from projMidX on.
 WarpModel extend_warp_model(
     WarpModel const& neighbour,
     bool neighbour_is_above,
@@ -846,7 +841,6 @@ void affine_unit(
 
 } // namespace
 
-// AV2 spec 7.13.3.19, from "The sub-sample interpolation" on, for each 8x8 unit.
 void warp_affine(
     ConstPlaneView ref,
     WarpModel const& model,
@@ -975,7 +969,6 @@ void ext_unit_scaled(
 
 } // namespace
 
-// AV2 spec 7.13.3.20, from srcX on; the bounding box comes from the caller.
 void warp_extended(
     ConstPlaneView ref,
     WarpModel const& model,

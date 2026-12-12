@@ -102,7 +102,6 @@ using PartitionChildren = std::inplace_vector<PartitionChild, 4>;
     return {};
 }
 
-// Superblock sizes AV2 allows.
 [[nodiscard]] constexpr bool is_superblock_size(BlockSize size) {
     return size == BlockSize::Block64x64 || size == BlockSize::Block128x128
            || size == BlockSize::Block256x256;

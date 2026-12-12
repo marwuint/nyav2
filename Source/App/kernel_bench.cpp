@@ -1,17 +1,3 @@
-// Times calls of kernels through the dispatch table. `tools/bench_contracts.py` builds this
-// program once per contract semantic and compares the results; see Docs/architecture.md.
-//
-//     nyav2-kernel-bench [--repeats N] [--scale PERCENT] [--level NAME | --tuning NAME]
-//     nyav2-kernel-bench --compare [--repeats N] [--scale PERCENT]
-//
-// Output: one line per case, "<name>\t<nanoseconds per call, median of the repeats>\t<lowest>\t
-// <highest>\t<checksum>", for the table of `--level` (default scalar) or of the tuning that
-// `--tuning` names (Kernel/kernel_table.hpp). The checksum folds every result, so a build that
-// skipped the work or computed something else shows up as a different checksum. `--compare`
-// times every level this machine runs and prints, per case, "<name>\t<scalar ns>" and then
-// "\t<level ns>\t<scalar / level>" per level, and "same" or "DIFFERENT" for the checksums: a
-// variant that computes something else than the scalar kernel says so.
-
 #include "Codec/candidate_policy.hpp"
 #include "Codec/learned_features.hpp"
 #include "Codec/learned_models.hpp"
@@ -63,9 +49,8 @@ constexpr int plane_size = 128;
 // Coefficients of the largest transform, 64x64.
 constexpr size_t max_coeff_count = 4096;
 
-// The body of `nyav2::sad`, twice, with no contract: once with the two views passed by
-// value, as the kernels take them today, and once with every field passed on its own. The
-// difference between the two is the cost of the argument-passing convention.
+// Two copies of `nyav2::sad` with no contract: views by value, as the kernels take them, and
+// every field on its own.
 [[gnu::noinline]] uint32_t sad_views(ConstPlaneView a, ConstPlaneView b) {
     uint32_t total = 0;
     for (int y = 0; y < a.height; ++y) {
@@ -117,7 +102,6 @@ uint32_t (*volatile sad_scalars_entry)(
     int
 ) = sad_scalars;
 
-// The name part of a transform type in a case name.
 std::string transform_type_name(nyav2::TxType type) {
     switch (type) {
     case nyav2::TxType::AdstAdst:
@@ -129,12 +113,10 @@ std::string transform_type_name(nyav2::TxType type) {
     }
 }
 
-// Inputs of the in-loop filter kernels: a CDEF input window of 64x64 samples with its border.
 struct FilterData {
     std::vector<Sample> cdef;
     std::array<int16_t, 20> wiener_filter{};
     std::vector<uint8_t> pc_classes;
-    // The sums of a 64x64 area of the temporal filter.
     std::vector<uint16_t> filter_count;
     std::vector<uint32_t> filter_total;
     // A smooth plane for the deblocking edges, so that the filter choice reaches long filters.
@@ -155,7 +137,6 @@ FilterData make_filter_data() {
     std::ranges::generate(data.cdef, [&] {
         return static_cast<Sample>(sample(rng));
     });
-    // A filter of the size of the signalled ones, and the classes of a 16x16 region.
     constexpr std::array<int16_t, 20> wiener{
         -9, 12, 3, -2, 4, -5, 1, 0, -3, 2, 1, -1, 0, 2, -2, 1, 7, 0, 5, -4,
     };
@@ -187,25 +168,19 @@ struct Data {
     std::vector<Residual> residual_out;
     std::array<int, max_coeff_count> coeffs{};
     std::array<int32_t, 64> hadamard{};
-    // Transform coefficients of a moderate quantizer: levels, steps and the coefficients the
-    // steps divide, eight blocks of a 32x32 transform.
     std::vector<int32_t> levels;
     std::vector<int32_t> steps;
     std::vector<int32_t> transformed;
     std::vector<int32_t> dequantized;
     std::vector<int64_t> scaled;
-    // The decision models' layers (Nn): eight rows of 128 activations and of weights, and the
-    // accumulators a convolution row starts from.
     std::vector<int16_t> nn_activations;
     std::vector<int16_t> nn_weights;
     std::vector<int32_t> nn_start;
-    // The in-loop filters' inputs (ticket 74).
     FilterData filters;
 };
 
 Data make_data() {
     Data data;
-    // A fixed seed: every build must time the same inputs.
     std::mt19937 rng(17); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     std::uniform_int_distribution<int> sample(0, nyav2::max_sample(depth));
     std::uniform_int_distribution<int> difference(-255, 255);
@@ -261,8 +236,7 @@ Data make_data() {
     return data;
 }
 
-// Top left corner of the block for call `i`. Sixty-four positions, so consecutive calls read
-// different addresses, as a search does.
+// Sixty-four positions, so consecutive calls read different addresses.
 struct Position {
     int x;
     int y;
@@ -272,7 +246,6 @@ constexpr Position position(int64_t i) {
     return {.x = static_cast<int>(i % 8) * 4, .y = static_cast<int>((i / 8) % 8) * 4};
 }
 
-// Where the sample at `at` lies in a plane of the test data.
 constexpr ptrdiff_t offset(Position at) {
     return (static_cast<ptrdiff_t>(at.y) * plane_size) + at.x;
 }
@@ -284,7 +257,6 @@ struct Timing {
     uint64_t checksum = 0;
 };
 
-// Runs `call(i)` `iterations` times, `repeats` times over, and reports nanoseconds per call.
 template<typename Call>
 Timing measure(int repeats, int64_t iterations, Call call) {
     std::vector<double> samples;
@@ -358,7 +330,6 @@ struct Bench {
                }));
     }
 
-    // The residual of a block, with its SSE, and the sum of a residual's absolute values.
     void residual(int width, int height, int64_t iterations) const {
         report(
             std::format("compute_residual_{}x{}", width, height),
@@ -398,7 +369,6 @@ struct Bench {
         );
     }
 
-    // The SATD of a block of 8x8 tiles in one call, against a Hadamard and a SATD per tile.
     void hadamard_block(int size, int64_t iterations) const {
         report(
             std::format("hadamard_satd_{0}x{0}", size),
@@ -427,7 +397,6 @@ struct Bench {
         );
     }
 
-    // The refinement kernels of ticket 81, on the blocks the refinement runs them on.
     void refinement(int64_t iterations) const {
         constexpr int side = 16;
         constexpr size_t area = static_cast<size_t>(side) * static_cast<size_t>(side);
@@ -499,7 +468,6 @@ struct Bench {
         }
     }
 
-    // The same SAD body without a contract, under the two argument conventions.
     void conventions(int size, int64_t iterations) const {
         report(
             std::format("sad_{0}x{0}_views_no_contract", size),
@@ -537,8 +505,6 @@ struct Bench {
         );
     }
 
-    // The intra predictors, the directional zones and the IBP blends of a `size` x `size` block,
-    // the edge filter and the CfL and statistics kernels of ticket 72.
     // A sample inside the block: what the checksum folds.
     [[nodiscard]] static uint64_t centre(PlaneView block) {
         return block
@@ -547,9 +513,8 @@ struct Bench {
 
     void intra_wave(int size, int64_t iterations) const {
         PlaneView const dst(data.out.data(), plane_size, size, size);
-        // The codec's edges have the rest of their buffer before them; a masked load whose masked
-        // lanes lie in an unmapped page (an edge at the start of an allocation) takes a 300 cycle
-        // assist, so the edges here start inside the test data.
+        // The codec's edges have buffer before them. A masked load whose masked lanes lie in an
+        // unmapped page faults, so the edges here start inside the test data.
         constexpr int edge_margin = 64;
         auto const edge_at = [&](std::vector<Sample> const& from, int offset_in, int lead) {
             return nyav2::ConstIntraEdge(
@@ -667,7 +632,6 @@ struct Bench {
         }
     }
 
-    // CfL for a `chroma` x `chroma` block of 4:2:0, and the statistics of a `size` block.
     void cfl_and_sums(int chroma, int64_t iterations) {
         int const luma_size = 2 * chroma;
         std::vector<int16_t> ac(static_cast<size_t>(chroma) * static_cast<size_t>(chroma));
@@ -726,8 +690,8 @@ struct Bench {
                 return sums.sum_squares + sums.gradient_histogram[2];
             })
         );
-        // MHCCP: the luma reference of the picture's own samples, 2 neighbours above and left,
-        // with parameters of both the plain and general forms of the fixed-point product.
+        // Luma reference with 2 neighbours above and left, and both forms of the fixed-point
+        // product.
         auto reference = std::make_unique<nyav2::MhccpReference>();
         reference->above = 2;
         reference->left = 2;
@@ -754,8 +718,6 @@ struct Bench {
         }
     }
 
-    // The forward and inverse transforms of one size and type, named
-    // `<direction>_transform[_<type>]_<width>x<height>`.
     void transform(
         nyav2::TxSize tx_size,
         nyav2::TxType type,
@@ -795,7 +757,6 @@ struct Bench {
             std::format("inverse_transform{2}_add_{0}x{1}", width, height, kind),
             measure(repeats, iterations, [&](int64_t i) {
                 Position const at = position(i);
-                // A block of a moderate quantizer: the first coefficients of the data.
                 std::span<int32_t const> const coeffs =
                     std::span{data.transformed}.subspan(static_cast<size_t>(i % 8) * 1024, coded);
                 PlaneView const dest(data.out.data() + offset(at), plane_size, width, height);
@@ -805,8 +766,6 @@ struct Bench {
         );
     }
 
-    // The secondary transform of one kernel shape: the 16 inputs of 4xN blocks, the 48 inputs
-    // of 8x8 and larger ones.
     void secondary(int size_class, int64_t iterations) {
         auto const inputs = static_cast<size_t>(nyav2::stx_input_count(size_class));
         auto const outputs = static_cast<size_t>(nyav2::stx_output_count(size_class));
@@ -843,14 +802,12 @@ struct Bench {
         );
     }
 
-    // Weights 0 to 64 in a fixed pattern.
     static void fill_mask(std::vector<nyav2::MaskWeight>& mask) {
         for (size_t i = 0; i < mask.size(); ++i) {
             mask[i] = static_cast<nyav2::MaskWeight>((i * 5) % 65);
         }
     }
 
-    // A `side` x `side` compound block: both sub-pixel passes, a warp, then the two combinations.
     void inter(int side, int64_t iterations) {
         int const source_side = side + nyav2::subpel_taps - 1;
         auto const count = static_cast<size_t>(side) * static_cast<size_t>(side);
@@ -864,8 +821,7 @@ struct Bench {
         nyav2::InterPredView const view0(pred0.data(), side, side, side);
         nyav2::InterPredView const view1(pred1.data(), side, side, side);
         nyav2::MaskView const mask_view(mask.data(), side, side, side);
-        // Wedge masks exist for 16x16 and the smaller blocks; the wider ones get a pattern that
-        // has every weight.
+        // Wedge masks exist for 16x16 and smaller; wider blocks get a pattern with every weight.
         if (side == 16) {
             nyav2::wedge_mask(nyav2::BlockSize::Block16x16, 5, 0, mask_view);
         } else {
@@ -941,7 +897,6 @@ struct Bench {
                 return static_cast<uint64_t>(dst.data[i % side]);
             })
         );
-        // The extended filter: a block of 16x16 with four boxes, each the whole plane.
         std::vector<nyav2::WarpBox> const boxes(
             nyav2::warp_box_count(side, side),
             nyav2::WarpBox{
@@ -964,7 +919,6 @@ struct Bench {
         );
     }
 
-    // The two sub-pixel passes of one `side` x `side` block, each on its own.
     void subpel(int side, int64_t iterations) {
         int const source_side = side + nyav2::subpel_taps - 1;
         auto const count = static_cast<size_t>(side) * static_cast<size_t>(side);
@@ -1016,7 +970,6 @@ struct Bench {
         );
     }
 
-    // One motion search grid of 8x8 cells over a 64x64 area, and the 2x2 downsampling of it.
     void block_match(int64_t iterations) {
         std::array<uint32_t, nyav2::sad_grid_max_cells> sads{};
         for (int const rows : {8, 4}) {
@@ -1059,9 +1012,6 @@ struct Bench {
                }));
     }
 
-    // The dequantizer, the scaling the trellis quantizers start from and the reconstruction
-    // error they are judged by, for one transform of `count` coefficients (the TCQ shifts of a
-    // 32x32 transform).
     void quant(int count, int64_t iterations) const {
         auto const n = static_cast<size_t>(count);
         auto const block = [n](int64_t i) {
@@ -1108,9 +1058,8 @@ struct Bench {
                }));
     }
 
-    // The plain rounding passes of the quantizers (Quant/rounding.hpp) for one transform of
-    // `count` coefficients: scaled values that lie where a moderate quantizer's do (most below
-    // one level, a few far above), a random scan and the uniform dead-zone offset.
+    // Scaled values sit where a moderate quantizer's do (most below one level, a few far
+    // above), with a random scan and the uniform dead-zone offset (Quant/rounding.hpp).
     void rounding(int count, int64_t iterations) const {
         auto const n = static_cast<size_t>(count);
         constexpr size_t total = size_t{8} * 1024;
@@ -1184,19 +1133,14 @@ struct Bench {
                }));
     }
 
-    // The exact rate of the levels of a 32x32 luma TCQ block whose first `count` scan positions
-    // hold them, half of them zero and the others falling from six at the start of the scan to
-    // one at its end, as a moderate quantizer leaves them. `level_map_rate` is the kernel
-    // alone (Entropy/level_map_rate.hpp), `coeff_rate_map` the whole rate with it and
-    // `coeff_rate_scan` the rate by the walk along the scan, which is the same code at every
-    // CPU level and is what a short block takes.
+    // Levels of a 32x32 luma TCQ block: half zero, the rest falling from six at the start of
+    // the scan to one at its end.
     void level_rates(int count, int64_t iterations) const {
         auto const fc = std::make_unique<nyav2::FrameContext>();
         nyav2::init_default(*fc, 120, false);
         auto const tables = std::make_unique<nyav2::CoeffRateTables>();
         static_cast<void>(tables->refresh(*fc));
         std::array<uint8_t, 16> const neighbours{};
-        // A fixed seed: every build must time the same inputs.
         std::mt19937 rng(41); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
         std::vector<nyav2::Coeff> coeff(size_t{32} * 32);
         nyav2::CoeffBlock const block{
@@ -1273,9 +1217,6 @@ struct Bench {
                }));
     }
 
-    // The inference kernels of the decision models: a dense layer's dot product of `length`
-    // inputs, and a convolution row of 32 outputs with 3 taps at stride 1 and at stride 2 (each
-    // call starts from fresh accumulators, copied in, so that they cannot overflow).
     void nn(int length, int64_t iterations) const {
         auto const n = static_cast<size_t>(length);
         report(std::format("nn_dot_{}", length), measure(repeats, iterations, [&](int64_t i) {
@@ -1295,6 +1236,7 @@ struct Bench {
             measure(repeats, iterations, [&](int64_t i) {
                 auto const row = static_cast<size_t>(i % 8);
                 std::array<int32_t, outputs> acc{};
+                // Each call starts from fresh accumulators, copied in, so they cannot overflow.
                 std::copy_n(data.nn_start.data() + (row * outputs), outputs, acc.begin());
                 kernels.nn_conv_row(
                     acc,
@@ -1308,9 +1250,6 @@ struct Bench {
         );
     }
 
-    // The decision models whole (Codec/learned_models.hpp), as a policy would call them per
-    // block: the integer features of a block, and the inference on them with this table's
-    // kernels. The transform type rows cover both of a size's networks and the 16 products.
     void learned_tx(
         nyav2::LearnedModels const& models,
         nyav2::TxSize size,
@@ -1422,9 +1361,6 @@ struct Bench {
                }));
     }
 
-    // The TCQ search over the first `count` scan positions of a 32x32 luma transform, on
-    // synthetic coefficients: levels that fall off along the scan, both quantizers' points
-    // around each and zero, and a start (a last coefficient) at every non-zero position.
     void trellis(int count, int64_t iterations) const {
         auto const fc = std::make_unique<nyav2::FrameContext>();
         nyav2::init_default(*fc, 120, false);
@@ -1446,7 +1382,6 @@ struct Bench {
         };
         nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, syntax);
         std::vector<nyav2::TcqCoefficient> coeffs(static_cast<size_t>(count));
-        // A fixed seed: every build must time the same inputs.
         std::mt19937 rng(29); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
         constexpr int64_t delta_range = 4'194'304; // 2^22
         auto const in = [&](int64_t const low, int64_t const high) {
@@ -1500,10 +1435,8 @@ struct Bench {
                }));
     }
 
-    // The two kernels of the whole-block TCQ search (Quant/tcq_block_search.hpp) over the first
-    // `count` scan positions of a 32x32 luma transform, on levels that fall off along the
-    // scan as a moderate quantizer leaves them. `tcq_search_<count>` is the exact trellis on
-    // the same number of positions, without the pass that fills its coefficients.
+    // `tcq_search_<count>` is the exact trellis on the same positions, without the pass that
+    // fills its coefficients (Quant/tcq_block_search.hpp).
     void block_walk(int count, int64_t iterations) const {
         auto const fc = std::make_unique<nyav2::FrameContext>();
         nyav2::init_default(*fc, 120, false);
@@ -1523,7 +1456,6 @@ struct Bench {
             .flags = {.allow_tcq = true},
         };
         nyav2::CoeffRateContext const ctx = nyav2::coeff_rate_context(*tables, syntax);
-        // A fixed seed: every build must time the same inputs.
         std::mt19937 rng(37); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
         constexpr std::array<int32_t, 2> dequant{160, 200};
         constexpr int log_scale = 1; // `tx_scale` of a 32x32 transform
@@ -1603,8 +1535,6 @@ struct Bench {
     }
 
     void temporal_filter(int64_t iterations) const {
-        // A 16x16 block of the filter, 10 bit, at its usual strength, and the mean of a 64x64
-        // area.
         auto& count = data.filters.filter_count;
         auto& total = data.filters.filter_total;
         report("filter_add_16x16", measure(repeats, iterations, [&](int64_t i) {
@@ -1663,7 +1593,7 @@ struct Bench {
                 })
             );
         }
-        // The classifier of a 64x64 region, with the transform skip of every 4x4 block set.
+        // A 64x64 region with transform skip set on every 4x4 block.
         auto const lut = nyav2::make_pc_wiener_qval_lut(5000, depth);
         std::vector<uint8_t> tskip(256, 1);
         std::vector<uint8_t> found(256);
@@ -1732,9 +1662,7 @@ struct Bench {
     }
 
     void ccso(int64_t iterations) const {
-        // A 64x64 luma block and a 32x32 chroma block of a 4:2:0 picture at 10 bits, with a
-        // classifier of a mid step and eight bands (the luma of the plane `a` is the source,
-        // with the border the classifier reaches).
+        // The luma source includes the border the classifier reaches.
         nyav2::CcsoOffsets offsets{};
         for (size_t i = 0; i < offsets.size(); ++i) {
             offsets[i] = static_cast<int8_t>(((i * 7) % 11) - 5);
@@ -1770,8 +1698,6 @@ struct Bench {
     }
 
     void gdf(int64_t iterations) const {
-        // A 64x16 unit (the window with its border of six) of a 10 bit picture at a mid
-        // quantizer, an inter network with its features from the window.
         constexpr int unit_width = 64;
         constexpr int unit_height = 16;
         auto const features_of = [&](int64_t i,
@@ -1827,7 +1753,6 @@ struct Bench {
     }
 
     void filters(int64_t iterations) const {
-        // Strengths and damping of a 10 bit picture at a mid quantizer.
         for (int const size : {8, 4}) {
             for (auto const kind : {
                      nyav2::CdefFilterKind::PrimaryAndSecondary,
@@ -1856,7 +1781,6 @@ struct Bench {
     }
 };
 
-// The quantizer's cases (`scaled` is the default iteration count of a case, in the scale given).
 void quant_cases(Bench const& bench, int64_t const scaled) {
     for (int const count : {16, 64, 256, 1024}) {
         bench.quant(count, std::max<int64_t>((scaled * 4) / count, 1000));
@@ -1873,7 +1797,6 @@ void quant_cases(Bench const& bench, int64_t const scaled) {
     }
 }
 
-// Every case, on `kernels`.
 Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, int64_t scale) {
     Results results;
     Bench bench{
@@ -1996,7 +1919,6 @@ Results run_cases(nyav2::KernelTable const& kernels, Data& data, int repeats, in
     return results;
 }
 
-// One line per case: the scalar time, then each other level's time and the ratio.
 void compare(Data& data, int repeats, int64_t scale) {
     std::vector<Results> levels;
     std::vector<nyav2::CpuLevel> names;

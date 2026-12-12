@@ -11,7 +11,6 @@ namespace {
 
 constexpr size_t filter_buffer_count = 2;
 
-// Allocates `count` picture buffers of the sequence's size and format, or nothing.
 [[nodiscard]] std::expected<std::vector<Picture>, ConfigError> allocate_pictures(
     SequenceControl const& sequence,
     size_t count,
@@ -71,12 +70,10 @@ std::expected<std::unique_ptr<EncoderPools>, ConfigError> EncoderPools::create(
 ) {
     auto sources = allocate_pictures(sequence, sequence.picture_count, sequence.border);
     auto buffers = allocate_pictures(sequence, sequence.reconstruction_count, sequence.border);
-    // CdefFrame of each coding state (`LoopFilterState`), read and written without a border.
+    // CdefFrame of each coding state (`LoopFilterState`).
     auto cdef_frames = allocate_pictures(sequence, sequence.coding_state_count, 0);
-    // The picture manager waits for one before it starts a picture the filter filters, and the
-    // filter returns one once the picture's source is the filtered one, before the picture is
-    // coded. Two let a key and the base-layer picture after it, which are next to each other in
-    // decode order, be filtered at once.
+    // The picture manager waits for a buffer, and the filter returns it before the picture is
+    // coded. Two cover a key and the following base-layer picture at once.
     auto filtered = allocate_pictures(
         sequence,
         temporal_filter_enabled(sequence) ? filter_buffer_count : 0,

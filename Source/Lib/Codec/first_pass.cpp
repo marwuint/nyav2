@@ -17,7 +17,6 @@ namespace {
 constexpr int block_side = first_pass_block_side;
 constexpr size_t pass_block_samples = static_cast<size_t>(block_side) * block_side;
 
-// Where the sample at (x, y) of a block is in its residual.
 [[nodiscard]] constexpr size_t sample_in_block(int x, int y) {
     return (static_cast<size_t>(y) * static_cast<size_t>(block_side)) + static_cast<size_t>(x);
 }

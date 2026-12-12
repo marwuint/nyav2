@@ -87,10 +87,6 @@ inline constexpr size_t picture_class_count = 1 + static_cast<size_t>(max_hierar
 template<typename T>
 using PerPictureClass = std::array<T, picture_class_count>;
 
-// The lambda factors of a stream, one row per kind. The values here are the measured ones:
-// ticket 95 found no class of pictures at which another factor gains, in random access, low
-// delay or all-intra coding (see "Lambda factors" in Docs/architecture.md), so every structure
-// takes this table.
 struct LambdaTable {
     using Row = PerPictureClass<int16_t>;
     Row mode{128, 128, 128, 128, 128, 128, 128};

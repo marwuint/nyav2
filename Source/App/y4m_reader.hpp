@@ -19,15 +19,15 @@ struct Y4mInfo {
     BitDepth bit_depth = BitDepth::Eight;
 };
 
-// Chroma plane size for a luma size. Odd luma sizes round up, as in Y4M.
+// Odd luma sizes round up, as in Y4M.
 [[nodiscard]] int chroma_width(ChromaFormat format, int luma_width);
 [[nodiscard]] int chroma_height(ChromaFormat format, int luma_height);
 
 // Reads a progressive YUV4MPEG2 stream. Samples are widened to `Sample` at every bit depth.
 class Y4mReader {
   public:
-    // Opens the file and parses its header. Missing W, H or F tags, interlaced input and
-    // unknown colour spaces are errors. A missing C tag means 8-bit 4:2:0, as in Y4M.
+    // Missing W, H or F tags, interlaced input and unknown colour spaces are errors. A missing
+    // C tag means 8-bit 4:2:0, as in Y4M.
     [[nodiscard]] static std::expected<Y4mReader, std::string> open(std::string const& path);
 
     [[nodiscard]] Y4mInfo const& info() const {
@@ -40,9 +40,8 @@ class Y4mReader {
         return frame_count_;
     }
 
-    // Reads the next frame into the caller's planes. Returns false at a clean end of stream.
-    // The planes must match info(): `y` is width x height, `u` and `v` are the chroma
-    // sizes. For mono streams `u` and `v` are not touched.
+    // Returns false at a clean end of stream. Planes must match info(); mono streams leave `u`
+    // and `v` untouched.
     [[nodiscard]] std::expected<bool, std::string> read_frame(
         PlaneView y,
         PlaneView u,

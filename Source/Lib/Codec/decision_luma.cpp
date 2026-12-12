@@ -331,7 +331,6 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     if (exact == out.modes.size()) {
         return out;
     }
-    // The prediction-cost stage.
     TxBlockPlace const whole{
         .plane = 0,
         .size = max_rect_tx_size(block.size),

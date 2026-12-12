@@ -15,42 +15,20 @@
 #include <inplace_vector>
 #include <span>
 
-// Motion-compensated temporal filtering of key, base-layer and layer 1 pictures, after
-// libvpx's and libaom's ARNR filter (temporal_filter.c) and SVT-AV1's (temporal_filtering.c):
-// before such a picture is coded, its source is replaced by a weighted average of itself and
-// its neighbours' sources, each moved onto it by motion estimation. What the average removes
-// (noise, and detail that does not survive from one picture to the next) would otherwise cost
-// bits in the picture and in every picture that predicts from it.
+// Motion-compensated average of a key, base-layer, or layer-1 source with its neighbours,
+// after libvpx/libaom `temporal_filter.c` and SVT-AV1 `temporal_filtering.c`. The picture is
+// coded and shown filtered; there is no overlay of the original. Full-sample vectors would
+// blur motion of a fraction of a sample, so the vector is refined to an eighth.
 //
-// For each 16x16 luma block and each neighbour, the motion estimation of
-// Codec/motion_estimation.hpp on the source pyramids gives a full-sample vector, one step of
-// the codec's sub-sample search (Inter/motion_search.hpp) refines it to an eighth of a sample,
-// and the codec's sharp interpolation filter builds the moved block, as SVT-AV1's and libaom's
-// filters do: with full-sample vectors the average blurs whatever moves by a fraction of a
-// sample. The SSE of the moved block gives the block a weight of 2, 1 or 0. Each sample of the
-// moved block then adds a weight of (16 - min(16, (3 * SSE of the 3x3 window / its size) >>
-// strength)) times the block's weight; the picture's own samples weigh 32. Chroma follows the
-// luma vector. All of it is integer.
+// Block weight is 2, 1, or 0 from the SSE of the moved block. A sample then adds
+// `(16 - min(16, (3 * SSE of the 3x3 / its size) >> strength))` times the block weight. The
+// picture's own samples weigh 32. Chroma follows the luma vector. Integer throughout.
 //
-// The picture is coded once, filtered, and shown so; no overlay frame codes the original after
-// it. Every picture of the structure is shown and none is coded twice, and an overlay would cost
-// a frame per mini-GOP to restore noise the metrics barely see, which is why SVT-AV1 leaves its
-// overlays off by default too.
-//
-// Neighbours (`filter_reach`). A key takes the six pictures after it, a base-layer picture two
-// on each side and, in structures of four layers and more, a layer 1 picture one on each side,
-// the nearest first, never past another filtered picture. A neighbour is a picture that is coded
-// after the filtered one and is not filtered itself, so its source is alive and unchanged while the
-// filter reads it:
-// - the pictures the InitialRateControl stage holds behind the filtered one in decode order, and
-// - for a base-layer picture, the first pictures of the next mini-GOP, which the picture
-//   decision hands over (`FollowingSources`): they depend on the base-layer picture, directly
-//   or through one another, so none is coded before it.
-// Without the second kind a base-layer picture was filtered from its past alone.
-//
-// A source without noise is not filtered (`filter_noise_floor_q8`): where no noise separates
-// two pictures, every difference between them is content, and the filter can only cost. On a
-// clean rendered clip it lost 4 to 23% in PSNR-Y, more with every step of strength (ticket 87).
+// A neighbour is coded after the filtered picture and is not filtered itself, so its source is
+// unchanged while the filter reads it. A key uses the six pictures after it, a base-layer
+// picture two on each side, and (from four temporal layers) a layer-1 picture one on each
+// side, never past another filtered picture. A source without noise is not filtered
+// (`filter_noise_floor_q8`): every difference is then content.
 
 namespace nyav2 {
 
@@ -187,8 +165,8 @@ class TemporalPrefilter {
 
 // The filter strength, 0 to 6: libaom's ARNR default of 5, lower for little noise and higher for
 // much, and lower at fine quantizers, where the picture is coded closely enough for the
-// filter's own error to show. libaom takes half of what its q lacks to 16 there; a third is
-// what a sweep of fixed strengths found best (ticket 87).
+// filter's own error to show. libaom takes half of what its q lacks to 16 there; this uses a
+// third.
 [[nodiscard]] int filter_strength(int noise_q8, int qindex, BitDepth depth);
 
 // Filters strip `strip` of `picture`'s source with its `filter_neighbours` into `out`, the

@@ -14,24 +14,12 @@
 #include <memory>
 #include <optional>
 
-// The cost in bits of syntax that mode decision considers coding, as a `Rate` (1/512 bit).
+// Cost of syntax as a `Rate` (1/512 bit). `set_context` names the `FrameContext`. The state
+// moves only when a decision is committed.
 //
-// A rate model answers "what would these symbols cost now": `set_context` names the entropy
-// state (`FrameContext`) the symbols would be coded with, and each query takes the same syntax
-// structs the writers of `Entropy/` take. The state moves on only when the search commits a
-// decision: then the real writers code it (see `SymbolCounter`), and the next superblock's
-// search names the new state.
-//
-// Two models:
-//  - `EstimatedRateModel`, the default: ticket 52's estimator (`Entropy/rate_estimator`). The
-//    writers run with a `CostCounter`, which costs each symbol under the CDFs as the state holds
-//    them, and the coefficients are costed with table look-ups (`coeff_rate`). It leaves out the
-//    adaptation of the CDFs within one query and the range coder's rounding.
-//  - `ExactRateModel`, the reference: it runs the real writers on a copy of the state into a
-//    range coder and reads the coder's bit count, so CDF adaptation within the queried syntax
-//    and the coder's own rounding are included. Exact and slow.
-//
-// mode_decision_test bounds the difference of the two over a superblock.
+// `EstimatedRateModel` costs symbols with `CostCounter` and coefficients with `coeff_rate`,
+// without CDF adaptation inside one query or the range coder's rounding. `ExactRateModel` runs
+// the writers on a copy of the state and counts the coder's bits.
 
 namespace nyav2 {
 
@@ -119,8 +107,8 @@ class SymbolCounter {
 };
 
 // The reference model. Each query codes into a fresh range coder on a copy of the state, then
-// copies back the members the query's writers adapt (rate_model_test holds the lists to the
-// writers). Exact and slow. One object per thread: queries reuse its buffers.
+// copies back the members the query's writers adapt. Exact and slow. One object per thread:
+// queries reuse its buffers.
 class ExactRateModel final : public RateModel {
   public:
     ExactRateModel();

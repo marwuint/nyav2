@@ -13,9 +13,8 @@
 
 namespace nyav2 {
 
-// Blend masks of inter prediction, from AV2 spec 7.13.3.27 (wedge mask), 7.13.3.28
-// (difference weight mask) and 7.13.3.29 (intra mode variant mask). 7.13.3.30 applies them;
-// that is `blend.hpp`.
+// Blend masks: AV2 spec 7.13.3.27 (wedge), 7.13.3.28 (difference weight), 7.13.3.29 (intra
+// mode variant). 7.13.3.30 applies them.
 //
 // A mask holds blend weights in [0, mask_weight_max]. Weight `m` takes `m / 64` of the first
 // prediction and the rest of the second.
@@ -27,12 +26,7 @@ using MaskWeight = uint8_t;
 using MaskView = BasicPlaneView<MaskWeight>;
 using ConstMaskView = BasicPlaneView<MaskWeight const>;
 
-// ----- Wedge masks -----
-
-// wedge_count and wedge_angle_count are in Common/inter_mode.hpp.
 inline constexpr int wedge_master_size = 128; // MASK_MASTER_SIZE
-
-// wedge_allowed is in Common/inter_mode.hpp.
 
 enum class WedgeBoundary : uint8_t {
     Sharp, // WEDGE_BOUNDARY_SHARP
@@ -46,8 +40,6 @@ enum class WedgeBoundary : uint8_t {
                                                              : WedgeBoundary::Smooth;
 }
 
-// True when `wedge_mask` accepts these arguments: a block size that carries a wedge, a wedge
-// index below `wedge_count`, a sign of 0 or 1, and an output that fits inside the block. O(1).
 [[nodiscard]] constexpr bool wedge_mask_args_valid(
     BlockSize size,
     int wedge_index,
@@ -87,16 +79,11 @@ struct WedgeRun {
     friend constexpr bool operator==(WedgeRun const&, WedgeRun const&) = default;
 };
 
-// The runs of the rows of the block's wedge mask, top first: `block_height(size)` of them.
-// From a table of 64 KB built on first use; the search estimates a wedge's cost from them
-// with one prefix-sum lookup per row.
+// `block_height(size)` runs, top first. Built on first use.
 [[nodiscard]] std::span<WedgeRun const> wedge_runs(BlockSize size, int wedge_index) NY_PRE(
     is_valid(size) && wedge_allowed(size) && wedge_index >= 0 && wedge_index < wedge_count
 );
 
-// ----- Difference weight mask -----
-
-// True when `diff_weight_mask` accepts these arguments: three views of one size. O(1).
 [[nodiscard]] constexpr bool diff_weight_mask_args_valid(
     ConstInterPredView pred0,
     ConstInterPredView pred1,
@@ -118,12 +105,6 @@ void diff_weight_mask(
     MaskView out
 ) NY_PRE(diff_weight_mask_args_valid(pred0, pred1, out));
 
-// ----- Smooth inter-intra masks -----
-
-// InterIntraMode is in Common/inter_mode.hpp.
-
-// True when `smooth_inter_intra_mask` accepts these arguments: a mode, and a mask whose
-// sides are powers of two of at most 128. O(1).
 [[nodiscard]] constexpr bool smooth_inter_intra_mask_args_valid(InterIntraMode mode, MaskView out) {
     auto const side_ok = [](int side) {
         return side >= 1 && side <= 128 && std::has_single_bit(static_cast<unsigned>(side));

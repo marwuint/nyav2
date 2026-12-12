@@ -12,42 +12,16 @@
 #include <span>
 #include <vector>
 
-// The temporal dependency model (TPL), after libaom's tpl_model.c and SVT-AV1's TPL dispenser:
-// how much of each source picture the pictures coded after it inherit through motion.
+// Temporal dependency model, after libaom tpl_model.c (`mc_flow`, `r0`) and SVT-AV1's TPL
+// dispenser. The analysis reads sources only. Propagation is integer and in decode order, so
+// it does not depend on threads.
 //
-// The MotionEstimation stage measures every 16x16 luma block of a source picture: the SATD of
-// its best intra prediction from the neighbouring source samples, and the SATD of its best
-// full-sample prediction from the sources of its nearest references, found by the hierarchical
-// motion estimation of Codec/motion_estimation.hpp on the source pyramids. The analysis reads
-// sources only, so it can run a whole lookahead window ahead of coding.
-//
-// Which sources a picture may read. Picture decision releases pictures in decode order, and the
-// InitialRateControl stage holds each picture until the `lookahead` pictures after it in decode
-// order have passed motion estimation. So while picture R is in motion estimation every
-// picture N with decode(R) - decode(N) <= lookahead is still held, and no stage writes its
-// source: picture decision gives R exactly those of its references (`lookahead_sources`).
-//
-// Propagation. When the InitialRateControl stage releases a picture P, the pictures after it
-// in decode order that it holds have been measured. Going back from the last of them, each
-// block hands its references the share of its cost that inter prediction removes, libaom's
-// mc_flow: (intra + inherited) * (intra - inter) / intra, split over the blocks of the
-// reference that the moved block covers, by area. P's blocks keep what reaches them. All of it
-// is integer and in decode order, so it does not depend on threads.
-//
-// What the model gives a picture, from r = sum(intra) / sum(intra + inherited), the share of
-// the picture that no later picture inherits (libaom's r0):
-// - its quantizer: the step of the top layer's quantizer index times sqrt(r), in place of the
-//   layer table of Codec/rate_control.cpp;
-// - per superblock of a key or base-layer picture, with delta q, the quantizer index whose
-//   step is the picture's times the fourth root of r_sb / r, in steps of 4 within +-32;
-// - per superblock of such a picture, without delta q, a lambda scaled by r_sb / r (libaom's
-//   av1_get_cb_rdmult).
-// The superblock priors are for the lowest layer alone, as SVT-AV1 signals its delta q there
-// alone at five layers, and the fourth root is the one SVT-AV1 and libaom take for the
-// superblocks of an inter picture that are inherited less than the picture (libaom's
-// objective delta q mode takes the square root otherwise). On every layer with the square
-// root the priors cost 11% in SSIMULACRA2 and 16% in XPSNR for 1% lost in PSNR-Y; in this
-// form they cost 1% in each for 0.6% gained in PSNR-Y, and stay off (ticket 87).
+// `mc_flow` hands a reference `(intra + inherited) * (intra - inter) / intra`, split by area
+// over the blocks the moved block covers. `r = sum(intra) / sum(intra + inherited)` (libaom's
+// `r0`). The quantizer step is the top layer's times `sqrt(r)`. With delta q, a key or
+// base-layer superblock uses the fourth root of `r_sb / r`, in steps of 4 within +-32.
+// Without delta q, lambda scales by `r_sb / r` (libaom `av1_get_cb_rdmult`). Superblock priors
+// are the lowest layer only.
 
 namespace nyav2 {
 

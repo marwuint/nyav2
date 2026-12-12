@@ -46,8 +46,7 @@ ReferenceManager::ReferenceManager(SequenceControl const& sequence)
 void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> entry) {
     PicturePlan const& plan = picture.plan;
     if (plan.kind == PictureKind::ClosedKey) {
-        // AV2 spec 5.4.7 and 5.18.3.3. Keep the sequence header unchanged on
-        // camera clips. Only a new coded video sequence can change the choice.
+        // AV2 spec 5.4.7 and 5.18.3.3. Only a new coded video sequence changes the sequence header.
         header_ = make_sequence_header(
             sequence_,
             picture.screen_content,

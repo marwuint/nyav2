@@ -10,17 +10,14 @@
 #include <string>
 #include <vector>
 
-// The decision log: at each decision point, what the policy saw, what it proposed, what each
-// proposal cost and what the search chose. It is the training data of a learned policy and the
-// record of why the search chose what it did. Collected only when the configuration asks for
-// it, and handed to a `DecisionSink` once per picture, in decode order.
+// Collected only when the configuration asks for it, and handed to a `DecisionSink` once per
+// picture, in decode order.
 
 namespace nyav2 {
 
 // The plain-data part of a decision point's features (the views and pointers of the feature
 // structs are left out). One layout for every kind; the fields a kind does not have are zero.
 struct LoggedFeatures {
-    // Statistics of the block's luma source.
     SourceStatistics source{};
     int left_joint_mode = 0;
     int above_joint_mode = 0;

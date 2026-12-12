@@ -128,8 +128,7 @@ struct ByteRange {
 };
 
 // What the coefficients and transform type writers adapt: the coefficient CDFs lead the
-// struct, and the transform type CDFs sit together further on (rate_model_test checks that a
-// coefficients query changes nothing else).
+// struct, and the transform type CDFs sit together further on.
 constexpr std::array<ByteRange, 2> coefficient_state{
     {
         {.begin = 0, .end = offsetof(FrameContext, inter_single_mode_cdf)},

@@ -41,8 +41,8 @@ constexpr uint16_t centre_weight = 32;
     return error < high_error ? 1 : 0;
 }
 
-// libaom's noise bands, with the lowest ending at half a sample in place of 0.75, where the
-// pictures of one clip fell on both sides of the edge; nothing without an estimate.
+// libaom's noise bands, with the lowest ending at half a sample in place of 0.75; nothing
+// without an estimate.
 [[nodiscard]] int noise_adjustment(int const noise_q8) {
     if (noise_q8 < 0) {
         return 0;

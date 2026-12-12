@@ -20,10 +20,7 @@ constexpr int qindex_per_depth_bit = 24;
 
 // Quantizer index offsets by structure and number of temporal layers: {key, layer 0, ...,
 // layer 5}. The top layer is coded at the `--qp` base, as in AVM, the base layer below it in
-// even steps, and the key 16 below the base. Measured on 17 frames of the four 1080p clips at
-// `--qp` 110 to 210, preset 12, by the mean BD-rate of PSNR-Y and XPSNR (ticket 65): random
-// access 4 layers with steps of 6 and 5 layers with steps of 4, low delay 4 layers with steps
-// of 4. The rows not measured put the base layer 16 below the top.
+// even steps, and the key 16 below the base.
 using OffsetRow = std::array<int8_t, 1 + max_hierarchical_levels>;
 constexpr std::array<OffsetRow, max_hierarchical_levels> random_access_offsets{
     OffsetRow{-16, 0, 0, 0, 0, 0, 0},
@@ -78,8 +75,7 @@ QpDecision assign_qp(RateControlConfig const& config, RateControlInput const& in
     if (!input.retained_q16) {
         return {.qindex = table};
     }
-    // The model may code a picture finer than the table, never coarser. Unbounded, it coded keys
-    // up to 32 indices coarser, which gained in PSNR-Y and lost in SSIM and XPSNR (ticket 68).
+    // The model may code a picture finer than the table, never coarser.
     int const leaf = std::clamp(qp + depth_offset, lowest, highest);
     int const modelled = leaf + tpl_picture_offset(*input.retained_q16, leaf, input.bit_depth);
     return {.qindex = std::min(table, modelled)};
@@ -150,10 +146,6 @@ static_assert(exp2_q16((21 << 16) / 2) == 1448);
 
 // The rate model's starting point per class: the level at quantizer index 0 and the slope per
 // index, both log2 in 1/65536, for a cost per block and a quantizer index of 8-bit video.
-// Fitted to 48 frames of three 1080p clips at presets 8 and 12 and `--qp` 65 to 245 (ticket
-// 88; the fourth clip opens on black). Bits halve 1.1 times (keys) to 1.8 times (top layers)
-// per doubling of the quantizer step. A clip's pictures cost up to 2.8 times more or less than
-// the levels say, the top layers' the most, which the first coded picture of a class corrects.
 struct ClassModel {
     int64_t level_q16;
     int64_t slope_q16;

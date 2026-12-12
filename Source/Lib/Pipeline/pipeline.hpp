@@ -15,15 +15,10 @@
 
 namespace nyav2 {
 
-// The stage graph: a chain of stages and the rules that move a picture along it.
-//
-// Nothing here blocks. A picture that reaches an ordered stage waits in that stage's inbox
-// until its number is next; a picture that reaches a parallel stage becomes a set of unit
-// tasks. Each step is a task on the `TaskPool`, so the number of threads decides only how many
-// steps run at once, never what a step computes.
+// Nothing here blocks: an ordered stage waits until its picture number is next, and a parallel
+// stage is a set of unit tasks. Thread count changes only how many steps run at once.
 class Pipeline {
   public:
-    // `picture_capacity` is the size of the pool the pictures come from.
     Pipeline(TaskPool& tasks, size_t picture_capacity);
 
     Pipeline(Pipeline const&) = delete;
@@ -32,21 +27,21 @@ class Pipeline {
     Pipeline& operator=(Pipeline&&) = delete;
     ~Pipeline() = default;
 
-    // Installs a stage. Every stage must be set before the first `push`.
+    // Every stage must be set before the first `push`.
     void set_stage(StageId id, std::unique_ptr<OrderedStage> stage);
     void set_stage(StageId id, std::unique_ptr<ParallelStage> stage);
 
-    // Hands a picture to the first stage. `display_order` must be set and count from 0.
+    // `display_order` must be set and count from 0.
     void push(PicturePtr picture) NY_PRE(static_cast<bool>(picture));
 
     // Declares that exactly `picture_count` pictures were pushed and no more follow.
     void end_of_stream(int64_t picture_count) NY_PRE(picture_count >= 0);
 
-    // Asks an ordered stage to run its `wake`. Safe from any thread, any number of times.
+    // Safe from any thread, any number of times.
     void wake(StageId id);
 
   private:
-    // Per-stage state. An ordered stage uses the inbox; a parallel stage uses none of it.
+    // An ordered stage uses the inbox; a parallel stage uses none of it.
     struct Node {
         std::unique_ptr<OrderedStage> ordered;
         std::unique_ptr<ParallelStage> parallel;
@@ -58,8 +53,7 @@ class Pipeline {
         bool flushed = false;
     };
 
-    // The units of one picture in one parallel stage. There is one job per pool slot, because
-    // a picture is in one stage at a time.
+    // One job per pool slot: a picture is in one stage at a time.
     struct Job {
         PicturePtr picture;
         size_t stage = 0;

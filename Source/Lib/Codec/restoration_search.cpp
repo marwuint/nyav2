@@ -248,9 +248,8 @@ struct Solver {
     }
 };
 
-// AV2 fixes the subclass lookup. Merge by giving classes a common filter and
-// coding later occurrences as matches. Only pairs touching a changed group need
-// another solve. A fresh switch mask starts a fresh cache.
+// AV2 subclass lookup: classes share one filter, and a later class codes a match.
+// Only pairs that touch a changed group need another solve. A new switch mask clears the cache.
 [[nodiscard]] WienerNsFrameFilters merge_classes(Groups& groups, uint8_t count, Solver solver) {
     std::array<WienerFit, wiener_ns_classes> models{};
     ClassMap owner{};

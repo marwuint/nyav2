@@ -113,8 +113,7 @@ SequenceHeader make_sequence_header(
     tools.enable_idtx_intra = tools.enable_fsc;
     tools.enable_intra_ist = sequence.intra_tools.ist;
     tools.enable_inter_ist = sequence.enable_inter_ist;
-    // Without the tool mode decision codes chroma with DCT_DCT only. A monochrome sequence
-    // infers the flag 0.
+    // Without chroma transform types, chroma is DCT_DCT. A monochrome sequence infers the flag 0.
     tools.enable_chroma_dctonly =
         sequence.format != ChromaFormat::Yuv400 && !sequence.derived_tools.chroma_tx_types;
     tools.enable_inter_ddt = sequence.enable_inter_ddt;
@@ -142,9 +141,6 @@ SequenceHeader make_sequence_header(
         .df_par_bits = static_cast<uint8_t>(deblocking_par_bits(sequence)),
     };
     header.film_grain_params_present = false;
-    // The references are the planner's slots (`ref_frame_idx`).
-    // The sequence enables the inter tools the search can use. The bank of recent
-    // vectors has no block syntax. The vector stacks read it.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -158,6 +154,7 @@ SequenceHeader make_sequence_header(
     };
     inter.enable_six_param_warp_delta = sequence.inter_tools.warp_delta;
     inter.enable_masked_compound = sequence.inter_tools.wedge;
+    // The reference-MV bank has no block syntax.
     inter.enable_refmvbank = sequence.derived_tools.ref_mv_bank;
     inter.tip = TipMode::Disabled;
     if (sequence.inter_tools.tip) {
@@ -213,7 +210,6 @@ FrameHeader make_key_frame_header(
     frame.cdef = filters.cdef;
     frame.restoration = filters.restoration;
     frame.ccso = filters.ccso;
-    // Mode decision chooses each block's transform partition.
     frame.tx_mode = TxMode::Select;
     frame.reduced_tx_set = 0;
     return frame;

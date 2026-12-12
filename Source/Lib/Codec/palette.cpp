@@ -123,7 +123,6 @@ int64_t palette_map(ConstPlaneView source, BlockSize size, Palette const& palett
     return sse;
 }
 
-// AV2 spec 7.13.4.
 void predict_palette(
     PlaneView prediction,
     Palette const& palette,
