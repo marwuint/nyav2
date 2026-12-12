@@ -4,6 +4,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
+#include "Codec/segmentation.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -490,47 +491,36 @@ class TileWriter {
         }
     }
 
-    // In a separate tree only the luma walk consumes copy modes and palettes.
-    [[nodiscard]] PaletteDirection screen_syntax(
-        PartitionBlock const& block,
-        BlockModeInfo const& info,
-        IntraBlockSyntax& syntax
+    // The block's palette and those of its neighbours (AV2 spec 5.20.8.1), read from the final
+    // choices. Returns the direction its colour map is coded in.
+    [[nodiscard]] PaletteDirection block_palette(
+        IntraBlockSyntax& syntax,
+        BlockModeInfo const& info
     ) {
-        int const r = block.mi_row;
-        int const c = block.mi_col;
-        if (tools_.allow_intrabc && info.is_inter) {
-            syntax.use_intrabc = true;
-            NY_ASSERT(!copy_modes_.empty());
-            syntax.intrabc = copy_modes_.front();
-            copy_modes_ = copy_modes_.subspan(1);
-            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
-            syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
+        if (!tools_.allow_screen_content_tools || info.is_inter) {
+            return PaletteDirection::Rows;
         }
-        PaletteDirection direction = PaletteDirection::Rows;
-        if (tools_.allow_screen_content_tools && !info.is_inter) {
-            // AV2 spec 5.20.8.1. The cache reads the final neighbours.
-            auto const& coding = *picture_.coding;
-            PaletteChoice const& choice = coding.palette_at(r, c);
-            syntax.palette = choice.palette;
-            direction = choice.direction;
-            if (syntax.palette.size != 0) {
-                if (bounds_.contains(r - 1, c)) {
-                    syntax.above_palette = coding.palette_at(r - 1, c).palette;
-                }
-                if (bounds_.contains(r, c - 1)) {
-                    syntax.left_palette = coding.palette_at(r, c - 1).palette;
-                }
+        int const r = syntax.mi_row;
+        int const c = syntax.mi_col;
+        auto const& coding = *picture_.coding;
+        PaletteChoice const& choice = coding.palette_at(r, c);
+        syntax.palette = choice.palette;
+        if (syntax.palette.size != 0) {
+            if (bounds_.contains(r - 1, c)) {
+                syntax.above_palette = coding.palette_at(r - 1, c).palette;
+            }
+            if (bounds_.contains(r, c - 1)) {
+                syntax.left_palette = coding.palette_at(r, c - 1).palette;
             }
         }
-        return direction;
+        return choice.direction;
     }
 
-    void set_intra_neighbours(PartitionBlock const& block, IntraBlockSyntax& syntax) const {
-        int const r = block.mi_row;
-        int const c = block.mi_col;
-        syntax.neighbours = intra_mode_neighbours(
-            r,
-            c,
+    // The neighbours whose modes give the contexts of the block's intra mode syntax.
+    [[nodiscard]] auto mode_neighbours(PartitionBlock const& block) const {
+        return intra_mode_neighbours(
+            block.mi_row,
+            block.mi_col,
             block.size,
             sequence_.superblock_size,
             bounds_,
@@ -545,11 +535,23 @@ class TileWriter {
                 };
             }
         );
-        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
-        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
-        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
-        syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
-        syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+    }
+
+    // In a separate tree only the luma walk consumes copy modes and palettes.
+    [[nodiscard]] PaletteDirection screen_syntax(
+        PartitionBlock const& block,
+        BlockModeInfo const& info,
+        IntraBlockSyntax& syntax
+    ) {
+        if (tools_.allow_intrabc && info.is_inter) {
+            syntax.use_intrabc = true;
+            NY_ASSERT(!copy_modes_.empty());
+            syntax.intrabc = copy_modes_.front();
+            copy_modes_ = copy_modes_.subspan(1);
+            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
+            syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
+        }
+        return block_palette(syntax, info);
     }
 
     // AV2 spec 5.20.4.1, decode_block.
@@ -577,22 +579,36 @@ class TileWriter {
         syntax.mi_row = r;
         syntax.mi_col = c;
         syntax.chroma_size = block.size;
+        InterSegmentSyntax segment;
         if (!chroma_tree) {
             syntax.filters = block_filters(block, info->skip);
             syntax.skip = info->skip;
-            write_delta_q(syntax);
+            if (picture_.segmentation) {
+                segment = segment_syntax(sequence_, picture_, bounds_, syntax);
+            } else {
+                write_delta_q(syntax);
+            }
         }
         syntax.luma =
             {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
         syntax.luma.fsc_mode = !chroma_tree && info->fsc_mode;
         syntax.chroma =
             chroma_mode_syntax(static_cast<UvPredictionMode>(uv_info->uv_mode), uv_info->cfl);
-        set_intra_neighbours(block, syntax);
+        syntax.neighbours = mode_neighbours(block);
+        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
+        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
+        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
+        syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
+        syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
         PaletteDirection const direction =
             chroma_tree ? PaletteDirection::Rows : screen_syntax(block, *info, syntax);
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
+            if (picture_.segmentation) {
+                inter.tools.segmentation_temporal_update = picture_.segmentation->temporal_update;
+                inter.segment = segment;
+            }
             auto const [npos, npos_buf] = inter_neighbours(block, inter.tools.frame_precision);
             inter.block = syntax;
             inter.npos = npos;

@@ -312,8 +312,7 @@ void save_gdf_rows(
     std::ranges::transform(df.delta_q, params.delta_q.begin(), [](int8_t delta) -> int {
         return delta;
     });
-    // The frame codes no chroma AC delta and the sequence no base delta.
-    params.chroma_ac_delta = {0, 0};
+    params.chroma_ac_delta = {sequence.decisions.offsets.u_ac, sequence.decisions.offsets.v_ac};
     // No prediction subblocks. A separate chroma tree has no skip flags.
     params.sub_pu_edges = false;
     params.intra_sdp = state.intra_sdp;

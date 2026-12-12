@@ -206,6 +206,7 @@ def cases() -> list[Case]:
     matrix += inter_tool_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
+    matrix += quantizer_cases(len(matrix))
     matrix += rate_cases(len(matrix))
     matrix += filter_search_cases(len(matrix))
     # The searches must actually select a filter. Test each against an unfiltered
@@ -293,6 +294,53 @@ def cases() -> list[Case]:
     for tools in (big, sdp):
         matrix.append(Case((256, 192), 10, 125, [*tools, "--speed-feature", "cctx_level=1"],
                            frames=3, clip=clip, origin=origin, chroma_from_luma="line"))
+    # AQ combines up to four analysis cells for each inter superblock.
+    # Force the segment map on both the shared and the separate luma walk.
+    for tools in (big, sdp):
+        opts = [*tools, "--aq", "1", "--qm", "1", "--chroma-q", "-6"]
+        for extra in ([], ["--aq-segments", "on"]):
+            matrix.append(Case((384, 264), 10, 145, [*opts, *extra], frames=5,
+                               clip=clip, origin=origin, differs_from=len(matrix) - 1 if extra else None))
+    matrix.append(Case((384, 264), 10, 145,
+                       [*sb256, "--hierarchical-levels", "3", "--lookahead", "8",
+                        "--tf", "1", "--tpl", "1", "--tpl-bounded", "1"],
+                       frames=9, clip=clip, origin=origin))
+    return matrix
+
+
+def quantizer_cases(first: int) -> list[Case]:
+    """Quantizer controls on and off, with the index of the first case for comparisons."""
+    matrix: list[Case] = []
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--tile-columns", "2"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--aq", "1"], differs_from=plain))
+    opts = ["--sb-size", "64", "--hierarchical-levels", "3", "--tf", "1"]
+    plain = first + len(matrix)
+    matrix.append(Case((256, 144), 10, 125, opts, frames=9, pan=(8, 4)))
+    matrix.append(Case((256, 144), 10, 125, [*opts, "--tpl-bounded", "1"], frames=9,
+                       pan=(8, 4), differs_from=plain))
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--tile-columns", "2", "--aq", "1"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts, frames=5))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--aq-segments", "on"], frames=5, differs_from=plain))
+    matrix.append(Case((202, 118), 10, 165, ["--aq-segments", "auto", "--sb-size", "64"], frames=5))
+    for depth, tool, quantizer in ((8, "tcq", "block-search"), (10, "tcq", "trellis"),
+                                   (10, "parity-hiding", "fast-trellis"), (8, "none", "rounding")):
+        opts = ["--coefficient-tool", tool, "--quantizer", quantizer, "--aq", "1", "--sb-size", "64"]
+        plain = first + len(matrix)
+        matrix.append(Case((176, 144), depth, 125, opts))
+        matrix.append(Case((176, 144), depth, 125, [*opts, "--qm", "1"], differs_from=plain))
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--aq", "1"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--chroma-q", "-8"], differs_from=plain))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--q-deltas", "-3,6,9,-5,-12"], differs_from=plain))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--q-deltas", "3,0,-12,7,24",
+                                                  "--qm", "1", "--aq-segments", "on"]))
     return matrix
 
 
@@ -1093,12 +1141,20 @@ def check(args: argparse.Namespace) -> int:
     dav2d_path = args.dav2d or Path(args.avm_dir).parent / "dav2d/build/tools/dav2d"
     dav2d = conformance.find_tool("dav2d", str(dav2d_path), Path(args.avm_dir))
     every_case = cases()
+    indices = selected(every_case, args.cases)
+    if not indices:
+        raise conformance.HarnessError("no matching cases")
+    # Include the cases a replay or comparison depends on, but avoid reading unrelated clips.
+    needed: dict[str, int] = {}
+    for index in indices:
+        case = every_case[index]
+        needed[case.clip] = max(needed.get(case.clip, 0), case.frames)
     clips = {}
-    for name in sorted({case.clip for case in every_case}):
+    for name, count in sorted(needed.items()):
         clip = conformance.sources_dir(args.sources) / name
         if not clip.is_file():
             raise conformance.Skip(f"clip {clip} is missing; set NYAV2_TEST_SOURCES or pass --sources")
-        clips[name] = conformance.read_y4m_frames(clip, max(case.frames for case in every_case if case.clip == name))
+        clips[name] = conformance.read_y4m_frames(clip, count)
 
     status = conformance.PASS
     with tempfile.TemporaryDirectory(prefix="encoder-conformance-") as name:
@@ -1112,7 +1168,7 @@ def check(args: argparse.Namespace) -> int:
         # starts cases in order, so the earlier one is already running.
         futures: dict[int, Future] = {}
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for index in selected(every_case, args.cases):
+            for index in indices:
                 futures[index] = pool.submit(run_case, index, every_case[index], setup, futures)
             for future in futures.values():
                 outcome = future.result()

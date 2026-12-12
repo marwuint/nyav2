@@ -2,6 +2,8 @@
 
 #include "Bitstream/obu.hpp"
 #include "Codec/candidate_policy.hpp"
+#include "Codec/frame_quantization.hpp"
+#include "Codec/segmentation.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -90,11 +92,15 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
         .enable_mhccp = sequence.intra_tools.mhccp,
         .enable_ibp = true,
     };
+    if (sequence.lookahead_tools.aq_segments != AqSegments::Off) {
+        header.segment.seg_info = aq_segment_table();
+    }
     header.screen_content = {
         .screen_content_tools = screen_sequence ? SeqForce::PerFrame : SeqForce::Off,
         .integer_mv = SeqForce::PerFrame,
     };
     TransformQuantEntropyTools& tools = header.transform_quant_entropy;
+    set_offset_flags(tools, sequence.decisions.offsets);
     // AV2 spec 5.4.8: enabling FSC implies intra IDTX.
     tools.enable_fsc = screen_sequence && sequence.fsc;
     tools.enable_idtx_intra = tools.enable_fsc;
@@ -185,7 +191,10 @@ FrameHeader make_key_frame_header(
     if (sequence.tiles.size() > 1) {
         frame.tile_info.spacing = explicit_tiles(sequence);
     }
-    frame.quantization = {.base_q_idx = static_cast<uint16_t>(qindex)};
+    frame.quantization = frame_quantization(qindex, sequence.decisions.offsets);
+    if (sequence.decisions.qm) {
+        frame.qm.emplace().levels[0] = frame_qm_levels(sequence, qindex);
+    }
     CoeffCodingFlags const coefficients =
         intra_coefficient_flags(sequence.decisions.coefficient_tool);
     frame.allow_tcq = coefficients.allow_tcq;
@@ -220,6 +229,7 @@ FrameHeader make_frame_header(
     }
     frame.order_hint = picture.frame.order_hint;
     frame.delta_q_res = picture.delta_q_res;
+    frame.segmentation = picture.segmentation;
     uint32_t const refresh =
         plan.refresh_slot >= 0 ? 1U << static_cast<unsigned>(plan.refresh_slot) : 0;
     switch (plan.kind) {

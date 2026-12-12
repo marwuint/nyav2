@@ -39,7 +39,8 @@ PartitionType choose_intra_partition(PartitionPicture const& picture, PartitionB
 }
 
 void prepare_intra_picture(SequenceControl const& sequence, PictureControl& picture) {
-    picture.quantizer = build_quantizer(picture.qindex, sequence.bit_depth, {});
+    picture.quantizer =
+        build_quantizer(picture.qindex, sequence.bit_depth, sequence.decisions.offsets);
 }
 
 void fill_coded_area(Picture& picture) {

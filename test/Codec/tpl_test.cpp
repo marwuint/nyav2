@@ -95,6 +95,15 @@ void a_static_scene_makes_the_first_picture_carry_everything() {
     for (int64_t const cost : first) {
         CHECK(cost == int64_t{5} * intra);
     }
+    std::vector<TplWindowPicture> window;
+    window.reserve(3);
+    for (size_t i = 0; i < 3; ++i) {
+        window.push_back({.display_order = static_cast<int64_t>(i), .stats = &pictures[i]});
+    }
+    std::vector<int64_t> workspace;
+    std::vector<int64_t> damped;
+    propagate_tpl(window, workspace, damped, true);
+    CHECK(sum(damped) == int64_t{cols} * rows * (intra + (intra / 2)));
     TplStats carrier = pictures[0];
     carrier.inherited = first;
     // r0 = 1/6 of the cost stays with the picture.
@@ -259,10 +268,12 @@ void the_priors_favour_what_is_inherited() {
     struct Mode {
         bool delta_q;
         bool superblocks;
+        bool bounded = false;
     };
 
     for (Mode const mode : {
              Mode{.delta_q = true, .superblocks = true},
+             Mode{.delta_q = true, .superblocks = true, .bounded = true},
              Mode{.delta_q = false, .superblocks = true},
              Mode{.delta_q = true, .superblocks = false},
          }) {
@@ -274,7 +285,8 @@ void the_priors_favour_what_is_inherited() {
         config.lookahead = 4;
         config.lookahead_tools.tpl = true;
         config.lookahead_tools.delta_q = mode.delta_q;
-        config.lookahead_tools.tpl_superblocks = mode.superblocks;
+        config.lookahead_tools.tpl_superblocks = mode.superblocks && !mode.bounded;
+        config.lookahead_tools.tpl_bounded = mode.bounded;
         auto const sequence = SequenceControl::create(config);
         CHECK(sequence.has_value());
         if (!sequence) {
@@ -304,6 +316,17 @@ void the_priors_favour_what_is_inherited() {
             }
         }
         tpl_superblock_priors(*sequence, picture, priors);
+        if (mode.bounded) {
+            stats.damped = stats.inherited;
+            // No filter matches, then a reliable prediction on both halves.
+            tpl_superblock_priors(*sequence, picture, priors);
+            CHECK(priors[0].qindex_offset == 0);
+            CHECK(priors[1].qindex_offset == 0);
+            stats.filter_error.assign(stats.blocks.size(), 31);
+            tpl_superblock_priors(*sequence, picture, priors);
+            CHECK(priors[0].qindex_offset == -4);
+            CHECK(priors[1].qindex_offset == 4);
+        }
         if (!mode.superblocks) {
             CHECK(priors.empty());
             continue;

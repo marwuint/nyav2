@@ -43,6 +43,11 @@ namespace {
 ReferenceEntry::ReferenceEntry(SequenceControl const& sequence)
     : pyramid_(luma_pyramid(sequence))
     , cdfs_(std::make_unique<FrameContext>()) {
+    if (sequence.lookahead_tools.aq_segments != AqSegments::Off) {
+        segments.resize(
+            static_cast<size_t>(sequence.mi_rows) * static_cast<size_t>(sequence.mi_cols)
+        );
+    }
     motion_field_.width8 = sequence.mi_cols / 2;
     motion_field_.height8 = sequence.mi_rows / 2;
     motion_field_.mvs.resize(
@@ -163,7 +168,10 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     // Allocated once with the picture, so that coding it allocates neither.
     auto const superblocks = static_cast<size_t>(sequence.superblock_count());
     superblock_quantizers.reserve(superblocks);
-    if (tpl_enabled(sequence) && sequence.lookahead_tools.tpl_superblocks) {
+    if (sequence.lookahead_tools.aq
+        || (tpl_enabled(sequence)
+            && (sequence.lookahead_tools.tpl_superblocks
+                || sequence.lookahead_tools.tpl_bounded))) {
         superblock_priors.reserve(superblocks);
     }
 }
@@ -176,6 +184,8 @@ void PictureControl::recycle() {
     tpl.references.clear();
     tpl.analysed = false;
     tpl.inherited.clear();
+    tpl.damped.clear();
+    std::ranges::fill(tpl.filter_error, uint8_t{255});
     filter_neighbours.clear();
     following = {};
     noise_q8 = -1;
@@ -200,6 +210,8 @@ void PictureControl::recycle() {
     rdmult = 0;
     decision_map = nullptr;
     delta_q_res.reset();
+    segmentation.reset();
+    segment_primary = primary_ref_none;
     superblock_quantizers.clear();
     superblock_priors.clear();
     inter.reset();

@@ -17,6 +17,7 @@
 #include "Filter/cdef_frame.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
+#include "Quant/quantize.hpp"
 
 #include <array>
 #include <cstddef>
@@ -140,6 +141,10 @@ struct DecisionConfig {
     // more time; parity hiding gains nothing over no tool.
     CoefficientTool coefficient_tool = CoefficientTool::Tcq;
     QuantizerChoice quantizer = QuantizerChoice::SpeedFeature;
+    // Predefined matrices, selected by the frame's quantizer index.
+    bool qm = false;
+    // Signed frame deltas in qindex units. The sequence base deltas stay zero.
+    QuantDeltas offsets{};
     // Answers what a map leaves out. Full or Preset.
     PolicyKind map_fallback = PolicyKind::Preset;
     // Replaces `policy` when set: a policy the caller owns, which outlives the encoder.
@@ -191,11 +196,21 @@ struct InterToolConfig {
 
 class TemporalPrefilter;
 
+enum class AqSegments : uint8_t {
+    Off,
+    Auto,
+    On,
+};
+
 // The tools that look at source pictures ahead of coding, and how their results are coded.
 struct LookaheadConfig {
     // Code each superblock's quantizer offset (a decision map's, or the lookahead's priors) with
     // delta q. Without it the offsets are ignored.
     bool delta_q = true;
+    // Spend more bits in smooth superblocks, at the same mean quantizer index.
+    bool aq = false;
+    // Implies AQ. Auto compares the map rate against delta q, On forces the map.
+    AqSegments aq_segments = AqSegments::Off;
     // Run the temporal dependency model (Codec/tpl.hpp) when there is a lookahead: it codes the
     // pictures later pictures depend on finer than the layer table does.
     bool tpl = true;
@@ -204,6 +219,8 @@ struct LookaheadConfig {
     // of the temporal filter it gains 0.4% in PSNR-Y and loses 1.3% in SSIMULACRA2 and 0.5% in
     // XPSNR (ticket 87).
     bool tpl_superblocks = false;
+    // Alternative to tpl_superblocks. Uses the built-in temporal filter's motion errors.
+    bool tpl_bounded = false;
     // Filter key, base-layer and layer 1 pictures (Codec/temporal_filter.hpp) when there is a
     // lookahead, with `prefilter` in place of the encoder's filter when it is set. Owned by the
     // caller.
@@ -297,6 +314,7 @@ enum class ConfigError : uint8_t {
     FrameRate,
     Preset,
     Qp,
+    QuantizerOffsets,
     IntraPeriod,
     HierarchicalLevels,
     Structure,
@@ -391,6 +409,8 @@ class SequenceControl {
     int sb_rows = 0;
     int sb_cols = 0;
     std::vector<TileRect> tiles;
+    // Only allocated for nonzero frame deltas. One table per superblock qindex.
+    std::vector<QuantizerTables> offset_tables;
 
     // The in-loop filters and their fixed parameters.
     LoopFilterConfig filters{};
