@@ -264,7 +264,8 @@ class PictureDecision final : public OrderedStage {
         batch_.clear();
         if (sequence_.rate_control.mode != RateControlMode::Crf) {
             for (PicturePlan const& plan : plans_) {
-                FirstPassStats const& stats = held(plan.display_order)->first_pass.stats;
+                PictureControl const& picture = *held(plan.display_order);
+                FirstPassStats const& stats = picture.first_pass.stats;
                 batch_.push_back({
                     .decode_order = plan.decode_order,
                     .display_order = plan.display_order,
@@ -272,6 +273,7 @@ class PictureDecision final : public OrderedStage {
                     .temporal_layer = plan.temporal_layer,
                     .intra_cost = stats.intra_cost,
                     .inter_cost = stats.inter_cost,
+                    .scene_cut = picture.scene_cut,
                 });
             }
         }
@@ -287,6 +289,7 @@ class PictureDecision final : public OrderedStage {
             if (!picture) {
                 std::unreachable();
             }
+            NY_ASSERT(batch_.empty() || batch_[index].scene_cut == picture->scene_cut);
             picture->decode_order = plan.decode_order;
             picture->plan = plan;
             picture->type = plan.is_key() ? FrameType::Key : FrameType::Inter;
@@ -538,6 +541,7 @@ class InitialRateControl final : public OrderedStage {
                     .temporal_layer = later->temporal_layer,
                     .intra_cost = later->first_pass.stats.intra_cost,
                     .inter_cost = later->first_pass.stats.inter_cost,
+                    .scene_cut = later->scene_cut,
                 });
             }
         }

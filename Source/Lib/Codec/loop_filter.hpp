@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <variant>
 #include <vector>
 
 // The in-loop filters of a picture (AV2 spec 7.17 to 7.20) as the pipeline runs them: what each
@@ -44,7 +45,7 @@
 // Searches. A filter whose parameters are searched has a statistics pass in front of it
 // (`FilterSearchPass`): units measure in parallel what candidates would do to the picture as
 // the chain has it at that point, reading the reconstruction and the source and writing only
-// tables of `FilterSearchState`, and one decision sets the frame's parameters before the
+// statistics in `LoopFilterState`, and one decision sets the frame's parameters before the
 // filter's first row starts. The passes keep no copy of the picture: the deblocking trials
 // filter strips of a few superblock rows in a worker's scratch, and CDEF's are measured block
 // by block.
@@ -191,22 +192,23 @@ struct LoopFilterState {
 // Sets `picture.coding->filters.params` from the sequence's `LoopFilterConfig` and
 // `picture.qindex`, by a fixed rule (see the definition for the per-unit choices), and plans
 // the searches the picture's feature levels ask for: their passes then replace the fixed
-// deblocking offsets and CDEF parameters.
+// parameters with the chosen ones.
 void choose_loop_filters(SequenceControl const& sequence, PictureControl& picture);
 
 // What the picture's searches chose, for the pictures that refer to it.
 [[nodiscard]] FilterMemory filter_memory(PictureControl const& picture);
 
 // A statistics pass in front of a filter: `units` of work on a picture that may run at the same
-// time, each writing its own part of `FilterSearchState`, and the decision that reads what
-// they measured and sets the parameters of the filter that follows.
+// time, each writing its own statistics. The decision also saves reference parameters when
+// the picture uses fixed settings.
+template<class Scratch>
 struct FilterSearchPass {
     // 0 when the picture does not search this filter.
     int (*units)(SequenceControl const& sequence, PictureControl const& picture);
     void (*measure)(
         SequenceControl const& sequence,
         PictureControl& picture,
-        FilterSearchScratch& scratch,
+        Scratch& scratch,
         int unit
     );
     void (*decide)(SequenceControl const& sequence, PictureControl& picture);
@@ -214,10 +216,14 @@ struct FilterSearchPass {
 
 // DfDeltaQ: a unit trial-filters one of the sampled superblock rows of the reconstruction
 // under each candidate. Runs after mode decision, before deblocking.
-extern FilterSearchPass const deblock_search_pass;
+extern FilterSearchPass<FilterSearchScratch> const deblock_search_pass;
 // The CDEF strengths, cdef_idx and CDEF on skipped blocks: a unit measures the 64x64 units of
 // one superblock row of the deblocked reconstruction. Runs after deblocking, before CDEF.
-extern FilterSearchPass const cdef_search_pass;
+extern FilterSearchPass<std::monostate> const cdef_search_pass;
+
+extern FilterSearchPass<std::monostate> const ccso_search_pass;
+extern FilterSearchPass<RestorationScratch> const restoration_search_pass;
+extern FilterSearchPass<std::monostate> const gdf_search_pass;
 
 // Mode decision's record of a coded block of the shared tree, which carries its own chroma
 // (ChromaMiRow, ChromaMiCol and ChromaMiSize are the block's), at quantizer index `qindex`,

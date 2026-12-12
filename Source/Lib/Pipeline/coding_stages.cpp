@@ -251,26 +251,20 @@ class Deblock final : public ParallelStage {
     SequenceControl const& sequence_;
 };
 
-// The statistics pass in front of a filter whose parameters are searched (`FilterSearchPass`):
-// its units measure at the same time, and `finish`, which runs alone after the last of them,
-// decides the parameters. The filter's stage starts after that. A picture that does not search
-// passes through as one empty unit.
+// Each unit owns its statistics. Only finish decides the parameters and
+// saves them for later pictures, including pictures with no trials.
+template<class Scratch>
 class FilterSearch final : public ParallelStage {
   public:
-    FilterSearch(SequenceControl const& sequence, FilterSearchPass const& pass)
+    FilterSearch(SequenceControl const& sequence, FilterSearchPass<Scratch> const& pass)
         : sequence_(sequence)
         , pass_(pass)
-        // One per worker, and one for a caller that helps.
-        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
-            return FilterSearchScratch();
+        , scratch_(has_scratch ? static_cast<size_t>(sequence.thread_count) + 1 : 0, [](size_t) {
+            return Scratch{};
         }) {}
 
     [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
-        return {
-            .rows = std::max(pass_.units(sequence_.for_frame(picture.is_intra()), picture), 1),
-            .cols = 1,
-            .dependency = UnitDependency::None,
-        };
+        return {.rows = std::max(pass_.units(sequence_.for_frame(picture.is_intra()), picture), 1)};
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
@@ -278,63 +272,24 @@ class FilterSearch final : public ParallelStage {
         if (pass_.units(grid, picture) == 0) {
             return;
         }
-        PoolPtr<FilterSearchScratch> scratch = scratch_.try_acquire();
-        NY_ASSERT(static_cast<bool>(scratch));
-        pass_.measure(grid, picture, *scratch, row);
-    }
-
-    void finish(PictureControl& picture) const override {
-        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
-        if (pass_.units(grid, picture) != 0) {
-            pass_.decide(grid, picture);
-        }
-    }
-
-  private:
-    SequenceControl const& sequence_;
-    FilterSearchPass const& pass_;
-    // Taking a scratch is the only thing a unit shares with the others.
-    mutable ObjectPool<FilterSearchScratch> scratch_;
-};
-
-// Statistics are private to each unit of the pooled coding state. Only the last worker
-// decides the frame parameters, before any row of the next stage can read them.
-template<auto Member, class Scratch = std::monostate>
-class ParameterSearch final : public ParallelStage {
-  public:
-    explicit ParameterSearch(SequenceControl const& sequence)
-        : sequence_(sequence)
-        , scratch_(has_scratch ? static_cast<size_t>(sequence.thread_count) + 1 : 0, [](size_t) {
-            return Scratch{};
-        }) {}
-
-    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
-        auto const& search = picture.coding->filters.*Member;
-        return {.rows = search.level == 0 ? 1 : sequence_.for_frame(picture.is_intra()).sb_rows};
-    }
-
-    void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        auto& search = picture.coding->filters.*Member;
-        if (search.level == 0) {
-            return;
-        }
-        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
         if constexpr (has_scratch) {
-            auto scratch = scratch_.try_acquire();
+            auto const scratch = scratch_.try_acquire();
             NY_ASSERT(static_cast<bool>(scratch));
-            search.measure(grid, picture, row, *scratch);
+            pass_.measure(grid, picture, *scratch, row);
         } else {
-            search.measure(grid, picture, row);
+            Scratch unused;
+            pass_.measure(grid, picture, unused, row);
         }
     }
 
     void finish(PictureControl& picture) const override {
-        (picture.coding->filters.*Member).decide(sequence_.for_frame(picture.is_intra()), picture);
+        pass_.decide(sequence_.for_frame(picture.is_intra()), picture);
     }
 
   private:
     static constexpr bool has_scratch = !std::same_as<Scratch, std::monostate>;
     SequenceControl const& sequence_;
+    FilterSearchPass<Scratch> const& pass_;
     mutable ObjectPool<Scratch> scratch_;
 };
 
@@ -591,35 +546,22 @@ void install_coding_stages(StageContext const& context) {
         std::make_unique<ModeDecisionConfiguration>(sequence)
     );
     pipeline.set_stage(StageId::EncDec, std::make_unique<EncDec>(sequence));
-    pipeline.set_stage(
-        StageId::DeblockSearch,
-        std::make_unique<FilterSearch>(sequence, deblock_search_pass)
-    );
+    auto const install_search =
+        [&]<class Scratch>(StageId id, FilterSearchPass<Scratch> const& pass) {
+            pipeline.set_stage(id, std::make_unique<FilterSearch<Scratch>>(sequence, pass));
+        };
+    install_search(StageId::DeblockSearch, deblock_search_pass);
     pipeline.set_stage(StageId::Deblock, std::make_unique<Deblock>(sequence));
-    pipeline.set_stage(
-        StageId::CdefSearch,
-        std::make_unique<FilterSearch>(sequence, cdef_search_pass)
-    );
+    install_search(StageId::CdefSearch, cdef_search_pass);
     pipeline.set_stage(StageId::Cdef, std::make_unique<RowFilter>(sequence, cdef_superblock_row));
-    pipeline.set_stage(
-        StageId::CcsoSearch,
-        std::make_unique<ParameterSearch<&LoopFilterState::ccso_search>>(sequence)
-    );
+    install_search(StageId::CcsoSearch, ccso_search_pass);
     pipeline.set_stage(StageId::Ccso, std::make_unique<RowFilter>(sequence, ccso_superblock_row));
-    pipeline.set_stage(
-        StageId::LoopRestorationSearch,
-        std::make_unique<ParameterSearch<&LoopFilterState::restoration_search, RestorationScratch>>(
-            sequence
-        )
-    );
+    install_search(StageId::LoopRestorationSearch, restoration_search_pass);
     pipeline.set_stage(
         StageId::LoopRestoration,
         std::make_unique<RowFilter>(sequence, restore_superblock_row)
     );
-    pipeline.set_stage(
-        StageId::GdfSearch,
-        std::make_unique<ParameterSearch<&LoopFilterState::gdf_search>>(sequence)
-    );
+    install_search(StageId::GdfSearch, gdf_search_pass);
     pipeline.set_stage(StageId::Gdf, std::make_unique<Gdf>(context));
     pipeline.set_stage(StageId::EntropyCoding, std::make_unique<EntropyCoding>(context));
     pipeline.set_stage(
