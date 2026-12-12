@@ -24,7 +24,7 @@ constexpr Ladder<uint8_t> ext_partitions_ladder{       1,   1,   1,   1,   1,   
 constexpr Ladder<uint8_t> uneven_4way_ladder{          1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> chroma_from_luma_ladder{     1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> ref_mv_bank_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> chroma_tx_types_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> chroma_tx_types_ladder{      0,   0,   0,   0,   0,   0,   1,   0,   0,   0,   0,   0,   0,   0};
 
 constexpr Ladder<uint8_t> ext_partition_ladder{        2,   2,   2,   2,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> rect_partition_ladder{       4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   1,   1,   0,   0};
