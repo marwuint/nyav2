@@ -43,6 +43,16 @@ void check_detector(BitDepth depth) {
         return x % 16 < 3 ? (100 + (y % 16)) : 16;
     });
     CHECK(detect_screen_content(plane, depth));
+    // Different glyphs on a common background. Only a quarter of the tiles repeat.
+    fill([](int x, int y) {
+        return x < 32 || x % 16 >= 3 ? 16 : 80 + (x / 16) + y;
+    });
+    CHECK(detect_screen_content(plane, depth));
+    // The same dominant colour without repeated tiles is insufficient.
+    fill([](int x, int y) {
+        return x % 16 >= 3 ? 16 : 80 + (x / 16) + y;
+    });
+    CHECK(!detect_screen_content(plane, depth));
     fill([](int x, int y) {
         return 16 + ((x + y) % 3);
     });

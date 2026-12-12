@@ -51,10 +51,15 @@ bool detect_screen_content(ConstPlaneView luma, BitDepth depth) {
             }
         }
     }
+    // Different glyphs rarely repeat a whole tile. Require some repeated background
+    // to distinguish their dominant colour from smooth regions of natural video.
+    if (repeated * 8 > total && text * 16 > total) {
+        return true;
+    }
     // On repeated backgrounds, judge the artwork by its non-flat blocks. Keep at least
     // a quarter of the picture in the denominator so a small logo cannot qualify alone.
     if (repeated * 2 > total) {
-        return sparse * 40 > std::max(total, 4 * (total - flat)) || text * 16 > total;
+        return sparse * 40 > std::max(total, 4 * (total - flat));
     }
     return sparse * 10 > total;
 }
