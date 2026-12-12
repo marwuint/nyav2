@@ -44,6 +44,9 @@ bool TaskPool::runs_after(Entry const& a, Entry const& b) {
     if (a.priority.order != b.priority.order) {
         return a.priority.order > b.priority.order;
     }
+    if (a.priority.step != b.priority.step) {
+        return a.priority.step > b.priority.step;
+    }
     return a.sequence > b.sequence;
 }
 

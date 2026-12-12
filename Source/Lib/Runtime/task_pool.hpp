@@ -19,10 +19,11 @@ struct Task {
     int32_t b = 0;
 };
 
-// Workers take the task of the latest stage first, and inside a stage the oldest picture
-// first. Finishing pictures before starting new ones bounds the number of pictures in flight.
+// Later stages first, then smaller order, then earlier wavefront steps.
+// The pipeline groups preparation and encode-decode at the same priority.
 struct TaskPriority {
     int32_t stage = 0;
+    int32_t step = 0;
     int64_t order = 0;
 };
 

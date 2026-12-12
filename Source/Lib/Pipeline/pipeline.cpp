@@ -46,9 +46,25 @@ void ParallelStage::finish(PictureControl& /*picture*/) const {}
 
 namespace {
 
-// A picture has no decode order before the picture decision.
-[[nodiscard]] int64_t priority_order(PictureControl const& picture) {
-    return picture.decode_order >= 0 ? picture.decode_order : picture.display_order;
+// Keep the manager and preparation of newly released pictures from waiting
+// behind all the superblocks of an older picture. Lower layers unlock more
+// pictures. Within a layer, advance the least advanced wavefront first.
+[[nodiscard]] TaskPriority priority(int workers, size_t stage, int64_t order, int layer, int step) {
+    if (workers == 1) {
+        return {.stage = static_cast<int32_t>(stage), .order = order};
+    }
+    auto const id = static_cast<StageId>(stage);
+    if (id == StageId::PictureManager) {
+        return {.stage = static_cast<int32_t>(StageId::EncDec), .order = -1};
+    }
+    if (id >= StageId::RateControl && id <= StageId::EncDec) {
+        return {
+            .stage = static_cast<int32_t>(StageId::EncDec),
+            .step = id == StageId::EncDec ? step : -1,
+            .order = layer,
+        };
+    }
+    return {.stage = static_cast<int32_t>(stage), .order = order};
 }
 
 // Units that become ready when `unit` finishes. Wavefront: the one to its right and the one
@@ -186,7 +202,7 @@ void Pipeline::schedule_locked(size_t stage) {
     }
     node.running = true;
     tasks_.submit(
-        {.stage = static_cast<int32_t>(stage), .order = node.next_key},
+        priority(tasks_.thread_count(), stage, node.next_key, 0, 0),
         {
             .run =
                 [](
@@ -265,8 +281,11 @@ void Pipeline::start_job(size_t stage, PicturePtr picture) {
 }
 
 void Pipeline::submit_unit(Job const& job, int unit, bool continuation) {
+    PictureControl const& picture = *job.picture;
+    int64_t const order = picture.decode_order >= 0 ? picture.decode_order : picture.display_order;
+    int const step = (2 * (unit / job.shape.cols)) + (unit % job.shape.cols);
     tasks_.submit(
-        {.stage = static_cast<int32_t>(job.stage), .order = priority_order(*job.picture)},
+        priority(tasks_.thread_count(), job.stage, order, picture.temporal_layer, step),
         {
             .run =
                 [](void* self, int32_t slot, int32_t index) {
