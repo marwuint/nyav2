@@ -322,7 +322,7 @@ struct ModeDecisionScratch::Buffers {
         // Coefficient context bytes per plane, in 4x4 units of the plane.
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
-        // Two bytes per 4x4 unit including the border. Checkpoints copy both.
+        // Two bytes per 4x4 unit including the border.
         std::array<decision::JointModeCell, decision::grid_cells> joint{};
         std::array<uint8_t, decision::grid_cells> flags{};
         // AVM is_mi_coded of the superblock, `decision::max_sb_mi` per row.
@@ -339,8 +339,8 @@ struct ModeDecisionScratch::Buffers {
         MvRefBlock block;
     };
 
-    // A copy of the reconstruction of some planes of a rectangle and of the context, on the
-    // scratch stack.
+    // A trial starts with an uncoded rectangle. Only winners carry samples and motion.
+    // A separate chroma tree starts with luma flags already in the grid.
     struct Checkpoint {
         size_t samples = 0;
         // Where the block's runs of the context start in `StateStack::context`.
@@ -351,6 +351,7 @@ struct ModeDecisionScratch::Buffers {
         // A plane search changes only coefficient contexts. A partition search
         // also finishes blocks, updating the mode grids and partition contexts.
         bool partition = false;
+        bool copy_grid = false;
         // Only finish_block changes the motion grid and banks, after the plane searches.
         bool motion_grid = false;
         bool banks = false;
@@ -499,12 +500,12 @@ struct ModeDecisionScratch::Buffers {
         size_t const capacity = (side == decision::max_sb_mi ? 4 : 6) * units;
         for (StateStack* stack : {&saved, &best}) {
             stack->checkpoints.reserve(24);
-            stack->samples.reserve(capacity * 16 * 3);
             stack->context.reserve(16 * sizeof(BlockContext));
-            stack->units.reserve(capacity);
-            stack->motion.reserve(capacity);
             stack->banks.reserve(24);
         }
+        best.samples.reserve(capacity * 16 * 3);
+        best.units.reserve(capacity);
+        best.motion.reserve(capacity);
         // Chroma sharing is excluded in search.
         size_t const subsampled = format == ChromaFormat::Yuv422 ? 4 : 2;
         size_t const per_unit = format == ChromaFormat::Yuv444 ? 10 : subsampled;
@@ -867,14 +868,11 @@ class SuperblockSearch {
         uint16_t sub = 0
     );
 
-    void push_state(
-        StateStack& stack,
-        PartitionBlock const& block,
-        int planes_begin,
-        int planes_end
-    );
+    template<bool winner>
+    void push_state(PartitionBlock const& block, int planes_begin, int planes_end);
 
-    void restore_state(StateStack const& stack);
+    template<bool winner>
+    void restore_state();
 
     static void pop_state(StateStack& stack);
 
@@ -1389,7 +1387,7 @@ class SuperblockSearch {
     );
 
     // Searches the luma modes of a block; leaves its luma coded with the best. The result is
-    // infeasible, and the luma as it was, when no mode costs less than `bound`, or when the
+    // infeasible, and the luma uncoded, when no mode costs less than `bound`, or when the
     // policy's `refine_margin` leaves none against `inter_cost`, the best inter candidate's exact
     // cost (infeasible when unknown).
     LumaChoice search_luma(
@@ -1465,7 +1463,7 @@ class SuperblockSearch {
     };
 
     // Searches the chroma modes of a block next to `luma`; leaves its chroma coded with the
-    // best. The result is infeasible, and the chroma as it was, when no mode costs less than
+    // best. The result is infeasible, and the chroma uncoded, when no mode costs less than
     // `bound`.
     ChromaChoice search_chroma(
         PartitionBlock const& block,

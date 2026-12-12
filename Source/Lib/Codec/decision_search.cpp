@@ -510,6 +510,9 @@ void SuperblockSearch::for_each_context_run(Checkpoint const& checkpoint, Visit 
         visit(std::as_writable_bytes(std::span{context_.above_palettes}.subspan(col, cols)));
         visit(std::as_writable_bytes(std::span{context_.left_palettes}.subspan(row, rows)));
     }
+    if (!checkpoint.copy_grid) {
+        return;
+    }
     for (size_t r = row; r < row + rows; ++r) {
         size_t const cell = ((r + 1) * grid_stride) + col + 1;
         visit(std::as_writable_bytes(std::span{context_.joint}.subspan(cell, cols)));
@@ -561,12 +564,9 @@ void copy_context_run(std::span<std::byte const> const from, std::span<std::byte
 
 } // namespace
 
-void SuperblockSearch::push_state(
-    StateStack& stack,
-    PartitionBlock const& block,
-    int planes_begin,
-    int planes_end
-) {
+template<bool winner>
+void SuperblockSearch::push_state(PartitionBlock const& block, int planes_begin, int planes_end) {
+    StateStack& stack = winner ? buffers_.best : buffers_.saved;
     bool const whole_block = planes_begin == 0 && planes_end == planes_;
     Checkpoint const checkpoint{
         .samples = stack.samples.size(),
@@ -574,6 +574,7 @@ void SuperblockSearch::push_state(
         .units = stack.units.size(),
         .motion = stack.motion.size(),
         .partition = whole_block || block.tree_type == TreeType::Chroma,
+        .copy_grid = winner || block.tree_type == TreeType::Chroma,
         .motion_grid = whole_block && (inter_ != nullptr || tools_.allow_intrabc),
         .banks = whole_block && banks_ != nullptr,
         .planes_begin = planes_begin,
@@ -583,7 +584,7 @@ void SuperblockSearch::push_state(
     if (checkpoint.banks) {
         stack.banks.push_back(*banks_);
     }
-    if (checkpoint.motion_grid) {
+    if (winner && checkpoint.motion_grid) {
         // The motion of the rectangle: its units, and the records of the blocks whose top-left
         // lies in it (a block coded inside the rectangle lies inside it).
         ModeInfoGrid& grid = coding_.mode_info;
@@ -603,10 +604,12 @@ void SuperblockSearch::push_state(
             }
         }
     }
-    for (int plane = planes_begin; plane < planes_end; ++plane) {
-        for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
-            std::ranges::copy(row, stack.samples.push(row.size()).begin());
-        });
+    if constexpr (winner) {
+        for (int plane = planes_begin; plane < planes_end; ++plane) {
+            for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
+                std::ranges::copy(row, stack.samples.push(row.size()).begin());
+            });
+        }
     }
     // Every run is written at its place in the most a block's context takes; what is not
     // used is given back.
@@ -620,21 +623,41 @@ void SuperblockSearch::push_state(
     stack.checkpoints.push_back(checkpoint);
 }
 
-void SuperblockSearch::restore_state(StateStack const& stack) {
+template<bool winner>
+void SuperblockSearch::restore_state() {
+    StateStack const& stack = winner ? buffers_.best : buffers_.saved;
     Checkpoint const& checkpoint = stack.checkpoints.back();
-    std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
-    for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
-        for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
-            std::ranges::copy(samples.first(row.size()), row.begin());
-            samples = samples.subspan(row.size());
-        });
+    if constexpr (winner) {
+        std::span<Sample const> samples = stack.samples.from(checkpoint.samples);
+        for (int plane = checkpoint.planes_begin; plane < checkpoint.planes_end; ++plane) {
+            for_each_sample_row(checkpoint.rect, plane, [&](std::span<Sample> row) {
+                std::ranges::copy(samples.first(row.size()), row.begin());
+                samples = samples.subspan(row.size());
+            });
+        }
+    } else if (checkpoint.partition && !checkpoint.copy_grid) {
+        // A new partition must see no decoded corners or motion candidates.
+        // Its samples and mode flags are overwritten before they can be read.
+        BlockRect const& rect = checkpoint.rect;
+        auto const row = static_cast<size_t>(rect.mi_row - root_.mi_row);
+        auto const col = static_cast<size_t>(rect.mi_col - root_.mi_col);
+        for (size_t r = row; r < row + static_cast<size_t>(rect.height_mi()); ++r) {
+            std::fill_n(
+                context_.coded.begin() + (r * max_sb_mi) + col,
+                rect.width_mi(),
+                uint8_t{0}
+            );
+        }
+        if (checkpoint.motion_grid) {
+            coding_.mode_info.forget_motion(rect);
+        }
     }
     std::span<std::byte const> context = stack.context.from(checkpoint.context);
     for_each_context_run(checkpoint, [&](std::span<std::byte> run) {
         copy_context_run(context.first(run.size()), run);
         context = context.subspan(run.size());
     });
-    if (checkpoint.motion_grid) {
+    if (winner && checkpoint.motion_grid) {
         ModeInfoGrid& grid = coding_.mode_info;
         BlockRect const& rect = checkpoint.rect;
         int const row_end = std::min(rect.mi_row + block_height_mi(rect.size), sequence_.mi_rows);
@@ -674,11 +697,11 @@ void SuperblockSearch::push_checkpoint(
     int planes_begin,
     int planes_end
 ) {
-    push_state(buffers_.saved, block, planes_begin, planes_end);
+    push_state<false>(block, planes_begin, planes_end);
 }
 
 void SuperblockSearch::restore_checkpoint() {
-    restore_state(buffers_.saved);
+    restore_state<false>();
 }
 
 void SuperblockSearch::pop_checkpoint() {
@@ -704,7 +727,7 @@ void SuperblockSearch::keep_best(
 
 void SuperblockSearch::restore_checkpoint(BestState& best) {
     if (best.where == BestState::Where::InPlace) {
-        push_state(buffers_.best, best.block, best.planes_begin, best.planes_end);
+        push_state<true>(best.block, best.planes_begin, best.planes_end);
         best.where = BestState::Where::Copied;
     }
     restore_checkpoint();
@@ -712,7 +735,7 @@ void SuperblockSearch::restore_checkpoint(BestState& best) {
 
 void SuperblockSearch::take_best(BestState& best) {
     if (best.where == BestState::Where::Copied) {
-        restore_state(buffers_.best);
+        restore_state<true>();
         pop_state(buffers_.best);
     }
     best.where = BestState::Where::None;
