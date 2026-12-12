@@ -3,7 +3,7 @@ import csv
 import io
 import unittest
 
-from worker_trace import MS, analyze, critical_path
+from worker_trace import MS, analyze, critical_path, reference_waits
 
 
 class WorkerTraceTest(unittest.TestCase):
@@ -26,6 +26,11 @@ class WorkerTraceTest(unittest.TestCase):
         deps[1].add((0, 20))
         self.assertEqual(critical_path(units, {0: 0, 1: 1}, deps)['span_ms'], 30)
 
+    def test_overlapping_publications(self):
+        delays = reference_waits({3: MS}, {3: 10*MS}, {3: {(1, 19), (1, 20), (2, 19)}},
+                                 {(1, 19): (0, 4*MS), (1, 20): (0, 11*MS), (2, 19): (0, 7*MS)})
+        self.assertEqual(delays[3], {'reconstruction': 6, 'cdf': 3, 'dispatch_or_pool': 0})
+
     def test_wait_accounting(self):
         records = []
 
@@ -36,6 +41,7 @@ class WorkerTraceTest(unittest.TestCase):
         event(0, 1, 'lock')
         event(1, 1, 'wait')
         event(0, 0, 'admit', 0, 0)
+        event(0, 0, 'start', 0)
         event(1, 0, 'blocked', 1)
         event(3, 0, 'pool', 1)
         event(4, 0, 'start', 1)

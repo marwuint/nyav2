@@ -63,6 +63,28 @@ def critical_path(units, order, dependencies):
     return dict(chain=chain, span_ms=round(span / MS, 3), picture_ms=pictures)
 
 
+def reference_waits(admitted, started, dependencies, bounds):
+    """Split admission delay at reconstruction and CDF publication.
+
+    A source can wake the manager shortly before the publishing finish returns.
+    Clamp each estimated publication to the actual start of the dependent.
+    Picture waits can overlap and are separate from the idle worker budget.
+    """
+    delays = {}
+    for picture, begin in admitted.items():
+        end = started[picture]
+        waits = {}
+        for stage, name in ((19, 'reconstruction'), (20, 'cdf')):
+            ready = max((bounds[edge][1] for edge in dependencies[picture] if edge[1] == stage),
+                        default=begin)
+            stop = min(end, max(begin, ready))
+            waits[name] = round((stop - begin) / MS, 3)
+            begin = stop
+        waits['dispatch_or_pool'] = round((end - begin) / MS, 3)
+        delays[picture] = waits
+    return delays
+
+
 def cause(active, waiting, pooled, held, eos):
     # A worker has no assigned picture while idle. Attribute unused capacity to the
     # executing frontier, keeping the manager's reason for holding other pictures.
@@ -116,6 +138,8 @@ def analyze(records, timeline=None):
     units = collections.defaultdict(dict)
     bounds = {}
     order = {}
+    admitted = {}
+    started = {}
     dependencies = collections.defaultdict(set)
     begin = {}
     eos = False
@@ -150,6 +174,7 @@ def analyze(records, timeline=None):
             eos = True
         elif kind == 'admit':
             order[picture] = stage
+            admitted[picture] = t
         elif kind in ('ref', 'cdf'):
             dependencies[picture].add((stage, 19 if kind == 'ref' else 20))
         elif kind == 'blocked':
@@ -160,6 +185,7 @@ def analyze(records, timeline=None):
                 pooled.add(picture)
             else:
                 pooled.discard(picture)
+                started[picture] = t
         elif kind == 'emit' and stage in held:
             held[stage].discard(picture)
         elif kind == 'begin':
@@ -206,6 +232,7 @@ def analyze(records, timeline=None):
                 work_ms={k: round(dt/MS, 3) for k, dt in work.most_common()},
                 serial_ms={k: round(dt/MS, 3) for k, dt in serial.most_common()},
                 filter_chain_ms=filters, filter_barriers_ms=barriers,
+                admission_ms=reference_waits(admitted, started, dependencies, bounds),
                 critical=critical_path(units, order, dependencies))
 
 
