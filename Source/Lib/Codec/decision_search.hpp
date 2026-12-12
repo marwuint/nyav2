@@ -1903,6 +1903,15 @@ class SuperblockSearch {
         BestState& saved
     );
 
+    [[nodiscard]] RdCost search_inter_survivors(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        InterReferenceCandidates const& answer,
+        RdCost bound,
+        LeafOutcome& out,
+        BestState& saved
+    );
+
     // The inter choice of a cached decision derived again for the block's neighbours: a cached
     // subtree coded again next to other neighbours may see other stacks (and another skip mode
     // pair). Returns the stacks the settled choice codes against.
@@ -2016,6 +2025,13 @@ class SuperblockSearch {
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;
+
+    enum class InterTx : uint8_t {
+        Full,
+        Dct,
+        Refine,
+    };
+    InterTx inter_tx_ = InterTx::Full;
     Palette active_palette_{};
     bool fsc_ = false;
     SuperblockQuantizer const& quantizer_;

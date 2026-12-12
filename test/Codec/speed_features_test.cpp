@@ -38,6 +38,7 @@ void inter_prediction_cost_and_margin() {
             CHECK(nyav2::inter_rank_rate_scale(f.inter_rank_level, 8, 4) == (calibrated ? 2 : 4));
             CHECK(nyav2::inter_survivor_margin(f, 30, false) == (calibrated ? 8 : 30));
             CHECK(nyav2::inter_survivor_margin(f, 30, true) == 30);
+            CHECK(f.inter_tx_refinement == (preset >= 6 && preset <= 9));
             CHECK(nyav2::inter_survivor_margin(f, 5, false) == 5);
             CHECK(nyav2::inter_survivor_margin(f, nyav2::no_margin, false) == nyav2::no_margin);
         }

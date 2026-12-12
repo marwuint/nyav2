@@ -326,6 +326,8 @@ struct PictureFeatures {
     uint8_t single_new_mv = 0;
     // 1 skips intra behind a cheap inter skip. 2 also applies the inter margin to each luma mode.
     uint8_t intra_inter_pruning = 0;
+    // After the first inter trial, defer splits and extra types to the winner.
+    uint8_t inter_tx_refinement = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };

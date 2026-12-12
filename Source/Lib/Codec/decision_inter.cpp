@@ -973,17 +973,27 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     bool const fixed = pass == InterPass::Fixed;
     InterOutcome luma_out;
     TxType first_coded = TxType::DctDct;
-    if (fixed) {
+    if (fixed || inter_tx_ == InterTx::Dct) {
         Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
+        RdCost const header = cost(rate, 0);
+        if (header >= bound) {
+            return {};
+        }
         LumaOutcome const luma = code_luma_blocks(
             block,
             features,
             LumaMode{},
             leaf.tx_partition,
-            &leaf.luma_tx,
-            infeasible_cost
+            fixed ? &leaf.luma_tx : nullptr,
+            fixed ? infeasible_cost : bound - header
         );
-        luma_out = {.cost = cost(rate, 0) + luma.cost, .has_coefficients = luma.has_coefficients};
+        if (luma.cost >= infeasible_cost) {
+            return {};
+        }
+        if (!fixed) {
+            leaf.luma_tx = luma.tx;
+        }
+        luma_out = {.cost = header + luma.cost, .has_coefficients = luma.has_coefficients};
         first_coded = luma.tx.first_coded;
     } else {
         BestState saved;
@@ -2238,9 +2248,37 @@ void SuperblockSearch::search_inter(
     rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
     prediction_stage_ = PredictionStage::Exact;
 
+    RdCost const inter_cost =
+        search_inter_survivors(block, features, answer, std::min(bound, best), out, saved);
+    best = std::min(best, inter_cost);
+    prediction_stage_ = PredictionStage::Replay;
+    if (out.leaf.is_inter && best < infeasible_cost) {
+        census<"inter_win">();
+        census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
+    }
+}
+
+RdCost SuperblockSearch::search_inter_survivors(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    InterReferenceCandidates const& answer,
+    RdCost bound,
+    LeafOutcome& out,
+    BestState& saved
+) {
+    RdCost best = infeasible_cost;
+    // Give the leader the full search: a split can beat skip even when
+    // the unsplit DCT cannot. Screen edges need that choice on every trial.
+    bool const defer = picture_.features.inter_tx_refinement != 0
+                       && answer.exact_count != all_candidates
+                       && !tools_.allow_screen_content_tools;
+    InterCandidate const* winner = nullptr;
     for (InterCandidate const& candidate : buffers_.inter_candidates) {
         census<"inter_exact">();
         if (&candidate != &buffers_.inter_candidates.front()) {
+            if (defer) {
+                inter_tx_ = InterTx::Dct;
+            }
             restore_checkpoint(saved);
         }
         LeafDecision leaf{.is_inter = true, .inter = candidate.choice};
@@ -2249,6 +2287,7 @@ void SuperblockSearch::search_inter(
         if (coded.cost >= infeasible_cost) {
             continue;
         }
+        winner = inter_tx_ == InterTx::Dct ? &candidate : nullptr;
         best = coded.cost;
         out = {.leaf = leaf, .has_coefficients = coded.has_coefficients};
         keep_best(saved, block, 0, planes_);
@@ -2257,11 +2296,29 @@ void SuperblockSearch::search_inter(
             break;
         }
     }
-    prediction_stage_ = PredictionStage::Replay;
-    if (out.leaf.is_inter && best < infeasible_cost) {
-        census<"inter_win">();
-        census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
+    // The unsplit DCT stays ahead unless the extra transforms improve
+    // the total cost, including chroma.
+    if (winner != nullptr && !out.leaf.skip && out.has_coefficients) {
+        restore_checkpoint(saved);
+        inter_tx_ = InterTx::Refine;
+        LeafDecision leaf = out.leaf;
+        predict_inter_block(block, leaf.inter, planes_);
+        InterOutcome const coded = code_inter(
+            block,
+            features,
+            buffers_.inter_predictions[winner->prediction],
+            leaf,
+            best,
+            InterPass::Trial
+        );
+        if (coded.cost < best) {
+            best = coded.cost;
+            out = {.leaf = leaf, .has_coefficients = coded.has_coefficients};
+            keep_best(saved, block, 0, planes_);
+        }
     }
+    inter_tx_ = InterTx::Full;
+    return best;
 }
 
 SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(

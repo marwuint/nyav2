@@ -40,6 +40,10 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                     luma,
                     {.types = type, .quantizer = quantizer, .bound = bound - out.cost}
                 );
+            } else if (inter_tx_ == InterTx::Dct) {
+                constexpr std::array<TxChoice, 1> dct{};
+                result =
+                    finish_tx_block(block, place, luma, {.types = dct, .bound = bound - out.cost});
             } else {
                 TxTypeContext const type_context = tx_type_context(place.size, luma);
                 result = search_tx_types(
@@ -176,6 +180,12 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
                 values.push_back(ist_log_value(choice));
             }
             ist_noted->candidates(values, ist_answer);
+        }
+    }
+    if (inter_tx_ == InterTx::Refine && type_features.partition == TxPartition::None) {
+        std::erase(choices, TxChoice{});
+        if (choices.empty()) {
+            return {};
         }
     }
     return finish_tx_block(

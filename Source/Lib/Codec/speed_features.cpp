@@ -112,6 +112,7 @@ constexpr Ladder<uint8_t> intra_pic_rank_pruning_ladder{0,   0,   0,   0,   0,  
 constexpr Ladder<uint8_t> single_new_mv_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> intra_inter_pruning_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> intra_pic_shape_ladder{      0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_tx_refinement_ladder{  0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -175,6 +176,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "single_new_mv", .field = &PictureFeatures::single_new_mv, .maximum = 1},
     {.name = "intra_inter_pruning", .field = &PictureFeatures::intra_inter_pruning, .maximum = 2},
     {.name = "single_tx_trellis", .field = &PictureFeatures::single_tx_trellis, .maximum = 1},
+    {.name = "inter_tx_refinement", .field = &PictureFeatures::inter_tx_refinement, .maximum = 1},
 });
 
 void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
@@ -215,6 +217,7 @@ void set_inter_picture_levels(PictureFeatures& features, PictureTraits traits, s
     features.single_new_mv = single_new_mv_ladder[p];
     features.intra_inter_pruning = intra_inter_pruning_ladder[p];
     features.partition_none_stop = inter_pic_none_stop_ladder[p];
+    features.inter_tx_refinement = inter_tx_refinement_ladder[p];
 }
 
 } // namespace
