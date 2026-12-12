@@ -131,9 +131,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
     // translational and warped prediction from one reference or compounds of two, with one
     // interpolation filter and one vector precision per frame, and the tools of the
     // sequence's `InterToolSet`; every tool it does not search is off, so no block codes its
-    // syntax: TIP, BRU, inter-intra, the implicit
-    // masks of compounds, optical flow, vector refinement, the adaptive and sign-derived
-    // differences, per-block precision and the bank of recent vectors.
+    // syntax. These include TIP, BRU, inter-intra, the implicit masks of compounds, optical
+    // flow, adaptive and sign-derived differences, per-block precision and the vector bank.
     InterTools& inter = header.inter;
     inter.explicit_ref_frame_map = true;
     inter.num_ref_frames = reference_slot_count;
@@ -155,7 +154,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence, bool screen
     inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
-    inter.enable_refinemv = false;
+    inter.enable_refinemv = sequence.inter_tools.refinemv;
     inter.enable_adaptive_mvd = false;
     inter.enable_mvd_sign_derive = false;
     inter.enable_flex_mvres = false;

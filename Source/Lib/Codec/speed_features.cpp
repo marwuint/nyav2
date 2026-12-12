@@ -74,6 +74,7 @@ constexpr Ladder<uint8_t> inter_compound_ladder{     10,  10,   8,   6,   4,   3
 constexpr Ladder<uint8_t> inter_joint_search_ladder{   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_cwp_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_wedge_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_refinemv_ladder{       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_skip_mode_ladder{      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
@@ -95,7 +96,7 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 13> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 14> settable{
     {
         {"ccso_level", &PictureFeatures::ccso_level},
         {"cdef_level", &PictureFeatures::cdef_level},
@@ -104,6 +105,7 @@ constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 13
         {"restoration_level", &PictureFeatures::restoration_level},
         {"inter_cwp_level", &PictureFeatures::inter_cwp_level},
         {"inter_wedge_level", &PictureFeatures::inter_wedge_level},
+        {"inter_refinemv_level", &PictureFeatures::inter_refinemv_level},
         {"inter_joint_search", &PictureFeatures::inter_joint_search},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"subpel_search_level", &PictureFeatures::subpel_search_level},
@@ -179,6 +181,7 @@ SequenceFeatures derive_sequence_features(Preset preset) {
         .inter_tools = {
             .cwp = inter_cwp_ladder[p] != 0,
             .wedge = inter_wedge_ladder[p] != 0,
+            .refinemv = inter_refinemv_ladder[p] != 0,
         },
     };
 }
@@ -229,6 +232,7 @@ PictureFeatures derive_picture_features(
         .inter_joint_search = inter_joint_search_ladder[p],
         .inter_cwp_level = inter_cwp_ladder[p],
         .inter_wedge_level = inter_wedge_ladder[p],
+        .inter_refinemv_level = inter_refinemv_ladder[p],
         .inter_skip_mode = inter_skip_mode_ladder[p],
         .inter_ref_frame_mvs = inter_ref_frame_mvs_ladder[p],
         .inter_mv_precision = inter_precision_ladder[p],
@@ -248,6 +252,8 @@ PictureFeatures derive_picture_features(
     features.inter_cwp_level = inter_tools.cwp ? std::max<uint8_t>(features.inter_cwp_level, 1) : 0;
     features.inter_wedge_level =
         inter_tools.wedge ? std::max<uint8_t>(features.inter_wedge_level, 1) : 0;
+    features.inter_refinemv_level =
+        inter_tools.refinemv ? std::max<uint8_t>(features.inter_refinemv_level, 1) : 0;
     if (!traits.is_intra) {
         features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
         features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
@@ -268,6 +274,7 @@ PictureFeatures derive_picture_features(
         features.inter_joint_search = 0;
         features.inter_cwp_level = 0;
         features.inter_wedge_level = 0;
+        features.inter_refinemv_level = 0;
         features.inter_skip_mode = 0;
         features.inter_ref_frame_mvs = 0;
         // The first blocks of an intra split predict its cost poorly: abandoning on them makes

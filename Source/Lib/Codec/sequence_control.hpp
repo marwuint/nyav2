@@ -45,9 +45,9 @@ enum class CcsoMode : uint8_t {
 
 // The in-loop filters, each on or off, and the fixed parameters each one runs with. Deblocking
 // and CDEF have a parameter search (`Codec/filter_search.hpp`), and CCSO, restoration and GDF have
-// their own, which the picture's feature levels turn on; without it, and for the other filters, `Codec/loop_filter` derives every
-// picture's parameters and per-unit choices from these by a fixed rule. A filter that is off
-// is off in the sequence header.
+// their own, which the picture's feature levels turn on; without it, and for the other filters,
+// `Codec/loop_filter` derives every picture's parameters and per-unit choices from these by a fixed
+// rule. A filter that is off is off in the sequence header.
 struct LoopFilterConfig {
     bool deblocking = true;
     // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.
@@ -187,6 +187,7 @@ struct InterToolConfig {
     ToolSwitch global_motion = ToolSwitch::Preset;
     ToolSwitch bawp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
+    ToolSwitch refinemv = ToolSwitch::Preset;
 };
 
 class TemporalPrefilter;

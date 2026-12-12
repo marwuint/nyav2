@@ -669,6 +669,9 @@ def inter_tool_cases(first: int) -> list[Case]:
     cwp = ["--cwp", "1", "--speed-feature", "inter_cwp_level=3"]
     wedge = ["--wedge", "1", "--speed-feature", "inter_wedge_level=3"]
     middle = ["--pred-structure", "ra", "--hierarchical-levels", "2", "--preset", "8", "--scd", "0"]
+    refine = ["--refinemv", "1", "--speed-feature", "inter_refinemv_level=3"]
+    inferred = ["--refinemv", "1", "--speed-feature", "inter_refinemv_level=1"]
+    tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),
@@ -708,6 +711,24 @@ def inter_tool_cases(first: int) -> list[Case]:
              frames=5, clip=clip, origin=origin, brighten=True),
         # The two together: a wedge block codes no weight, its neighbours may.
         Case(size, 10, 145, [*ra, *cwp, *wedge], frames=9, clip=clip, origin=origin, differs_from=first),
+        # Refine MV: every compound with a new vector also tried refined, then only the
+        # NEAR_NEARMV blocks the syntax refines. Random access has references at equal
+        # distances on either side; low delay has none, so only the sequence header differs.
+        # With the temporal vectors on, later pictures read the refined vectors.
+        Case(size, 10, 145, [*ra, *refine], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ra, *inferred], frames=9, clip=clip, origin=origin, differs_from=first),
+        Case(size, 10, 145, [*ld, *refine], frames=7, clip=clip, origin=origin),
+        Case((202, 118), 8, QPS[0], [*ra, *refine, *tiles], frames=9, pan=(12, 6)),
+        # With the wedge, which declines the refinement of a NEAR_NEARMV block, and the weights,
+        # which a refined block does not code.
+        Case(size, 10, 145, [*ra, *cwp, *wedge, *refine], frames=9, clip=clip, origin=origin,
+             differs_from=first),
+        Case((176, 144), 10, 145, [*middle, *wedge, *refine], frames=3, divided=True),
+        # A zoom in random access gives both warped singles and symmetric compounds.
+        # Later frames use the motion saved at each 8x8 position.
+        Case(size, 10, 125, [*ra, *refine, "--local-warp", "1", "--warp-delta", "1",
+                             "--warp-mv", "1", "--warp-extend", "1", "--global-motion", "1"],
+             frames=9, clip=clip, origin=origin, zoom=True),
     ]
 
 

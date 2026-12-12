@@ -108,7 +108,11 @@ inline constexpr size_t ist_choice_count = size_t{ist_set_count} * ist_kernel_co
 //
 // The mode fields are raw numbers until the mode enums are ported.
 // `BlockModeInfo::wedge` of a block that is not a wedge compound, and the bit of wedge_sign.
+// `refined_no_wedge` is a block without a wedge whose vectors the decoder refines
+// (use_refinemv): the record has no byte to spare, and such a block never has a wedge. Its
+// vectors as refined are in the grid (`ModeInfoGrid::refined_mv`).
 inline constexpr uint8_t no_wedge = 0x7F;
+inline constexpr uint8_t refined_no_wedge = 0x7E;
 inline constexpr uint8_t wedge_sign_bit = 0x80;
 
 struct BlockModeInfo {
@@ -135,7 +139,8 @@ struct BlockModeInfo {
     PredictionMode inter_mode = PredictionMode::Dc;
     // CwpIdx of a compound: the first reference's weight of 16 (CWP_EQUAL without one).
     int8_t cwp = cwp_equal;
-    // WedgeIndex of a COMPOUND_WEDGE compound with wedge_sign in bit 7, or `no_wedge`.
+    // WedgeIndex of a COMPOUND_WEDGE compound with wedge_sign in bit 7, or `no_wedge`, or
+    // `refined_no_wedge` (`has_wedge`, `has_refined_mvs`).
     uint8_t wedge = no_wedge;
     // mrl_index; mrl_sec_index is 0.
     uint8_t mrl_index = 0;
@@ -146,6 +151,14 @@ struct BlockModeInfo {
 // A picture holds a record per 4x4 position and plane group, so each byte costs 0.26 MB at
 // 1080p.
 static_assert(sizeof(BlockModeInfo) <= 40);
+
+[[nodiscard]] constexpr bool has_wedge(BlockModeInfo const& block) {
+    return block.is_inter && block.wedge != no_wedge && block.wedge != refined_no_wedge;
+}
+
+[[nodiscard]] constexpr bool has_refined_mvs(BlockModeInfo const& block) {
+    return block.is_inter && block.wedge == refined_no_wedge;
+}
 
 // AV2 codes luma and chroma with separate partition trees in intra pictures (semi-decoupled
 // partitioning). Each tree has its own neighbour context.
@@ -231,8 +244,31 @@ class ModeInfoGrid {
         return motion_[cell];
     }
 
+    // RefineMvs of the 8x8 luma position that holds (`mi_row`, `mi_col`): the two vectors
+    // refine MV left there, which the saved motion field keeps (7.22, mvMethod 2). Written by
+    // the final pass for every 8x8 position of a block with `has_refined_mvs`, and read only
+    // there.
+    // The pages are untouched, so not resident, in a sequence without the tool: 16 bytes an
+    // 8x8 position, 0.5 MB at 1080p.
+    [[nodiscard]] std::array<Mv, 2>& refined_mv(int mi_row, int mi_col) NY_PRE(
+        mi_row >= 0 && mi_row < mi_rows_ && mi_col >= 0 && mi_col < mi_cols_
+    ) {
+        return refined_[refined_cell(mi_row, mi_col)];
+    }
+
+    [[nodiscard]] std::array<Mv, 2> const& refined_mv(int mi_row, int mi_col) const NY_PRE(
+        mi_row >= 0 && mi_row < mi_rows_ && mi_col >= 0 && mi_col < mi_cols_
+    ) {
+        return refined_[refined_cell(mi_row, mi_col)];
+    }
+
   private:
     static constexpr uint32_t unset = UINT32_MAX;
+
+    [[nodiscard]] size_t refined_cell(int mi_row, int mi_col) const {
+        return (static_cast<size_t>(mi_row / 2) * static_cast<size_t>((mi_cols_ + 1) / 2))
+               + static_cast<size_t>(mi_col / 2);
+    }
 
     int mi_rows_;
     int mi_cols_;
@@ -243,6 +279,8 @@ class ModeInfoGrid {
     ZeroedPages motion_pages_;
     std::span<MvRefBlock> motion_;
     std::vector<MvRefUnit> motion_units_;
+    ZeroedPages refined_pages_;
+    std::span<std::array<Mv, 2>> refined_;
 };
 
 } // namespace nyav2

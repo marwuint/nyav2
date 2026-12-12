@@ -1003,8 +1003,9 @@ void SuperblockSearch::place_block(PartitionBlock const& block, LeafDecision con
             info.mv = leaf.inter.mv;
             info.inter_mode = leaf.inter.mode;
             info.cwp = leaf.inter.cwp;
+            uint8_t const plain = leaf.inter.refinemv == RefineMv::On ? refined_no_wedge : no_wedge;
             info.wedge = leaf.inter.wedge < 0
-                             ? no_wedge
+                             ? plain
                              : static_cast<uint8_t>(
                                    static_cast<unsigned>(leaf.inter.wedge)
                                    | (leaf.inter.wedge_sign ? unsigned{wedge_sign_bit} : 0U)
