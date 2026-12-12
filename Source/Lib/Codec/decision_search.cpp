@@ -211,6 +211,7 @@ void SuperblockSearch::run() {
     superblock_.eobs.clear();
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
+    superblock_.cctx_types.clear();
     superblock_.inter_modes.clear();
     superblock_.copy_modes.clear();
     RdCost const applied = apply(root_);
@@ -900,7 +901,7 @@ BlockTxSyntax SuperblockSearch::tx_syntax(BlockSize size, TxPartition partition)
 
 TxTypeContext SuperblockSearch::tx_type_context(TxSize size, LumaMode luma) const {
     if (inter_block_) {
-        return {.tx_size = size, .is_inter = true};
+        return {.tx_size = size, .is_inter = true, .enable_inter_ist = sequence_.enable_inter_ist};
     }
     return {
         .tx_size = size,

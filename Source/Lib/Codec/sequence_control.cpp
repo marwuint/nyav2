@@ -300,6 +300,16 @@ constexpr int picture_border = 288;
     };
 }
 
+void set_transform_tools(SequenceControl& seq, EncoderConfig const& config) {
+    PictureFeatures const inter = seq.picture_features({.is_intra = false});
+    PictureFeatures const intra = seq.picture_features({.is_intra = true});
+    seq.enable_inter_ddt = config.enable_inter_ddt;
+    seq.enable_inter_ist = inter.inter_ist_level != 0;
+    // The sequence must allow the symbol in both picture classes even if only one searches.
+    seq.enable_cctx =
+        seq.format != ChromaFormat::Yuv400 && (intra.cctx_level != 0 || inter.cctx_level != 0);
+}
+
 } // namespace
 
 std::string_view config_error_message(ConfigError error) {
@@ -383,6 +393,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     }
     seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
     seq.decisions = config.decisions;
+    set_transform_tools(seq, config);
 
     // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128
     // ones; the encoder codes every frame of a stream with one size.

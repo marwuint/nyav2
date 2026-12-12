@@ -191,6 +191,16 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
     );
     ChromaOutcome out;
     RdCost& total = out.cost;
+    CctxContext const context{
+        .enable_cctx = sequence_.enable_cctx,
+        .is_inter = inter_block_,
+        .ss_x = ss_x(1),
+        .ss_y = ss_y(1),
+        .chroma_block_size = block.size,
+    };
+    if (context.enable_cctx && is_cctx_allowed(context)) {
+        return code_chroma_pairs(block, luma, chroma, context, bound);
+    }
     int eob_u = 0;
     int index = 0;
     bool const dct_only = !sequence_.derived_tools.chroma_tx_types;

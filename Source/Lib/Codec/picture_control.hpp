@@ -20,6 +20,7 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/inter_mode_writer.hpp"
+#include "Entropy/tx_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/motion_field.hpp"
 #include "Inter/motion_search.hpp"
@@ -233,6 +234,8 @@ struct SuperblockState {
     // The transform of every luma transform block, in coding order; DCT_DCT for a block
     // without coefficients.
     std::vector<TxChoice> tx_types;
+    // One angle per U block where the cross-chroma transform is allowed, including None.
+    std::vector<CctxType> cctx_types;
     // The inter mode syntax of every inter block, in coding order: what motion vector
     // prediction gave the search (the differences, NewMvContext), which the tile writer does
     // not derive again.

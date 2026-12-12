@@ -117,8 +117,9 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
     }
     size_t const primaries = choices.size();
     // The secondary transforms, on the primary types that carry one.
-    bool const ist = !inter_block_ && type_context.enable_intra_ist
-                     && type_context.intra_mode != PredictionMode::Paeth;
+    // AV2 5.20.8.2. Four is the smallest eligible inter EOB. evaluate_levels
+    // checks the actual EOB again after quantization, including the upper limit.
+    bool const ist = secondary_tx_coded(type_context, TxType::DctDct, 4);
     DecisionKey const ist_key = key(DecisionKind::Ist, block, sub);
     IstCandidates ist_answer;
     if (ist) {
@@ -126,14 +127,17 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
         record(ist_key, to_answer(ist_answer));
         for (size_t p = 0; p < primaries; ++p) {
             TxType const type = choices[p].type;
+            if (!secondary_tx_coded(type_context, type, 4)) {
+                continue;
+            }
+            int const sets = inter_block_ ? 1 : stx_set_choices(place.size, type);
             for (IstChoice const c : ist_answer.items) {
                 TxChoice const choice{
                     .type = type,
                     .sec_tx_type = c.sec_tx_type,
                     .stx_set = c.stx_set,
                 };
-                if (has_secondary_tx(type) && is_valid(c)
-                    && c.stx_set < stx_set_choices(place.size, type)
+                if (is_valid(c) && int{c.stx_set} < sets
                     && !std::ranges::contains(choices, choice)) {
                     choices.push_back(choice);
                 }
