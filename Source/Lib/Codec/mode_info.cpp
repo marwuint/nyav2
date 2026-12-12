@@ -35,6 +35,13 @@ ModeInfoGrid::ModeInfoGrid(int mi_rows, int mi_cols)
     motion_pages_ = allocate_pages(cells * sizeof(MvRefBlock));
     motion_ = {std::start_lifetime_as_array<MvRefBlock>(motion_pages_.data(), cells), cells};
     motion_units_.resize(cells);
+    size_t const positions =
+        static_cast<size_t>((mi_rows + 1) / 2) * static_cast<size_t>((mi_cols + 1) / 2);
+    refined_pages_ = allocate_pages(positions * sizeof(std::array<Mv, 2>));
+    refined_ = {
+        std::start_lifetime_as_array<std::array<Mv, 2>>(refined_pages_.data(), positions),
+        positions,
+    };
 }
 
 void ModeInfoGrid::reset() {

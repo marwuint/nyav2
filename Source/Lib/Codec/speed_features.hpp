@@ -48,6 +48,7 @@ struct InterToolSet {
     bool global_motion = false;
     bool bawp = false;
     bool wedge = false; // enable_masked_compound: compounds blended along a wedge
+    bool refinemv = false; // enable_refinemv: the decoder refines a compound's vectors
     bool tip_output = false; // allow header-only TIP output with --tip 1
     bool tip = false; // temporal interpolated prediction
     bool inter_intra = false; // smooth and wedge inter-intra prediction
@@ -263,6 +264,12 @@ struct PictureFeatures {
     // 1 the best pair and its best wedge; 2 the best two pairs, two wedges each; 3 every
     // pair, four wedges each.
     uint8_t inter_wedge_level = 0;
+    // Refine MV (use_refinemv, `inter_tool_plan`): the decoder searches a compound's vectors
+    // again, a tile of 16x16 at a time, where the two references lie at equal distances on
+    // either side of the frame. 0 none; 1 NEAR_NEARMV only, which the syntax refines without
+    // a flag; 2 the best compound with a new vector, within 10% of the best candidate, is
+    // also tried refined; 3 every such compound.
+    uint8_t inter_refinemv_level = 0;
     bool inter_intra = false;
     bool switchable_filter = false;
     bool adaptive_mvd = false;

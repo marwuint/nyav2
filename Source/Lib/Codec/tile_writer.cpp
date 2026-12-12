@@ -436,7 +436,7 @@ class TileWriter {
                 return inter_neighbour(
                     info->skip_mode,
                     info->skip,
-                    info->wedge != no_wedge,
+                    has_wedge(*info),
                     precision,
                     picture_.coding->mode_info.motion(*info),
                     frame_filter

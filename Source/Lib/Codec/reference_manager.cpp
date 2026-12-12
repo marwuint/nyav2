@@ -299,7 +299,7 @@ constexpr int32_t refmvs_limit = 2047;
 
 // The motion 7.22 saves for the 8x8 position at luma sample (`x`, `y`), which `block` covers.
 SavedMv saved_mv(
-    MvRefGrid const& grid,
+    ModeInfoGrid const& grid,
     BlockModeInfo const& block,
     FrameSetup const& frame,
     int const x,
@@ -308,26 +308,31 @@ SavedMv saved_mv(
     std::array<int, 2> refs{no_ref_frame, no_ref_frame};
     std::array<Mv, 2> mvs{};
     std::array<bool, 2> allowed{true, true};
-    if (block.is_inter && block.wedge != no_wedge) {
+    if (has_wedge(block)) {
         allowed = wedge_lists(block, x - (block.mi_col * 4), y - (block.mi_row * 4));
     }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
-        Mv mv = (block.inter_mode == PredictionMode::WarpNewMv
-                 || block.inter_mode == PredictionMode::WarpMv)
-                    ? grid.unit(y / 4, x / 4).sub_mv[list]
-                    : block.mv[list];
-        // 7.22 projects GLOBALMV at the 8x8 centre. Spatial SubMvs
-        // still hold the block vector (7.13.3.19 only writes useWarp=1).
-        if (block.inter_mode == PredictionMode::GlobalMv && frame.inter.global_motion
-            && is_inter_ref_frame(ref)) {
+        if (!is_inter_ref_frame(ref) || !allowed[list]) {
+            continue;
+        }
+        Mv mv = block.mv[list];
+        if (has_refined_mvs(block)) {
+            // The decoder saves the refined pair (mvMethod 2).
+            mv = grid.refined_mv(y / 4, x / 4)[list];
+        } else if (
+            block.inter_mode == PredictionMode::WarpNewMv
+            || block.inter_mode == PredictionMode::WarpMv
+        ) {
+            mv = grid.mv_ref_grid().unit(y / 4, x / 4).sub_mv[list];
+        } else if (block.inter_mode == PredictionMode::GlobalMv && frame.inter.global_motion) {
+            // GLOBALMV projects at the 8x8 centre only for the temporal field.
             auto const& model = frame.inter.global_motion->models[static_cast<size_t>(ref)];
             if (model.type != GlobalMotionType::Identity) {
                 mv = warp_sub_mv(WarpModel{model.params}, x, y);
             }
         }
-        if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit
-            && std::abs(mv.col) <= refmvs_limit) {
+        if (std::abs(mv.row) <= refmvs_limit && std::abs(mv.col) <= refmvs_limit) {
             refs[list] = ref;
             mvs[list] = mv;
         }
@@ -429,8 +434,7 @@ void save_block_motion(
             }
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
-                 + static_cast<size_t>(x8)] =
-                saved_mv(grid.mv_ref_grid(), *block, frame, x8 * 8, y8 * 8);
+                 + static_cast<size_t>(x8)] = saved_mv(grid, *block, frame, x8 * 8, y8 * 8);
         }
     }
 }

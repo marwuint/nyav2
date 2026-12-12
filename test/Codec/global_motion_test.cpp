@@ -42,10 +42,10 @@ void fit_with_outliers(GlobalMotionType type) {
     CHECK(global_motion_bits({.type = GlobalMotionType::Affine}) == 26);
 }
 
-// GLOBALMV has a single spatial predictor. Its temporal field instead
-// projects the model at each sub-block centre (7.22).
-void save_global_motion() {
-    ModeInfoGrid grid(4, 4);
+// Three adjacent blocks share a reference with a global model. Section 7.22
+// picks the temporal vectors from a different source in each block.
+void save_mixed_motion() {
+    ModeInfoGrid grid(4, 12);
     auto& block = grid.place(PlaneGroup::Luma, {.size = BlockSize::Block16x16});
     block.is_inter = true;
     block.inter_mode = PredictionMode::GlobalMv;
@@ -56,14 +56,49 @@ void save_global_motion() {
     model.type = GlobalMotionType::RotZoom;
     model.params[2] += 2048;
     model.params[5] += 2048;
+
+    auto& warped = grid.place(PlaneGroup::Luma, {.mi_col = 4, .size = block.size});
+    warped.is_inter = true;
+    warped.inter_mode = PredictionMode::WarpNewMv;
+    warped.ref_frame = block.ref_frame;
+    warped.mv[0] = {.row = -2, .col = -6};
+    grid.record_motion({
+        .mi_col = 4,
+        .size = block.size,
+        .mode = warped.inter_mode,
+        .is_inter = true,
+        .is_warp = true,
+        .motion_mode = MotionMode::LocalWarp,
+        .mv = warped.mv,
+        .warp = rot_zoom_model(0, 0, warpedmodel_one - 2048, 0),
+    });
+
+    auto& compound = grid.place(PlaneGroup::Luma, {.mi_col = 8, .size = block.size});
+    compound.is_inter = true;
+    compound.inter_mode = PredictionMode::NearNearMv;
+    compound.ref_frame = {0, 1};
+    compound.wedge = refined_no_wedge;
+    frame.order_hint = 10;
+    frame.derived.order_hints = {9, 11};
+    for (int row = 0; row < 4; row += 2) {
+        for (int col = 8; col < 12; col += 2) {
+            grid.refined_mv(row, col) = {Mv{.col = -8}, Mv{.col = 8}};
+        }
+    }
+
     SavedMotionField saved;
-    saved.width8 = 2;
+    saved.width8 = 6;
     saved.height8 = 2;
-    saved.mvs.resize(4);
+    saved.mvs.resize(12);
     save_block_motion(grid, frame, saved);
     CHECK(saved.at(0, 0).mv[0].row == 1);
     CHECK(saved.at(1, 1).mv[0].row == 3);
     CHECK(saved.at(1, 1).mv[1].col == 3);
+    CHECK(saved.at(0, 2).mv[0].row == -1);
+    CHECK(saved.at(1, 3).mv[0].row == -3);
+    CHECK(saved.at(1, 3).mv[1].col == -7);
+    CHECK(saved.at(0, 4).mv[0].col == -8);
+    CHECK(saved.at(1, 5).mv[1].col == 8);
 }
 
 void image_fit() {
@@ -97,7 +132,7 @@ void image_fit() {
 int main() {
     fit_with_outliers(GlobalMotionType::RotZoom);
     fit_with_outliers(GlobalMotionType::Affine);
-    save_global_motion();
+    save_mixed_motion();
     image_fit();
     return check_result();
 }
