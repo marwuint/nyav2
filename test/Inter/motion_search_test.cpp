@@ -464,6 +464,40 @@ void hierarchical_finds_planted(std::mt19937& rng) {
     }
 }
 
+// Compare every retained match against individual SADs. Vary the row
+// length across full groups of eight and partial groups.
+void hierarchical_matches_window(std::mt19937& rng) {
+    Picture const ref = make_picture(160, 128, BitDepth::Ten, Texture::Noise, rng);
+    std::array const planes{nyav2::search_plane(ref, 0)};
+    std::array const seeds{FullpelMv{}};
+    for (int const side : {16, 32, 64}) {
+        for (int const radius : {1, 4, 7, 16}) {
+            std::array const radii{SearchRadius{.x = radius, .y = 1}};
+            auto const found = nyav2::hierarchical_search(
+                {.x = 32, .y = 32, .width = side, .height = side},
+                planes,
+                planes,
+                {.seeds = seeds, .radii = radii, .keep = nyav2::max_hierarchical_keep},
+                kernels
+            );
+            std::vector<FullpelMatch> expected;
+            ConstPlaneView const plane = ref.coded_plane(0);
+            ConstPlaneView const source = plane.subview(32, 32, side, side);
+            for (int row = -1; row <= 1; ++row) {
+                for (int col = -radius; col <= radius; ++col) {
+                    expected.push_back({
+                        .mv = {.row = row, .col = col},
+                        .cost = nyav2::sad(source, plane.subview(32 + col, 32 + row, side, side)),
+                    });
+                }
+            }
+            std::ranges::stable_sort(expected, {}, &FullpelMatch::cost);
+            expected.resize(nyav2::max_hierarchical_keep);
+            CHECK(std::ranges::equal(found, expected));
+        }
+    }
+}
+
 // A seed is scaled to the nearest sample of a coarse level: a seed at the planted vector, with
 // no search above level 0, lands within one sample of it when the vector is not 2 mod 4
 // (here -21 = 4 * -5 - 1 and 37 = 4 * 9 + 1; flooring would land 3 samples off in rows).
@@ -1284,6 +1318,7 @@ int main() {
     square_search_matches_sums(rng);
     hierarchical_finds_planted(rng);
     hierarchical_seed_is_rounded(rng);
+    hierarchical_matches_window(rng);
     pattern_finds_planted(rng);
     pattern_never_worse_than_starts(rng);
     subpel_finds_planted(rng);

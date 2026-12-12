@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <utility>
@@ -508,6 +509,9 @@ class KeptMatches {
         : keep_(static_cast<size_t>(keep)) {}
 
     void offer(FullpelMatch const& candidate) {
+        if (matches_.size() == keep_ && candidate.cost >= matches_.back().cost) {
+            return;
+        }
         for (FullpelMatch const& kept : matches_) {
             if (kept.mv == candidate.mv) {
                 return;
@@ -531,6 +535,44 @@ class KeptMatches {
     size_t keep_;
     HierarchicalMatches matches_;
 };
+
+// Score adjacent positions together as in svt_sad_loop_kernel. Each grid
+// covers the whole block, so its cell sum is the hierarchical SAD.
+void score_row(
+    FullpelEvaluator const& evaluate,
+    KeptMatches& kept,
+    int32_t row,
+    int32_t col,
+    int32_t end
+) {
+    SearchBlock const& block = evaluate.block;
+    int const width = block.source.width;
+    int const height = block.source.height;
+    constexpr int side = 64;
+    if (evaluate.rows == SadRows::All && width <= side && height <= side && width % 8 == 0
+        && height % 8 == 0) {
+        constexpr int slots = sad_grid_row_max_positions * (side / 8) * (side / 8);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+        [[gnu::uninitialized]] std::array<uint32_t, slots> cells;
+        int const count = (width / 8) * (height / 8);
+        while (end - col >= 2) {
+            int const n = std::min(end - col, sad_grid_row_max_positions);
+            ConstPlaneView const ref =
+                padded_region(evaluate.ref, block.x + col, block.y + row, width + n - 1, height);
+            evaluate.kernels.sad_grid_row(block.source, ref, 8, n, cells);
+            uint32_t const* grid = cells.data();
+            for (int p = 0; p < n; ++p) {
+                uint32_t const sad = std::accumulate(grid, grid + count, 0U);
+                kept.offer({.mv = {.row = row, .col = col + p}, .cost = sad});
+                grid += count;
+            }
+            col += n;
+        }
+    }
+    for (; col < end; ++col) {
+        kept.offer(evaluate({.row = row, .col = col}));
+    }
+}
 
 // A level-0 vector at `level`, rounded to the nearest sample (half up).
 FullpelMv scale_down(FullpelMv const v, int const level) {
@@ -581,9 +623,7 @@ HierarchicalMatches hierarchical_search(
                 return;
             }
             scan.scan(window, [&](int32_t row, int32_t col, int32_t end) {
-                for (; col < end; ++col) {
-                    kept.offer(evaluate({.row = row, .col = col}));
-                }
+                score_row(evaluate, kept, row, col, end);
             });
         };
         if (level == coarsest) {
