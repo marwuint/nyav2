@@ -1115,9 +1115,10 @@ def inter_tool_cases(first: int) -> list[Case]:
     refine = ["--refinemv", "1", "--speed-feature", "inter_refinemv_level=3"]
     inferred = ["--refinemv", "1", "--speed-feature", "inter_refinemv_level=1"]
     tiles = ["--sb-size", "64", "--tile-rows", "2", "--tile-columns", "2"]
-    # Keep CDEF fixed so the projected references match the repeated picture closely
-    # enough to select header-only TIP output.
-    repeated = [*middle, "--tip", "1", "--speed-feature", "cdef_level=0"]
+    # Keep CDEF and the key partition search fixed so the projected references match
+    # the repeated picture closely enough to select header-only TIP output.
+    repeated = [*middle, "--tip", "1", "--speed-feature", "cdef_level=0",
+                "--speed-feature", "partition_shape_pruning@intra=0"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),

@@ -1536,6 +1536,10 @@ void the_search_picks_cfl_where_chroma_follows_luma() {
 // the cost still falls by 3.8% but the bytes are 629 and 649.
 void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     EncoderConfig config = all_intra(128, 64);
+    // Keep the luma partitions used for the byte comparison.
+    config.decisions.feature_overrides.push_back(
+        {.field = &nyav2::PictureFeatures::partition_shape_pruning, .level = 0}
+    );
     config.decisions.log = true;
     config.decisions.quantizer = QuantizerChoice::Trellis;
     config.intra_tools.ist = nyav2::ToolSwitch::Off;

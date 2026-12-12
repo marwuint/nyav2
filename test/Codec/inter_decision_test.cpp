@@ -607,10 +607,18 @@ void zoom_uses_warp(nyav2::InterToolConfig tools, PredictionMode expected) {
     CHECK(warped > 0);
 }
 
+// Keep the reconstructed reference used to measure the brightness gain and rate bounds.
+constexpr nyav2::FeatureOverride full_key_shapes{
+    .field = &nyav2::PictureFeatures::partition_shape_pruning,
+    .level = 0,
+    .pictures = nyav2::FeaturePictures::Intra,
+};
+
 void brightness_ramp() {
     std::array<int64_t, 2> cost{};
     for (size_t on = 0; on < 2; ++on) {
         auto config = low_delay(192, 128);
+        config.decisions.feature_overrides.push_back(full_key_shapes);
         config.inter_tools.bawp = on == 0 ? nyav2::ToolSwitch::Off : nyav2::ToolSwitch::On;
         auto const pictures = encode(config, 3, [](int frame, int plane, int x, int y) {
             return texture(plane, x, y) + (frame * 48);
@@ -644,6 +652,7 @@ void the_inter_rates_agree_with_the_writer() {
     for (int const preset : {4, 8, 13}) {
         EncoderConfig config = low_delay(160, 96);
         config.lookahead_tools.temporal_filter = false;
+        config.decisions.feature_overrides.push_back(full_key_shapes);
         config.prediction_structure = StructureKind::RandomAccess;
         config.hierarchical_levels = 3;
         config.max_references = 4;

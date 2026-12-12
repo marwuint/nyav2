@@ -501,7 +501,8 @@ void shape_pruning_preserves_a_split() {
         return std::ranges::contains(nyav2::PresetPolicy{}.partitions(request).items, p);
     };
     CHECK(keeps(Vert3));
-    picture.speed.partition_shape_pruning = 1;
+    picture.speed.partition_shape_pruning = features(8, key).partition_shape_pruning;
+    CHECK(picture.speed.partition_shape_pruning == 1);
     CHECK(keeps(Horz));
     CHECK(keeps(Vert));
     CHECK(!keeps(Vert3));
