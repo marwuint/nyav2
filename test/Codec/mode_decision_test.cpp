@@ -3,6 +3,8 @@
 #include "Codec/decision_map.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/picture_control.hpp"
+#include "Codec/reference_manager.hpp"
+#include "Codec/tile_writer.hpp"
 #include "Pipeline/encoder.hpp"
 #include "check.hpp"
 
@@ -1535,6 +1537,49 @@ void the_search_picks_secondary_transforms_on_rings() {
     CHECK(total_cost(on) * 50 < total_cost(off) * 49);
 }
 
+// A primary-reference trial must leave the rate of the committed tile alone,
+// including when the writer follows the interleaved luma and chroma walk.
+void tile_trials_preserve_written_rate(int sdp) {
+    EncoderConfig config = all_intra(64, 64);
+    config.sdp = sdp;
+    config.preset = 12;
+    auto const sequence = nyav2::SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    auto make = [&](int border) {
+        auto picture = nyav2::Picture::create(64, 64, sequence->format, border);
+        CHECK(picture.has_value());
+        return std::move(*picture);
+    };
+    nyav2::ObjectPool<nyav2::CodingState> states(1, [&](size_t) {
+        return nyav2::CodingState(*sequence, make(0));
+    });
+    nyav2::ObjectPool<nyav2::Picture> buffers(1, [&](size_t) {
+        return make(sequence->border);
+    });
+    nyav2::PictureControl picture(*sequence, make(sequence->border), 0);
+    picture.coding = states.try_acquire();
+    picture.reconstruction = buffers.try_acquire();
+    picture.qindex = 120;
+    picture.features = sequence->picture_features({});
+    fill(picture.source, 1);
+    nyav2::MotionFieldScratch field;
+    nyav2::ModeDecisionScratch scratch(*sequence);
+    load_frame_cdfs(*sequence, picture);
+    prepare_mode_decision(*sequence, picture, field);
+    prepare_superblock_quantizers(*sequence, picture);
+    decide_superblock(*sequence, picture, scratch, 0, 0);
+    auto const& sb = picture.coding->superblocks.front();
+    CHECK(sb.sdp_nodes.empty() == (sdp == 0));
+    size_t const bytes = tile_bytes(*sequence, picture, 0, {});
+    CHECK(sb.written_rate.value == 0);
+    write_tile(*sequence, picture, 0);
+    CHECK(sb.written_rate.value > 0);
+    CHECK(bytes == picture.coding->tiles.front().size());
+}
+
 void motion_banks_follow_the_inter_grid() {
     EncoderConfig config;
     config.width = 640;
@@ -1557,6 +1602,9 @@ void motion_banks_follow_the_inter_grid() {
 } // namespace
 
 int main() {
+    for (int sdp = 0; sdp <= 3; ++sdp) {
+        tile_trials_preserve_written_rate(sdp);
+    }
     motion_banks_follow_the_inter_grid();
     luma_modes_cost_the_same_whatever_came_before();
     chroma_modes_cost_the_same_whatever_came_before();

@@ -68,7 +68,6 @@ class TileWriter {
     [[nodiscard]] std::vector<uint8_t> run(
         std::optional<std::span<uint8_t const>> trial = std::nullopt
     ) {
-        trial_ = trial.has_value();
         if (trial) {
             load_cdfs(*fc_, picture_, *trial);
         } else {
@@ -88,12 +87,18 @@ class TileWriter {
                 std::ranges::fill(contexts, uint8_t{0});
             }
             for (int sb_col = tile_.sb_col_begin; sb_col < tile_.sb_col_end; ++sb_col) {
-                write_superblock(sb_row, sb_col);
+                auto const index = static_cast<size_t>(sequence_.superblock_index(sb_row, sb_col));
+                SuperblockState& superblock = picture_.coding->superblocks[index];
+                uint64_t const start = encoder_.tell_frac();
+                write_superblock(superblock, sb_row, sb_col);
+                if (!trial) {
+                    superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
+                }
             }
         }
         // The tiles the frame's saved CDFs come from (save_frame_cdfs).
         std::vector<FrameContext>& saved = picture_.coding->tile_cdfs;
-        if (!trial_ && tile_index_ < saved.size()) {
+        if (!trial && tile_index_ < saved.size()) {
             saved[tile_index_] = *fc_;
         }
         return encoder_.finish();
@@ -300,11 +305,7 @@ class TileWriter {
         current_qindex_ = coded;
     }
 
-    void write_superblock(int sb_row, int sb_col) {
-        SuperblockState& superblock =
-            picture_.coding
-                ->superblocks[static_cast<size_t>(sequence_.superblock_index(sb_row, sb_col))];
-        uint64_t const start = encoder_.tell_frac();
+    void write_superblock(SuperblockState const& superblock, int sb_row, int sb_col) {
         superblock_quantizer_ = &picture_.superblock_quantizers[static_cast<size_t>(
             sequence_.superblock_index(sb_row, sb_col)
         )];
@@ -314,45 +315,52 @@ class TileWriter {
         bool const dual_root = sequence_.sdp != 0 && picture_.is_intra()
                                && sequence_.superblock_size == BlockSize::Block64x64;
         write_restoration_units(sb_top_mi_, mi_col, dual_root ? TreeType::Luma : TreeType::Shared);
-        size_t next_partition = 0;
         eobs_ = superblock.eobs;
         coefficients_ = superblock.coefficients;
         tx_types_ = superblock.tx_types;
         cctx_types_ = superblock.cctx_types;
         inter_modes_ = superblock.inter_modes;
         copy_modes_ = superblock.copy_modes;
-        if (!superblock.sdp_nodes.empty()) {
-            for (SdpNode const& node : superblock.sdp_nodes) {
-                if (dual_root && node.block.tree_type == TreeType::Chroma
-                    && node.block.size == BlockSize::Block64x64) {
-                    write_restoration_units(sb_top_mi_, mi_col, TreeType::Chroma);
-                }
-                if (node.block.tree_type != TreeType::Chroma || !picture_.inter) {
-                    write_partition(
-                        encoder_,
-                        *fc_,
-                        {
-                            .picture = partition_picture_,
-                            .block = node.block,
-                            .neighbours = node.neighbours,
-                            .partition = node.partition,
-                        }
-                    );
-                }
-                if (node.signal_region) {
-                    write_region_type(encoder_, *fc_, node.block.size, node.intra_region);
-                }
-                if (node.partition == PartitionType::None) {
-                    write_block(node.block);
-                }
-            }
-            NY_ASSERT(
-                eobs_.empty() && coefficients_.empty() && tx_types_.empty() && inter_modes_.empty()
-                && copy_modes_.empty() && cctx_types_.empty()
-            );
-            superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
-            return;
+        if (superblock.sdp_nodes.empty()) {
+            write_shared_tree(superblock, sb_row, sb_col);
+        } else {
+            write_separate_trees(superblock.sdp_nodes, dual_root, mi_col);
         }
+        NY_ASSERT(
+            eobs_.empty() && coefficients_.empty() && tx_types_.empty() && inter_modes_.empty()
+            && copy_modes_.empty() && cctx_types_.empty()
+        );
+    }
+
+    void write_separate_trees(std::span<SdpNode const> nodes, bool dual_root, int mi_col) {
+        for (SdpNode const& node : nodes) {
+            if (dual_root && node.block.tree_type == TreeType::Chroma
+                && node.block.size == BlockSize::Block64x64) {
+                write_restoration_units(sb_top_mi_, mi_col, TreeType::Chroma);
+            }
+            if (node.block.tree_type != TreeType::Chroma || !picture_.inter) {
+                write_partition(
+                    encoder_,
+                    *fc_,
+                    {
+                        .picture = partition_picture_,
+                        .block = node.block,
+                        .neighbours = node.neighbours,
+                        .partition = node.partition,
+                    }
+                );
+            }
+            if (node.signal_region) {
+                write_region_type(encoder_, *fc_, node.block.size, node.intra_region);
+            }
+            if (node.partition == PartitionType::None) {
+                write_block(node.block);
+            }
+        }
+    }
+
+    void write_shared_tree(SuperblockState const& superblock, int sb_row, int sb_col) {
+        size_t next_partition = 0;
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
             PartitionNeighbours const neighbours = partition_neighbours(
@@ -381,12 +389,7 @@ class TileWriter {
             choose,
             leaf
         );
-        NY_ASSERT(next_partition == superblock.partitions.size() && coefficients_.empty());
-        NY_ASSERT(tx_types_.empty() && inter_modes_.empty() && copy_modes_.empty());
-        NY_ASSERT(cctx_types_.empty());
-        if (!trial_) {
-            superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
-        }
+        NY_ASSERT(next_partition == superblock.partitions.size());
     }
 
     // IntraJointModes at (mi_row, mi_col), DC_PRED outside the tile (spec get_joint_mode).
@@ -822,8 +825,6 @@ class TileWriter {
     std::span<TxChoice const> tx_types_;
     // TxTypes at the top left of the block being written.
     TxType first_luma_type_ = TxType::DctDct;
-    // Whether the run is a trial, which writes nothing in the picture.
-    bool trial_ = false;
     CctxContext cctx_context_;
     std::span<CctxType const> cctx_types_;
     std::span<InterModeSyntax const> inter_modes_;
