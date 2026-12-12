@@ -151,7 +151,11 @@ struct SuperblockSearch::ChromaPair {
             if (uv == UvPredictionMode::Cfl) {
                 static_cast<void>(search.predict_cfl(places[p], prediction.cfl));
             } else {
-                static_cast<void>(search.predict(block, places[p], mode, delta));
+                static_cast<void>(search.predict(
+                    block,
+                    places[p],
+                    {.mode = mode, .angle_delta = static_cast<int8_t>(delta)}
+                ));
             }
             std::copy_n(buffers.prediction.begin(), samples, planes[p].prediction.begin());
             std::ranges::copy(search.transform(places[p], primary), planes[p].primary.begin());

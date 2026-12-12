@@ -52,7 +52,7 @@ void SuperblockSearch::prepare_cfl(PartitionBlock const& block, LumaMode luma) {
         .width = tx_width(u.size),
         .height = tx_height(u.size),
         .format = sequence_.format,
-        .filter = cfl_filter_from_index(0),
+        .filter = picture_.cfl_filter,
         .depth = sequence_.bit_depth,
         .have_above = context.up_available,
         .have_left = context.left_available,
@@ -109,7 +109,7 @@ void SuperblockSearch::prepare_cfl_alphas(PartitionBlock const& block) {
     CflAcView const ac(cfl.ac.data(), w, w, h);
     sequence_.kernels->subtract_luma_average(luma_q3, ac, cfl.neighbours.luma_average_q3);
     for (size_t p = 0; std::cmp_less(p, planes_ - 1); ++p) {
-        static_cast<void>(predict(block, cfl.places[p], PredictionMode::Dc, 0, true));
+        static_cast<void>(predict(block, cfl.places[p], {}, true));
         std::copy_n(buffers_.prediction.begin(), w * h, cfl.dc[p].begin());
         cfl.derived_alpha[p] = cfl_derived_alpha(
             recon.coded_plane(static_cast<int>(p) + 1),
@@ -217,7 +217,11 @@ SuperblockSearch::ChromaOutcome SuperblockSearch::code_chroma_blocks(
                 if (from_luma) {
                     static_cast<void>(predict_cfl(place, chroma.cfl));
                 } else {
-                    static_cast<void>(predict(block, place, mode, delta));
+                    static_cast<void>(predict(
+                        block,
+                        place,
+                        {.mode = mode, .angle_delta = static_cast<int8_t>(delta)}
+                    ));
                 }
                 NY_ASSERT(index < 8);
                 auto const bit = static_cast<uint8_t>(1U << index);
@@ -334,7 +338,11 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
                         return;
                     }
                     done = true;
-                    static_cast<void>(predict(block, place, mode, delta));
+                    static_cast<void>(predict(
+                        block,
+                        place,
+                        {.mode = mode, .angle_delta = static_cast<int8_t>(delta)}
+                    ));
                     sum += satd(tx_width(place.size), tx_height(place.size));
                 }
             );

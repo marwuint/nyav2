@@ -83,6 +83,12 @@ struct DecisionKey {
 inline constexpr unsigned inter_joint_sub = 63;
 
 [[nodiscard]] inline uint16_t tx_partition_sub(LumaMode luma, bool is_inter = false) {
+    if (!is_inter && luma.dip != 0) {
+        // The five non-directional modes never use lines 1..3. Their unused keys
+        // hold the twelve DIP choices without changing any existing key.
+        unsigned const index = luma.dip - 1U;
+        return static_cast<uint16_t>(((1U + (index / 5U)) << 6U) | (index % 5U));
+    }
     return static_cast<uint16_t>(
         is_inter ? inter_joint_sub
                  : static_cast<unsigned>(luma_joint_mode(luma.mode, luma.angle_delta))
@@ -103,12 +109,12 @@ inline constexpr unsigned inter_joint_sub = 63;
 }
 
 // A policy's answer in a form every decision point shares: the candidates as the numbers
-// the syntax codes (PartitionType, IntraJointMode, UVMode, TxPartition or TxType; the lambda
+// the syntax codes (PartitionType, luma_candidate_index, UVMode, TxPartition or TxType; the lambda
 // scale for a superblock; for motion centres four bytes per vector, its row and column in
 // whole samples as little-endian 16-bit integers; for chroma from luma a bit per
 // `cfl_choice_index`, least significant first, which keeps the candidates in index order).
 struct DecisionAnswer {
-    std::inplace_vector<uint8_t, luma_joint_mode_count> candidates;
+    std::inplace_vector<uint8_t, luma_candidate_count> candidates;
     uint8_t exact_count = all_candidates;
     uint8_t refine_count = all_candidates;
     EarlyExit early_exit = EarlyExit::None;
@@ -135,7 +141,7 @@ struct DecisionCell {
     // Log2 of the side of the block the cell should be coded in, 2 (4x4) to 6 (64x64);
     // `no_entry` for none.
     uint8_t block_log2 = no_entry;
-    // IntraJointModes to try, best first; `no_entry` ends the list.
+    // Luma candidate indices to try, best first; `no_entry` ends the list.
     std::array<uint8_t, 4> luma_modes{no_entry, no_entry, no_entry, no_entry};
     // Luma transform types to try, best first; `no_entry` ends the list.
     std::array<uint8_t, 2> tx_types{no_entry, no_entry};

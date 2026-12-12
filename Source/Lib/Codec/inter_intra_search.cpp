@@ -34,8 +34,8 @@ void SuperblockSearch::blend_intra_prediction(
         {
             .mode = inter_intra_prediction_mode(*choice.intra),
             .plane = plane,
-            .enable_ibp = true,
-            .enable_edge_filter = true,
+            .enable_ibp = picture_.intra_edges.ibp,
+            .enable_edge_filter = picture_.intra_edges.filter,
             .depth = sequence_.bit_depth,
         },
         neighbours,

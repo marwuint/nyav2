@@ -138,6 +138,7 @@ struct EdgeNeeds {
     bool above_left = false;
     bool above_right = false;
     bool below_left = false;
+    bool dip = false;
 };
 
 [[nodiscard]] EdgeNeeds non_directional_needs(PredictionMode mode) {
@@ -242,11 +243,12 @@ void fill_edge(IntraEdge edge, int from, int to, int value) {
 // AV2 spec 7.13.2.1, LeftCol. AVM: the NEED_LEFT step.
 void build_left_edge(IntraEdge left, ReferenceLine const& line, EdgeSpec const& s) {
     IntraNeighbours const& n = s.neighbours;
-    int const needed = s.height + (s.needs.below_left ? s.width : 3) + (2 * s.mrl_index);
+    int const extension = s.needs.below_left ? s.width : 3;
+    int const needed = s.height + (s.needs.dip ? s.height / 4 : extension) + (2 * s.mrl_index);
     if (n.left > 0) {
         int count = n.left;
         if (s.needs.below_left) {
-            count += n.below_left;
+            count = std::min(count + n.below_left, needed);
         }
         for (int i = 0; i < count; ++i) {
             left[i] = line.left(i);
@@ -262,11 +264,12 @@ void build_left_edge(IntraEdge left, ReferenceLine const& line, EdgeSpec const& 
 // AV2 spec 7.13.2.1, AboveRow. AVM: the NEED_ABOVE step.
 void build_above_edge(IntraEdge above, ReferenceLine const& line, EdgeSpec const& s) {
     IntraNeighbours const& n = s.neighbours;
-    int const needed = s.width + (s.needs.above_right ? s.height : 0) + (2 * s.mrl_index);
+    int const extension = s.needs.above_right ? s.height : 0;
+    int const needed = s.width + (s.needs.dip ? s.width / 4 : extension) + (2 * s.mrl_index);
     if (n.above > 0) {
         int count = n.above;
         if (s.needs.above_right) {
-            count += n.above_right;
+            count = std::min(count + n.above_right, needed);
         }
         for (int i = 0; i < count; ++i) {
             above[i] = line.above(i);
@@ -772,6 +775,11 @@ void predict_intra_block(
         angle = intra_direction(p.mode, p.angle_delta, p.mrl_index, w, h).angle;
         needs = directional_needs(angle, apply_ibp);
     }
+    if (p.dip != 0) {
+        needs.above_right = true;
+        needs.below_left = true;
+        needs.dip = true;
+    }
     EdgeSpec const spec{
         .width = w,
         .height = h,
@@ -790,6 +798,10 @@ void predict_intra_block(
     };
     EdgeBuffers edges;
     build_edges(edges, line, spec);
+    if (p.dip != 0) {
+        predict_dip(dst, edges.above(), edges.left(), p.dip, p.depth, kernels.dip_matrix);
+        return;
+    }
     if (!directional) {
         predict_non_directional(dst, edges, p, n, kernels);
         return;

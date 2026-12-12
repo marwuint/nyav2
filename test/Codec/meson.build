@@ -1,6 +1,7 @@
 module_tests = [
   'block_geometry_oracle',
   'block_geometry_test',
+  'cfl_filter_test',
   'bawp_search_test',
   'cctx_oracle',
   'delta_q_test',
@@ -14,6 +15,7 @@ module_tests = [
   'mvd_search_test',
   'mv_precision_search_test',
   'intra_coder_test',
+  'intra_edges_test',
   'intrabc_test',
   'learned_features_test',
   'learned_policy_test',

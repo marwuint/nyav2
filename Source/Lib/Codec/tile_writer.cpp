@@ -536,6 +536,7 @@ class TileWriter {
                 return IntraNeighbour{
                     .fsc_mode = neighbour->fsc_mode,
                     .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
+                    .use_dip = neighbour->dip != 0,
                     .intrabc = tools_.allow_intrabc && neighbour->is_inter,
                 };
             }
@@ -575,7 +576,8 @@ class TileWriter {
         LumaMode const luma{
             .mode = static_cast<PredictionMode>(info->mode),
             .angle_delta = info->angle_delta,
-            .mrl_index = info->mrl_index,
+            .mrl_index = chroma_tree ? uint8_t{0} : info->mrl_index,
+            .dip = chroma_tree ? uint8_t{0} : info->dip,
         };
         auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
         IntraBlockSyntax syntax;
@@ -596,9 +598,7 @@ class TileWriter {
                 write_delta_q(syntax);
             }
         }
-        syntax.luma =
-            {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
-        syntax.luma.fsc_mode = !chroma_tree && info->fsc_mode;
+        syntax.luma = luma_mode_syntax(luma, !chroma_tree && info->fsc_mode);
         syntax.chroma =
             chroma_mode_syntax(static_cast<UvPredictionMode>(uv_info->uv_mode), uv_info->cfl);
         syntax.neighbours = mode_neighbours(block);

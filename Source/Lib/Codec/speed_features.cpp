@@ -46,7 +46,8 @@ constexpr Ladder<uint8_t> chroma_level_ladder{         2,   2,   2,   2,   2,   
 constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   4,   3,   3,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> cfl_ladder{                  3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> cfl_exact_ladder{          255, 255,   8,   6,   4,   4,   3,   3,   2,   2,   2,   1,   1,   1};
-constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> dip_ladder{                  2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
 // Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
@@ -104,7 +105,7 @@ constexpr Ladder<uint8_t> fast_picture_drop_ladder{    0,   0,   0,   1,   1,   
 }
 
 // The fields an override may name. A line here makes a feature reachable by option.
-constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 20> settable{
+constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 22> settable{
     {
         {"ccso_level", &PictureFeatures::ccso_level},
         {"cdef_level", &PictureFeatures::cdef_level},
@@ -116,6 +117,8 @@ constexpr std::array<std::pair<std::string_view, uint8_t PictureFeatures::*>, 20
         {"inter_refinemv_level", &PictureFeatures::inter_refinemv_level},
         {"inter_joint_search", &PictureFeatures::inter_joint_search},
         {"inter_frame_filter", &PictureFeatures::inter_frame_filter},
+        {"intra_dip_level", &PictureFeatures::intra_dip_level},
+        {"intra_mrl_level", &PictureFeatures::intra_mrl_level},
         {"large_blocks", &PictureFeatures::large_blocks},
         {"partition_none_stop", &PictureFeatures::partition_none_stop},
         {"primary_ref_search", &PictureFeatures::primary_ref_search},
@@ -233,6 +236,7 @@ PictureFeatures derive_picture_features(
         .intra_cfl_level = cfl_ladder[p],
         .intra_cfl_exact_count = cfl_exact_ladder[p],
         .intra_mhccp_level = mhccp_ladder[p],
+        .intra_dip_level = tools.dip ? dip_ladder[p] : uint8_t{0},
         .intra_mrl_level = mrl_ladder[p],
         .intra_ist_level = ist_ladder[p],
         .cctx_level = cctx_level_ladder[p],

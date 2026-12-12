@@ -434,7 +434,8 @@ def intra_tool_cases(first: int) -> list[Case]:
         for size in SIZES for depth in (8, 10)
     ]
     matrix += [
-        Case((202, 118), 10, FILTER_QP, mrls, clip=clip, origin=origin),
+        Case((202, 118), 10, FILTER_QP, [*mrls, "--preset", "8", "--speed-feature", "intra_mrl_level=1",
+             "--decision-log", "{log}"], clip=clip, origin=origin, chooses=CHOOSES_MRL),
         Case((202, 118), 10, QPS[0], [*mrls, "--preset", "4", "--decision-log", "{log}"], clip=clip, origin=origin,
              chooses=CHOOSES_FAR_MRL),
         Case((72, 40), 8, QPS[0], [*FULL, "--mrls", "1", *one], clip=clip,
@@ -468,6 +469,48 @@ def intra_tool_cases(first: int) -> list[Case]:
         Case((202, 118), 8, QPS[0], [*ist, "--decision-map-in", "{map_in}", "--map-fallback", "full"], clip=clip,
              origin=origin, map_from=ist_record, same_stream_as=ist_record),
     ]
+    # DIP decisions follow the 61 joint modes. Check that the search actually picks one,
+    # including a transposed matrix, and that replay preserves the independent choices.
+    dip = ["--dip", "1", "--preset", "8"]
+    dip_record = first + len(matrix)
+    matrix += [
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, *dip, "--decision-log", "{log}",
+             "--decision-map-out", "{map_out}"], clip=clip, origin=origin,
+             chooses=(("luma_mode", range(61, 67)), ("luma_mode", range(67, 73)))),
+        Case((202, 118), 10, QPS[0], [*ALL_INTRA, *dip, "--decision-map-in", "{map_in}",
+             "--map-fallback", "full"], clip=clip, origin=origin, map_from=dip_record,
+             same_stream_as=dip_record),
+        Case((176, 144), 8, QPS[0], [*dip, "--speed-feature", "intra_dip_level=2",
+             "--sb-size", "64", "--tile-columns", "2", "--tile-rows", "2", "--mrls", "1",
+             "--decision-log", "{log}"], clip=clip, origin=origin, chooses=(("luma_mode", range(61, 73)),)),
+    ]
+    # Non-default filters affect the CfL slopes, the MHCCP reference and restoration.
+    matrix += [
+        Case((176, 144), depth, QPS[0], [*mhccp, "--cfl-filter", index, "--lr", "1",
+             "--decision-log", "{log}"], clip=clip, origin=origin, chroma_from_luma="line",
+             chooses=(("chroma_mode", range(13, 14)),))
+        for index, depth in (("1", 8), ("2", 10))
+    ]
+    matrix.append(Case((202, 118), 10, QPS[0], ["--cfl-filter", "auto", "--cfl", "1",
+                       "--mhccp", "1", "--lr", "1", "--keyint", "2"], clip=clip, origin=origin))
+    matrix += [
+        Case((176, 144), depth, QPS[0], ["--intra-edges", setting, "--preset", "8",
+             "--mrls", "1", "--dip", "1", "--keyint", "2"], clip=clip, origin=origin)
+        for setting, depth in (("filter", 8), ("ibp", 10), ("none", 10), ("auto", 8))
+    ]
+    # Inter-intra uses the sequence's edge settings but always predicts from line zero.
+    # Neighbouring intra blocks can still choose a farther line or DIP.
+    matrix.append(Case((202, 118), 10, 125, ["--preset", "6", "--inter-intra", "1", "--intra-edges", "none",
+                       "--mrls", "1", "--dip", "1", "--speed-feature", "intra_dip_level=2",
+                       "--decision-log", "{log}"], frames=5, clip=clip, origin=origin,
+                       chooses=(*CHOOSES_MRL, ("luma_mode", range(61, 73)))))
+    # Separate chroma trees use the selected CfL filter. The luma tree alone codes DIP and MRL.
+    for level, sb, index in (("1", "64", "1"), ("3", "256", "2")):
+        matrix.append(Case((272, 152), 10, 125, ["--preset", "8", "--sdp", level, "--sb-size", sb,
+                           "--cfl", "1", "--cfl-filter", index, "--mrls", "1", "--dip", "1",
+                           "--speed-feature", "intra_dip_level=2", "--decision-log", "{log}"],
+                           clip=clip, origin=origin, chroma_from_luma="line",
+                           chooses=(*CHOOSES_MRL, ("luma_mode", range(61, 73)), ("chroma_mode", range(13, 14)))))
     return matrix
 
 

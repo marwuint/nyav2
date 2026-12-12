@@ -295,9 +295,22 @@ constexpr int picture_border = 288;
         // The multi-hypothesis reference is checked against AVM in 4:2:0 only.
         .mhccp = config.format == ChromaFormat::Yuv420
                  && resolve(config.intra_tools.mhccp, preset.mhccp),
+        .dip = resolve(config.intra_tools.dip, preset.dip),
         .mrls = resolve(config.intra_tools.mrls, preset.mrls),
         .ist = resolve(config.intra_tools.ist, preset.ist),
     };
+}
+
+void set_intra_tools(
+    SequenceControl& seq,
+    EncoderConfig const& config,
+    IntraToolSet const& preset
+) {
+    seq.intra_tools = resolved_intra_tools(config, preset);
+    seq.intra_edges = config.intra_edges;
+    if (seq.format == ChromaFormat::Yuv420 || seq.format == ChromaFormat::Yuv422) {
+        seq.cfl_filter = config.cfl_filter;
+    }
 }
 
 [[nodiscard]] InterToolSet resolved_inter_tools(
@@ -450,7 +463,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.sdp = config.sdp;
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
-    seq.intra_tools = resolved_intra_tools(config, features.intra_tools);
+    set_intra_tools(seq, config, features.intra_tools);
     seq.inter_tools = resolved_inter_tools(config, features.inter_tools);
     seq.derived_tools = resolved_derived_tools(config, features.derived_tools);
     seq.policy = make_policy(config.decisions);

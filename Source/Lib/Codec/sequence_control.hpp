@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Bitstream/sequence_header.hpp"
+#include "Codec/intra_edges.hpp"
 #include "Codec/prediction_structure.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/rd_cost.hpp"
@@ -15,6 +16,7 @@
 #include "Common/syntax_limits.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Filter/cdef_frame.hpp"
+#include "Intra/cfl.hpp"
 #include "Kernel/cpu_features.hpp"
 #include "Kernel/kernel_table.hpp"
 #include "Quant/quantize.hpp"
@@ -178,6 +180,7 @@ enum class ToolSwitch : uint8_t {
 struct IntraToolConfig {
     ToolSwitch cfl = ToolSwitch::Preset;
     ToolSwitch mhccp = ToolSwitch::Preset;
+    ToolSwitch dip = ToolSwitch::Preset;
     ToolSwitch mrls = ToolSwitch::Preset;
     ToolSwitch ist = ToolSwitch::Preset;
 };
@@ -316,6 +319,10 @@ struct EncoderConfig {
     LoopFilterConfig filters{};
     DecisionConfig decisions{};
     IntraToolConfig intra_tools{};
+    // Empty selects cfl_ds_filter_index on the first input picture.
+    std::optional<CflFilter> cfl_filter = CflFilter::Default;
+    // Empty selects edge filtering and IBP together on the first input picture.
+    std::optional<IntraEdges> intra_edges = IntraEdges{};
     TuningConfig tuning{};
     InterToolConfig inter_tools{};
     DerivedToolConfig derived_tools{};
@@ -437,6 +444,9 @@ class SequenceControl {
     bool uneven_4way_partitions = false;
     // The intra and inter tools the sequence header turns on.
     IntraToolSet intra_tools{};
+    std::optional<CflFilter> cfl_filter = CflFilter::Default;
+    // Empty selects edge filtering and IBP together on the first input picture.
+    std::optional<IntraEdges> intra_edges = IntraEdges{};
     InterToolSet inter_tools{};
     // The tools it turns on that the decoder derives.
     DerivedToolSet derived_tools{};

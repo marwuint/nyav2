@@ -51,7 +51,12 @@ InterFrame make_inter_frame(
     MotionFieldScratch& scratch,
     MotionField& field
 ) {
-    SequenceHeader const header = make_sequence_header(sequence, picture.frame.screen_sequence);
+    SequenceHeader const header = make_sequence_header(
+        sequence,
+        picture.frame.screen_sequence,
+        picture.cfl_filter,
+        picture.intra_edges
+    );
     FrameHeader const frame =
         make_frame_header(sequence, header, picture, picture.coding->filters.params);
     // An inter frame's header has inter parameters. Not a contract: the optional access

@@ -17,6 +17,7 @@
 #include "Entropy/tx_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/motion_search.hpp"
+#include "Intra/dip.hpp"
 #include "Intra/sample_sums.hpp"
 #include "Nn/nn_kernels.hpp"
 
@@ -138,6 +139,7 @@ struct LumaMode {
     // The reference line, mrl_index: directional modes only. The luma mode decision asks for
     // line 0; the mrl decision tries the others. The search leaves mrl_sec_index 0.
     uint8_t mrl_index = 0;
+    uint8_t dip = 0; // As in predict_dip. DIP keeps DC_PRED for the joint mode.
 
     friend constexpr bool operator==(LumaMode, LumaMode) = default;
 };
@@ -146,8 +148,22 @@ struct LumaMode {
     return is_intra_mode(luma.mode) && luma.angle_delta >= -max_angle_delta
            && luma.angle_delta <= max_angle_delta
            && (is_directional_mode(luma.mode) || luma.angle_delta == 0)
+           && (luma.dip == 0 || (luma.mode == PredictionMode::Dc && luma.dip <= dip_choices))
            && luma.mrl_index < mrl_line_count
            && (is_directional_mode(luma.mode) || luma.mrl_index == 0);
+}
+
+[[nodiscard]] constexpr LumaModeSyntax luma_mode_syntax(LumaMode luma, bool fsc) {
+    static_assert(dip_matrices == dip_mode_count);
+    return {
+        .mode = luma.mode,
+        .angle_delta = luma.angle_delta,
+        .fsc_mode = fsc,
+        .mrl_index = luma.mrl_index,
+        .use_dip = luma.dip != 0,
+        .dip_transpose = luma.dip > dip_matrices,
+        .dip_mode = luma.dip == 0 ? 0 : (luma.dip - 1) % dip_matrices,
+    };
 }
 
 // Spec intraDir: the mode the transform type syntax of a luma transform of `size` reads, the
@@ -222,7 +238,16 @@ inline constexpr size_t cfl_choice_count =
 //   refine_count  a partition of several blocks is abandoned once its blocks before the last
 //                 cost more per sample than `refine_count` / 128 of the best partition so far
 using PartitionCandidates = Candidates<PartitionType, partition_candidate_capacity>;
-using LumaModeCandidates = Candidates<LumaMode, luma_joint_mode_count>;
+// Decision maps and logs name the twelve DIP choices after the ordinary joint modes.
+inline constexpr size_t luma_candidate_count = luma_joint_mode_count + dip_choices;
+
+[[nodiscard]] inline uint8_t luma_candidate_index(LumaMode luma) {
+    return static_cast<uint8_t>(
+        luma.dip == 0 ? joint_index(luma) : luma_joint_mode_count + luma.dip - 1
+    );
+}
+
+using LumaModeCandidates = Candidates<LumaMode, luma_candidate_count>;
 using ChromaModeCandidates = Candidates<UvPredictionMode, chroma_candidate_capacity>;
 using CflCandidates = Candidates<CflChoice, cfl_choice_count>;
 // Reference lines, mrl_index 1 to 3.
@@ -364,6 +389,7 @@ struct PartitionNoneResult {
 
 struct LumaModeFeatures {
     BlockFeatures block;
+    bool dip_allowed = false;
 };
 
 struct ChromaModeFeatures {

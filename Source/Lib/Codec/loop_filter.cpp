@@ -214,7 +214,6 @@ void choose_restoration(
     lr.base_q_idx = qindex;
     lr.ac_qstep = ac_quant(qindex, 0, 0, sequence.bit_depth);
     lr.depth = sequence.bit_depth;
-    lr.cfl_ds_filter_index = 0;
     lr.disable_loopfilters_across_tiles = sequence.filters.independent_tiles;
     lr.tile_mi_row_starts = state.tiles.mi_row_edges;
     lr.tile_mi_col_starts = state.tiles.mi_col_edges;
@@ -1089,6 +1088,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     // lr_params (5.18.7.11).
     if (config.restoration || levels.restoration != 0) {
         choose_restoration(sequence, state, picture.qindex, params);
+        params.restoration_units.cfl_ds_filter_index = std::to_underlying(picture.cfl_filter);
     }
 
     // ccso_params (5.18.7.12).

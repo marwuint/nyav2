@@ -415,6 +415,7 @@ constexpr std::array entries{
         "filter_intra_edge",
         nyav2::test::check_filter_intra_edge
     ),
+    entry<&KernelTable::dip_matrix>("dip_matrix", nyav2::test::check_dip_matrix),
     entry<&KernelTable::subsample_luma>("subsample_luma", nyav2::test::check_subsample_luma),
     entry<&KernelTable::subtract_luma_average>(
         "subtract_luma_average",

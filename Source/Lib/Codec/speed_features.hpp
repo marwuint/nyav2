@@ -31,6 +31,7 @@ inline constexpr int max_preset = 13;
 struct IntraToolSet {
     bool cfl = false; // enable_cfl_intra: chroma from luma
     bool mhccp = false; // enable_mhccp: multi-hypothesis chroma from luma
+    bool dip = false; // enable_dip: data-driven luma prediction
     bool mrls = false; // enable_mrls: multiple reference lines for directional luma modes
     bool ist = false; // enable_intra_ist: secondary transforms of intra luma blocks
 
@@ -179,8 +180,10 @@ struct PictureFeatures {
     // Multi-hypothesis chroma from luma, where the sequence turns it on: 0 off; 1 the direction
     // of the co-located luma sample; 2 all three directions.
     uint8_t intra_mhccp_level = 1;
+    // DIP: 0 off, 1 intra pictures up to 32x32, 2 every eligible block.
+    uint8_t intra_dip_level = 0;
     // Reference lines for the best directional luma mode, where the sequence turns MRLS on: 0
-    // line 0 only; 1 also line 1; 2 lines 1 to 3.
+    // line 0 only; 1 best by SATD on likely directions of 8..32 blocks; 2 all lines.
     uint8_t intra_mrl_level = 1;
     // Secondary transforms of intra luma blocks, where the sequence turns IST on: 0 none; 1 the
     // three kernels of the most probable set; 2 of the three most probable sets; 3 of every set.

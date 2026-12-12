@@ -142,7 +142,7 @@ DecisionAnswer to_answer(LumaModeCandidates const& candidates) {
     DecisionAnswer out = hints_of(candidates);
     for (LumaMode const luma : candidates.items) {
         if (is_valid(luma)) {
-            out.candidates.push_back(static_cast<uint8_t>(joint_index(luma)));
+            out.candidates.push_back(luma_candidate_index(luma));
         }
     }
     return out;
@@ -338,6 +338,10 @@ LumaModeCandidates MapPolicy::luma_modes(LumaModeFeatures const& features) const
         for (uint8_t const value : exact->candidates) {
             if (value < luma_joint_mode_count) {
                 out.items.push_back(luma_mode_of_joint(value));
+            } else if (features.dip_allowed && value < luma_candidate_count) {
+                out.items.push_back(
+                    {.dip = static_cast<uint8_t>(value - luma_joint_mode_count + 1)}
+                );
             }
         }
         return out;
@@ -347,6 +351,10 @@ LumaModeCandidates MapPolicy::luma_modes(LumaModeFeatures const& features) const
         for (uint8_t const value : cell->luma_modes) {
             if (value < luma_joint_mode_count) {
                 out.items.push_back(luma_mode_of_joint(value));
+            } else if (features.dip_allowed && value < luma_candidate_count) {
+                out.items.push_back(
+                    {.dip = static_cast<uint8_t>(value - luma_joint_mode_count + 1)}
+                );
             }
         }
         if (!out.items.empty()) {
@@ -734,7 +742,7 @@ std::expected<std::vector<PictureMap>, std::string> parse_decision_maps(
             entry.answer.refine_margin = static_cast<uint8_t>(in.get(1));
             auto const count = in.get(1);
             if (kind >= decision_kind_count || size >= block_size_count || early_exit > 1
-                || count > luma_joint_mode_count) {
+                || count > luma_candidate_count) {
                 return std::unexpected("decision map: bad entry");
             }
             entry.key.kind = static_cast<DecisionKind>(kind);

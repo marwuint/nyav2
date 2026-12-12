@@ -16,18 +16,22 @@ namespace nyav2 {
 
 // The sequence header of `sequence`: its size, format, bit depth and superblock size, one
 // layer, the in-loop filters of `sequence.filters`, and the partitions and intra tools of
-// `sequence`. The intra edge filter and IBP are on. CfL, MHCCP, MRL and intra IST follow
-// `sequence.intra_tools`; TCQ or parity hiding follows `sequence.decisions.coefficient_tool`.
-// Screen tools are selectable per picture where the closed key enabled them.
-// These stay off: semi-decoupled partitions, DIP, forward skip coding,
-// IDTX for intra, inter secondary transforms, cross-chroma transforms and film grain. Inter
-// frames name their references explicitly (explicit_ref_frame_map) in 8 slots, and these inter
-// tools are off: TIP (it needs motion between the references), global motion (a motion model
-// search), BRU (block-level reference updates), and frame size changes with reference scaling
-// (a resize decision). No frame is a bridge or RAS frame.
+// `sequence`. The first picture supplies the CfL filter and the IBP and edge filter
+// switches when set to automatic. CfL, MHCCP, DIP, MRL and intra IST follow
+// `sequence.intra_tools`. The closed key sets `screen_sequence`, allowing per-picture
+// screen tools and enabling FSC with intra IDTX when configured. TCQ or parity
+// hiding follows `sequence.decisions.coefficient_tool`. Inter secondary transforms,
+// inter DDT, chroma transform types and CCTX follow their sequence switches.
+// The SDP level enables separate chroma trees and their extension to inter
+// pictures. Film grain stays off.
+// Inter frames name their references explicitly in 8 slots. Inter-intra and TIP
+// follow the inter tools. BRU and frame size changes with reference scaling are
+// off. No frame is a bridge or RAS frame.
 [[nodiscard]] SequenceHeader make_sequence_header(
     SequenceControl const& sequence,
-    bool screen_sequence = false
+    bool screen_sequence,
+    CflFilter selected,
+    IntraEdges selected_edges
 );
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with

@@ -408,6 +408,43 @@ struct StructureOption {
 
 constexpr std::array structure_options{
     StructureOption{
+        .name = "--intra-edges",
+        .value = "<both|ibp|filter|none|auto>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                constexpr auto names =
+                    std::to_array<std::pair<std::string_view, std::optional<IntraEdges>>>({
+                        {"both", IntraEdges{}},
+                        {"ibp", IntraEdges{.filter = false}},
+                        {"filter", IntraEdges{.ibp = false}},
+                        {"none", IntraEdges{.ibp = false, .filter = false}},
+                        {"auto", std::nullopt},
+                    });
+                return parse_name(text, names, config.intra_edges);
+            },
+        .help = "intra bi-prediction and edge filtering, both on by default, auto from the first "
+                "input picture",
+    },
+    StructureOption{
+        .name = "--cfl-filter",
+        .value = "<0|1|2|auto>",
+        .parse =
+            [](std::string_view text, EncoderConfig& config) {
+                if (text == "auto") {
+                    config.cfl_filter.reset();
+                    return true;
+                }
+                int index = 0;
+                if (!parse_number(text, index) || index < 0 || index > 2) {
+                    return false;
+                }
+                config.cfl_filter = cfl_filter_from_index(index);
+                return true;
+            },
+        .help = "sequence CfL downsampling filter, 0 box (default), 1 horizontal 1-2-1, "
+                "2 colocated, auto from the first input picture",
+    },
+    StructureOption{
         .name = "--pred-structure",
         .value = "<ra|ld>",
         .parse =
@@ -686,6 +723,13 @@ constexpr std::array tool_options{
         .help = "multi-hypothesis chroma from luma, 4:2:0 only (enable_mhccp)",
     },
     ToolOption{
+        .name = "--dip",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.intra_tools.dip;
+        },
+        .help = "data-driven luma prediction (enable_dip)",
+    },
+    ToolOption{
         .name = "--mrls",
         .field = [](EncoderConfig& c) -> ToolSwitch& {
             return c.intra_tools.mrls;
@@ -910,9 +954,10 @@ constexpr std::array decision_options{
             "set a speed feature's level in place of the preset's, in every picture or in "
             "intra or inter pictures only, repeatable. Features include large_blocks, ccso_level, "
             "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
-            "inter_wedge_level, inter_joint_search, inter_frame_filter, partition_none_stop, "
-            "primary_ref_search, cctx_level, inter_ist_level, inter_tx_partition_level, "
-            "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
+            "inter_wedge_level, inter_refinemv_level, inter_joint_search, inter_frame_filter, "
+            "partition_none_stop, primary_ref_search, cctx_level, inter_ist_level, "
+            "inter_tx_partition_level, intra_dip_level, intra_mrl_level, subpel_search_level, "
+            "tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{
         .name = "--decision-map-in",

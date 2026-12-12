@@ -72,6 +72,7 @@ IntraFrameTools intra_frame_tools(SequenceControl const& sequence, bool frame_is
         .enable_mrls = sequence.intra_tools.mrls,
         .enable_cfl_intra = sequence.intra_tools.cfl,
         .enable_mhccp = sequence.intra_tools.mhccp,
+        .enable_intra_dip = sequence.intra_tools.dip,
         .frame_is_intra = frame_is_intra,
     };
 }

@@ -17,12 +17,35 @@ using nyav2::Preset;
 constexpr PictureTraits key{.is_intra = true, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits base{.is_intra = false, .is_reference = true, .temporal_layer = 0};
 constexpr PictureTraits leaf{.is_intra = false, .is_reference = false, .temporal_layer = 4};
-constexpr nyav2::IntraToolSet all_tools{.cfl = true, .mhccp = true, .mrls = true, .ist = true};
+constexpr nyav2::IntraToolSet
+    all_tools{.cfl = true, .mhccp = true, .dip = true, .mrls = true, .ist = true};
 constexpr nyav2::InterToolSet all_inter_tools{.cwp = true, .wedge = true, .refinemv = true};
 
 // The features of a picture of a sequence with every intra tool on.
 PictureFeatures features(int preset, PictureTraits traits) {
     return nyav2::derive_picture_features(Preset{preset}, traits, all_tools, all_inter_tools);
+}
+
+void multiple_reference_lines_follow_the_best_direction() {
+    nyav2::PresetPolicy const policy;
+    nyav2::DecisionPicture picture;
+    picture.speed = features(8, key);
+    nyav2::MrlFeatures request;
+    request.block.picture = &picture;
+    request.block.rect.size = nyav2::BlockSize::Block16x16;
+    request.luma.mode = nyav2::PredictionMode::V;
+    auto const lines = policy.mrl_lines(request);
+    CHECK(lines.items.size() == 3);
+    CHECK(lines.exact_count == 1);
+    request.luma.angle_delta = 1;
+    CHECK(policy.mrl_lines(request).items.empty());
+    request.block.above_joint_mode = nyav2::joint_index(request.luma);
+    CHECK(policy.mrl_lines(request).items.size() == 3);
+    request.block.rect.size = nyav2::BlockSize::Block4x8;
+    CHECK(policy.mrl_lines(request).items.empty());
+    picture.speed = features(4, key);
+    CHECK(policy.mrl_lines(request).exact_count == nyav2::all_candidates);
+    CHECK(policy.mrl_lines(request).items.size() == 3);
 }
 
 // A faster preset never searches more than a slower one.
@@ -41,6 +64,7 @@ void ladder_is_monotonic() {
             CHECK(fast.intra_cfl_level <= slow.intra_cfl_level);
             CHECK(fast.intra_cfl_exact_count <= slow.intra_cfl_exact_count);
             CHECK(fast.intra_mhccp_level <= slow.intra_mhccp_level);
+            CHECK(fast.intra_dip_level <= slow.intra_dip_level);
             CHECK(fast.intra_mrl_level <= slow.intra_mrl_level);
             CHECK(fast.intra_ist_level <= slow.intra_ist_level);
             CHECK(fast.cctx_level <= slow.cctx_level);
@@ -176,10 +200,12 @@ void sequence_tools_gate_the_levels() {
             CHECK(off.inter_refinemv_level == 0);
             CHECK(off.intra_cfl_level == 0);
             CHECK(off.intra_mhccp_level == 0);
+            CHECK(off.intra_dip_level == 0);
             CHECK(off.intra_mrl_level == 0);
             CHECK(off.intra_ist_level == 0);
             CHECK(features(preset, traits).intra_cfl_level >= 1);
             CHECK(features(preset, traits).intra_mhccp_level >= 1);
+            CHECK(features(preset, traits).intra_dip_level >= 1);
             CHECK(features(preset, traits).intra_mrl_level >= 1);
             CHECK(features(preset, traits).intra_ist_level >= 1);
         }
@@ -461,6 +487,7 @@ int main() {
     the_exact_stage_keeps_within_budgets();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
+    multiple_reference_lines_follow_the_best_direction();
     joint_search_levels_name_a_plan();
     cwp_levels_name_a_plan();
     wedge_levels_name_a_plan();

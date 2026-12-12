@@ -594,8 +594,22 @@ PartitionCandidates FullPolicy::partitions(PartitionFeatures const& features) co
     return out;
 }
 
-LumaModeCandidates FullPolicy::luma_modes(LumaModeFeatures const& /*features*/) const {
-    return all_luma_modes();
+namespace {
+
+void add_dip_modes(LumaModeCandidates& out) {
+    for (uint8_t dip = 1; dip <= dip_choices; ++dip) {
+        out.items.push_back({.dip = dip});
+    }
+}
+
+} // namespace
+
+LumaModeCandidates FullPolicy::luma_modes(LumaModeFeatures const& features) const {
+    LumaModeCandidates out = all_luma_modes();
+    if (features.dip_allowed) {
+        add_dip_modes(out);
+    }
+    return out;
 }
 
 ChromaModeCandidates FullPolicy::chroma_modes(ChromaModeFeatures const& features) const {
@@ -832,6 +846,15 @@ LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) co
     out.exact_count = speed.intra_luma_exact_count;
     out.refine_count = speed.intra_luma_refine_count;
     out.refine_margin = speed.intra_refine_margin;
+    // The luma shortlist ranks the matrices and conventional predictors together by
+    // SATD plus signalling cost. Keep the same budget for the plain-transform stage.
+    BlockSize const size = features.block.rect.size;
+    if (features.dip_allowed
+        && (speed.intra_dip_level >= 2
+            || (speed.intra_dip_level == 1 && !features.block.picture->inter_picture
+                && std::max(block_width(size), block_height(size)) <= 32))) {
+        add_dip_modes(out);
+    }
     int const reduction = speed.intra_mode_reduction;
     if (reduction >= 1) {
         // SVT-AV1's intra levels 6 (DC, V, H and SMOOTH, no angle deltas) and 9 (DC only).
@@ -898,11 +921,25 @@ ChromaModeCandidates PresetPolicy::chroma_modes(ChromaModeFeatures const& featur
 }
 
 MrlCandidates PresetPolicy::mrl_lines(MrlFeatures const& features) const {
-    // Line 1 from level 1, lines 2 and 3 from level 2.
     int const level = features.block.picture->speed.intra_mrl_level;
-    int const lines = level >= 2 ? mrl_line_count : level + 1;
+    if (level == 0) {
+        return {};
+    }
     MrlCandidates out;
-    for (int line = 1; line < lines; ++line) {
+    if (level == 1) {
+        // Limit the extra predictions to medium blocks and angles likely to be signalled
+        // cheaply: the base directions and the modes predicted by the two neighbours.
+        BlockSize const size = features.block.rect.size;
+        int const joint = joint_index(features.luma);
+        if (std::min(block_width(size), block_height(size)) < 8
+            || std::max(block_width(size), block_height(size)) > 32
+            || (features.luma.angle_delta != 0 && joint != features.block.left_joint_mode
+                && joint != features.block.above_joint_mode)) {
+            return {};
+        }
+        out.exact_count = 1;
+    }
+    for (int line = 1; line < mrl_line_count; ++line) {
         out.items.push_back(static_cast<uint8_t>(line));
     }
     return out;

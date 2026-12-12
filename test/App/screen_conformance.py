@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from encoder_conformance import conformance, encode, judge  # noqa: E402
+from encoder_conformance import chosen_values, conformance, encode, judge  # noqa: E402
 
 
 def pattern(clip: Path, depth: int) -> conformance.FrameFormat:
@@ -55,6 +55,41 @@ def check_fsc(encoder: Path, decoders: dict[str, Path], scratch: Path, depth: in
         raise AssertionError(errors)
 
 
+def check_mixed_intra(encoder: Path, decoders: dict[str, Path], scratch: Path) -> None:
+    # Flat patches on the left favour a palette. The textured ramp on the right
+    # gives DIP and directional prediction on farther lines room to compete.
+    width, height = 202, 118
+    clip = scratch / "mixed.y4m"
+    with clip.open("wb") as out:
+        out.write(f"YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C420p10\nFRAME\n".encode())
+        samples = [
+            (72, 332, 736, 920)[(x // 5 + y // 7) % 4] if x < 80 else
+            128 + (3 * x + 7 * y) % 640 + (x * y * 31 + 17 * x + 11 * y) % 93
+            for y in range(height) for x in range(width)
+        ] + [512] * (width * height // 2)
+        out.write(struct.pack(f"<{len(samples)}H", *samples))
+    stream, recon, log = scratch / "mixed.ivf", scratch / "mixed.yuv", scratch / "mixed.tsv"
+    results = []
+    for palette, threads in (("0", 1), ("1", 1), ("1", 4)):
+        encode(encoder, clip, stream, recon, 100, threads, [
+            "--screen-content", "force", "--palette", palette, "--dip", "1", "--mrls", "1",
+            "--fsc", "1", "--intrabc", "1", "--sb-size", "64", "--preset", "8",
+            "--decision-log", str(log),
+        ])
+        results.append((stream.read_bytes(), recon.read_bytes()))
+    if results[1] != results[2]:
+        raise AssertionError("mixed intra stream differs between thread counts")
+    if len(results[1][0]) >= len(results[0][0]):
+        raise AssertionError("no palette saving with DIP and MRL")
+    if not chosen_values(log, "luma_mode").intersection(range(61, 73)):
+        raise AssertionError("no DIP choice with palette and MRL")
+    if not chosen_values(log, "mrl").intersection(range(1, 4)):
+        raise AssertionError("no extra reference line with DIP and palette")
+    errors = judge(stream, recon, conformance.FrameFormat(width, height, 10), decoders, scratch)
+    if errors:
+        raise AssertionError(errors)
+
+
 def check(encoder: Path, avm: Path, dav2d: Path) -> None:
     decoders = {
         "avmdec": conformance.find_tool("avmdec", None, avm),
@@ -62,6 +97,7 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
     }
     with tempfile.TemporaryDirectory() as temp:
         scratch = Path(temp)
+        check_mixed_intra(encoder, decoders, scratch)
         for depth in (8, 10):
             check_fsc(encoder, decoders, scratch, depth)
             clip = scratch / "screen.y4m"

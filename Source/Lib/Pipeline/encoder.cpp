@@ -1,5 +1,7 @@
 #include "Pipeline/encoder.hpp"
 
+#include "Codec/cfl_filter.hpp"
+
 #include <utility>
 
 namespace nyav2 {
@@ -66,6 +68,25 @@ PicturePtr Encoder::acquire_picture() {
 }
 
 void Encoder::submit(PicturePtr picture) {
+    // Resolve the sequence choice before queueing work. No worker reads mutable
+    // encoder state and repeated sequence headers carry the same choice.
+    if (!sequence_.cfl_filter) {
+        if (submitted_ == 0) {
+            cfl_filter_ =
+                choose_cfl_filter(picture->source, sequence_.bit_depth, *sequence_.kernels);
+        }
+        picture->cfl_filter = cfl_filter_;
+    }
+    if (!sequence_.intra_edges) {
+        if (submitted_ == 0) {
+            intra_edges_ = choose_intra_edges(
+                picture->source.plane(0),
+                sequence_.bit_depth,
+                *sequence_.kernels
+            );
+        }
+        picture->intra_edges = intra_edges_;
+    }
     picture->display_order = submitted_++;
     pipeline_.push(std::move(picture));
 }

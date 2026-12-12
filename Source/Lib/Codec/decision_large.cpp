@@ -73,7 +73,7 @@ RdCost SuperblockSearch::code_large(PartitionBlock const& block, LeafOutcome& ou
                 }
                 return;
             }
-            static_cast<void>(predict(block, place, PredictionMode::Dc, 0));
+            static_cast<void>(predict(block, place, {}));
             TxOutcome const tx = finish_tx_block(
                 block,
                 place,

@@ -25,8 +25,7 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             if (!feasible) {
                 return;
             }
-            int64_t const residual_sse =
-                predict(block, place, luma.mode, luma.angle_delta, false, luma.mrl_index);
+            int64_t const residual_sse = predict(block, place, luma);
             auto const index = static_cast<size_t>(place.index);
             TxOutcome result;
             if (fixed != nullptr) {
@@ -289,13 +288,15 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     PartitionBlock const& block,
     BlockFeatures const& features,
     LumaModeCandidates const& answer,
-    DecisionNote& note
+    DecisionNote& note,
+    bool allow_dip
 ) {
     LumaShortlist out;
     for (LumaMode luma : answer.items) {
         // The mrl decision chooses the line.
         luma.mrl_index = 0;
-        if (is_valid(luma) && std::ranges::find(out.modes, luma) == out.modes.end()) {
+        if ((luma.dip == 0 || allow_dip) && is_valid(luma)
+            && std::ranges::find(out.modes, luma) == out.modes.end()) {
             out.modes.push_back(luma);
         }
     }
@@ -304,9 +305,9 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     }
     if (log_ != nullptr) {
         note.features(logged(features));
-        std::inplace_vector<uint8_t, luma_joint_mode_count> values;
+        std::inplace_vector<uint8_t, luma_candidate_count> values;
         for (LumaMode const luma : out.modes) {
-            values.push_back(static_cast<uint8_t>(joint_index(luma)));
+            values.push_back(luma_candidate_index(luma));
         }
         note.candidates(values, answer);
     }
@@ -327,16 +328,16 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         .x = block.mi_col * 4,
         .y = block.mi_row * 4,
     };
-    std::array<RdCost, luma_joint_mode_count> scores{};
+    std::array<RdCost, luma_candidate_count> scores{};
     for (size_t i = 0; i < out.modes.size(); ++i) {
         LumaMode const luma = out.modes[i];
-        static_cast<void>(predict(block, whole, luma.mode, luma.angle_delta));
+        static_cast<void>(predict(block, whole, luma));
         scores[i] = satd_cost(
             satd_multiplier_,
             out.rates[i],
             satd(tx_width(whole.size), tx_height(whole.size))
         );
-        note.prediction_cost(static_cast<uint8_t>(joint_index(luma)), scores[i]);
+        note.prediction_cost(luma_candidate_index(luma), scores[i]);
     }
     std::ranges::stable_sort(out.order, [&](size_t a, size_t b) {
         return scores[a] < scores[b];
@@ -358,7 +359,7 @@ void SuperblockSearch::plain_stage(
     // DCT_DCT everywhere, rounded.
     LumaTx plain;
     plain.types.fill(TxChoice{});
-    std::array<RdCost, luma_joint_mode_count> costs{};
+    std::array<RdCost, luma_candidate_count> costs{};
     for (size_t const i : list.order) {
         LumaOutcome const outcome = code_luma_blocks(
             block,
@@ -369,7 +370,7 @@ void SuperblockSearch::plain_stage(
             infeasible_cost
         );
         costs[i] = cost(list.rates[i] + plain_size, 0) + outcome.cost;
-        note.plain_cost(static_cast<uint8_t>(joint_index(list.modes[i])), costs[i]);
+        note.plain_cost(luma_candidate_index(list.modes[i]), costs[i]);
         restore_checkpoint();
     }
     std::ranges::stable_sort(list.order, [&](size_t a, size_t b) {
@@ -391,10 +392,18 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     RdCost bound
 ) {
     DecisionKey const luma_key = key(DecisionKind::LumaMode, block);
-    LumaModeCandidates const answer = policy_.luma_modes({.block = features});
+    bool allow_dip = false;
+    if (tools_.enable_intra_dip) {
+        IntraBlockSyntax dc;
+        dc.tools = tools_;
+        dc.size = block.size;
+        allow_dip = dip_allowed(dc);
+    }
+    LumaModeCandidates const answer =
+        policy_.luma_modes({.block = features, .dip_allowed = allow_dip});
     record(luma_key, to_answer(answer));
     DecisionNote luma_note = note(luma_key);
-    LumaShortlist list = luma_shortlist(block, features, answer, luma_note);
+    LumaShortlist list = luma_shortlist(block, features, answer, luma_note, allow_dip);
     push_checkpoint(block, 0, 1);
     size_t const refine = stage_size(answer.refine_count, list.order.size());
     // The best inter candidate's exact cost competes in the plain stage when known.
@@ -421,7 +430,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
             saved
         );
         if (log_ != nullptr) {
-            luma_note.cost(static_cast<uint8_t>(joint_index(list.modes[i])), choice.cost);
+            luma_note.cost(luma_candidate_index(list.modes[i]), choice.cost);
         }
         if (choice.cost < best.cost) {
             best = choice;
@@ -450,7 +459,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
         pop_checkpoint();
         return best;
     }
-    luma_note.chosen(static_cast<uint8_t>(joint_index(best.luma)));
+    luma_note.chosen(luma_candidate_index(best.luma));
     if (tools_.enable_mrls && is_directional_mode(best.luma.mode)) {
         search_mrl(block, features, bound, best, saved);
     }
@@ -485,7 +494,42 @@ void SuperblockSearch::search_mrl(
         mrl_note.cost(0, best.cost);
     }
     LumaMode const base = best.luma;
-    for (uint8_t const line : std::span(lines).subspan(1)) {
+    // Rank against the already coded line too. A win for line 0 needs no more transforms.
+    size_t const exact = stage_size(answer.exact_count, lines.size());
+    if (exact < lines.size()) {
+        restore_checkpoint(saved);
+        TxBlockPlace const whole{
+            .plane = 0,
+            .size = max_rect_tx_size(block.size),
+            .x = block.mi_col * 4,
+            .y = block.mi_row * 4,
+        };
+        std::array<RdCost, mrl_line_count> scores{};
+        for (uint8_t const line : lines) {
+            LumaMode luma = base;
+            luma.mrl_index = line;
+            Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
+            static_cast<void>(predict(block, whole, luma));
+            scores[line] = satd_cost(
+                satd_multiplier_,
+                rate,
+                satd(tx_width(whole.size), tx_height(whole.size))
+            );
+            mrl_note.prediction_cost(line, scores[line]);
+        }
+        for (size_t i = 0; i < exact; ++i) {
+            auto const remaining = std::span(lines).subspan(i);
+            auto const winner = std::ranges::min_element(remaining, {}, [&](uint8_t line) {
+                return scores[line];
+            });
+            std::swap(lines[i], *winner);
+        }
+        lines.resize(exact);
+    }
+    for (uint8_t const line : lines) {
+        if (line == 0) {
+            continue;
+        }
         LumaMode const luma{.mode = base.mode, .angle_delta = base.angle_delta, .mrl_index = line};
         restore_checkpoint(saved);
         Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));

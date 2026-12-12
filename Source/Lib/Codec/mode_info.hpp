@@ -132,7 +132,8 @@ struct BlockModeInfo {
     bool skip = false;
     bool fsc_mode : 1 = false;
     bool skip_mode : 1 = false;
-    bool is_inter = false;
+    bool is_inter : 1 = false;
+    uint8_t dip = 0; // As in LumaMode.
     std::array<int8_t, 2> ref_frame{-1, -1};
     std::array<Mv, 2> mv{};
     // YMode of an inter block (`mode` stays DC_PRED, as the intra mode contexts read it).

@@ -74,6 +74,8 @@ class Encoder {
     ReconstructionQueue reconstructions_;
     TaskPool tasks_;
     Pipeline pipeline_;
+    CflFilter cfl_filter_ = CflFilter::Default;
+    IntraEdges intra_edges_{};
     int64_t submitted_ = 0;
     bool finished_ = false;
     bool drained_ = false;

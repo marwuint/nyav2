@@ -105,6 +105,32 @@ inline constexpr size_t max_block_samples = size_t{128} * 128;
 inline constexpr int grid_stride = max_sb_mi + 1;
 inline constexpr size_t grid_cells = size_t{grid_stride} * grid_stride;
 
+// The 61 joint modes fit in six bits. Store UseDip in the same byte so it
+// costs no extra space in the grid or its checkpoints. A DIP neighbour still
+// contributes the DC joint mode to the ordinary luma mode contexts.
+class JointModeCell {
+  public:
+    constexpr JointModeCell() = default;
+
+    constexpr JointModeCell(int joint, bool dip)
+        : value_(static_cast<uint8_t>(joint | (dip ? dip_bit : 0))) {}
+
+    [[nodiscard]] constexpr uint8_t index() const {
+        return value_ & (dip_bit - 1);
+    }
+
+    [[nodiscard]] constexpr bool uses_dip() const {
+        return (value_ & dip_bit) != 0;
+    }
+
+  private:
+    static constexpr int dip_bit = 1 << 6;
+    static_assert(luma_joint_mode_count <= dip_bit);
+    uint8_t value_ = 0;
+};
+
+static_assert(sizeof(JointModeCell) == 1);
+
 // Bits of a mode grid cell's flags byte. Skips and SkipModes are set in inter pictures, whose
 // syntax reads them from later blocks (their references live in the mode info grid).
 enum class CellFlag : uint8_t {
@@ -287,9 +313,8 @@ struct ModeDecisionScratch::Buffers {
         // Coefficient context bytes per plane, in 4x4 units of the plane.
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> above_coefficients{};
         std::array<std::array<uint8_t, decision::max_sb_mi>, 3> left_coefficients{};
-        // Per 4x4 unit, with the border: IntraJointMode, and the `CellFlag` bits. Every
-        // checkpoint copies the context, so the flags share one byte.
-        std::array<uint8_t, decision::grid_cells> joint{};
+        // Two bytes per 4x4 unit including the border. Checkpoints copy both.
+        std::array<decision::JointModeCell, decision::grid_cells> joint{};
         std::array<uint8_t, decision::grid_cells> flags{};
         // AVM is_mi_coded of the superblock, `decision::max_sb_mi` per row.
         std::array<uint8_t, size_t{decision::max_sb_mi} * decision::max_sb_mi> coded{};
@@ -975,14 +1000,12 @@ class SuperblockSearch {
 
     // Predicts the transform block into the prediction buffer and the residual buffer.
     // Returns the residual's sum of squares. `cfl_dc`: the DC base of chroma from luma;
-    // `mrl_index`: the reference line of a luma block.
+    // chroma passes its mode and delta with the luma-only fields zero.
     int64_t predict(
         PartitionBlock const& block,
         TxBlockPlace const& place,
-        PredictionMode mode,
-        int angle_delta,
-        bool cfl_dc = false,
-        int mrl_index = 0
+        LumaMode mode,
+        bool cfl_dc = false
     );
 
     // Source minus `prediction` of the transform block into the residual buffer. Returns its
@@ -1377,11 +1400,11 @@ class SuperblockSearch {
 
     // The candidates of a luma mode decision the search refines.
     struct LumaShortlist {
-        std::inplace_vector<LumaMode, luma_joint_mode_count> modes;
+        std::inplace_vector<LumaMode, luma_candidate_count> modes;
         // The mode info rate of each mode, with DC chroma and no chroma syntax.
-        std::array<Rate, luma_joint_mode_count> rates{};
+        std::array<Rate, luma_candidate_count> rates{};
         // Indices into `modes`, in the order the search tries them.
-        std::inplace_vector<size_t, luma_joint_mode_count> order;
+        std::inplace_vector<size_t, luma_candidate_count> order;
     };
 
     // The policy's luma modes the syntax can code and their rates, ranked by the
@@ -1390,7 +1413,8 @@ class SuperblockSearch {
         PartitionBlock const& block,
         BlockFeatures const& features,
         LumaModeCandidates const& answer,
-        DecisionNote& note
+        DecisionNote& note,
+        bool allow_dip
     );
 
     // The plain-transform stage: codes each mode of `list.order` with one DCT_DCT transform of

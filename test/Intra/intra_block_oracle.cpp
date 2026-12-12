@@ -288,7 +288,9 @@ struct AvmBlockState {
         );
         current.mrl_index = static_cast<uint8_t>(p.mrl_index);
         current.multi_line_mrl = p.mrl_second_line;
-        current.use_intra_dip = 0;
+        current.use_intra_dip = p.dip != 0;
+        current.intra_dip_mode =
+            static_cast<uint8_t>(p.dip == 0 ? 0 : (p.dip - 1) % 6 + (p.dip > 6 ? 16 : 0));
     }
 };
 
@@ -310,6 +312,9 @@ CornerNeeds corner_needs(BuildCase const& bc, int w, int h) {
     IntraPredictionParams const& p = bc.params;
     bool const apply_ibp = p.enable_ibp && !(w == 4 && h == 4);
     CornerNeeds needs;
+    if (p.dip != 0) {
+        return {.above_right = true, .below_left = true};
+    }
     if (nyav2::is_directional_mode(p.mode)) {
         needs.angle = nyav2::intra_direction(p.mode, p.angle_delta, p.mrl_index, w, h).angle;
         needs.above_right = apply_ibp ? (needs.angle < 90 || needs.angle > 180) : needs.angle < 90;
@@ -479,7 +484,8 @@ int check_builders(AvmWeights const& weights, std::mt19937& rng) {
                 int const mrls = directional ? nyav2::max_mrl_index : 0;
                 for (int delta = -deltas; delta <= deltas; ++delta) {
                     for (int mrl = 0; mrl <= mrls; ++mrl) {
-                        for (int config = 0; config < 2; ++config) {
+                        for (int config = 0; config < (m == DC_PRED ? 2 + nyav2::dip_choices : 2);
+                             ++config) {
                             fill(
                                 *frame,
                                 config == 0 ? r.below(extreme_patterns) : extreme_patterns,
@@ -493,7 +499,8 @@ int check_builders(AvmWeights const& weights, std::mt19937& rng) {
                                 .angle_delta = delta,
                                 .mrl_index = mrl,
                                 .mrl_second_line = mrl > 0 && r.chance(2),
-                                .plane = mrl > 0 ? 0 : r.below(3),
+                                .dip = static_cast<uint8_t>(std::max(0, config - 1)),
+                                .plane = mrl > 0 || config >= 2 ? 0 : r.below(3),
                                 .enable_ibp = !r.chance(3),
                                 .enable_edge_filter = !r.chance(4),
                                 .depth = depth,

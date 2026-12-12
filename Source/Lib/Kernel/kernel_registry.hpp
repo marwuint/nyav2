@@ -43,6 +43,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .blend_ibp_z1 = blend_ibp_z1,
     .blend_ibp_z3 = blend_ibp_z3,
     .filter_intra_edge = filter_intra_edge,
+    .dip_matrix = dip_matrix,
     .subsample_luma = subsample_luma,
     .subtract_luma_average = subtract_luma_average,
     .predict_cfl = predict_cfl,

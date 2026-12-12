@@ -41,19 +41,19 @@ namespace {
 } // namespace
 
 ReferenceManager::ReferenceManager(SequenceControl const& sequence)
-    : sequence_(sequence)
-    , header_(make_sequence_header(sequence)) {}
+    : sequence_(sequence) {}
 
 void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> entry) {
     PicturePlan const& plan = picture.plan;
     if (plan.kind == PictureKind::ClosedKey) {
         // AV2 spec 5.4.7 and 5.18.3.3. Keep the sequence header unchanged on
         // camera clips. Only a new coded video sequence can change the choice.
-        header_.screen_content.screen_content_tools =
-            picture.screen_content ? SeqForce::PerFrame : SeqForce::Off;
-        auto& transform = header_.transform_quant_entropy;
-        transform.enable_fsc = picture.screen_content && sequence_.fsc;
-        transform.enable_idtx_intra = transform.enable_fsc;
+        header_ = make_sequence_header(
+            sequence_,
+            picture.screen_content,
+            picture.cfl_filter,
+            picture.intra_edges
+        );
         // startCVS: no slot stays valid.
         entries_ = {};
         context_.slots = {};
