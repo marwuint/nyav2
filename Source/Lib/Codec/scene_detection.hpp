@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 // Scene-cut detection over the first pass (Codec/first_pass.hpp), in display order.
 //
@@ -24,6 +25,9 @@
 //   with one level), and this is what tells it from a cut. It also clears a cut between two
 //   scenes of the same brightness in half of the regions, which is then coded as inter.
 // The picture after a flash is not judged: its costs compare it with the flash.
+// The first pass also tests for a return to the picture two back around cost candidates.
+// Following records can confirm a cut near a key even when the distance test alone would
+// reject it. A poor following score cannot veto a strong cut into a moving scene.
 
 namespace nyav2 {
 
@@ -60,12 +64,22 @@ class SceneDetector {
   public:
     explicit SceneDetector(SceneConfig const& config);
 
+    // At the arrival of `current`, decide whether to save the preceding plane
+    // for the next search. In two passes we already know the next picture's costs.
+    [[nodiscard]] bool needs_reference(
+        FirstPassStats const& current,
+        FirstPassStats const* following
+    ) const;
+
     // Judges `current`, the picture after the last one judged. `next` is the picture after it,
     // null when the stream ends with `current`. The first picture of a stream is no change.
+    // The following records start at `next` in display order. One pass supplies just
+    // the live successor, two passes supply up to 16 records from the statistics file.
     [[nodiscard]] SceneChange judge(
         FirstPassPicture const& current,
         FirstPassPicture const* next,
-        SceneTiming timing = {}
+        SceneTiming timing = {},
+        std::span<PassRecord const> following = {}
     );
 
   private:
@@ -79,8 +93,10 @@ class SceneDetector {
     void remember(FirstPassPicture const& picture);
 
     SceneConfig config_;
+    FirstPassStats previous_stats_;
     bool first_ = true;
     bool after_flash_ = false;
+    bool repeated_flash_ = false;
     // The running averages restart after an abrupt change, as they start.
     bool restart_average_ = true;
     // The last picture judged that was not a flash.

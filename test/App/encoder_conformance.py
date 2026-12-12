@@ -172,6 +172,8 @@ class Case:
     chroma_from_luma: str = ""
     # Replace one picture with white and repeat its predecessor directly after it.
     flash: int | None = None
+    # Repeat a textured flash for two pictures, then return to the original.
+    repeated_flash: bool = False
     # Decision kinds of the log, each with values one of which some decision of that kind must
     # choose.
     chooses: tuple[tuple[str, range], ...] = ()
@@ -700,6 +702,10 @@ def rate_cases(first: int) -> list[Case]:
              frames=19, pan=(6, 2), differs_from=first + 3),
         Case(small, 8, QPS[0], [*ra3, "--rc", "vbr", "--tbr", "150", "--stats-in", "{stats}"],
              frames=17, pan=(4, 2), differs_from=ra_crf),
+        # With no coding lookahead the saved records still show the return at 6.
+        Case(small, 10, QPS[0], [*ra3, "--lookahead", "0", "--rc", "vbr", "--tbr", "150",
+                                 "--stats-in", "{stats}", "--scene-transitions", "1"],
+             frames=9, pan=(0, 0), repeated_flash=True),
     ]
 
 
@@ -1235,6 +1241,13 @@ def full_search_marks(log: Path) -> set[str]:
     return {line.split("\t")[column] for line in lines[1:]}
 
 
+def detected_cuts(stats: Path) -> set[int]:
+    """Display numbers marked as scene cuts in a pass statistics file."""
+    _, header, *rows = stats.read_text().splitlines()
+    column = header.split().index("scene_cut")
+    return {int(row.split()[0]) for row in rows if row.split()[column] == "1"}
+
+
 def encode(encoder: Path, clip: Path, stream: Path, recon: Path, qp: int, threads: int, extra: list[str]) -> None:
     command = [
         encoder, "-i", clip, "-o", stream, "--recon", recon, "--qp", str(qp),
@@ -1292,6 +1305,10 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
         cut_frames[case.flash + 1] = cut_frames[case.flash - 1]
         pixels = cut_fmt.width * cut_fmt.height
         cut_frames[case.flash] = b"\xff\x03" * pixels + b"\x00\x02" * (pixels // 2)
+    if case.repeated_flash:
+        samples = struct.unpack(f"<{len(cut_frames[0]) // 2}H", cut_frames[0])
+        flash = struct.pack(f"<{len(samples)}H", *(s // 4 for s in samples))
+        cut_frames[4:6] = [flash, flash]
     if case.fade:
         if cut_fmt.width != size[0] or cut_fmt.height != size[1]:
             cut_fmt, cut_frames = panned(cut_fmt, cut_frames, size, (0, 0), False, (0, 0))
@@ -1336,7 +1353,14 @@ def run_case(index: int, case: Case, setup: dict, earlier: dict[int, Future]) ->
             "{log}": scratch / f"log-{threads}.tsv",
         }
         extra = [str(files.get(option, option)) for option in case.extra]
+        if case.repeated_flash:
+            extra += ["--stats", str(scratch / "second.stats")]
         encode(setup["encoder"], cut, stream, recon, qp, threads, extra)
+        if case.repeated_flash:
+            first = detected_cuts(scratch / "pass.stats")
+            second = detected_cuts(scratch / "second.stats")
+            if first != {4, 6} or second:
+                return Outcome(conformance.FAIL, [f"{label}: flash cuts {first} then {second}, expected 4,6 then none"])
         streams.append((stream.read_bytes(), recon.read_bytes()))
         outputs.append([files[name].read_bytes() for name in ("{map_out}", "{log}") if name in case.extra])
     if any(other[0] != streams[0][0] for other in streams[1:]):

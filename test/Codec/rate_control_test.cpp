@@ -489,6 +489,12 @@ void two_pass_divides_by_complexity() {
     records.back().display_order = 0;
     CHECK(!valid_first_pass(config, BitDepth::Ten));
     records.back().display_order = 32;
+    records.back().stats.intra_cost = INT64_MAX;
+    CHECK(!valid_first_pass(config, BitDepth::Ten));
+    records.back().stats.intra_cost = 0;
+    records.back().stats.intra_blocks = model_blocks + 1;
+    CHECK(!valid_first_pass(config, BitDepth::Ten));
+    records.back().stats.intra_blocks = 0;
     records.back().bits = -8;
     CHECK(!valid_first_pass(config, BitDepth::Ten));
 }
