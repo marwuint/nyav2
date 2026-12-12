@@ -293,6 +293,7 @@ struct BlockFeatures {
     int above_joint_mode = 0;
     BlockSize left_size = BlockSize::Invalid;
     BlockSize above_size = BlockSize::Invalid;
+    bool separate_chroma = false;
     // The source samples of the block: luma, then U and V unless the picture is monochrome.
     std::array<ConstPlaneView, 3> source{};
 };
@@ -496,6 +497,8 @@ struct SubpelRefinement {
 };
 
 [[nodiscard]] SubpelRefinement subpel_refinement(PictureFeatures const& speed);
+
+[[nodiscard]] bool allow_large_blocks(PictureFeatures const& speed);
 
 // The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
 // none of the tools below is `Plain`: one reference, or two averaged with equal weights.

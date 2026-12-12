@@ -2,6 +2,7 @@
 #include "Codec/decision_log.hpp"
 #include "Codec/decision_map.hpp"
 #include "Codec/mode_decision.hpp"
+#include "Codec/picture_control.hpp"
 #include "Pipeline/encoder.hpp"
 #include "check.hpp"
 
@@ -1534,9 +1535,29 @@ void the_search_picks_secondary_transforms_on_rings() {
     CHECK(total_cost(on) * 50 < total_cost(off) * 49);
 }
 
+void motion_banks_follow_the_inter_grid() {
+    EncoderConfig config;
+    config.width = 640;
+    config.height = 288;
+    config.superblock_size = 256;
+    config.tile_columns = 2;
+    config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
+    config.inter_tools.warp_mv = nyav2::ToolSwitch::On;
+    auto const sequence = nyav2::SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (sequence) {
+        nyav2::DecisionContexts const contexts(*sequence);
+        // Three intra rows need two entropy states per tile column. Only
+        // the two inter rows need the shared motion and warp banks.
+        CHECK(contexts.entropy.size() == 12);
+        CHECK(contexts.banks.size() == 4);
+    }
+}
+
 } // namespace
 
 int main() {
+    motion_banks_follow_the_inter_grid();
     luma_modes_cost_the_same_whatever_came_before();
     chroma_modes_cost_the_same_whatever_came_before();
     a_wider_partition_set_never_costs_more();

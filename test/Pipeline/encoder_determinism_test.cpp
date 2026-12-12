@@ -894,6 +894,18 @@ int main() {
     EncoderConfig transforms = with_features(transform_tools, false);
     transforms.enable_inter_ddt = true;
     identical_for_every_thread_count("transform tools", transforms, 9);
+    constexpr std::array large{"large_blocks=2"};
+    EncoderConfig blocks = with_features(large, false);
+    blocks.superblock_size = 128;
+    identical_for_every_thread_count("128-wide blocks", blocks, 9);
+    blocks.superblock_size = 256;
+    blocks.height = 264;
+    blocks.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
+    blocks.inter_tools.warp_mv = nyav2::ToolSwitch::On;
+    identical_for_every_thread_count("256-wide superblocks", blocks, 9);
+    EncoderConfig dual = hierarchical();
+    dual.sdp = 3;
+    identical_for_every_thread_count("separate chroma trees", dual, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
     identical_for_every_thread_count(
         "derived tools and frame choices",

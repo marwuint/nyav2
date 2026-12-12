@@ -10,6 +10,7 @@
 #include "Globals/contracts.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <inplace_vector>
 #include <utility>
@@ -18,8 +19,8 @@
 // (EncDec) and the tile writer (EntropyCoding) both walk a superblock with these functions,
 // so the decisions one stage records are the ones the other replays.
 //
-// Semi-decoupled partitioning is off in every sequence the encoder writes, so one shared
-// partition tree carries luma and chroma.
+// The shared tree uses walk_partition. For SDP the search saves the interleaved
+// nodes of both trees in their coding order.
 
 namespace nyav2 {
 
@@ -80,8 +81,8 @@ struct TileMiBounds {
 }
 
 // The root of the partition tree of superblock (sb_row, sb_col) in a frame that is intra
-// (FrameIsIntra) or not. Extended SDP is off, so every block of an inter frame lies in
-// MIXED_REGION, where no partition makes 4x4 parts.
+// (FrameIsIntra) or not. An inter picture starts in MIXED_REGION, which
+// excludes partitions with 4x4 parts.
 [[nodiscard]] inline PartitionBlock superblock_root(
     SequenceControl const& sequence,
     bool frame_is_intra,
@@ -166,13 +167,20 @@ struct TxBlockPlace {
     bool allow_corners = true;
 };
 
-// True for the blocks the encoder codes: at most 64x64 (one transform chunk), carrying their
+// AV2 spec 5.20.6.3, the sizes above a single transform chunk that fit in 128x128.
+[[nodiscard]] constexpr bool large_block(BlockSize size) {
+    return size >= BlockSize::Block64x128 && size <= BlockSize::Block128x128;
+}
+
+// True for the blocks the encoder codes: at most 128x128, carrying their
 // own chroma, and inside the 4x4 grid of the picture.
 [[nodiscard]] inline bool is_coded_block(
     PartitionPicture const& picture,
     PartitionBlock const& block
 ) {
-    return is_valid(block.size) && block_width(block.size) <= 64 && block_height(block.size) <= 64
+    return is_valid(block.size) && block_width(block.size) <= 128 && block_height(block.size) <= 128
+           && (!large_block(block.size) || picture.monochrome
+               || is_valid(subsampled_size(block.size, picture.ss_x, picture.ss_y)))
            && block.chroma.has_chroma && !block.chroma.chroma_offset
            && block.mi_row + block_height_mi(block.size) <= picture.mi_rows
            && block.mi_col + block_width_mi(block.size) <= picture.mi_cols;
@@ -194,7 +202,7 @@ void for_each_plane_tx_block(
     int const ss_y = plane == 0 ? 0 : picture.ss_y;
     int const x0 = (block.mi_col * 4) / (1 + ss_x);
     int const y0 = (block.mi_row * 4) / (1 + ss_y);
-    if (plane == 0) {
+    if (plane == 0 && !large_block(block.size)) {
         TxPartitionBlocks const blocks =
             tx_partition_blocks(luma_partition, max_rect_tx_size(block.size));
         bool const middle =
@@ -218,7 +226,7 @@ void for_each_plane_tx_block(
         return;
     }
     BlockSize const plane_size = subsampled_size(block.size, ss_x, ss_y);
-    TxSize const tx = chroma_tx_size(block.size, ss_x, ss_y, false);
+    TxSize const tx = max_rect_tx_size(plane_size);
     int index = 0;
     for (int y = 0; y < block_height(plane_size); y += tx_height(tx)) {
         for (int x = 0; x < block_width(plane_size); x += tx_width(tx)) {
@@ -238,6 +246,40 @@ void for_each_plane_tx_block(
     }
 }
 
+// AV2 spec 5.20.7.23. Above 64, tx_do_partition is inferred to be zero. Each
+// 64x64 chunk carries Y then U and V. Along a subsampled axis a chroma transform
+// covers two chunks and is parsed with the first.
+template<typename Visit>
+void for_each_large_tx_block(
+    PartitionPicture const& picture,
+    PartitionBlock const& block,
+    Visit&& visit
+) NY_PRE(large_block(block.size)) {
+    std::array<int, 3> index{};
+    for (int y = 0; y < block_height(block.size); y += 64) {
+        for (int x = 0; x < block_width(block.size); x += 64) {
+            for (int plane = 0; plane < (picture.monochrome ? 1 : 3); ++plane) {
+                int const sx = plane == 0 ? 0 : picture.ss_x;
+                int const sy = plane == 0 ? 0 : picture.ss_y;
+                if ((sx && x != 0) || (sy && y != 0)) {
+                    continue;
+                }
+                visit(
+                    TxBlockPlace{
+                        .plane = plane,
+                        .size = max_rect_tx_size(subsampled_size(block.size, sx, sy)),
+                        .x = ((block.mi_col * 4) + x) / (1 + sx),
+                        .y = ((block.mi_row * 4) + y) / (1 + sy),
+                        .row_off = y / (4 * (1 + sy)),
+                        .col_off = x / (4 * (1 + sx)),
+                        .index = index[static_cast<size_t>(plane)]++,
+                    }
+                );
+            }
+        }
+    }
+}
+
 // Every transform block in coding order. AV2 5.20.7.24 interleaves U and V when
 // the block allows cross-chroma transforms, including where the angle is zero.
 template<typename Visit>
@@ -248,8 +290,18 @@ void for_each_tx_block(
     Visit&& visit,
     bool paired = false
 ) NY_PRE(is_coded_block(picture, block)) {
-    if (paired) {
+    if (large_block(block.size)) {
+        NY_ASSERT(luma_partition == TxPartition::None);
+        for_each_large_tx_block(picture, block, visit);
+        return;
+    }
+    if (block.tree_type != TreeType::Chroma) {
         for_each_plane_tx_block(picture, block, 0, luma_partition, visit);
+    }
+    if (picture.monochrome || block.tree_type == TreeType::Luma) {
+        return;
+    }
+    if (paired) {
         for_each_plane_tx_block(picture, block, 1, luma_partition, [&](TxBlockPlace place) {
             visit(place);
             place.plane = 2;
@@ -257,8 +309,7 @@ void for_each_tx_block(
         });
         return;
     }
-    int const planes = picture.monochrome ? 1 : 3;
-    for (int plane = 0; plane < planes; ++plane) {
+    for (int plane = 1; plane < 3; ++plane) {
         for_each_plane_tx_block(picture, block, plane, luma_partition, visit);
     }
 }

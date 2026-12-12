@@ -359,8 +359,11 @@ LumaModeCandidates MapPolicy::luma_modes(LumaModeFeatures const& features) const
 ChromaModeCandidates MapPolicy::chroma_modes(ChromaModeFeatures const& features) const {
     DecisionMap const* const map = usable_map(features.block.picture);
     if (map != nullptr) {
-        if (DecisionAnswer const* const exact =
-                map->find(block_key(DecisionKind::ChromaMode, features.block.rect))) {
+        if (DecisionAnswer const* const exact = map->find(block_key(
+                DecisionKind::ChromaMode,
+                features.block.rect,
+                static_cast<uint16_t>(features.block.separate_chroma)
+            ))) {
             ChromaModeCandidates out;
             copy_hints(*exact, out);
             for (uint8_t const value : exact->candidates) {
@@ -377,8 +380,11 @@ ChromaModeCandidates MapPolicy::chroma_modes(ChromaModeFeatures const& features)
 CflCandidates MapPolicy::cfl_choices(CflFeatures const& features) const {
     DecisionMap const* const map = usable_map(features.block.picture);
     if (map != nullptr) {
-        if (DecisionAnswer const* const exact =
-                map->find(block_key(DecisionKind::Cfl, features.block.rect))) {
+        if (DecisionAnswer const* const exact = map->find(block_key(
+                DecisionKind::Cfl,
+                features.block.rect,
+                static_cast<uint16_t>(features.block.separate_chroma)
+            ))) {
             return cfl_choices_of(*exact);
         }
     }

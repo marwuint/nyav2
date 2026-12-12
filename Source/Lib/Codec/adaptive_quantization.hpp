@@ -21,6 +21,7 @@ void balance_offsets(
 );
 
 // Add the activity term to any lookahead offsets before decision maps take precedence.
+// Pass the analysis grid so the probes can be grouped by coded superblock.
 void adaptive_quantization(SequenceControl const& sequence, PictureControl& picture);
 
 } // namespace nyav2

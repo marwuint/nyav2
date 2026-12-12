@@ -155,6 +155,7 @@ struct LoopFilterState {
 
     void recycle();
 
+    bool intra_sdp = false;
     LoopFilterTiles tiles;
     LoopFilterFacts facts;
     LoopFilterParams params;
@@ -170,6 +171,8 @@ struct LoopFilterState {
     std::vector<Sample> gdf_above;
     std::vector<Sample> gdf_below;
     int gdf_stripes = 0;
+    // Disjoint workspaces for the CCSO rows in flight, shared by both frame grids.
+    std::vector<Sample> ccso_scratch;
 };
 
 // The sequence has pictures whose feature levels search DfDeltaQ, or the CDEF strengths. The

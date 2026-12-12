@@ -307,6 +307,8 @@ struct EncoderConfig {
     int thread_count = 0;
     // 64, 128 or 256. 0: the preset decides.
     int superblock_size = 0;
+    // 0 off, 1 SDP, 2 extended SDP, 3 force eligible intra regions for testing.
+    int sdp = 0;
     int tile_columns = 1;
     int tile_rows = 1;
     // Highest instruction set the kernels may use: a level it includes. None: any the CPU runs.
@@ -338,6 +340,7 @@ enum class ConfigError : uint8_t {
     FirstPass,
     ThreadCount,
     SuperblockSize,
+    Sdp,
     TileCount,
     LoopFilter,
     Decisions,
@@ -408,9 +411,13 @@ class SequenceControl {
     // Block grid. Sizes are in 4x4 mode-info units unless the name says otherwise.
     // The superblock size the sequence header signals.
     BlockSize sequence_superblock_size = BlockSize::Block128x128;
-    // The superblocks the frames are coded in (SbSize, AV2 spec 5.18.2). Intra frames of a
-    // 256x256 sequence use 128x128 superblocks and inter frames 256x256 ones; the encoder codes
-    // every frame with one size, so only an all-intra sequence signals 256x256.
+
+    // AV2 spec 5.18.2. The base grid is also used for analysis, before picture types
+    // are known. A sequence signalling 256 has a second grid for inter pictures.
+    [[nodiscard]] SequenceControl const& for_frame(bool intra) const {
+        return !intra && inter_grid_ ? *inter_grid_ : *this;
+    }
+
     BlockSize superblock_size = BlockSize::Block128x128;
     int superblock_size_mi = 0;
     int mi_rows = 0;
@@ -425,6 +432,7 @@ class SequenceControl {
     LoopFilterConfig filters{};
 
     // The partition types the sequence header turns on.
+    int sdp = 0;
     bool ext_partitions = false;
     bool uneven_4way_partitions = false;
     // The intra and inter tools the sequence header turns on.
@@ -481,6 +489,7 @@ class SequenceControl {
     SequenceControl() = default;
 
     Preset preset_;
+    std::shared_ptr<SequenceControl const> inter_grid_;
 };
 
 } // namespace nyav2

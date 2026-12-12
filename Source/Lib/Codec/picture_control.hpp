@@ -20,6 +20,7 @@
 #include "Common/tx_size.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/inter_mode_writer.hpp"
+#include "Entropy/partition_writer.hpp"
 #include "Entropy/tx_writer.hpp"
 #include "Globals/contracts.hpp"
 #include "Inter/motion_field.hpp"
@@ -230,7 +231,18 @@ struct FrameSetup {
 };
 
 // Per-superblock results that later stages of the same picture read.
+// A node in the interleaved SDP walk. A chroma leaf in an extended
+// intra region has no partition symbol.
+struct SdpNode {
+    PartitionBlock block;
+    PartitionNeighbours neighbours;
+    PartitionType partition = PartitionType::None;
+    bool signal_region = false;
+    bool intra_region = false;
+};
+
 struct SuperblockState {
+    std::vector<SdpNode> sdp_nodes;
     // Mode decision, for entropy coding: the partition of every block of the superblock's
     // tree in the order `walk_partition` visits them, the end of block (`coded_eob`) of every
     // transform block in the order `for_each_tx_block` visits them, and the quantized

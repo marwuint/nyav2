@@ -25,7 +25,7 @@ namespace nyav2 {
 // nothing carries from one superblock to the next.
 class ModeDecisionScratch {
   public:
-    ModeDecisionScratch();
+    explicit ModeDecisionScratch(SequenceControl const& sequence);
     ModeDecisionScratch(ModeDecisionScratch&&) noexcept;
     ModeDecisionScratch& operator=(ModeDecisionScratch&&) noexcept;
     ModeDecisionScratch(ModeDecisionScratch const&) = delete;

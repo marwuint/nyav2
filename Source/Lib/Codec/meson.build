@@ -1,6 +1,7 @@
 nyav2_sources += files('candidate_policy.cpp')
 nyav2_sources += files('decision_log.cpp')
 nyav2_sources += files('decision_map.cpp')
+nyav2_sources += files('decision_large.cpp', 'decision_sdp.cpp')
 nyav2_sources += files('inter_frame.cpp')
 nyav2_sources += files('tip_field.cpp')
 nyav2_sources += files('tip_prediction.cpp')

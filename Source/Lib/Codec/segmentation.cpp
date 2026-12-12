@@ -115,19 +115,20 @@ void measure_segment_tile(
     for (int row = tile.sb_row_begin; row < tile.sb_row_end; ++row) {
         for (int col = tile.sb_col_begin; col < tile.sb_col_end; ++col) {
             auto const sb = static_cast<size_t>(sequence.superblock_index(row, col));
-            auto const& partitions = coding.superblocks[sb].partitions;
+            auto const& superblock = coding.superblocks[sb];
             auto const& q = picture.superblock_quantizers[sb];
             auto const* const id = std::ranges::find(aq_offsets, q.qindex - picture.qindex);
             NY_ASSERT(id != aq_offsets.end());
             size_t next = 0;
             auto choose = [&](PartitionBlock const&) {
-                return partitions[next++];
+                return superblock.partitions[next++];
             };
             auto leaf = [&](PartitionBlock const& place) {
                 auto const* info =
                     coding.mode_info.find(PlaneGroup::Luma, place.mi_row, place.mi_col);
                 NY_ASSERT(info != nullptr);
                 IntraBlockSyntax block;
+                block.tree = place.tree_type;
                 block.mi_row = place.mi_row;
                 block.mi_col = place.mi_col;
                 block.size = place.size;
@@ -168,6 +169,16 @@ void measure_segment_tile(
                 }
                 costs.temporal += predicted.rate().value;
             };
+            // Separate trees carry segment ids only on the luma walk.
+            if (!superblock.sdp_nodes.empty()) {
+                for (SdpNode const& node : superblock.sdp_nodes) {
+                    if (node.partition == PartitionType::None
+                        && node.block.tree_type != TreeType::Chroma) {
+                        leaf(node.block);
+                    }
+                }
+                continue;
+            }
             walk_partition(
                 partition_picture(sequence),
                 superblock_root(sequence, picture.is_intra(), row, col),

@@ -738,9 +738,10 @@ int64_t SuperblockSearch::inter_luma_satd(PartitionBlock const& block) const {
 }
 
 int64_t SuperblockSearch::code_inter_skip(PartitionBlock const& block) {
+    int const planes = block.tree_type == TreeType::Luma ? 1 : planes_;
     int64_t sse = 0;
     BlockRect const rect{.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size};
-    for (int plane = 0; plane < planes_; ++plane) {
+    for (int plane = 0; plane < planes; ++plane) {
         auto const p = static_cast<size_t>(plane);
         PlaneRect const area = plane_area(rect, plane);
         ConstPlaneView const prediction = inter_prediction(block, plane);
@@ -781,7 +782,9 @@ int64_t SuperblockSearch::code_inter_skip(PartitionBlock const& block) {
             block,
             TxPartition::None,
             [&](TxBlockPlace const& place) {
-                record_filter_tx(sequence_, coding_.filters.facts, place, 0);
+                if (place.plane < planes) {
+                    record_filter_tx(sequence_, coding_.filters.facts, place, 0);
+                }
             }
         );
     }
