@@ -842,6 +842,21 @@ int main() {
     the_decision_models_reach_the_search();
     the_lambda_factors_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);
+    identical_for_every_thread_count(
+        "ccso search",
+        with_features(std::array{"ccso_level=3"}, false),
+        9
+    );
+    identical_for_every_thread_count(
+        "restoration search",
+        with_features(std::array{"restoration_level=3"}, false),
+        9
+    );
+    identical_for_every_thread_count(
+        "gdf search",
+        with_features(std::array{"gdf_level=3"}, false),
+        9
+    );
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     // The filter searches: their statistics passes run rows of a picture at the same time, and
     // an inter picture starts from the offsets of a reference.

@@ -199,7 +199,8 @@ void filter_unit(
     GdfPicture const& picture,
     Stripe const& stripe,
     UnitColumns const& columns,
-    GdfScratch& scratch
+    GdfScratch& scratch,
+    GdfAnalysis const* analysis
 ) {
     int const x = columns.x;
     int const width = columns.width;
@@ -230,6 +231,20 @@ void filter_unit(
     features.cls = GdfClassView{scratch.cls.data(), group_width, group_width, group_height};
     params.kernels.lap_and_cls(window, params.depth, features);
     ResidualView const err{scratch.err.data(), width, width, height};
+    if (analysis != nullptr) {
+        for (int qc = analysis->first_qc; qc < analysis->end_qc; ++qc) {
+            params.kernels.inference(
+                window,
+                params.depth,
+                params.qp_idx + qc,
+                params.ref_dst_idx,
+                features,
+                err
+            );
+            analysis->observe(qc, x, stripe.first_row, err);
+        }
+        return;
+    }
     params.kernels
         .inference(window, params.depth, params.qp_idx, params.ref_dst_idx, features, err);
     compensate(
@@ -363,12 +378,15 @@ GdfRowAccess gdf_row_access(
     return access;
 }
 
-void gdf_filter_rows(
+namespace {
+
+void process_gdf_rows(
     GdfFrameParams const& params,
     GdfPicture const& picture,
     int sb_size,
     int first_sb_row,
-    int sb_row_count
+    int sb_row_count,
+    GdfAnalysis const* analysis
 ) {
     GdfScratch scratch;
     for_each_stripe(
@@ -391,12 +409,35 @@ void gdf_filter_rows(
                         picture,
                         stripe,
                         {.x = x, .width = std::min(gdf_unit_width, right - x), .across = across},
-                        scratch
+                        scratch,
+                        analysis
                     );
                 }
             }
         }
     );
+}
+
+} // namespace
+
+void gdf_filter_rows(
+    GdfFrameParams const& params,
+    GdfPicture const& picture,
+    int sb_size,
+    int first_sb_row,
+    int sb_row_count
+) {
+    process_gdf_rows(params, picture, sb_size, first_sb_row, sb_row_count, nullptr);
+}
+
+void gdf_analyze_row(
+    GdfFrameParams const& params,
+    GdfPicture const& picture,
+    int sb_size,
+    int row,
+    GdfAnalysis const& analysis
+) {
+    process_gdf_rows(params, picture, sb_size, row, 1, &analysis);
 }
 
 void gdf_filter_frame(GdfFrameParams const& params, GdfPicture const& picture, int sb_size) {

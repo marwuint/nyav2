@@ -153,7 +153,7 @@ class TileWriter {
                     LrUnit const& unit = units.unit(row, col);
                     RestorationUnitSyntax const syntax{
                         .frame_type = units.frame_type,
-                        .frame_filters_on = false,
+                        .frame_filters_on = units.frame_filters_on,
                         .type = unit.type,
                         .coeffs = std::span{unit.filter}.first(coeff_count),
                         .reference = bank_.find(plane, unit.filter).value_or(0),
