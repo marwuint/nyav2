@@ -46,20 +46,22 @@ int scan_end_scaled(
 ) {
     size_t const n = scaled.size();
     __m512i const limit = _mm512_set1_epi64(threshold);
-    __m512i const one = _mm512_set1_epi64(1);
-    // The largest `iscan + 1` of a position that reaches the threshold.
-    __m512i best = _mm512_setzero_si512();
-    for (size_t i = 0; i < n; i += 8) {
+    // Keep scan indices in their original 16-bit lanes. A lane that never
+    // reaches the threshold contributes -1, so only the final maximum needs +1.
+    __m128i best = _mm_set1_epi16(-1);
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __mmask8 const reaches = _mm512_cmpge_epi64_mask(zz_loadu_512(scaled.data() + i), limit);
+        best = _mm_mask_max_epi16(best, reaches, best, xx_loadu_128(iscan.data() + i));
+    }
+    if (i < n) {
         __mmask8 const live = rounding_live(n, i);
         __m512i const value = _mm512_maskz_loadu_epi64(live, scaled.data() + i);
         __mmask8 const reaches = _mm512_mask_cmpge_epi64_mask(live, value, limit);
-        __m512i const next = _mm512_add_epi64(
-            _mm512_cvtepu16_epi64(_mm_maskz_loadu_epi16(live, iscan.data() + i)),
-            one
-        );
-        best = _mm512_mask_max_epu64(best, reaches, best, next);
+        best =
+            _mm_mask_max_epi16(best, reaches, best, _mm_maskz_loadu_epi16(live, iscan.data() + i));
     }
-    return static_cast<int>(_mm512_reduce_max_epu64(best));
+    return static_cast<int>(_mm512_reduce_max_epi64(_mm512_cvtepi16_epi64(best))) + 1;
 }
 
 void round_tcq_levels(
