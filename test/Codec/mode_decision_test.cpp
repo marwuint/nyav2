@@ -1565,10 +1565,10 @@ void the_search_picks_secondary_transforms_on_rings() {
 // Inspect the leaves the writer receives. A decodable stream alone would
 // also pass if the search silently stopped trying 128x128 blocks.
 void large_leaves_follow_the_picture_grid() {
-    for (int side : {64, 128, 256}) {
-        for (int tiles : {1, 2}) {
+    for (int const side : {64, 128, 256}) {
+        for (int const tiles : {1, 2}) {
             int const extent = tiles == 1 ? 128 : 264;
-            for (uint8_t level : {uint8_t{0}, uint8_t{2}}) {
+            for (uint8_t const level : {uint8_t{0}, uint8_t{2}}) {
                 EncoderConfig config = all_intra(extent, extent);
                 config.intra_period = 0;
                 config.preset = 12;
@@ -1590,7 +1590,7 @@ void large_leaves_follow_the_picture_grid() {
                         BlockSize::Block128x128,
                         &nyav2::BlockModeInfo::size
                     );
-                    int const whole = level == 2 && side >= 128 ? extent / 128 : 0;
+                    ptrdiff_t const whole = level == 2 && side >= 128 ? extent / 128 : 0;
                     CHECK(large == whole * whole);
                 }
             }
