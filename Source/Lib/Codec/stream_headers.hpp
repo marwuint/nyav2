@@ -22,7 +22,8 @@ namespace nyav2 {
 // screen tools and enabling FSC with intra IDTX when configured. TCQ or parity
 // hiding follows `sequence.decisions.coefficient_tool`. Inter secondary transforms,
 // inter DDT, chroma transform types and CCTX follow their sequence switches.
-// Semi-decoupled partitions and film grain stay off.
+// The SDP level enables separate chroma trees and their extension to inter
+// pictures. Film grain stays off.
 // Inter frames name their references explicitly in 8 slots. Inter-intra and TIP
 // follow the inter tools. BRU and frame size changes with reference scaling are
 // off. No frame is a bridge or RAS frame.

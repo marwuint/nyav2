@@ -126,6 +126,15 @@ def check(encoder: Path, avm: Path, dav2d: Path) -> None:
             ])
             if len(copies[0][0]) >= len(stream.read_bytes()):
                 raise AssertionError("no saving on repeated patches")
+            # With separate trees the skipped copy covers luma only. Chroma
+            # still needs a mode, coefficients and its own neighbour contexts.
+            encode(encoder, clip, stream, recon, 125, 1, [
+                "--screen-content", "force", "--intrabc", "1", "--palette", "0",
+                "--keyint", "1", "--preset", "8", "--sb-size", "64", "--sdp", "1",
+            ])
+            errors = judge(stream, recon, fmt, decoders, scratch)
+            if errors:
+                raise AssertionError(errors)
             for mode, threads, palette in (("force", 1, "1"), ("auto", 4, "1"), ("force", 1, "0"), ("off", 1, "0")):
                 stream = scratch / f"{mode}.ivf"
                 recon = scratch / f"{mode}.yuv"

@@ -89,6 +89,7 @@ class SymbolCounter {
     }
 
     [[nodiscard]] Rate partition(FrameContext& fc, PartitionSyntax const& syntax);
+    [[nodiscard]] Rate region(FrameContext& fc, BlockSize size, bool intra);
     [[nodiscard]] Rate intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax);
     [[nodiscard]] Rate inter_frame_mode_info(FrameContext& fc, InterBlockSyntax const& syntax);
     [[nodiscard]] Rate palette_tokens(
@@ -126,6 +127,7 @@ class ExactRateModel final : public RateModel {
 
     void set_context(FrameContext& fc) override;
     [[nodiscard]] Rate partition(PartitionSyntax const& syntax) override;
+    [[nodiscard]] Rate region(BlockSize size, bool intra);
     [[nodiscard]] Rate intra_mode_info(IntraBlockSyntax const& syntax) override;
     // Restores the whole state: the inter syntax adapts too many members to list.
     [[nodiscard]] Rate inter_frame_mode_info(InterBlockSyntax const& syntax) override;

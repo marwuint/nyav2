@@ -189,8 +189,9 @@ struct RestorationShifts {
 };
 
 [[nodiscard]] RestorationShifts restoration_shifts(SequenceControl const& sequence) {
-    // use_quarter_size exists for 64x64 superblocks only.
-    uint8_t const max_shift = sequence.superblock_size == BlockSize::Block64x64 ? 3 : 2;
+    // AV2 spec 5.18.7.11. A 256x256 superblock has only use_half_size.
+    int const sb_log2 = std::countr_zero(static_cast<unsigned>(superblock_samples(sequence)));
+    auto const max_shift = static_cast<uint8_t>(9 - sb_log2);
     int const max_ss = std::max(subsampling_x(sequence.format), subsampling_y(sequence.format));
     int const min_chroma = asr(64, subsampling_y(sequence.format));
     uint8_t chroma = max_shift;
@@ -311,9 +312,9 @@ void save_gdf_rows(
         return delta;
     });
     params.chroma_ac_delta = {sequence.decisions.offsets.u_ac, sequence.decisions.offsets.v_ac};
-    // allow_df_sub_pu is 0 in intra frames; enable_sdp is off.
+    // No prediction subblocks. A separate chroma tree has no skip flags.
     params.sub_pu_edges = false;
-    params.intra_sdp = false;
+    params.intra_sdp = state.intra_sdp;
     params.tiles_independent = sequence.filters.independent_tiles;
     params.tile_col_starts = state.tiles.mi_col_starts16;
     params.tile_row_starts = state.tiles.mi_row_starts16;
@@ -972,6 +973,14 @@ LoopFilterState::LoopFilterState(SequenceControl const& sequence, Picture cdef_f
     size_t const boundary = area(gdf_stripes * gdf_boundary_rows, coded_width(sequence));
     gdf_above.resize(boundary);
     gdf_below.resize(boundary);
+    if (sequence.filters.ccso || filter_levels(sequence.picture_features({}), true).ccso != 0
+        || filter_levels(sequence.picture_features({.is_intra = false}), true).ccso != 0) {
+        auto const samples = [](SequenceControl const& grid) {
+            int const log2 = std::countr_zero(static_cast<unsigned>(superblock_samples(grid)));
+            return static_cast<size_t>(grid.sb_rows) * ccso_scratch_size(log2);
+        };
+        ccso_scratch.resize(std::max(samples(sequence), samples(sequence.for_frame(false))));
+    }
 }
 
 void LoopFilterState::recycle() {
@@ -997,6 +1006,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     LoopFilterState& state = picture.coding->filters;
     LoopFilterParams& params = state.params;
     LoopFilterConfig const& config = sequence.filters;
+    state.intra_sdp = sequence.sdp != 0 && picture.is_intra();
     FilterLevels const levels = filter_levels(picture.features, picture.plan.is_reference);
     params.reset();
     state.search.reset();
@@ -1315,7 +1325,9 @@ void ccso_superblock_row(SequenceControl const& sequence, PictureControl& pictur
             .lossless = std::nullopt,
         };
     }
-    std::vector<Sample> scratch(ccso_scratch_size(frame.geometry.sb_log2));
+    size_t const count = ccso_scratch_size(frame.geometry.sb_log2);
+    auto const scratch =
+        std::span{state.ccso_scratch}.subspan(static_cast<size_t>(sb_row) * count, count);
     ccso_filter_rows(frame, planes, sb_row, sb_row + 1, scratch);
 }
 

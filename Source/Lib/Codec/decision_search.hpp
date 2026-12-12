@@ -97,8 +97,8 @@ namespace nyav2 {
 
 namespace decision {
 
-// Pictures are coded in superblocks of at most 128x128.
-inline constexpr int max_sb_mi = 32;
+// Inter pictures may use 256x256 superblocks. Prediction is at most 128x128.
+inline constexpr int max_sb_mi = 64;
 inline constexpr size_t max_block_samples = size_t{128} * 128;
 // Mode grids carry a border row above and a border column left of the superblock.
 inline constexpr int grid_stride = max_sb_mi + 1;
@@ -158,7 +158,6 @@ inline constexpr size_t tx_choice_capacity = tx_type_count + (2 * ist_choice_cou
 // The dead zone of plain rounding, in 1/256 of a quantizer step (`RoundingOffsets`): a level is
 // rounded up from 256 - offset 256ths of the way to it.
 inline constexpr uint8_t plain_rounding_offset = 96;
-inline constexpr size_t cache_cells = size_t{max_sb_mi} * max_sb_mi * block_size_count;
 
 inline FullPolicy const full_policy{};
 
@@ -455,27 +454,36 @@ struct ModeDecisionScratch::Buffers {
         uint32_t stamp_ = 1;
     };
 
-    Buffers()
+    Buffers(size_t side, ChromaFormat format)
         : tables(std::make_unique<CoeffRateTables>())
         , estimated(*tables)
         , frozen(std::make_unique<FrameContext>())
-        , cache_slot(decision::cache_cells)
-        , cache_stamp(decision::cache_cells)
-        , sums(size_t{decision::max_sb_mi} * decision::max_sb_mi)
+        , cache_slot(side * decision::max_sb_mi * block_size_count)
+        , cache_stamp(cache_slot.size())
+        , sums(side * decision::max_sb_mi)
         , type_coeffs(tx_type_count * decision::max_coded_coeffs)
         , rdoq(std::make_unique<RdoqWorkspace>())
         , inter(std::make_unique_for_overwrite<InterWorkspace>())
         , area_motion(size_t{max_motion_areas} * motion_square_count) {
-        // Enough for the deepest partition path without growing: every level saves at most
-        // the superblock's area of each plane, and the stack holds a few levels per depth.
+        // A 256x256 root is saved twice. Each split at least halves the
+        // area. A leaf (up to 128x128) has its own mode checkpoints, so
+        // allow more levels of full-sized copies for the smaller roots.
+        size_t const units = side * side;
+        size_t const capacity = (side == decision::max_sb_mi ? 4 : 6) * units;
         for (StateStack* stack : {&saved, &best}) {
-            stack->samples.reserve(size_t{16} * 128 * 128 * 3);
-            stack->context.reserve(64 * sizeof(BlockContext));
-            stack->units.reserve(size_t{16} * decision::max_sb_mi * decision::max_sb_mi);
-            stack->motion.reserve(4096);
-            stack->banks.reserve(256);
+            stack->checkpoints.reserve(24);
+            stack->samples.reserve(capacity * 16 * 3);
+            stack->context.reserve(16 * sizeof(BlockContext));
+            stack->units.reserve(capacity);
+            stack->motion.reserve(capacity);
+            stack->banks.reserve(24);
         }
-        nodes.reserve(4096);
+        // Enumerating the distinct (position, size) pairs reachable by
+        // every partition gives at most 9.5 per 4x4 unit in 4:4:4, 3.9 in
+        // 4:2:2 and 1.71 in 4:2:0. Chroma sharing is excluded in search.
+        size_t const subsampled = format == ChromaFormat::Yuv422 ? 4 : 2;
+        size_t const per_unit = format == ChromaFormat::Yuv444 ? 10 : subsampled;
+        nodes.reserve(per_unit * units);
         for (std::vector<Sample>& plane : inter_prediction) {
             plane.resize(decision::max_block_samples);
         }
@@ -793,6 +801,7 @@ class SuperblockSearch {
 
     [[nodiscard]] static uint16_t mi16(int value);
 
+    [[nodiscard]] size_t row_slot(int sb_row) const;
     [[nodiscard]] size_t entropy_slot(int sb_row, bool start) const;
 
     [[nodiscard]] FrameContext& running();
@@ -1490,6 +1499,18 @@ class SuperblockSearch {
         bool has_coefficients = true;
     };
 
+    // AV2 spec 5.20.3.1. The committed luma layout seeds a chroma tree.
+    RdCost apply_sdp(PartitionBlock block, bool extended);
+    RdCost sdp_chroma(PartitionBlock block);
+    RdCost chroma_tree(PartitionBlock const& block, bool replay);
+    void finish_chroma(PartitionBlock const& block, ChromaChoice const& choice);
+    [[nodiscard]] bool follows_luma(PartitionBlock const& block) const;
+    [[nodiscard]] bool intra_subtree(PartitionBlock const& block) const;
+    RdCost sdp_luma(PartitionBlock const& block, LeafDecision leaf);
+
+    RdCost search_large(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
+    RdCost code_large(PartitionBlock const& block, LeafOutcome& out);
+
     [[nodiscard]] IntrabcSyntax copy_syntax(PartitionBlock const& block, Mv mv) const;
     [[nodiscard]] Mv find_copy(PartitionBlock const& block) const;
     RdCost code_copy(PartitionBlock const& block, LeafDecision const& leaf);
@@ -1877,7 +1898,7 @@ class SuperblockSearch {
     // other partition whose parts inside the picture each carry their own chroma.
     [[nodiscard]] PartitionSet legal_partitions(PartitionBlock const& block) const;
 
-    // The partition search recurses over the partition tree, at most six levels from a 128x128
+    // The partition search recurses over the partition tree, from a 256x256
     // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
     // and best by hand.
 

@@ -388,7 +388,7 @@ void tpl_superblock_priors(
     if (bounded) {
         int const headroom =
             std::min(picture.qindex - 1, max_qindex(sequence.bit_depth) - picture.qindex);
-        balance_offsets(priors, headroom, stats.sb_limits);
+        balance_offsets(priors, headroom, std::span{stats.sb_limits}.first(priors.size()));
     }
 }
 

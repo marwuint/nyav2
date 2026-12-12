@@ -106,7 +106,8 @@ class RateControl final : public ParallelStage {
                 picture.digest = digest_mix(picture.digest, sum);
             }
         }
-        tpl_superblock_priors(sequence_, picture, picture.superblock_priors);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        tpl_superblock_priors(grid, picture, picture.superblock_priors);
         adaptive_quantization(sequence_, picture);
         for (SuperblockCell const& cell : picture.superblock_priors) {
             picture.digest = digest_mix(
@@ -134,7 +135,8 @@ class ModeDecisionConfiguration final : public ParallelStage {
         }) {}
 
     void run_unit(PictureControl& picture, int /*row*/, int /*col*/) const override {
-        load_frame_cdfs(sequence_, picture);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        load_frame_cdfs(grid, picture);
         {
             PoolPtr<Scratch> scratch = scratch_.try_acquire();
             NY_ASSERT(static_cast<bool>(scratch));
@@ -145,12 +147,12 @@ class ModeDecisionConfiguration final : public ParallelStage {
                     scratch->motion.emplace();
                 }
                 picture.frame.inter.interpolation_filter =
-                    choose_interpolation_filter(sequence_, picture, *scratch->motion);
+                    choose_interpolation_filter(grid, picture, *scratch->motion);
             }
-            prepare_mode_decision(sequence_, picture, scratch->field);
+            prepare_mode_decision(grid, picture, scratch->field);
         }
-        prepare_superblock_quantizers(sequence_, picture);
-        choose_loop_filters(sequence_, picture);
+        prepare_superblock_quantizers(grid, picture);
+        choose_loop_filters(grid, picture);
         PictureFeatures const& features = picture.features;
         for (uint8_t const level : {
                  features.ext_partition_level,
@@ -189,14 +191,15 @@ class EncDec final : public ParallelStage {
     explicit EncDec(SequenceControl const& sequence)
         : sequence_(sequence)
         // One per worker, and one for a caller that helps.
-        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [](size_t) {
-            return ModeDecisionScratch();
+        , scratch_(static_cast<size_t>(sequence.thread_count) + 1, [&sequence](size_t) {
+            return ModeDecisionScratch(sequence);
         }) {}
 
-    [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
         return {
-            .rows = sequence_.sb_rows,
-            .cols = sequence_.sb_cols,
+            .rows = grid.sb_rows,
+            .cols = grid.sb_cols,
             .dependency = UnitDependency::Wavefront,
         };
     }
@@ -204,16 +207,18 @@ class EncDec final : public ParallelStage {
     void run_unit(PictureControl& picture, int row, int col) const override {
         PoolPtr<ModeDecisionScratch> scratch = scratch_.try_acquire();
         NY_ASSERT(static_cast<bool>(scratch));
-        decide_superblock(sequence_, picture, *scratch, row, col);
-        int const index = sequence_.superblock_index(row, col);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        decide_superblock(grid, picture, *scratch, row, col);
+        int const index = grid.superblock_index(row, col);
         picture.coding->superblocks[static_cast<size_t>(index)].digest =
             digest_mix(picture.digest, static_cast<uint64_t>(index));
     }
 
     // CurrentQIndex as the decoder derives it, which the deblocking filter reads.
     void finish(PictureControl& picture) const override {
-        choose_aq_segments(sequence_, picture);
-        settle_delta_q(sequence_, picture);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        choose_aq_segments(grid, picture);
+        settle_delta_q(grid, picture);
     }
 
   private:
@@ -229,13 +234,17 @@ class Deblock final : public ParallelStage {
     explicit Deblock(SequenceControl const& sequence)
         : sequence_(sequence) {}
 
-    [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
-        return {.rows = sequence_.sb_rows, .cols = 2, .dependency = UnitDependency::TwoPass};
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        return {
+            .rows = sequence_.for_frame(picture.is_intra()).sb_rows,
+            .cols = 2,
+            .dependency = UnitDependency::TwoPass,
+        };
     }
 
     void run_unit(PictureControl& picture, int row, int col) const override {
         EdgeDirection const edges = col == 0 ? EdgeDirection::Vertical : EdgeDirection::Horizontal;
-        deblock_superblock_row(sequence_, picture, edges, row);
+        deblock_superblock_row(sequence_.for_frame(picture.is_intra()), picture, edges, row);
     }
 
   private:
@@ -258,24 +267,26 @@ class FilterSearch final : public ParallelStage {
 
     [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
         return {
-            .rows = std::max(pass_.units(sequence_, picture), 1),
+            .rows = std::max(pass_.units(sequence_.for_frame(picture.is_intra()), picture), 1),
             .cols = 1,
             .dependency = UnitDependency::None,
         };
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        if (pass_.units(sequence_, picture) == 0) {
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        if (pass_.units(grid, picture) == 0) {
             return;
         }
         PoolPtr<FilterSearchScratch> scratch = scratch_.try_acquire();
         NY_ASSERT(static_cast<bool>(scratch));
-        pass_.measure(sequence_, picture, *scratch, row);
+        pass_.measure(grid, picture, *scratch, row);
     }
 
     void finish(PictureControl& picture) const override {
-        if (pass_.units(sequence_, picture) != 0) {
-            pass_.decide(sequence_, picture);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        if (pass_.units(grid, picture) != 0) {
+            pass_.decide(grid, picture);
         }
     }
 
@@ -299,7 +310,7 @@ class ParameterSearch final : public ParallelStage {
 
     [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
         auto const& search = picture.coding->filters.*Member;
-        return {.rows = search.level == 0 ? 1 : sequence_.sb_rows};
+        return {.rows = search.level == 0 ? 1 : sequence_.for_frame(picture.is_intra()).sb_rows};
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
@@ -307,17 +318,18 @@ class ParameterSearch final : public ParallelStage {
         if (search.level == 0) {
             return;
         }
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
         if constexpr (has_scratch) {
             auto scratch = scratch_.try_acquire();
             NY_ASSERT(static_cast<bool>(scratch));
-            search.measure(sequence_, picture, row, *scratch);
+            search.measure(grid, picture, row, *scratch);
         } else {
-            search.measure(sequence_, picture, row);
+            search.measure(grid, picture, row);
         }
     }
 
     void finish(PictureControl& picture) const override {
-        (picture.coding->filters.*Member).decide(sequence_, picture);
+        (picture.coding->filters.*Member).decide(sequence_.for_frame(picture.is_intra()), picture);
     }
 
   private:
@@ -336,12 +348,16 @@ class RowFilter : public ParallelStage {
         : sequence_(sequence)
         , filter_(filter) {}
 
-    [[nodiscard]] WorkShape shape(PictureControl const& /*picture*/) const override {
-        return {.rows = sequence_.sb_rows, .cols = 1, .dependency = UnitDependency::None};
+    [[nodiscard]] WorkShape shape(PictureControl const& picture) const override {
+        return {
+            .rows = sequence_.for_frame(picture.is_intra()).sb_rows,
+            .cols = 1,
+            .dependency = UnitDependency::None,
+        };
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        filter_(sequence_, picture, row);
+        filter_(sequence_.for_frame(picture.is_intra()), picture, row);
     }
 
   protected:
@@ -389,7 +405,7 @@ class Gdf final : public RowFilter {
         // In an all-intra stream the filters change no bit of the stream, so the digest holds
         // their output for the determinism test.
         if (sequence().inter_tools.tip && !picture.is_intra()) {
-            choose_tip_output(sequence(), picture);
+            choose_tip_output(sequence().for_frame(false), picture);
         }
         picture.digest = digest_samples(picture.digest, *picture.reconstruction);
         if (reconstructions_ != nullptr) {
@@ -402,7 +418,7 @@ class Gdf final : public RowFilter {
                 motion_kernels(*sequence().kernels)
             );
         }
-        save_motion_field(sequence(), picture);
+        save_motion_field(sequence().for_frame(picture.is_intra()), picture);
         picture.reference->publish_reconstruction(
             std::move(picture.reconstruction),
             picture.digest,
@@ -445,26 +461,27 @@ class EntropyCoding final : public ParallelStage {
     }
 
     void run_unit(PictureControl& picture, int row, int /*col*/) const override {
-        write_tile(sequence_, picture, row);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        write_tile(grid, picture, row);
         auto const tile = static_cast<size_t>(row);
         std::span const alternatives{picture.frame.primary_alternatives};
         for (size_t i = 0; i < alternatives.size(); ++i) {
-            picture.coding->tile_trial_bytes[tile][i] = static_cast<uint32_t>(
-                tile_bytes(sequence_, picture, row, alternatives[i].cdf_sources)
-            );
+            picture.coding->tile_trial_bytes[tile][i] =
+                static_cast<uint32_t>(tile_bytes(grid, picture, row, alternatives[i].cdf_sources));
         }
     }
 
     // The picture is coded: it gives back the coding state, lets go of its references, and
     // then publishes its saved CDFs, which tells the picture manager it is finished.
     void finish(PictureControl& picture) const override {
-        choose_primary_reference(picture);
-        write_temporal_unit(sequence_, picture);
+        SequenceControl const& grid = sequence_.for_frame(picture.is_intra());
+        choose_primary_reference(grid, picture);
+        write_temporal_unit(grid, picture);
         for (uint8_t const byte : picture.temporal_unit) {
             picture.digest = digest_mix(picture.digest, byte);
         }
-        keep_superblock_rates(sequence_, picture);
-        save_frame_cdfs(sequence_, picture);
+        keep_superblock_rates(grid, picture);
+        save_frame_cdfs(grid, picture);
         picture.coding.reset();
         picture.references.clear();
         picture.reference->set_coded_bits(8 * std::ssize(picture.temporal_unit));
@@ -479,7 +496,7 @@ class EntropyCoding final : public ParallelStage {
     // the frame signals the best alternative and its tiles are coded again from those CDFs,
     // which also become the ones it saves. A tie keeps the earlier candidate. From level 3 of
     // `primary_ref_search` the best alternative is signalled whatever the derived one takes.
-    void choose_primary_reference(PictureControl& picture) const {
+    static void choose_primary_reference(SequenceControl const& grid, PictureControl& picture) {
         std::span const alternatives{picture.frame.primary_alternatives};
         CodingState const& coding = *picture.coding;
         size_t least = std::numeric_limits<size_t>::max();
@@ -504,9 +521,9 @@ class EntropyCoding final : public ParallelStage {
             return;
         }
         signal_primary_reference(picture, *best);
-        load_frame_cdfs(sequence_, picture);
+        load_frame_cdfs(grid, picture);
         for (int tile = 0; std::cmp_less(tile, coding.tiles.size()); ++tile) {
-            write_tile(sequence_, picture, tile);
+            write_tile(grid, picture, tile);
         }
     }
 
@@ -527,7 +544,7 @@ class Packetization final : public OrderedStage {
 
     void process(PicturePtr picture, Emitter& /*out*/) override {
         if (DecisionSink* const sink = sequence_.decisions.sink) {
-            sink->picture(collect_decisions(sequence_, *picture));
+            sink->picture(collect_decisions(sequence_.for_frame(picture->is_intra()), *picture));
         }
         if (sequence_.rate_control.buffer.padding) {
             auto& unit = picture->temporal_unit;

@@ -57,16 +57,21 @@ ReferenceEntry::ReferenceEntry(SequenceControl const& sequence)
 
 DecisionContexts::DecisionContexts(SequenceControl const& sequence)
     : above_sizes(
-          static_cast<size_t>(sequence.sb_cols) * static_cast<size_t>(sequence.superblock_size_mi)
+          static_cast<size_t>(sequence.for_frame(false).sb_cols)
+          * static_cast<size_t>(sequence.for_frame(false).superblock_size_mi)
       )
     , left_sizes(
-          static_cast<size_t>(sequence.sb_rows) * static_cast<size_t>(sequence.superblock_size_mi)
+          static_cast<size_t>(sequence.for_frame(false).sb_rows)
+          * static_cast<size_t>(sequence.for_frame(false).superblock_size_mi)
       )
     , entropy(2 * static_cast<size_t>(sequence.sb_rows) * tile_column_count(sequence)) {
     auto const& tools = sequence.inter_tools;
     if (sequence.derived_tools.ref_mv_bank || tools.warp_mv || tools.warp_delta || tools.local_warp
         || tools.warp_extend) {
-        banks.resize(entropy.size() / 2);
+        // Only inter pictures use these banks. Their rows can be twice as
+        // tall as those of the intra grid used to size the entropy pool.
+        auto const& grid = sequence.for_frame(false);
+        banks.resize(static_cast<size_t>(grid.sb_rows) * tile_column_count(grid));
     }
     for (int plane = 0; plane < plane_count(sequence.format); ++plane) {
         above_coefficients[static_cast<size_t>(plane)].resize(above_sizes.size());
@@ -91,17 +96,27 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     }
     // A superblock codes at most one coefficient per sample, and its tree has fewer nodes
     // than twice its 4x4 units.
-    auto const units = static_cast<size_t>(sequence.superblock_size_mi)
-                       * static_cast<size_t>(sequence.superblock_size_mi);
-    size_t samples = units * 16;
-    // A transform block is 4x4 samples of its plane or more.
-    size_t tx_blocks = units;
-    if (sequence.format != ChromaFormat::Yuv400) {
-        int const shift = subsampling_x(sequence.format) + subsampling_y(sequence.format);
-        samples += 2 * ((units * 16) >> static_cast<unsigned>(shift));
-        tx_blocks += 2 * (units >> static_cast<unsigned>(shift));
-    }
-    for (SuperblockState& superblock : superblocks) {
+    auto const large_count = static_cast<size_t>(sequence.for_frame(false).superblock_count());
+    for (size_t i = 0; i < superblocks.size(); ++i) {
+        SuperblockState& superblock = superblocks[i];
+        auto const side =
+            static_cast<size_t>(sequence.for_frame(i >= large_count).superblock_size_mi);
+        auto const units = side * side;
+        size_t samples = units * 16;
+        // A transform block is 4x4 samples of its plane or more.
+        size_t tx_blocks = units;
+        if (sequence.format != ChromaFormat::Yuv400) {
+            int const shift = subsampling_x(sequence.format) + subsampling_y(sequence.format);
+            samples += 2 * ((units * 16) >> static_cast<unsigned>(shift));
+            size_t const chroma_units = units >> static_cast<unsigned>(shift);
+            tx_blocks += 2 * chroma_units;
+            if (sequence.sdp != 0) {
+                // Both trees start from a layout with at least one 4x4
+                // chroma unit per leaf. Either tree has fewer than twice
+                // that many nodes, including the branches at frame edges.
+                superblock.sdp_nodes.reserve(4 * chroma_units);
+            }
+        }
         superblock.partitions.reserve(2 * units);
         superblock.eobs.reserve(tx_blocks);
         superblock.coefficients.reserve(samples);
@@ -109,7 +124,9 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         if (sequence.enable_cctx) {
             superblock.cctx_types.reserve((tx_blocks - units) / 2);
         }
-        superblock.inter_modes.reserve(units / 4);
+        // Inter leaves cannot be 4x4. Own chroma also excludes 4x8
+        // and 8x4 in 4:2:0.
+        superblock.inter_modes.reserve(units / (sequence.format == ChromaFormat::Yuv420 ? 4 : 2));
         if (sequence.intrabc) {
             superblock.copy_modes.reserve(units / 4);
         }
@@ -126,6 +143,7 @@ void CodingState::recycle() {
     mode_info.reset();
     for (SuperblockState& superblock : superblocks) {
         superblock.partitions.clear();
+        superblock.sdp_nodes.clear();
         superblock.eobs.clear();
         superblock.coefficients.clear();
         superblock.tx_types.clear();

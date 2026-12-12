@@ -118,6 +118,35 @@ void activity_sets_quantizers_and_lambdas() {
     }
 }
 
+// Four coded superblocks cover nine analysis cells. Only the right edge
+// has activity, with the same variance in its half and quarter superblocks.
+void inter_activity_uses_the_coded_grid() {
+    EncoderConfig config;
+    config.width = 384;
+    config.height = 384;
+    config.superblock_size = 256;
+    config.lookahead_tools.aq = true;
+    auto const seq = SequenceControl::create(config);
+    CHECK(seq.has_value());
+    if (!seq) {
+        return;
+    }
+    auto source = Picture::create(seq->width, seq->height, seq->format, seq->border);
+    CHECK(source.has_value());
+    PictureControl picture(*seq, std::move(*source), 0);
+    picture.type = FrameType::Inter;
+    picture.qindex = 120;
+    CHECK(picture.sb_activity.size() == 9);
+    picture.sb_activity = {0, 0, 0, 0, 0, 4096 * 512, 0, 0, 4096 * 256};
+    adaptive_quantization(*seq, picture);
+    CHECK(picture.superblock_priors.size() == 4);
+    prepare_superblock_quantizers(seq->for_frame(false), picture);
+    CHECK(picture.superblock_quantizers.size() == 4);
+    for (size_t i = 0; i < picture.superblock_quantizers.size(); ++i) {
+        CHECK(picture.superblock_quantizers[i].qindex == (i % 2 == 0 ? 112 : 128));
+    }
+}
+
 // Every superblock changes qindex by several steps from its neighbour. Each
 // codes one leaf, and every id matches the reference. The predicted map wins.
 void temporal_prediction_can_beat_delta_q() {
@@ -186,6 +215,7 @@ void temporal_prediction_can_beat_delta_q() {
 } // namespace
 
 int main() {
+    inter_activity_uses_the_coded_grid();
     temporal_prediction_can_beat_delta_q();
     activity_sets_quantizers_and_lambdas();
     the_step_divides_every_offset();

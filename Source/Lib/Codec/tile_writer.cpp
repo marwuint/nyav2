@@ -144,9 +144,10 @@ class TileWriter {
     }
 
     // read_lr (AV2 spec 5.20.10.4) at the root of the superblock at (mi_row, mi_col).
-    void write_restoration_units(int mi_row, int mi_col) {
+    void write_restoration_units(int mi_row, int mi_col, TreeType tree) {
         LrFrameParams const& lr = filters_.restoration_units;
-        for (int plane = 0; plane < plane_count(sequence_.format); ++plane) {
+        int const end = tree == TreeType::Luma ? 1 : plane_count(sequence_.format);
+        for (int plane = tree == TreeType::Chroma ? 1 : 0; plane < end; ++plane) {
             LrPlaneParams const& units = lr.planes[static_cast<size_t>(plane)];
             if (units.frame_type == RestorationType::None) {
                 continue;
@@ -310,7 +311,9 @@ class TileWriter {
         sb_top_mi_ = sb_row * sequence_.superblock_size_mi;
         int const mi_col = sb_col * sequence_.superblock_size_mi;
         clear_cdef(sb_top_mi_, mi_col);
-        write_restoration_units(sb_top_mi_, mi_col);
+        bool const dual_root = sequence_.sdp != 0 && picture_.is_intra()
+                               && sequence_.superblock_size == BlockSize::Block64x64;
+        write_restoration_units(sb_top_mi_, mi_col, dual_root ? TreeType::Luma : TreeType::Shared);
         size_t next_partition = 0;
         eobs_ = superblock.eobs;
         coefficients_ = superblock.coefficients;
@@ -318,6 +321,38 @@ class TileWriter {
         cctx_types_ = superblock.cctx_types;
         inter_modes_ = superblock.inter_modes;
         copy_modes_ = superblock.copy_modes;
+        if (!superblock.sdp_nodes.empty()) {
+            for (SdpNode const& node : superblock.sdp_nodes) {
+                if (dual_root && node.block.tree_type == TreeType::Chroma
+                    && node.block.size == BlockSize::Block64x64) {
+                    write_restoration_units(sb_top_mi_, mi_col, TreeType::Chroma);
+                }
+                if (node.block.tree_type != TreeType::Chroma || !picture_.inter) {
+                    write_partition(
+                        encoder_,
+                        *fc_,
+                        {
+                            .picture = partition_picture_,
+                            .block = node.block,
+                            .neighbours = node.neighbours,
+                            .partition = node.partition,
+                        }
+                    );
+                }
+                if (node.signal_region) {
+                    write_region_type(encoder_, *fc_, node.block.size, node.intra_region);
+                }
+                if (node.partition == PartitionType::None) {
+                    write_block(node.block);
+                }
+            }
+            NY_ASSERT(
+                eobs_.empty() && coefficients_.empty() && tx_types_.empty() && inter_modes_.empty()
+                && copy_modes_.empty() && cctx_types_.empty()
+            );
+            superblock.written_rate = rate_of_tell_frac(encoder_.tell_frac() - start);
+            return;
+        }
         auto choose = [&](PartitionBlock const& block) {
             PartitionType const partition = superblock.partitions[next_partition++];
             PartitionNeighbours const neighbours = partition_neighbours(
@@ -370,8 +405,13 @@ class TileWriter {
         if (!bounds_.contains(mi_row, mi_col)) {
             return false;
         }
-        BlockModeInfo const* const info =
-            picture_.coding->mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
+        auto const& grid = picture_.coding->mode_info;
+        if (sequence_.sdp != 0) {
+            if (auto const* uv = grid.find(PlaneGroup::Chroma, mi_row, mi_col)) {
+                return static_cast<UvPredictionMode>(uv->uv_mode) == UvPredictionMode::Cfl;
+            }
+        }
+        BlockModeInfo const* const info = grid.find(PlaneGroup::Luma, mi_row, mi_col);
         NY_ASSERT(info != nullptr);
         return !info->is_inter
                && static_cast<UvPredictionMode>(info->uv_mode) == UvPredictionMode::Cfl;
@@ -408,7 +448,8 @@ class TileWriter {
     // reset_block_context (AV2 spec 5.20.4.1): a skipped block clears the coefficient
     // contexts over its columns and rows.
     void reset_block_context(PartitionBlock const& block) {
-        for (int plane = 0; plane < plane_count(sequence_.format); ++plane) {
+        int const planes = block.tree_type == TreeType::Luma ? 1 : plane_count(sequence_.format);
+        for (int plane = 0; plane < planes; ++plane) {
             auto const p = static_cast<size_t>(plane);
             auto const sx = static_cast<unsigned>(plane == 0 ? 0 : partition_picture_.ss_x);
             auto const sy = static_cast<unsigned>(plane == 0 ? 0 : partition_picture_.ss_y);
@@ -502,43 +543,13 @@ class TileWriter {
         );
     }
 
-    // AV2 spec 5.20.4.1, decode_block.
-    void write_block(PartitionBlock const& block) {
-        NY_ASSERT(is_coded_block(partition_picture_, block));
-        int const r = block.mi_row;
-        int const c = block.mi_col;
-        BlockModeInfo const* const info = picture_.coding->mode_info.find(PlaneGroup::Luma, r, c);
-        NY_ASSERT(info != nullptr && info->mi_row == r && info->mi_col == c);
-        LumaMode const luma{
-            .mode = static_cast<PredictionMode>(info->mode),
-            .angle_delta = info->angle_delta,
-            .mrl_index = info->mrl_index,
-            .dip = info->dip,
-        };
-        auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
-        IntraBlockSyntax syntax;
-        syntax.tools = tools_;
-        syntax.size = block.size;
-        syntax.mi_row = r;
-        syntax.mi_col = c;
-        syntax.chroma_size = block.size;
-        syntax.filters = block_filters(block, info->skip);
-        syntax.skip = info->skip;
-        InterSegmentSyntax segment;
-        if (picture_.segmentation) {
-            segment = segment_syntax(sequence_, picture_, bounds_, syntax);
-        } else {
-            write_delta_q(syntax);
-        }
-        syntax.luma = luma_mode_syntax(luma, info->fsc_mode);
-        syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
-        syntax.neighbours = mode_neighbours(block);
-        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
-        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
-        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
-        syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
-        syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
-        if (tools_.allow_intrabc && info->is_inter) {
+    // In a separate tree only the luma walk consumes copy modes and palettes.
+    [[nodiscard]] PaletteDirection screen_syntax(
+        PartitionBlock const& block,
+        BlockModeInfo const& info,
+        IntraBlockSyntax& syntax
+    ) {
+        if (tools_.allow_intrabc && info.is_inter) {
             syntax.use_intrabc = true;
             NY_ASSERT(!copy_modes_.empty());
             syntax.intrabc = copy_modes_.front();
@@ -548,7 +559,56 @@ class TileWriter {
                 inter_neighbours(block, MvPrecision::OnePel, InterpFilter::EightTap)[1];
             syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
         }
-        PaletteDirection const direction = block_palette(syntax, *info);
+        return block_palette(syntax, info);
+    }
+
+    // AV2 spec 5.20.4.1, decode_block.
+    void write_block(PartitionBlock const& block) {
+        NY_ASSERT(is_coded_block(partition_picture_, block));
+        int const r = block.mi_row;
+        int const c = block.mi_col;
+        bool const chroma_tree = block.tree_type == TreeType::Chroma;
+        auto const& grid = picture_.coding->mode_info;
+        BlockModeInfo const* const info = grid.find(PlaneGroup::Luma, r, c);
+        NY_ASSERT(info != nullptr && info->mi_row == r && info->mi_col == c);
+        auto const* uv_info = chroma_tree ? grid.find(PlaneGroup::Chroma, r, c) : info;
+        NY_ASSERT(uv_info != nullptr);
+        LumaMode const luma{
+            .mode = static_cast<PredictionMode>(info->mode),
+            .angle_delta = info->angle_delta,
+            .mrl_index = chroma_tree ? uint8_t{0} : info->mrl_index,
+            .dip = chroma_tree ? uint8_t{0} : info->dip,
+        };
+        auto const tx_partition = static_cast<TxPartition>(info->tx_partition);
+        IntraBlockSyntax syntax;
+        syntax.tools = tools_;
+        syntax.tree = block.tree_type;
+        syntax.intra_region = picture_.inter && block.tree_type != TreeType::Shared;
+        syntax.size = block.size;
+        syntax.mi_row = r;
+        syntax.mi_col = c;
+        syntax.chroma_size = block.size;
+        InterSegmentSyntax segment;
+        if (!chroma_tree) {
+            syntax.filters = block_filters(block, info->skip);
+            syntax.skip = info->skip;
+            if (picture_.segmentation) {
+                segment = segment_syntax(sequence_, picture_, bounds_, syntax);
+            } else {
+                write_delta_q(syntax);
+            }
+        }
+        syntax.luma = luma_mode_syntax(luma, !chroma_tree && info->fsc_mode);
+        syntax.chroma =
+            chroma_mode_syntax(static_cast<UvPredictionMode>(uv_info->uv_mode), uv_info->cfl);
+        syntax.neighbours = mode_neighbours(block);
+        // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
+        syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
+        syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
+        syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
+        syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
+        PaletteDirection const direction =
+            chroma_tree ? PaletteDirection::Rows : screen_syntax(block, *info, syntax);
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
@@ -582,25 +642,28 @@ class TileWriter {
         } else {
             write_intra_frame_mode_info(encoder_, *fc_, syntax);
         }
-        write_color_map(syntax, direction);
-        write_block_tx_size(
-            encoder_,
-            *fc_,
-            {
-                .block_size = block.size,
-                .is_inter = info->is_inter,
-                .skip = info->skip,
-                .fsc_mode = info->fsc_mode,
-                .tx_mode_select = true,
-                .partition = tx_partition,
-            }
-        );
-        update_partition_context(
-            std::span{above_sizes_}.subspan(static_cast<size_t>(c)),
-            std::span{left_sizes_}.subspan(static_cast<size_t>(r - sb_top_mi_)),
-            block.size
-        );
-        write_residual(block, luma, *info, tx_partition);
+        if (!chroma_tree) {
+            write_color_map(syntax, direction);
+            write_block_tx_size(
+                encoder_,
+                *fc_,
+                {
+                    .block_size = block.size,
+                    .is_inter = info->is_inter,
+                    .skip = info->skip,
+                    .fsc_mode = info->fsc_mode,
+                    .tx_mode_select = true,
+                    .partition = tx_partition,
+                }
+            );
+            update_partition_context(
+                std::span{above_sizes_}.subspan(static_cast<size_t>(c)),
+                std::span{left_sizes_}.subspan(static_cast<size_t>(r - sb_top_mi_)),
+                block.size
+            );
+        }
+        // The separate UV record carries the chroma mode, with no luma skip or FSC flag.
+        write_residual(block, luma, *uv_info, tx_partition);
     }
 
     void write_residual(

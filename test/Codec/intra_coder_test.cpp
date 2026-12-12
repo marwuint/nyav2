@@ -135,9 +135,32 @@ void fills_the_coded_area_from_the_visible_edge() {
     CHECK(wrong == 0);
 }
 
+void large_transform_order() {
+    PartitionPicture picture{.mi_rows = 32, .mi_cols = 32, .ss_x = 1, .ss_y = 1};
+    PartitionBlock block{.size = nyav2::BlockSize::Block128x128, .chroma = {}};
+    std::vector<int> planes;
+    auto const visit = [&](nyav2::TxBlockPlace const& place) {
+        planes.push_back(place.plane);
+        CHECK(place.size == nyav2::TxSize::Tx64x64);
+        if (place.plane == 0) {
+            CHECK(place.x == (place.index % 2) * 64);
+            CHECK(place.y == (place.index / 2) * 64);
+        }
+    };
+    nyav2::for_each_tx_block(picture, block, nyav2::TxPartition::None, visit);
+    CHECK((planes == std::vector<int>{0, 1, 2, 0, 0, 0}));
+    picture.ss_y = 0;
+    planes.clear();
+    nyav2::for_each_tx_block(picture, block, nyav2::TxPartition::None, visit);
+    CHECK((planes == std::vector<int>{0, 1, 2, 0, 0, 1, 2, 0}));
+    block.size = nyav2::BlockSize::Block64x128;
+    CHECK(!nyav2::is_coded_block(picture, block));
+}
+
 } // namespace
 
 int main() {
+    large_transform_order();
     partitions_cover_the_picture_with_codable_blocks();
     fills_the_coded_area_from_the_visible_edge();
     return check_result();

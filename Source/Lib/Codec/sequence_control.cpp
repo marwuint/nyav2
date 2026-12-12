@@ -96,6 +96,59 @@ constexpr int picture_border = 288;
     return tiles;
 }
 
+// The intra grid also serves pre-analysis and pictures whose grid is
+// unchanged by the frame type.
+[[nodiscard]] bool set_intra_grid(SequenceControl& seq, EncoderConfig const& config) {
+    seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
+                              ? BlockSize::Block128x128
+                              : seq.sequence_superblock_size;
+    seq.superblock_size_mi = block_width_mi(seq.superblock_size);
+    // The coded size is the picture size rounded up to a multiple of 8 samples.
+    seq.mi_rows = ((config.height + 7) / 8) * 2;
+    seq.mi_cols = ((config.width + 7) / 8) * 2;
+    seq.sb_rows = (seq.mi_rows + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
+    seq.sb_cols = (seq.mi_cols + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
+
+    auto const tiles_ok = [](int count, int superblocks) {
+        return count >= 1 && count <= std::min(superblocks, max_tiles_per_axis);
+    };
+    if (!tiles_ok(config.tile_rows, seq.sb_rows) || !tiles_ok(config.tile_columns, seq.sb_cols)) {
+        return false;
+    }
+    seq.tiles = uniform_tiles(seq.sb_rows, seq.sb_cols, config.tile_rows, config.tile_columns);
+    return true;
+}
+
+// Tile counts have passed the range checks on the intra grid. An
+// inter picture needs at least one 256x256 superblock per tile.
+[[nodiscard]] std::shared_ptr<SequenceControl const> inter_grid_256(
+    SequenceControl& seq,
+    EncoderConfig const& config
+) {
+    auto inter = std::make_shared<SequenceControl>(seq);
+    inter->superblock_size = BlockSize::Block256x256;
+    inter->superblock_size_mi = block_width_mi(inter->superblock_size);
+    inter->sb_rows = (seq.sb_rows + 1) / 2;
+    inter->sb_cols = (seq.sb_cols + 1) / 2;
+    if (config.tile_rows > inter->sb_rows || config.tile_columns > inter->sb_cols) {
+        return {};
+    }
+    inter->tiles =
+        uniform_tiles(inter->sb_rows, inter->sb_cols, config.tile_rows, config.tile_columns);
+    // Keep tile boundaries at the same sample on both grids. The filter
+    // geometry in the pooled coding state then serves either picture type.
+    for (size_t i = 0; i < seq.tiles.size(); ++i) {
+        TileRect const& tile = inter->tiles[i];
+        seq.tiles[i] = {
+            .sb_row_begin = tile.sb_row_begin * 2,
+            .sb_row_end = std::min(tile.sb_row_end * 2, seq.sb_rows),
+            .sb_col_begin = tile.sb_col_begin * 2,
+            .sb_col_end = std::min(tile.sb_col_end * 2, seq.sb_cols),
+        };
+    }
+    return inter;
+}
+
 [[nodiscard]] bool cdef_secondary_valid(int secondary) {
     return (secondary >= 0 && secondary <= 2) || secondary == 4;
 }
@@ -143,6 +196,10 @@ constexpr int picture_border = 288;
     // bit_depth_idc greater than 1 is reserved (AV2 spec 6.4.1, Table 6.3).
     if (config.bit_depth != BitDepth::Eight && config.bit_depth != BitDepth::Ten) {
         return std::unexpected(ConfigError::BitDepth);
+    }
+    if (config.sdp < 0 || config.sdp > 3
+        || (config.sdp != 0 && config.format == ChromaFormat::Yuv400)) {
+        return std::unexpected(ConfigError::Sdp);
     }
     if (config.frame_rate_num == 0 || config.frame_rate_den == 0) {
         return std::unexpected(ConfigError::FrameRate);
@@ -364,9 +421,10 @@ std::string_view config_error_message(ConfigError error) {
                "which is at most 10000 ms. Padded CBR needs at least one frame of initial buffer";
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
+    case ConfigError::Sdp:
+        return "sdp requires chroma and a level from 0 to 3";
     case ConfigError::SuperblockSize:
-        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice; 256 "
-               "needs an all-intra stream (keyint 1)";
+        return "superblock size must be 64, 128 or 256, or 0 for the preset's choice";
     case ConfigError::TileCount:
         return "tile rows and columns must be at least 1 and at most the superblock count";
     case ConfigError::LoopFilter:
@@ -401,6 +459,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.frame_rate_den = config.frame_rate_den;
     seq.border = picture_border;
     seq.filters = config.filters;
+    seq.sdp = config.sdp;
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
     set_intra_tools(seq, config, features.intra_tools);
@@ -416,34 +475,18 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     set_transform_tools(seq, config);
     build_offset_tables(seq);
 
-    // Inter frames of a 256x256 sequence would need 256x256 superblocks, intra frames 128x128
-    // ones; the encoder codes every frame of a stream with one size.
+    // Keep 256 opt-in for streams with inter pictures.
     bool const all_intra = config.intra_period == 1;
     int sb_samples = config.superblock_size;
     if (sb_samples == 0) {
         sb_samples = !all_intra && features.superblock_size == 256 ? 128 : features.superblock_size;
     }
-    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)
-        || (!all_intra && sb_samples == 256)) {
+    if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)) {
         return std::unexpected(ConfigError::SuperblockSize);
     }
-    seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
-                              ? BlockSize::Block128x128
-                              : seq.sequence_superblock_size;
-    seq.superblock_size_mi = block_width_mi(seq.superblock_size);
-    // The coded size is the picture size rounded up to a multiple of 8 samples.
-    seq.mi_rows = ((config.height + 7) / 8) * 2;
-    seq.mi_cols = ((config.width + 7) / 8) * 2;
-    seq.sb_rows = (seq.mi_rows + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
-    seq.sb_cols = (seq.mi_cols + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
-
-    auto const tiles_ok = [](int count, int superblocks) {
-        return count >= 1 && count <= std::min(superblocks, max_tiles_per_axis);
-    };
-    if (!tiles_ok(config.tile_rows, seq.sb_rows) || !tiles_ok(config.tile_columns, seq.sb_cols)) {
+    if (!set_intra_grid(seq, config)) {
         return std::unexpected(ConfigError::TileCount);
     }
-    seq.tiles = uniform_tiles(seq.sb_rows, seq.sb_cols, config.tile_rows, config.tile_columns);
 
     int levels = features.hierarchical_levels;
     if (config.intra_period == 1) {
@@ -481,7 +524,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     // Every hardware thread, SMT siblings included. A second thread on each core shortened a
     // 1080p encode by 7% on 12 cores and by 21% on 3, for 1.5 times the CPU time: the
     // siblings run the same instructions at lower speed. Past 8 threads a thread adds only its
-    // own workspaces (about 5 MB), not a coding state.
+    // own workspaces, including a pooled mode-decision scratch.
     int const hardware = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
     seq.thread_count = config.thread_count != 0 ? config.thread_count : hardware;
 
@@ -500,6 +543,12 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.decode_window = 2 * seq.coding_state_count;
     seq.reconstruction_count = static_cast<size_t>(reference_slot_count) + seq.decode_window;
     seq.reference_entry_count = seq.reconstruction_count;
+    if (!all_intra && sb_samples == 256) {
+        seq.inter_grid_ = inter_grid_256(seq, config);
+        if (!seq.inter_grid_) {
+            return std::unexpected(ConfigError::TileCount);
+        }
+    }
     return seq;
 }
 
