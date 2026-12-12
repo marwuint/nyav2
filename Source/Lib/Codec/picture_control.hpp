@@ -351,6 +351,8 @@ struct PictureControl {
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
+    // Picture decision measures consecutive sources before filtering or reordering.
+    std::vector<uint32_t> sb_change;
     // Picture analysis: the luma pyramid of the source, whose borders it extends. Other
     // pictures' analysis reads both (Codec/tpl.hpp).
     MotionPyramid source_pyramid;

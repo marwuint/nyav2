@@ -133,7 +133,13 @@ class PictureDecision final : public OrderedStage {
 
   private:
     void measure(PictureControl& picture) {
-        PictureControl const& previous = *pending_.back();
+        PictureControl& previous = *pending_.back();
+        if (!picture.sb_change.empty()) {
+            measure_temporal_activity(sequence_, picture, previous);
+            if (previous.display_order == 0) {
+                previous.sb_change = picture.sb_change;
+            }
+        }
         SearchPlane const plane = first_pass_plane(picture);
         bool const older = pending_.size() >= 2;
         first_pass_inter(

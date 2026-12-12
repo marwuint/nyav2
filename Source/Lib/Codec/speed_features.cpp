@@ -113,6 +113,7 @@ constexpr Ladder<uint8_t> single_new_mv_ladder{        0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> intra_inter_pruning_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> intra_pic_shape_ladder{      0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_tx_refinement_ladder{  0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> temporal_aq_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 // clang-format on
 
 [[nodiscard]] bool in_top_layers(PictureTraits traits, size_t preset, uint8_t count) {
@@ -177,6 +178,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "intra_inter_pruning", .field = &PictureFeatures::intra_inter_pruning, .maximum = 2},
     {.name = "single_tx_trellis", .field = &PictureFeatures::single_tx_trellis, .maximum = 1},
     {.name = "inter_tx_refinement", .field = &PictureFeatures::inter_tx_refinement, .maximum = 1},
+    {.name = "temporal_aq", .field = &PictureFeatures::temporal_aq, .maximum = 1},
 });
 
 void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
@@ -384,6 +386,7 @@ PictureFeatures derive_picture_features(
         .gdf_level = gdf_ladder[p],
         .motion_window_reduction = narrow_motion_ladder[p],
         .screen_scroll = screen_scroll_ladder[p],
+        .temporal_aq = temporal_aq_ladder[p],
     };
     if (ext_partitions_ladder[p] == 0) {
         features.ext_partition_level = 0;

@@ -328,6 +328,8 @@ struct PictureFeatures {
     uint8_t intra_inter_pruning = 0;
     // After the first inter trial, defer splits and extra types to the winner.
     uint8_t inter_tx_refinement = 0;
+    // Spend more bits in superblocks with less change between consecutive sources.
+    uint8_t temporal_aq = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };

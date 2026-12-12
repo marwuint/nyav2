@@ -173,7 +173,12 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
     // Allocated once with the picture, so that coding it allocates neither.
     auto const superblocks = static_cast<size_t>(sequence.superblock_count());
     superblock_quantizers.reserve(superblocks);
-    if (sequence.lookahead_tools.aq
+    if (sequence.lookahead_tools.delta_q
+        && (sequence.picture_features({}).temporal_aq != 0
+            || sequence.picture_features({.is_intra = false}).temporal_aq != 0)) {
+        sb_change.resize(superblocks);
+    }
+    if (sequence.lookahead_tools.aq || !sb_change.empty()
         || (tpl_enabled(sequence)
             && (sequence.lookahead_tools.tpl_superblocks
                 || sequence.lookahead_tools.tpl_bounded))) {
@@ -184,6 +189,7 @@ PictureControl::PictureControl(SequenceControl const& sequence, Picture source_i
 void PictureControl::recycle() {
     display_order = -1;
     std::ranges::fill(sb_activity, 0);
+    std::ranges::fill(sb_change, 0);
     force_key = false;
     lookahead_sources.clear();
     tpl.references.clear();
