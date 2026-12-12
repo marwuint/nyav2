@@ -43,6 +43,8 @@ struct Input {
     int noise = 0;
     // Picture from which the content is another scene.
     int second_scene = -1;
+    // Constant grey for a perfect interpolated prediction.
+    bool flat = false;
 };
 
 // A value in [-noise, noise] that differs with every argument.
@@ -56,7 +58,7 @@ int jitter(int noise, int index, int plane, int x, int y) {
     return static_cast<int>(hash % static_cast<uint32_t>((2 * noise) + 1)) - noise;
 }
 
-void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second_scene) {
+void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second_scene, bool flat = false) {
     for (int plane = 0; plane < picture.plane_count(); ++plane) {
         PlaneView const view = picture.plane(plane);
         for (int y = 0; y < view.height; ++y) {
@@ -68,7 +70,7 @@ void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second
                         : (x * 7) + (y * 13) + (index * 29) + (plane * 101) + ((x * y) / 8);
                 int const value =
                     pattern + 1024 + (noise > 0 ? jitter(noise, index, plane, x, y) : 0);
-                row[static_cast<size_t>(x)] = static_cast<Sample>(value % 1024);
+                row[static_cast<size_t>(x)] = static_cast<Sample>(flat ? 512 : value % 1024);
             }
         }
     }
@@ -96,7 +98,7 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
         for (int i = 0; i < input.picture_count; ++i) {
             PicturePtr picture = encoder->acquire_picture();
             bool const second = input.second_scene >= 0 && i >= input.second_scene;
-            fill(picture->source, i, i == input.spoiled_picture, input.noise, second);
+            fill(picture->source, i, i == input.spoiled_picture, input.noise, second, input.flat);
             picture->force_key = i == input.forced_key;
             encoder->submit(std::move(picture));
         }
@@ -281,6 +283,9 @@ EncoderConfig inter_tools() {
     };
     EncoderConfig config = with_features(on, false);
     config.preset = 8;
+    // TIP interpolates complete 16x16 regions only.
+    config.width = 320;
+    config.height = 192;
     config.inter_tools.cwp = nyav2::ToolSwitch::On;
     config.inter_tools.warp_mv = nyav2::ToolSwitch::On;
     config.inter_tools.warp_delta = nyav2::ToolSwitch::On;
@@ -300,6 +305,26 @@ EncoderConfig inter_tools() {
     config.inter_tools.flex_mvres = nyav2::ToolSwitch::On;
     config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
     return config;
+}
+
+// Only TIP output can omit the tiles of a non-reference picture. The
+// sequence flag by itself can also change the key picture's bytes.
+void tip_reaches_the_leaf_pictures() {
+    EncoderConfig config = inter_tools();
+    config.hierarchical_levels = 2;
+    Input const flat{.picture_count = 5, .flat = true};
+    auto const on = encode(config, 1, flat);
+    config.inter_tools.tip_output = nyav2::ToolSwitch::Off;
+    auto const off = encode(config, 1, flat);
+    check_stream(on, flat.picture_count);
+    check_stream(off, flat.picture_count);
+    bool used = false;
+    for (size_t i = 0; i < std::min(on.size(), off.size()); ++i) {
+        if (on[i].temporal_layer == 1 && on[i].data.size() < off[i].data.size()) {
+            used = true;
+        }
+    }
+    CHECK(used);
 }
 
 // The tools the decoder derives and the frame header's choices, all on: the bank of recent
@@ -906,6 +931,7 @@ void intra_prediction_is_deterministic() {
 } // namespace
 
 int main() {
+    tip_reaches_the_leaf_pictures();
     intra_prediction_is_deterministic();
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
