@@ -420,10 +420,10 @@ class Refiner {
         int const src_w = ext_w + (2 * refinemv_search_range);
         int const src_h = ext_h + (2 * refinemv_search_range);
         constexpr int margin = 2 * refinemv_search_range;
-        std::array<
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+        [[gnu::uninitialized]] std::array<
             std::array<Sample, static_cast<size_t>(max_refinemv_source) * max_refinemv_source>,
-            2>
-            buffers{};
+            2> buffers;
         std::array<ConstPlaneView, 2> sources{};
         for (size_t list = 0; list < 2; ++list) {
             InterPosition start = position(x, y, block_.mvs[list], MvUnit::EighthLuma);
