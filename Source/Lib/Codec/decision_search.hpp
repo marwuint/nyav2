@@ -1348,13 +1348,15 @@ class SuperblockSearch {
     };
 
     // The policy's luma modes the syntax can code and their rates, ranked by the
-    // prediction-cost stage when the policy keeps fewer than all.
+    // prediction-cost stage when the policy keeps fewer than all. The order can be
+    // empty if every mode loses to the inter prediction by too much.
     LumaShortlist luma_shortlist(
         PartitionBlock const& block,
         BlockFeatures const& features,
         LumaModeCandidates const& answer,
         DecisionNote& note,
-        bool allow_dip
+        bool allow_dip,
+        RdCost inter_score
     );
 
     // The plain-transform stage: codes each mode of `list.order` with one DCT_DCT transform of

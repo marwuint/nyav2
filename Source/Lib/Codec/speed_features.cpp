@@ -62,7 +62,7 @@ constexpr Ladder<uint8_t> inter_pic_luma_refine_ladder{ 255, 255,   6,   4,   3,
 constexpr Ladder<uint8_t> inter_pic_chroma_level_ladder{  2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_pic_chroma_exact_ladder{255, 255, 255,   6,   5,   4,   3,   3,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_pic_cfl_exact_ladder{   255, 255,   8,   6,   4,   4,   3,   3,   1,   1,   1,   1,   1,   1};
-constexpr Ladder<uint8_t> intra_after_inter_ladder{       0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> intra_after_inter_ladder{       0,   0,   0,   0,   1,   1,   2,   2,   3,   3,   3,   3,   3,   3};
 constexpr Ladder<uint8_t> intra_mode_reduction_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   2,   2};
 constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255, 255, 255, 255,  10,  10,  10,  10,   0,   0};
 constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30};

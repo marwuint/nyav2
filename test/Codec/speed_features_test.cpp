@@ -182,6 +182,9 @@ void intra_rules_of_inter_pictures() {
                 CHECK(f.intra_refine_margin == nyav2::no_margin);
                 CHECK(f.inter_exact_margin == nyav2::no_margin);
             }
+            if (!off) {
+                CHECK(f.intra_after_inter == (preset < 6 ? 1 : preset < 8 ? 2 : 3));
+            }
             CHECK(f.intra_mode_reduction <= 2);
         }
         CHECK(

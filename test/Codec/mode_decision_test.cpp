@@ -1260,6 +1260,30 @@ void margins_keep_what_lies_within() {
     CHECK(nyav2::within_margin(infeasible_cost - 1, infeasible_cost - 1, 254));
 }
 
+// A repeated texture has a good inter predictor. Luma still gets prediction scores,
+// but no plain or refined transform on a block the inter comparison rejects.
+void inter_prediction_can_stop_intra_before_transforms() {
+    for (int const preset : {6, 8}) {
+        EncoderConfig config = all_intra(128, 64);
+        config.intra_period = 32;
+        config.preset = preset;
+        config.decisions.log = true;
+        Run const run = encode(config, 2, 1, fill_rings);
+        CHECK(run.decisions.size() == 2);
+        CHECK(std::ranges::any_of(run.decisions.back().log, [](DecisionRecord const& record) {
+            return record.key.kind == DecisionKind::LumaMode && !record.candidates.empty()
+                   && std::ranges::all_of(
+                       record.candidates,
+                       [](nyav2::LoggedCandidate const& mode) {
+                           return mode.prediction_cost != nyav2::not_evaluated
+                                  && mode.plain_cost == nyav2::not_evaluated
+                                  && mode.cost == nyav2::not_evaluated;
+                       }
+                   );
+        }));
+    }
+}
+
 // The preset's luma modes of a block of an inter picture: fewer at each step of the reduction,
 // down to DC_PRED alone, and the picture's refine margin.
 void the_preset_policy_reduces_the_luma_modes() {
@@ -1689,6 +1713,7 @@ int main() {
     garbage_answers_still_code_a_stream();
     map_files_round_trip();
     margins_keep_what_lies_within();
+    inter_prediction_can_stop_intra_before_transforms();
     the_preset_policy_reduces_the_luma_modes();
     full_search_samples_the_asked_share();
     the_log_marks_sampled_superblocks();

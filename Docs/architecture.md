@@ -128,7 +128,7 @@ The first pass (`Codec/first_pass.hpp`) runs on the smallest luma pyramid level 
 
 ## Mode decision
 
-`EncDec` searches one superblock at a time. The search reads only superblocks to the left, above and above right. The candidate policy (`Codec/candidate_policy.hpp`) returns the list, `exact_count`, `refine_count` and the early-exit hint. The search removes only candidates the syntax cannot carry. If none remain, it uses the first legal candidate. One exception: on an inter picture, when `intra_after_inter` is set, a block whose `refine_margin` leaves no luma mode does not search intra, because the inter candidates are already legal.
+`EncDec` searches one superblock at a time. The search reads only superblocks to the left, above and above right. The candidate policy (`Codec/candidate_policy.hpp`) returns the list, `exact_count`, `refine_count` and the early-exit hint. The search removes only candidates the syntax cannot carry. If none remain, it uses the first legal candidate. On an inter picture, `intra_after_inter` lets the best inter cost compete with plain luma transforms. A finite `refine_margin` can leave no luma mode. At presets 6 and 7 the search first requires at least one intra prediction within 50% of the best inter prediction by luma SATD plus mode rate. From preset 8 the margin is 30%. This comparison needs a ranked inter candidate that passed the block's cost bound. Screen pictures still try the separate identity transform and palette searches when enabled.
 
 Each candidate stops when its cost passes the best so far. A cost below the bound is exact. A cost above it is `infeasible_cost`. Order changes how much work is skipped and which equal cost wins. It does not change a cost that is below the bound.
 

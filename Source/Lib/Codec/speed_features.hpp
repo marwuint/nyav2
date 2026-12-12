@@ -186,8 +186,8 @@ struct PictureFeatures {
     // three kernels of the most probable set; 2 of the three most probable sets; 3 of every set.
     uint8_t intra_ist_level = 1;
     // 1: try inter candidates before intra modes, so the intra search is bounded by the best
-    // inter cost, which also competes in the plain-transform stage; inter pictures take their
-    // own ladders for the intra levels above.
+    // inter cost, which also competes in the plain-transform stage. Levels 2 and 3 first
+    // require a luma prediction cost within 50% or 30% of the best inter prediction cost.
     uint8_t intra_after_inter = 0;
     // Luma modes: 0 every mode the levels above allow; 1 DC, SMOOTH, V and H; 2 DC only.
     uint8_t intra_mode_reduction = 0;

@@ -299,7 +299,8 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     BlockFeatures const& features,
     LumaModeCandidates const& answer,
     DecisionNote& note,
-    bool allow_dip
+    bool allow_dip,
+    RdCost inter_score
 ) {
     LumaShortlist out;
     for (LumaMode luma : answer.items) {
@@ -328,7 +329,8 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
     out.order.resize(out.modes.size());
     std::ranges::iota(out.order, size_t{0});
     size_t const exact = stage_size(answer.exact_count, out.modes.size());
-    if (exact == out.modes.size()) {
+    bool const rank = exact < out.modes.size();
+    if (!rank && inter_score == infeasible_cost) {
         return out;
     }
     TxBlockPlace const whole{
@@ -337,6 +339,7 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         .x = block.mi_col * 4,
         .y = block.mi_row * 4,
     };
+    uint8_t const margin = picture_.features.intra_after_inter == 2 ? 50 : 30;
     std::array<RdCost, luma_candidate_count> scores{};
     for (size_t i = 0; i < out.modes.size(); ++i) {
         LumaMode const luma = out.modes[i];
@@ -347,8 +350,19 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
             satd(tx_width(whole.size), tx_height(whole.size))
         );
         note.prediction_cost(luma_candidate_index(luma), scores[i]);
+        // With no ranking, one competitive prediction keeps the original order.
+        if (!rank && within_margin(scores[i], inter_score, margin)) {
+            return out;
+        }
     }
-    shortlist(out.order, scores, exact);
+    if (rank) {
+        shortlist(out.order, scores, exact);
+    }
+    if (!rank || !within_margin(scores[out.order.front()], inter_score, margin)) {
+        census<"luma_inter_pruned">();
+        out.order.clear();
+        return out;
+    }
     if (answer.exact_margin != no_margin) {
         size_t kept = 1;
         while (kept < exact
@@ -422,7 +436,20 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
         policy_.luma_modes({.block = features, .dip_allowed = allow_dip});
     record(luma_key, to_answer(answer));
     DecisionNote luma_note = note(luma_key);
-    LumaShortlist list = luma_shortlist(block, features, answer, luma_note, allow_dip);
+    RdCost inter_score = infeasible_cost;
+    if (picture_.features.intra_after_inter >= 2 && answer.refine_margin != no_margin
+        && inter_cost < infeasible_cost && !buffers_.inter_candidates.empty()) {
+        // The inter rank stage leaves the cheapest luma SATD plus mode rate first.
+        // An unranked list has zero scores.
+        RdCost const score = buffers_.inter_candidates.front().score;
+        if (score > 0) {
+            inter_score = score;
+        }
+    }
+    LumaShortlist list = luma_shortlist(block, features, answer, luma_note, allow_dip, inter_score);
+    if (list.order.empty() && !tools_.allow_screen_content_tools) {
+        return {};
+    }
     push_checkpoint(block, 0, 1);
     size_t const refine = stage_size(answer.refine_count, list.order.size());
     // The best inter candidate's exact cost competes in the plain stage when known.
