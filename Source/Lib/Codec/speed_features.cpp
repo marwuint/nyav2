@@ -44,7 +44,7 @@ constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
-constexpr Ladder<uint8_t> luma_refine_ladder{        255, 255,   6,   4,   3,   3,   2,   2,   2,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> luma_refine_ladder{        255, 255,   6,   4,   3,   3,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> chroma_level_ladder{         2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> chroma_exact_ladder{       255, 255, 255,   6,   5,   4,   3,   3,   2,   2,   2,   1,   1,   1};
 constexpr Ladder<uint8_t> cfl_ladder{                  3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1};

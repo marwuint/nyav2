@@ -1162,8 +1162,8 @@ def inter_tool_cases(first: int) -> list[Case]:
         Case(size, 10, 145, [*ra, "--tip", "1"], frames=9, clip=clip, origin=origin, differs_from=first),
         Case((176, 144), 8, 125, ["--preset", "6", "--tip", "1"], frames=5),
         # A repeated picture makes header-only TIP output cheaper than coding its tiles.
-        Case((176, 144), 10, 145, repeated, frames=5, fade=(0, 0, 0, 0, 0)),
-        Case((176, 144), 10, 145, [*repeated, "--tip-output", "1"],
+        Case((176, 144), 10, 125, repeated, frames=5, fade=(0, 0, 0, 0, 0)),
+        Case((176, 144), 10, 125, [*repeated, "--tip-output", "1"],
              frames=5, fade=(0, 0, 0, 0, 0), smaller_than=first + 26),
         Case(size, 10, 145, [*ra, "--tip", "1", "--tip-output", "1", "--inter-intra", "1",
                               "--switchable-filter", "1", "--flex-mvres", "1", "--jmvd", "1",

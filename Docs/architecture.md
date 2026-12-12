@@ -144,7 +144,7 @@ The first pass (`Codec/first_pass.hpp`) runs on the smallest luma pyramid level 
 
 At presets 6 to 9, `intra_rank_level` scales the rate term of the prediction cost for luma modes, reference lines, chroma modes and chroma from luma. Level 2 on intra pictures multiplies it by eight for unnormalised 8×8 Hadamard sums. Level 1 on inter pictures uses the inter ranking scale. Both levels double it for SAD when a prediction has a side shorter than eight samples. Level 0 keeps the unscaled multiplier.
 
-At preset 8 on intra pictures, `intra_rank_pruning` level 2 keeps the leading luma prediction and up to three more. The second, third and fourth must cost less than 33%, 16% and 11% above the leader, respectively. Up to two modes within 15% of the best plain DCT cost reach full transform search.
+At preset 8 on intra pictures, `intra_rank_pruning` level 2 keeps the leading luma prediction and up to three more. The second, third and fourth must cost less than 33%, 16% and 11% above the leader, respectively. Only the mode with the lowest plain DCT cost reaches full transform search. Presets 6 and 7 also refine the runner-up when it is within 15% of the best plain DCT cost.
 
 Each candidate stops when its cost passes the best so far. A cost below the bound is exact. A cost above it is `infeasible_cost`. Order changes how much work is skipped and which equal cost wins. It does not change a cost that is below the bound.
 

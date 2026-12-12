@@ -481,6 +481,7 @@ void a_divided_picture_takes_wedges() {
         config.hierarchical_levels = 2;
         config.max_references = 2;
         config.scene.enabled = false;
+        config.qp = 105;
         config.inter_tools.wedge = on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
         config.decisions.feature_overrides.push_back(
             {.field = &nyav2::PictureFeatures::inter_wedge_level, .level = 3}
