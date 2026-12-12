@@ -645,7 +645,6 @@ bool chroma_follows_luma(PartitionType const luma, std::span<PartitionType const
     return follows;
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_partition<RangeEncoder>(RangeEncoder&, FrameContext&, PartitionSyntax const&);
 template void write_partition<CostCounter>(CostCounter&, FrameContext&, PartitionSyntax const&);
 

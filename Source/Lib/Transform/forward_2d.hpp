@@ -84,8 +84,6 @@ inline constexpr std::array<int, tx_size_count> forward_row_shifts{
 };
 // clang-format on
 
-// True when the 1D kernels `tx_type` selects exist for the width and height of `tx_size`.
-// The kernels AVM has: DCT2 up to 64, IDTX up to 32, the rest up to 16.
 [[nodiscard]] constexpr bool forward_transform_supported(TxSize tx_size, TxType tx_type) {
     if (!is_valid(tx_size) || !is_valid(tx_type)) {
         return false;
@@ -94,14 +92,7 @@ inline constexpr std::array<int, tx_size_count> forward_row_shifts{
            && forward_kernel_supports_size(kernel_of(vertical_kernel(tx_type)), tx_height(tx_size));
 }
 
-// True when `forward_transform_2d` accepts these arguments: valid enums, a residual view of
-// the transform's size, an output buffer that holds the coded block, and, unless lossless,
-// kernels that exist for the size and type and, at 12 bits, no side of 64 (the passes would
-// overflow `int`). A lossless call needs a 4x4 DCT_DCT transform.
-//
-// This is O(1). Every residual must also lie in [-max_sample(depth), max_sample(depth)]; that
-// is a property of the data the caller produced (original minus prediction), and the oracle
-// test checks it.
+// Every residual must also lie in [-max_sample(depth), max_sample(depth)].
 [[nodiscard]] constexpr bool forward_transform_args_valid(
     ConstResidualView residual,
     size_t coeffs_length,
@@ -129,26 +120,22 @@ inline constexpr std::array<int, tx_size_count> forward_row_shifts{
 // 1/sqrt(2) scaling of 2:1 rectangular sizes is applied. In the lossless case the output is
 // the 16 values of `forward_wht4x4`.
 //
-// The residual view has the width and height of the transform, and every residual is within
-// the bit depth's range (see `forward_transform_args_valid`). `coeffs` is an output
-// buffer: AVM asks for the transform area, this needs only the coded block.
+// `coeffs` holds the coded block; AVM asks for the transform area.
 void forward_transform_2d(
     ConstResidualView residual,
     std::span<Coeff> coeffs,
     ForwardTransformParams const& params
 ) NY_PRE(forward_transform_args_valid(residual, coeffs.size(), params));
 
-// `forward_transform_args_valid`, compiled with the scalar kernel. A variant's precondition
-// calls this one: the predicate indexes the tables of Common/tx_size.hpp, and inlined into an
-// AVX2 file it would emit a copy of them into that level's library.
+// Scalar `forward_transform_args_valid`. Inlined into an AVX2 file it would copy the tables
+// of Common/tx_size.hpp into that library.
 [[nodiscard]] bool forward_transform_args_hold(
     ConstResidualView residual,
     size_t coeffs_length,
     ForwardTransformParams const& params
 );
 
-// The AVX2 variant (forward_avx2.cpp): the same contract and output at every transform size
-// and type, 8 to 12 bits. A lossless call runs the scalar Walsh-Hadamard transform.
+// AVX2 (forward_avx2.cpp), 8 to 12 bits. A lossless call runs the scalar Walsh-Hadamard transform.
 namespace avx2 {
 
 void forward_transform_2d(
@@ -159,8 +146,7 @@ void forward_transform_2d(
 
 } // namespace avx2
 
-// The AVX-512 variant (forward_avx512.cpp): the same contract and output. Blocks with a side
-// of 4, and 8 by 8, run the AVX2 variant.
+// AVX-512 (forward_avx512.cpp). A side of 4, and 8 by 8, run the AVX2 variant.
 namespace avx512 {
 
 void forward_transform_2d(

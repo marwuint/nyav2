@@ -190,9 +190,6 @@ struct IntraPredictionParams {
            && params.plane <= 2;
 }
 
-// The kernels `predict_intra_block` runs: the scalar ones by default, the dispatch table's when
-// the encoder passes them (`intra_kernels` in Kernel/kernel_table.hpp; Intra cannot include
-// Kernel).
 struct IntraKernels {
     std::array<IntraPredictFn, intra_predictor_count> predict = scalar_intra_predictors;
     DirectionalKernels directional;

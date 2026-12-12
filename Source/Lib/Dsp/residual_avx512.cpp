@@ -13,8 +13,7 @@
 // mask (the loads of the chunk and the store of the residual), and the SSE folded into 64-bit
 // lanes every `max(1, 128 / chunks per row)` rows as in `sse` (distortion_avx512.cpp).
 // `residual_abs_sum` is from scratch, as the AVX2 one is. `compute_residual` has no AVX-512
-// variant: it is store-bound, and the one written was 1.25x the AVX2 one at 32x32 but 0.78x at
-// 64x64 (`nyav2-kernel-bench`), so that entry stays on AVX2.
+// variant: it is store-bound, so that entry stays on AVX2.
 
 #include "Common/sample.hpp"
 #include "Dsp/residual.hpp"
@@ -26,7 +25,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx512 {
 
@@ -83,8 +81,7 @@ bool residual_takes_avx512(View const view) {
 
 // The wide paths are functions of their own, so that the exported functions are a compare and
 // a jump for a narrow block: the compiler sets up the wide path's frame (a 64-byte aligned
-// stack, the callee-saved registers) before the width test otherwise, which cost 6% of a
-// narrow `compute_residual_sse` (`nyav2-kernel-bench`).
+// stack, the callee-saved registers) before the width test otherwise.
 [[gnu::noinline]] int64_t residual_sse_wide(
     ConstPlaneView const source,
     ConstPlaneView const prediction,

@@ -55,7 +55,6 @@ constexpr int weight_at(std::span<QmVal const> matrix, int position) {
     return matrix.empty() ? qm_unit_weight : matrix[index_of(position)];
 }
 
-// Quantizer step with the inverse matrix weight folded in.
 constexpr int weighted_step(int32_t step, int inverse_weight) {
     return shift_right((step * inverse_weight) + shift_left(1, qm_weight_bits - 1), qm_weight_bits);
 }
@@ -270,7 +269,6 @@ uint16_t quantize_b(
         size_t const band = band_of(position);
         int const weighted =
             coeff[index_of(position)] * weight_at(params.matrices.forward, position);
-        // A coefficient inside the zero bin quantizes to zero.
         if (weighted >= weighted_bin(zbins[band]) || weighted <= -weighted_bin(zbins[band])) {
             store_b(coeff[index_of(position)], position, params, out);
             if (out.qcoeff[index_of(position)] != 0) {
@@ -291,7 +289,6 @@ uint16_t quantize_b_adaptive(
     std::array<int, 2> const zbins = scaled_zbins(quantizer, params.log_scale);
     clear(out);
 
-    // True when the weighted coefficient lies inside the zero bin widened by `extra`.
     auto const inside = [&](int weighted, size_t band, int extra) {
         return weighted < weighted_bin(zbins[band]) + extra
                && weighted > -weighted_bin(zbins[band]) - extra;
@@ -372,8 +369,6 @@ uint16_t quantize_dc(
     out.dqcoeff[0] = with_sign(dequantized_magnitude(abs_qcoeff, step, params.log_scale), negative);
     return abs_qcoeff != 0 ? 1 : 0;
 }
-
-// AV2 spec 7.14.4: dequantization process.
 
 int32_t dequant_step(
     std::array<int32_t, 2> const& dequant,

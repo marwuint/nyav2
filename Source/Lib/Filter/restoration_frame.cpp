@@ -148,9 +148,6 @@ bool lr_frame_params_valid(
     return true;
 }
 
-// ---------------------------------------------------------------------------------------
-// Stripe boundaries
-
 namespace {
 
 // The plane row of stripe boundary `k` (luma row 64 * (k + 1) - 8).
@@ -214,8 +211,7 @@ std::span<Sample const> LrStripeBoundaries::row(int plane, int y) const {
     );
 }
 
-// ---------------------------------------------------------------------------------------
-// AV2 spec 7.20.1 and 7.20.2
+// AV2 spec 7.20.1 and 7.20.2.
 
 namespace {
 

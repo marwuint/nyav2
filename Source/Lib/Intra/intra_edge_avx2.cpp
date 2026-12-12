@@ -27,7 +27,6 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {

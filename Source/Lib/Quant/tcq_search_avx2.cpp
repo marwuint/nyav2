@@ -18,8 +18,8 @@
 // shuffled by the view each state had, and the near one is traced from the trellis, eight
 // paths at once. The rate rows of each state's contexts come in by gathers.
 //
-// Written for this codebase. The idea of keeping the trellis states in vector lanes is from
-// avm-enc (`av2/encoder/x86/trellis_quant_avx2.c`), whose search is formulated differently.
+// The idea of keeping the trellis states in vector lanes is from avm-enc
+// (`av2/encoder/x86/trellis_quant_avx2.c`), whose search is formulated differently.
 // Chroma and 1D classes never use TCQ; they go to the scalar kernel.
 
 #include "Entropy/coeff_writer.hpp"
@@ -36,8 +36,7 @@
 #include <span>
 #include <utility>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design. Shifts and masks work on
-// non-negative values.
+// Shifts and masks work on non-negative values.
 // NOLINTBEGIN(portability-simd-intrinsics,bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 

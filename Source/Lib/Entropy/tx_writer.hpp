@@ -134,9 +134,7 @@ struct BlockTxSyntax {
     is_codable(block)
 );
 
-// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
-// without coding it; the .cpp instantiates both.
-// Spec read_tx_size / read_block_tx_size / read_tx_partition for the encoder: writes
+// Spec read_tx_size / read_block_tx_size / read_tx_partition: writes
 // `lossless_tx_size`, or `tx_do_partition` and `tx_partition_type` / `tx_2or3_partition_type`,
 // or nothing, and adapts the CDFs. AVM: write_tx_partition and the lossless_tx_size symbol in
 // write_modes_b.

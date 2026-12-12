@@ -7,10 +7,9 @@
 namespace nyav2 {
 
 // Anonymous memory straight from the kernel: it reads as zero and costs no page fault and no
-// resident memory until it is written. A pool allocated for the most objects that can be alive
-// then pays only for the objects an encode uses, and a buffer that is zeroed on creation is
-// not written twice. A block of at least `huge_page_bytes` is aligned to it and asks for
-// transparent huge pages, so its first touch faults once per 2 MB instead of once per 4 KB.
+// resident memory until it is written. A block of at least `huge_page_bytes` is aligned to it
+// and asks for transparent huge pages, so its first touch faults once per 2 MB instead of once
+// per 4 KB.
 class ZeroedPages {
   public:
     static constexpr size_t huge_page_bytes = size_t{2} << 20U;

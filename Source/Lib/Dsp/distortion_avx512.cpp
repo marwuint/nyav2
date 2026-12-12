@@ -31,10 +31,8 @@
 // - `sse`: the 32-bit lanes hold 128 adds of two squares of a 12-bit difference
 //   (128 * 2 * 4095^2 < 2^32), so they are folded into 64-bit lanes after
 //   `max(1, 128 / chunks per row)` rows, where AVX2 has a case per width.
-// - `variance` has no AVX-512 variant: written both ways (AVM's 16-bit tile sums on 32-column
-//   tiles, and `madd` sums in a row loop) it ran at 0.7 to 1.0 times the AVX2 variant on this
-//   machine (`nyav2-kernel-bench`, `variance_32x32` and `variance_64x64`), so its entry stays on
-//   AVX2.
+// - `variance` has no AVX-512 variant: both forms (AVM's 16-bit tile sums on 32-column
+//   tiles, and `madd` sums in a row loop) were no faster, so its entry stays on AVX2.
 // - Nothing is written from scratch except the dispatch.
 
 #include "Common/sample.hpp"
@@ -47,7 +45,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx512 {
 
@@ -86,7 +83,7 @@ void for_each_chunk(Sample const* a, Sample const* b, int width, F const& f) {
     );
 }
 
-// ---- sad: the kernels of compute_sad_intrin_avx512.c, on 16-bit samples ----
+// svt-av1 compute_sad_intrin_avx512.c, on 16-bit samples.
 
 uint32_t sad64_16bit_avx512(
     Sample const* src,
@@ -109,7 +106,7 @@ uint32_t sad64_16bit_avx512(
     return static_cast<uint32_t>(_mm512_reduce_add_epi32(sum));
 }
 
-// ---- sse: svt_aom_highbd_sse_avx2, a register of 32 samples a step ----
+// svt-av1 svt_aom_highbd_sse_avx2, a register of 32 samples a step.
 
 int64_t highbd_sse_avx512(
     Sample const* a,

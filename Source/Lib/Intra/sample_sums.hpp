@@ -13,8 +13,7 @@ namespace nyav2 {
 // in the angle convention of the intra modes (90 vertical, 180 = 0 horizontal).
 inline constexpr size_t gradient_bins = 8;
 
-// Per-sample terms of the source statistics the mode decision's candidate policy reads (it
-// builds them in `Codec/candidate_policy.hpp`): each sample's differences to its right and
+// Per-sample terms of the source statistics: each sample's differences to its right and
 // lower neighbours, held to the plane at its right and bottom edge.
 struct SampleSums {
     uint64_t sum = 0;
@@ -38,7 +37,6 @@ struct SampleSums {
            && y + height <= plane.height;
 }
 
-// The sums over the `width` x `height` samples at (x, y) of `plane`.
 [[nodiscard]] SampleSums sample_sums(
     ConstPlaneView plane,
     int x,

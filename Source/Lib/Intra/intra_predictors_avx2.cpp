@@ -50,7 +50,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX2 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -61,8 +60,6 @@ namespace {
 [[nodiscard]] Sample const* origin(ConstIntraEdge edge) {
     return edge.data + edge.lead;
 }
-
-// ---- DC
 
 // Upstream's dc_sum_4x32bit: the four 32-bit lanes of `src` added.
 [[nodiscard]] uint32_t dc_sum_4x32bit(__m128i src) {
@@ -193,8 +190,6 @@ void fill_block(PlaneView dst, uint32_t value) {
     }
 }
 
-// ---- Vertical and horizontal
-
 // Upstream's v_pred_{16,32,64}: the row above, copied to every row.
 template<int W>
 void v_pred(PlaneView dst, Sample const* above) {
@@ -243,8 +238,6 @@ void h_pred(PlaneView dst, Sample const* left) {
     }
 }
 
-// ---- Paeth
-
 // Upstream's paeth_row_sse4_1 on 16 samples. The base and the three distances fit signed 16
 // bits for a sample of at most 12 bits. Ties prefer left, then top.
 [[nodiscard]] __m256i paeth_row_avx2(__m256i t, __m256i l, __m256i tl) {
@@ -282,7 +275,7 @@ void paeth_pred(PlaneView dst, Sample const* above, Sample const* left) {
     }
 }
 
-// ---- Smooth (from scratch)
+// Smooth is written from scratch.
 
 // AVM: BLEND_WEIGHT_MAX >> min(6, (pos << 1) >> scale), for the three scales of AV2's block
 // sizes and the 64 positions of the widest edge, with 16 samples of padding for the vector

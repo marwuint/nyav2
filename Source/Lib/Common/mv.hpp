@@ -66,8 +66,7 @@ struct Mv {
     friend constexpr bool operator==(Mv, Mv) = default;
 };
 
-// Whether both components are multiples of the precision's step (AVM
-// is_this_mv_precision_compliant).
+// AVM: is_this_mv_precision_compliant.
 [[nodiscard]] constexpr bool is_precision_compliant(
     Mv const mv,
     MvPrecision const precision

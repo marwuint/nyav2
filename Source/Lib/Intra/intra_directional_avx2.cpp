@@ -50,7 +50,6 @@
 #include <cstdint>
 #include <cstring>
 
-// The intrinsics are the point of an AVX2 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -174,8 +173,6 @@ struct EdgeCopy {
     return (v + 15) & ~15;
 }
 
-// ---- Zone 1
-
 // AVM: highbd_dr_prediction_z1_*xN_idif_avx2. `above[max_base_x]` repeated from the first row
 // whose base is past it, and in every lane past it before that.
 void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDepth depth) {
@@ -215,8 +212,6 @@ void z1_idif(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDept
         }
     }
 }
-
-// ---- Zone 3
 
 // AVM: highbd_transpose8x8_sse2 (lpf_common_sse2.h).
 void transpose_8x8_words(__m128i const* x, __m128i* d) {
@@ -319,8 +314,6 @@ void z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth
         }
     }
 }
-
-// ---- Zone 2
 
 // The 16 lanes of columns c0 to c0 + 15 of a row of a zone 2 tile, predicted from the above edge:
 // base0 + c is the index of lane c. A row all of whose lanes are in the left prediction is not
@@ -442,8 +435,6 @@ void z2_idif(
         }
     }
 }
-
-// ---- IBP blends
 
 // AVM: the band of a row or column in the IBP weight table (intra_directional.cpp's ibp_band):
 // samples are grouped by 1, 2 or 4 for sizes up to 16, 32 and 64.

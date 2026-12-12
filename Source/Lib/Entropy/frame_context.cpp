@@ -20,9 +20,8 @@ namespace nyav2 {
 
 namespace {
 
-// The CDF visitor: `f(nsymbs, cdf, others...)` for every CDF of a member and the CDFs at the
-// same place in the same member of other contexts, in memory order. `cdf` spans the CDF's slots
-// (see `Entropy/cdf.hpp`), `nsymbs` is its alphabet size.
+// `f(nsymbs, cdf, others...)` for every CDF of a member and the CDFs at the same place in
+// `others`, in memory order. `cdf` spans the slots; `nsymbs` is the alphabet size.
 template<class F, class... Others>
 void visit_cdfs(F& f, NmvComponent& s, Others&... others);
 template<class F, class... Others>

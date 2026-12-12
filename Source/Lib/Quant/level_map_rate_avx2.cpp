@@ -1,24 +1,21 @@
 // AVX2 variant of the rate of a block's levels in level_map_rate.cpp, which is its
-// specification. The map and the contexts are SVT-AV1's `svt_av1_get_nz_map_contexts_avx2`
-// (Source/Lib/ASM_AVX2/encodetxb_avx2.c): the levels as bytes in the padded map, and the
-// contexts of 16 positions of a row from five loads of the map at the offsets of the
-// neighbours, byte minimums and a halving sum. Changed for AV2: the neighbours and caps of spec
-// 8.3.2 (base contexts cap each of five neighbours at 3 for luma and three at 3 for chroma, the
-// base range context caps three at 5 for luma and none for chroma), the diagonal offset of the
-// luma base context, the low-frequency region's own level cap, the TCQ parity of an escaped
-// level, and the region bound (`rows` x `cols`): SVT-AV1's kernel is entered per transform size
-// and walks the whole area, this one walks only the part that holds coefficients.
+// specification. The map and the contexts follow SVT-AV1's `svt_av1_get_nz_map_contexts_avx2`
+// (Source/Lib/ASM_AVX2/encodetxb_avx2.c): levels as bytes in the padded map, and the contexts
+// of 16 positions of a row from five loads at the neighbour offsets, byte minimums and a
+// halving sum. Spec 8.3.2: base contexts cap five neighbours at 3 for luma and three at 3 for
+// chroma, the base range context caps three at 5 for luma and none for chroma, plus the
+// diagonal offset of the luma base context, the low-frequency region's level cap, the TCQ
+// parity of an escaped level, and a walk of only the rows and columns that hold coefficients
+// (SVT-AV1 walks the whole transform).
 //
-// The rates are new here: SVT-AV1 stores the contexts and walks the scan with them
-// (`svt_av1_cost_coeffs_txb`). This kernel turns each position's context, quantizer and level
-// into the index of its rate while they are in the register, stores the 16 indices and loads
-// the rates of the positions the scan has reached one by one. A gather of eight rates at a
-// time from padded copies of the rows was measured against it on Zen 5 and was slower for
-// every block but a full 32x32: a quarter slower at 24 to 64 coefficients.
+// Context, quantizer and level become a rate index in the register; the sixteen indices are
+// stored and the rates the scan has reached are loaded one by one. SVT-AV1 stores the contexts
+// and walks the scan with them (`svt_av1_cost_coeffs_txb`). A gather of eight rates from padded
+// row copies is slower except on a full 32x32.
 //
-// A vector writes 16 bytes of `levels` where the region may end sooner: the bytes it writes
-// past the region are zeros, which the map holds already (the rows below the region and the
-// padding are zero on entry).
+// A vector writes 16 bytes of `levels` where the region may end sooner: bytes past the region
+// are zeros, which the map already holds (rows below the region and the padding are zero on
+// entry).
 
 #include "Dsp/synonyms_avx2.hpp"
 #include "Entropy/coeff_writer.hpp"
@@ -34,7 +31,6 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx2 {
 

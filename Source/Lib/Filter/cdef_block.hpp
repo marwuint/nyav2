@@ -149,9 +149,7 @@ void cdef_filter_block(
 
 } // namespace avx512
 
-// The kernels `cdef_filter_unit_rows` and `cdef_search_unit` run: the scalar ones by default,
-// the encoder's dispatch table's when it passes them (`cdef_kernels` in
-// Kernel/kernel_table.hpp; Filter cannot include Kernel). Only the search measures `sse`.
+// Only `cdef_search_unit` measures `sse`.
 struct CdefKernels {
     CdefDirection (*find_dir)(ConstPlaneView, BitDepth) = cdef_find_dir;
     void (*filter_block)(CdefFilterKind, PlaneView, ConstPlaneView, CdefFilterParams const&) =

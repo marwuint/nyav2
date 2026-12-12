@@ -37,7 +37,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {
@@ -56,8 +55,6 @@ constexpr int pred512_lanes = 32;
 [[nodiscard]] Sample const* pred512_origin(ConstIntraEdge edge) {
     return edge.data + edge.lead;
 }
-
-// ---- Paeth
 
 // Upstream's paeth_row_sse4_1 on 32 samples. The base and the three distances fit signed 16
 // bits for a sample of at most 12 bits. Ties prefer left, then top.
@@ -85,8 +82,6 @@ void pred512_paeth_pred(PlaneView dst, Sample const* above, Sample const* left) 
         }
     }
 }
-
-// ---- Smooth
 
 // AVM: BLEND_WEIGHT_MAX >> min(6, (pos << 1) >> scale), for the three scales of AV2's block
 // sizes and the 64 positions of the widest edge.

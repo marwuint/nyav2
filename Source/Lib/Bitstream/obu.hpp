@@ -92,15 +92,14 @@ struct ObuHeader {
 // obu_header(): one byte, plus the extension byte when `header.has_extension()`.
 void write_obu_header(BitWriter& writer, ObuHeader const& header) NY_PRE(header.is_valid());
 
-// Bytes of `value` as leb128 (1 to 10; AV2 bitstreams use at most 5).
+// 1 to 10 bytes; AV2 bitstreams use at most 5.
 [[nodiscard]] size_t leb128_size(uint64_t value);
 
 // Appends `value` as leb128.
 void write_leb128(std::vector<uint8_t>& out, uint64_t value) NY_PRE(value <= max_leb128_value);
 
 // Appends one complete OBU: leb128 obu_size (header bytes plus payload bytes, as in the spec's
-// open_bitstream_unit(sz)), the header, then `payload`. `payload` is written verbatim, so the
-// caller supplies any trailing bits.
+// open_bitstream_unit(sz)), the header, then `payload` verbatim, including any trailing bits.
 void write_obu(
     std::vector<uint8_t>& out,
     ObuHeader const& header,

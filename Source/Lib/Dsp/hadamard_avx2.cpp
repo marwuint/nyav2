@@ -34,7 +34,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx2 {
 
@@ -356,7 +355,7 @@ int svt_aom_satd_avx2(int32_t const* coeff, int length) {
         accum = _mm256_add_epi32(accum, _mm256_abs_epi32(src_line));
     }
 
-    { // 32 bit horizontal add
+    {
         __m256i const a = _mm256_srli_si256(accum, 8);
         __m256i const b = _mm256_add_epi32(accum, a);
         __m256i const c = _mm256_srli_epi64(b, 32);

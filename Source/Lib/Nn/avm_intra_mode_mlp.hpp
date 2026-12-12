@@ -12,9 +12,8 @@
 namespace nyav2 {
 
 // AVM's intra mode MLP (104 -> 128 -> 64 -> 32 -> 13, ReLU), quantised by
-// `tools/nn_export.py avm-intra-mlp`: an example of a model embedded in the library and the
-// reference model of the tests. It is not used by the encoder. Its 13 scores rank the
-// non-directional and directional luma modes in AVM's order; AVM keeps the top 5.
+// `tools/nn_export.py avm-intra-mlp`. Its 13 scores rank the non-directional and directional
+// luma modes in AVM's order; AVM keeps the top 5.
 //
 // Features, in the integer units of the decision point:
 //   0..63    the block downsampled to 8x8 by nearest neighbour, as samples

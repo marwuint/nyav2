@@ -8,7 +8,7 @@
 // routine for it: its butterflies, with a rounding after every stage, are AV1's transforms;
 // AV2's DCT2 and the other kernels are the integer matrices of `tx_kernels.hpp`, which AVM's
 // AVX2 file implements and this file follows. What the port changes:
-// - AVM's 1D kernels are separate, hand-unrolled functions per size (5000 lines for the DCT2).
+// - AVM's 1D kernels are separate, hand-unrolled functions per size.
 //   Here each is one template with the same arithmetic, the even/odd split of the scalar
 //   kernel: sums of mirrored inputs feed the even outputs one level down, differences feed
 //   the odd outputs directly. Every sum is an exact integer, so any order gives the scalar
@@ -87,7 +87,6 @@ template<size_t size>
     }
 }
 
-// The matrix of a 4, 8 or 16 point kernel.
 template<size_t size>
 [[nodiscard]] constexpr int const* by_size(int const* four, int const* eight, int const* sixteen) {
     if constexpr (size == 4) {
@@ -99,7 +98,6 @@ template<size_t size>
     }
 }
 
-// The scale of the identity kernel of `length` points.
 [[nodiscard]] constexpr int idtx_scale(size_t const length) {
     if (length == 4) {
         return 128;
@@ -229,7 +227,6 @@ struct MatrixKernel {
     }
 };
 
-// Calls `f` with the kernel type of `kernel` at `size`.
 template<class F>
 void with_kernel(Kernel1d const kernel, int const size, F const& f) {
     switch (kernel) {

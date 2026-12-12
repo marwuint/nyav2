@@ -3,12 +3,10 @@
 // Derived from avm: av2/encoder/x86/highbd_block_error_intrin_avx2.c
 // (av2_highbd_block_error_avx2).
 //
-// The AVX2 variant of `coeff_error` (quantize.cpp, its specification): differences in 32 bits,
-// squared into 64 bits by the signed multiply of the even lanes and of the odd ones shifted
-// down, as upstream. Here the sums stay in registers to the end instead of passing through
-// memory every sixteen coefficients, a step takes eight coefficients and the last one is
-// loaded under a mask instead of requiring a multiple of sixteen, and there is no bit-depth
-// rounding (the caller scales).
+// AVX2 `coeff_error` (quantize.cpp): 32-bit differences squared into 64 bits by the signed
+// multiply of the even lanes and of the odd ones shifted down, as upstream. Sums stay in
+// registers instead of memory every sixteen coefficients; a step is eight coefficients with a
+// masked tail instead of a multiple of sixteen, and there is no bit-depth rounding.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx2.hpp"
@@ -20,7 +18,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX2 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx2 {
 

@@ -9,8 +9,7 @@
 
 // The Viterbi search of the TCQ trellis quantizer (`tcq_quantize` in Codec/rdoq.hpp) over one
 // transform block, as a kernel: the per-coefficient facts come in precomputed
-// (`TcqCoefficient`), the survivors' choices go out (`TcqTrellis`). Codec/rdoq.cpp fills the
-// input, runs the kernel through the table and traces the result back.
+// (`TcqCoefficient`), the survivors' choices go out (`TcqTrellis`).
 //
 // The search, in reverse scan order over the eight TCQ states (AV2 spec 5.20.7.27
 // `Tcq_Next_State`; a state's quantizer is its bit 1): each live state is extended by every
@@ -76,9 +75,9 @@ struct TcqTrellis {
     std::array<std::array<uint8_t, tcq_search_states>, tcq_search_max_coeffs> from;
 };
 
-// Scratch of the search kernels (one per thread, in `RdoqWorkspace`). Nothing in it carries
-// from one search to the next, except that the scalar kernel's level buffers are zero between
-// searches (a value-initialized scratch starts so, and the kernel clears what it wrote).
+// Scratch of the search kernels. Nothing in it carries from one search to the next, except
+// that the scalar kernel's level buffers are zero between searches (a value-initialized
+// scratch starts so, and the kernel clears what it wrote).
 struct TcqScratch {
     // Scalar: two generations of one right padded levels buffer per state, and the all-zero
     // one (txb_context.hpp, `tx_pad_2d` bytes).

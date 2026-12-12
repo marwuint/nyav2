@@ -300,7 +300,7 @@ struct DivisionScale {
     a != std::numeric_limits<int32_t>::min() && b != std::numeric_limits<int32_t>::min()
 );
 
-// ---- Multi-hypothesis cross-component prediction (MHCCP, cfl_index CFL_MULTI)
+// Multi-hypothesis cross-component prediction (MHCCP, cfl_index CFL_MULTI).
 
 // The widest and tallest MHCCP chroma block (is_mhccp_allowed).
 inline constexpr int mhccp_max_chroma_size = 32;

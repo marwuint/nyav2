@@ -19,9 +19,8 @@
 // 5.20.7.6 (inter_block_mode_info), and the intra block copy syntax of 5.20.5.4
 // (read_intrabc_info), with the CDF selection of 8.3.2.
 //
-// Differences are in 1/8 samples, signed. The writer does not predict vectors: the caller
-// subtracts the predicted vector (see `mv_difference`) and passes the neighbour values the
-// contexts read.
+// Differences are in 1/8 samples, signed. This writer codes the result of `mv_difference`
+// and reads the neighbour values the contexts need.
 
 namespace nyav2 {
 
@@ -155,7 +154,7 @@ struct SignDerivationInputs {
 [[nodiscard]] int amvd_cdf_index(PredictionMode mode) NY_PRE(amvd_allowed(true, mode));
 
 // What the use_amvd context reads from one entry of NPosBuf: NRefFrame[ n ][ 0 ] and
-// UsesAmvds. `ref_frame` is any numbering of RefFrame[ 0 ] the caller uses consistently.
+// UsesAmvds. `ref_frame` is any consistent numbering of RefFrame[ 0 ].
 struct AmvdNeighbour {
     int ref_frame = -1;
     bool use_amvd = false;
@@ -266,8 +265,7 @@ struct IntrabcSyntax {
 
 // 5.20.5.4 read_intrabc_info, after use_intrabc: intrabc_mode, intrabc_drl_mode,
 // intrabc_precision, the difference through assign_mv( 0 ) with MV_INTRABC_CONTEXT, and
-// morph_pred. The predicted vector (find_mv_stack) and the bitstream conformance requirement on
-// the resulting vector (is_mv_valid, 6.19.7.12) are the caller's.
+// morph_pred. `find_mv_stack` and `is_mv_valid` (6.19.7.12) stay outside this function.
 template<class Encoder>
 void write_intrabc_info(Encoder& encoder, FrameContext& fc, IntrabcSyntax const& block) NY_PRE(
     intrabc_syntax_codable(block)

@@ -132,9 +132,8 @@ void inverse_secondary_transform(std::span<Coeff const> src, std::span<Coeff> ds
     stx_params_valid(set, stx_idx, size_class)
 ) NY_PRE(src.size() >= static_cast<size_t>(stx_output_count(size_class))) NY_PRE(dst.size() >= static_cast<size_t>(stx_input_count(size_class)));
 
-// The two kernels as the dispatch table holds them (`KernelTable::forward_secondary_transform`
-// and `inverse_secondary_transform`), for `forward_secondary_block` and
-// `inverse_secondary_block`. The default is the scalar kernels, for tests.
+// The dispatch table's `KernelTable::forward_secondary_transform` and
+// `inverse_secondary_transform`.
 using SecondaryTransformFn = void (*)(
     std::span<Coeff const> src,
     std::span<Coeff> dst,

@@ -30,7 +30,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX2 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx2 {
@@ -61,8 +60,6 @@ constexpr int idx_half = 1 << (idx_bits - 1);
         1
     );
 }
-
-// --- Curvature sums and classes -------------------------------------------------------------
 
 // |2 * s - a - c| of 16 samples, the neighbours `before` and `after` the sample away.
 [[nodiscard]] __m256i curvature(Sample const* at, ptrdiff_t before, ptrdiff_t after) {
@@ -169,8 +166,6 @@ void gdf_set_lap_and_cls_unit(
 }
 
 namespace {
-
-// --- Inference ------------------------------------------------------------------------------
 
 constexpr std::array<std::array<int, 2>, gdf_rec_inputs> coordinates_before{
     {

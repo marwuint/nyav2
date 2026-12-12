@@ -83,7 +83,6 @@ void predict_directional_z3_idif(PlaneView dst, ConstIntraEdge left, int dy, int
     is_intra_block_size(dst.width, dst.height)
 ) NY_PRE(dy > 0) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(left.lead >= 1 && left.end() > directional_max_base(dst.width, dst.height, mrl_index) + 2);
 
-// The IDIF zone kernels the encoder dispatches (`KernelTable`), by their common type.
 using DirectionalZ1IdifFn =
     void (*)(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index, BitDepth depth);
 using DirectionalZ2IdifFn = void (*)(
@@ -97,9 +96,6 @@ using DirectionalZ2IdifFn = void (*)(
 using DirectionalZ3IdifFn =
     void (*)(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index, BitDepth depth);
 
-// The zone kernels `predict_directional_idif` and `predict_ibp_second_idif` run: the scalar
-// ones by default, the dispatch table's when the caller passes them (`intra_kernels` in
-// Kernel/kernel_table.hpp; Intra cannot include Kernel).
 struct DirectionalKernels {
     DirectionalZ1IdifFn z1_idif = predict_directional_z1_idif;
     DirectionalZ2IdifFn z2_idif = predict_directional_z2_idif;

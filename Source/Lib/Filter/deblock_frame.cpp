@@ -115,7 +115,6 @@ int combined(int const curr, int const prev) {
     return std::max(curr, prev);
 }
 
-// The raster index of (row, col) in an array `stride` entries wide.
 size_t index(int const row, int const stride, int const col) {
     return (static_cast<size_t>(row) * static_cast<size_t>(stride)) + static_cast<size_t>(col);
 }

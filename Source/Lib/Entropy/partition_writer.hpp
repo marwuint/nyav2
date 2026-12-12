@@ -31,7 +31,6 @@ enum class RectType : uint8_t {
     Vert,
 };
 
-// A set of partition types.
 class PartitionSet {
   public:
     [[nodiscard]] constexpr bool contains(PartitionType const p) const {
@@ -197,8 +196,6 @@ void update_partition_context(std::span<BlockSize> above, std::span<BlockSize> l
     PartitionNeighbours const& neighbours
 ) NY_PRE(is_partition_point(size));
 
-// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
-// without coding it; the .cpp instantiates both.
 // Writes every symbol of the partition decision (none when it is inferred) and adapts the
 // CDFs it codes with.
 template<class Encoder>

@@ -57,7 +57,6 @@ struct Diagonals {
     return d;
 }
 
-// One survivor of the trellis.
 struct Node {
     int64_t cost = tcq_search_no_cost;
     int32_t rate = 0;
@@ -180,8 +179,9 @@ class Search {
         int64_t const rdmult = args_.rdmult;
         // The rows of a view, and the rates of a view and quantizer, which depend on the state
         // only through the escape predictor: computed once for the states that share them.
-        // Filled before use (`have_rows`, `have_rates`); zeroing them, as the hardened build
-        // does with locals, would cost more than the step.
+        // Filled before use (`have_rows`, `have_rates`); zeroing them would cost more than the
+        // step.
+
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
         [[gnu::uninitialized]] std::array<LevelRates, tcq_search_states + 1> rows;
         [[gnu::uninitialized]] std::

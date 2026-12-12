@@ -73,20 +73,11 @@ inline constexpr std::array<int, tx_size_count> inverse_second_shifts{
     return Kernel1d::Dct2;
 }
 
-// Coefficient buffer layout: row major with `coded_width` entries per row, where the coded
-// dimensions are the transform dimensions capped at 32.
-//
-// 64-sample dimensions. There is no 64-point inverse 1D kernel. AV2 codes only the
-// top-left 32x32 coefficients of a 64-wide or 64-high block (the rest are zero), runs the
-// 32-point transform in that direction, and fills the 64 output samples by repeating each
-// of the 32 results twice (sample 2k and 2k + 1 both get result k). A 64x16 block is
-// therefore a 32x16 transform whose output columns are doubled, a 64x64 block a 32x32
-// transform doubled in both directions. This is what the upstream `width < tx_size_wide`
-// branches in `inv_txfm_c` do. The upstream `skipWidth` and `skipHeight` locals are always
-// zero because the dimensions are capped at 32 before they are computed, so that code is
-// dead and not ported.
-// Both 1D kernels of the transform exist for the block: ADST and friends stop at 16,
-// DCT2 and identity at 32.
+// Row-major, `coded_width` per row (sides capped at 32). No 64-point inverse kernel: a
+// 64-wide or 64-high block codes the top-left 32 coefficients (the rest are zero), runs the
+// 32-point transform, and repeats each result twice (samples 2k and 2k + 1). That is the
+// `width < tx_size_wide` branch of `inv_txfm_c`. Upstream `skipWidth` and `skipHeight` are
+// always zero once the sides are capped at 32, so they are not ported.
 [[nodiscard]] constexpr bool inverse_2d_supports(TxSize size, TxType type) NY_PRE(
     is_valid(size) && is_valid(type)
 ) {
@@ -100,10 +91,7 @@ inline constexpr std::array<int, tx_size_count> inverse_second_shifts{
            && supported(vertical_kernel(type), coded_tx_height(size));
 }
 
-// True when `inverse_transform_2d_add` accepts these arguments: valid enums, `eob` of at least
-// 1, a coefficient buffer that holds the coded block, a destination of the transform's size,
-// and, unless lossless, kernels that exist for the size and type. A lossless call needs a 4x4
-// DCT_DCT transform. O(1): the range of the coefficients is the caller's.
+// The coefficient range is not checked here.
 [[nodiscard]] constexpr bool inverse_transform_args_valid(
     size_t coeffs_length,
     PlaneView dest,
@@ -134,16 +122,14 @@ void inverse_transform_2d_add(
     Inverse2dParams const& params
 ) NY_PRE(inverse_transform_args_valid(coeffs.size(), dest, params));
 
-// `inverse_transform_args_valid`, compiled with the scalar kernel, for the variant's
-// precondition (see `forward_transform_args_hold`).
+// Scalar `inverse_transform_args_valid` (see `forward_transform_args_hold`).
 [[nodiscard]] bool inverse_transform_args_hold(
     size_t coeffs_length,
     PlaneView dest,
     Inverse2dParams const& params
 );
 
-// The AVX2 variant (inverse_avx2.cpp): the same contract and output at every transform size
-// and type, 8 to 12 bits. A lossless call runs the scalar Walsh-Hadamard transform.
+// AVX2 (inverse_avx2.cpp), 8 to 12 bits. A lossless call runs the scalar Walsh-Hadamard transform.
 namespace avx2 {
 
 void inverse_transform_2d_add(
@@ -154,8 +140,7 @@ void inverse_transform_2d_add(
 
 } // namespace avx2
 
-// The AVX-512 variant (inverse_avx512.cpp): the same contract and output. Blocks with a coded
-// side of 4, and 8 by 8, run the AVX2 variant.
+// AVX-512 (inverse_avx512.cpp). A coded side of 4, and 8 by 8, run the AVX2 variant.
 namespace avx512 {
 
 void inverse_transform_2d_add(

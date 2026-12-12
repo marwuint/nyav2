@@ -106,8 +106,8 @@ struct TcqBlockSetup {
     int32_t rows;
 };
 
-// Scratch of a search (one per thread, in `RdoqWorkspace`). Nothing carries from one block to
-// the next; a block writes only what its `end` needs.
+// Scratch of a search. Nothing carries from one block to the next; a block writes only what
+// its `end` needs.
 struct TcqBlockScratch {
     static constexpr size_t slots = static_cast<size_t>(tcq_block_max_coeffs);
     // A view holds the levels of the paths on one anti-diagonal: a row of 16 bytes per block
@@ -153,10 +153,8 @@ struct TcqBlockScratch {
            && a.rdmult < (int64_t{1} << 32);
 }
 
-// The two kernels. `tcq_block_search` calls them in turn: the candidates of the raster
-// positions below `scratch.setup.extent`, then the walk, which also needs the start costs.
-// Scaled values are not negative, and a table rate is below 2^15 (rate_estimator.hpp has at
-// most 15 bits a symbol).
+// The walk reads the start costs. Scaled values are not negative, and a table rate is below
+// 2^15 (rate_estimator.hpp has at most 15 bits a symbol).
 void tcq_block_candidates(TcqBlockArgs const& args, TcqBlockScratch& scratch) NY_PRE(
     tcq_block_args_valid(args)
 );

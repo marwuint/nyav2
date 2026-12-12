@@ -9,8 +9,7 @@
 // The AVX-512 variant of `hadamard_satd` (hadamard.cpp is its specification), for blocks at
 // least 16 wide; a block of one tile a row runs the AVX2 variant. `satd` stays on AVX2: its
 // 64 coefficients are 8 vectors of 8 or 4 of 16, and the reduction of a 512-bit register costs
-// what the shorter loop saves (22.9 ns against 25.1 for `hadamard_8x8` and `satd` on the
-// Ryzen 9 9950X, `nyav2-kernel-bench`).
+// what the shorter loop saves.
 //
 // SVT-AV1 has no AVX-512 Hadamard. The AVX2 variants (hadamard_avx2.cpp) run
 // `hadamard_col8_sse2`, the 16-bit column pass with its 8x8 transpose, on one tile in 128-bit
@@ -35,7 +34,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics)
 namespace nyav2::avx512 {
 

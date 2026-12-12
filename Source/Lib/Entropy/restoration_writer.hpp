@@ -26,8 +26,7 @@ namespace nyav2 {
 // The state read_wienerns_filter carries from unit to unit within a tile, per plane: the last
 // LR_BANK_SIZE filters signalled (RefLrWienerNs, WienerNsPtr and WienerNsBankSize). Units code
 // class 0 only (numClasses is 1 when the filters are not frame filters), so the other classes
-// are not kept. The tile writer owns one and calls `reset` at the start of each tile, where
-// decode_tile resets it.
+// are not kept.
 class WienerNsBank {
   public:
     WienerNsBank() {

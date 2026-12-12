@@ -102,9 +102,6 @@ void deblock_edge(EdgeDirection dir, PlaneView edge, DeblockEdgeParams const& pa
 
 } // namespace avx512
 
-// The kernel `deblock_superblock_rows` runs: the scalar one by default, the encoder's dispatch
-// table's when it passes it (`deblock_kernels` in Kernel/kernel_table.hpp; Filter cannot
-// include Kernel).
 struct DeblockKernels {
     void (*edge)(EdgeDirection, PlaneView, DeblockEdgeParams const&) = deblock_edge;
 };

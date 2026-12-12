@@ -387,7 +387,7 @@ inline constexpr int max_base_qindex = 351;
     return 3;
 }
 
-// AV2 spec 6.17.2, init_coeff_cdfs (AVM av2_default_coef_probs): the CDFs coeffs() uses.
+// AV2 spec 6.17.2, init_coeff_cdfs (AVM av2_default_coef_probs).
 void init_coeff_cdfs(FrameContext& fc, int base_qindex) NY_PRE(
     base_qindex >= 0 && base_qindex <= max_base_qindex
 );

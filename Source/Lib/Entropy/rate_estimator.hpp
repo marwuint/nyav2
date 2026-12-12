@@ -26,29 +26,17 @@
 #include <utility>
 #include <vector>
 
-// Rate estimation: what syntax costs in bits, without the range encoder. Encoder-only code.
-//
-// Two paths, one cost per symbol:
-//  - `CostCounter` stands in for `RangeEncoder` in the syntax writers (partition, intra mode
-//    info, transform size and type, cctx, palette tokens, coefficients), which are templates
-//    over the encoder. It adds the cost of each symbol under the current CDF and adapts
-//    nothing, so every rule of the writers is reused as it is. The cost of a symbol comes from
-//    its CDF on use (`symbol_rate`: two CDF loads, two increment loads, one table load), so it
-//    is always in step with the context and needs no rebuild.
-//  - `CoeffRateTables` holds the costs of every coefficient CDF as tables, refreshed for the
-//    CDFs that changed, and `coeff_rate` costs a transform block with table look-ups. It gives
-//    exactly the rate `CostCounter` gives through `write_coefficients` (a test checks every
-//    block). `CoeffRateContext`, `level_rates`, `eob_rate`, `sign_rate` and `escape_rate`
-//    are the pieces a trellis quantizer needs to cost one changed level.
-//
-// Neither path adapts within a block: the estimate of a block is its cost under the CDFs at
-// the start of the block. The rest of the gap to the range coder is its arithmetic, which
-// scales a 15-bit probability to 4096ths and truncates the range to 8 bits (see
-// `symbol_rate`). The test states the measured gap per element kind.
-//
-// Ideas from avm-enc (`av2_cost_tokens_from_cdf`, `av2_cost_symbol`, `av2_cost_coeffs_txb`,
-// `LV_MAP_COEFF_COST`) and SVT-AV1 (`svt_aom_get_syntax_rate_from_cdf`, the per-context rows
-// of `MdRateEstimationContext`); the structure is this codebase's own.
+// Rate of syntax in bits, without the range encoder. Encoder-only.
+// `CostCounter` stands in for `RangeEncoder`: it adds each symbol's cost from the current CDF
+// and adapts nothing, so a block is costed under the CDFs at its start.
+// `CoeffRateTables` holds the coefficient CDF costs, and `coeff_rate` matches the cost
+// `CostCounter` gives `write_coefficients`. `CoeffRateContext`, `level_rates`, `eob_rate`,
+// `sign_rate` and `escape_rate` cost one level.
+// The remaining gap to the range coder is its arithmetic: a 15-bit probability scaled to
+// 4096ths, with the range truncated to 8 bits (`symbol_rate`).
+// AVM: `av2_cost_tokens_from_cdf`, `av2_cost_symbol`, `av2_cost_coeffs_txb`, `LV_MAP_COEFF_COST`.
+// SVT-AV1: `svt_aom_get_syntax_rate_from_cdf` and the per-context rows of
+// `MdRateEstimationContext`.
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
@@ -58,8 +46,7 @@ namespace nyav2 {
 inline constexpr int rate_shift = 9;
 inline constexpr int32_t rate_per_bit = int32_t{1} << rate_shift;
 
-// A rate in 1/512 bit. 32 bits hold the rate of any block: a 64x64 transform block with every
-// level at the maximum costs about 2^25.
+// A rate in 1/512 bit. 32 bits hold the rate of any block.
 struct Rate {
     int32_t value = 0;
 
@@ -171,7 +158,7 @@ struct CodedSymbol {
 
 // Which CDFs a `CostCounter` costs each symbol with.
 enum class Adaptation : uint8_t {
-    // The CDFs as they are when the item starts: the cost tables' model, and the cheapest.
+    // The CDFs as they are when the item starts: the cost tables' model.
     Frozen,
     // The CDFs as the range encoder adapts them within the item, so the estimate differs from
     // the real cost by the arithmetic rounding only. The counter adapts the CDFs it codes with
@@ -182,9 +169,7 @@ enum class Adaptation : uint8_t {
     Committed,
 };
 
-// The encoder the syntax writers are instantiated with for rate estimation: the
-// `RangeEncoder` calls the writers make, adding up costs. With a trace, every coded item is
-// appended to it (tests and rate breakdowns).
+// Stands in for `RangeEncoder` and adds costs. A trace receives every coded item.
 class CostCounter {
   public:
     explicit CostCounter(
@@ -271,10 +256,8 @@ class CostCounter {
     std::vector<Saved> undo_;
 };
 
-// The rates of the writers' syntax under `fc`, which is unchanged on return (the writers take
-// it by mutable reference because the range encoder adapts it). Each runs the writer with a
-// `CostCounter`, so it has the writer's preconditions and checks them there. Palette tokens
-// code a whole map with few CDFs, which adapt fast: estimate them `WithinItem`.
+// `fc` is unchanged on return: the writers take it by mutable reference because the range
+// encoder adapts it. Palette tokens adapt few CDFs quickly, so estimate them `WithinItem`.
 [[nodiscard]] Rate partition_rate(
     FrameContext& fc,
     PartitionSyntax const& syntax,
@@ -291,8 +274,7 @@ class CostCounter {
     InterBlockSyntax const& block,
     Adaptation adaptation = Adaptation::Frozen
 );
-// The magnitudes of one motion vector difference (write_mv_magnitudes in context `nmvc`), as
-// motion search weighs a vector.
+// The magnitudes of one motion vector difference (`write_mv_magnitudes`, context `nmvc`).
 [[nodiscard]] Rate mv_difference_rate(NmvContext& nmvc, Mv diff, MvPrecision precision) NY_PRE(
     is_valid(precision)
 ) NY_PRE(mv_difference_codable(diff, precision, false));
@@ -381,9 +363,8 @@ class CoeffRateTables {
     FrameContext seen_{};
 };
 
-// The O(1) part of `is_codable(block)`: sizes, enums and spans. The rest (levels in range, the
-// transform type the syntax infers, a hidden DC parity that matches) scans the coefficients,
-// so the rate functions below leave it to the caller and to the tests.
+// The O(1) part of `is_codable(block)`: sizes, enums and spans. Levels in range, the inferred
+// transform type and a matching hidden DC parity scan the coefficients and are not checked here.
 [[nodiscard]] constexpr bool coeff_rate_args_valid(CoeffBlock const& block) {
     return is_valid(block.tx_size) && is_valid(block.tx_type) && is_valid(block.plane_bsize)
            && block.plane >= 0 && block.plane < 3
@@ -397,8 +378,7 @@ class CoeffRateTables {
 }
 
 // What a transform block's coefficient rate reads besides its levels: its geometry, scan,
-// flags, contexts and the table rows they pick. Build it once per block (it reads every field
-// of `block` but `coeffs`); a trellis keeps it while it changes levels.
+// flags, contexts and the table rows they pick. It reads every field of `block` but `coeffs`.
 struct CoeffRateContext {
     CoeffRateTables const* tables = nullptr;
     ScanOrder scan;
@@ -478,9 +458,7 @@ namespace detail {
 
 // The `coeff_base` and `coeff_br` contexts of a luma coefficient of the 2D class outside the
 // low-frequency region that is not the last: `base_ctx` and `br_ctx` of txb_context.hpp,
-// written out here because a trellis asks for them per state and position, where a call to
-// another file costs more than the sums. `rate_estimator_test` checks `coeff_rate`, which
-// takes them from here, against the coefficient writer, which takes them from txb_context.cpp.
+// written out here because a call costs more than the sums.
 struct LevelContexts {
     int base;
     int br;
@@ -516,8 +494,7 @@ struct LevelContexts {
 // `levels` is the right padded levels buffer of `txb_context.hpp`, holding the coded level
 // (`split_level(...).coded`) of every coefficient coded before this one and 0 elsewhere.
 // AV2 spec 8.3.2 (`coeff_base`, `coeff_base_eob`, `coeff_br`). Mirrors write_base and
-// write_br. Inline: a trellis calls it per state and position, and a returned copy would be
-// read back through memory.
+// write_br. Inline so a returned copy is not read back through memory.
 [[nodiscard, gnu::always_inline]] inline LevelRates level_rates(
     CoeffRateContext const& ctx,
     std::span<uint8_t const> const levels,
@@ -588,7 +565,7 @@ struct LevelContexts {
 // The rate of the sign of a non-zero coefficient at raster position `pos` of the reverse scan:
 // `dc_sign` for the luma DC (and the first row or column of a 1D class), else one bypass bit.
 // `hidden` is the block's `isHidden`.
-// Mirrors write_reverse_signs. Inline: a trellis asks per coefficient.
+// Mirrors write_reverse_signs.
 [[nodiscard]] inline Rate sign_rate(
     CoeffRateContext const& ctx,
     int const pos,
@@ -621,8 +598,7 @@ struct LevelContexts {
     return Rate::bits(p.c_max + (2 * length) - 1 - k);
 }
 
-// The cost of `rate` in `rd_cost` units at the multiplier `rdmult`, rounded: what a trellis
-// quantizer adds to a distortion term.
+// `rate` in `rd_cost` units at multiplier `rdmult`, rounded.
 [[nodiscard]] constexpr int64_t rate_cost(int64_t const rdmult, int32_t const rate) {
     return ((int64_t{rate} * rdmult) + (int64_t{1} << (rate_shift - 1))) >> rate_shift;
 }
@@ -634,7 +610,6 @@ struct LevelContexts {
            + static_cast<size_t>(tx_pad_end);
 }
 
-// What a levels buffer holds for `level` at raster position `pos`: its coded part.
 [[nodiscard]] inline uint8_t coded_level(
     int32_t const level,
     int const pos,
@@ -674,17 +649,11 @@ struct CoeffRate {
     coeff_rate_args_valid(block)
 ) NY_PRE(ctx.tables != nullptr);
 
-// The same for a caller that knows where the non-zero coefficients are (a quantizer does):
-// `nz` must be `non_zero_range(block.coeffs, ctx.scan.scan)`. Saves a pass over the block.
-//
-// `level_map_rate` (Quant/level_map_rate.hpp, the dispatch table's entry) switches a block of
-// the 2D class to the vector pass: the contexts of its whole level map at once, and the rates
-// of its positions as table look-ups. The result is the same; the pass pays from a few
-// coefficients up, so a caller passes it for blocks that have that many.
-//
-// `quantizer`, for a block with TCQ on that pass, is what a caller that walked the decoder's
-// states already has: per raster position, bit 1 of the state before each coefficient below
-// `nz.end` in scan order (the other positions hold anything). Empty: derived here.
+// `nz` is `non_zero_range(block.coeffs, ctx.scan.scan)`, which avoids another pass over the block.
+// `level_map_rate` (Quant/level_map_rate.hpp) rates a 2D-class block from its whole level map.
+// The result matches the scalar pass; null leaves that pass.
+// `quantizer`, with TCQ on that pass: per raster position, bit 1 of the state before each
+// coefficient below `nz.end` in scan order (other positions unused). Empty: derived here.
 [[nodiscard]] CoeffRate
 coeff_rate(CoeffRateContext const& ctx, CoeffBlock const& block, NonZeroRange nz, LevelMapRateFn level_map_rate = nullptr, std::span<uint8_t const> quantizer = {}) NY_PRE(coeff_rate_args_valid(block)) NY_PRE(ctx.tables != nullptr) NY_PRE(
     nz.end >= 0 && nz.end <= ctx.seg_eob && nz.first >= 0 && nz.first <= nz.end

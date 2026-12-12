@@ -121,7 +121,6 @@ void scale_tx(TxSize size, int plane, std::span<QmVal> out, FundamentalQm const&
     auto const p = static_cast<size_t>(plane);
 
     if (width == 4 && height == 4) {
-        // TX4X4 is the only case using downsampling
         downsample<8, 8, 4, 4>(base.square[p], out);
     } else if (width == height) {
         upsample<8, 8>(w, h, base.square[p], out);

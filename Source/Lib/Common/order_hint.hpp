@@ -3,8 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 
-// Order hints and the distance between them (AV2 spec 5.18.3.1), shared by the frame header,
-// the mode info syntax and motion vector prediction.
+// AV2 spec 5.18.3.1.
 namespace nyav2 {
 
 // REFS_PER_FRAME: the most ranked references of a frame.

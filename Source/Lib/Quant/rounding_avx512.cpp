@@ -5,8 +5,6 @@
 // produces a mask register, which selects and negates directly; `vpmovqd` to narrow 64-bit
 // lanes; and a masked tail, where AVX2 finishes in scalar code (a masked-off lane faults
 // nothing, so nothing outside the spans is read or written).
-//
-// Written for this codebase (see rounding.hpp).
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -18,7 +16,6 @@
 #include <cstdint>
 #include <span>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx512 {
 

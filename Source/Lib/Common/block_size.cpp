@@ -12,8 +12,8 @@ namespace nyav2 {
 
 namespace {
 
-// The tables are independent copies of AVM data. These checks tie them to each other, so a
-// transcription slip in one of them fails the build before the oracle test runs.
+// The tables are independent copies of AVM data. These checks tie them to each other so a
+// transcription slip in one of them is caught.
 constexpr bool block_size_tables_are_consistent() {
     for (size_t i = 0; i < block_size_count; ++i) {
         BlockSize const size{static_cast<uint8_t>(i)};

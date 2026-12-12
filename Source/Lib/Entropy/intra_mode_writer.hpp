@@ -26,15 +26,12 @@
 // (5.20.7.5) and the filter and segment syntax every block shares are exposed for
 // `inter_mode_writer.hpp`.
 //
-// The writer takes the block's decisions and the neighbour values the contexts read in one
-// struct. The neighbour values are what the spec stores per 4x4 unit after a block is decoded
-// (`IntraJointModes`, `FscModes`, `UsesMrls`, `UseDip`, `UVCfls`, `SegmentIds`, `cdef_idx`,
-// `CcsoBlks`, `PaletteSizes`, `PaletteColors`); the caller looks them up at the positions
-// 8.3.2 names.
+// Neighbour fields are what the spec stores per 4x4 unit (`IntraJointModes`, `FscModes`,
+// `UsesMrls`, `UseDip`, `UVCfls`, `SegmentIds`, `cdef_idx`, `CcsoBlks`, `PaletteSizes`,
+// `PaletteColors`) at the positions 8.3.2 names.
 //
-// An intra block copy block (use_intrabc 1) codes skip_flag and the block vector syntax of
-// `mv_writer.hpp` (write_intrabc_info). Its predicted vector and the conformance check on the
-// resulting vector are the caller's.
+// An intra block copy block (use_intrabc 1) codes skip_flag and `write_intrabc_info`. The
+// predicted vector and the conformance check on it are outside this writer.
 
 namespace nyav2 {
 
@@ -368,8 +365,6 @@ struct PaletteCache {
 [[nodiscard]] bool ccso_flags_coded(IntraBlockSyntax const& block);
 [[nodiscard]] bool delta_qindex_coded(IntraBlockSyntax const& block);
 
-// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
-// without coding it; the .cpp instantiates both.
 // 5.20.5.8 read_segment_id (AVM write_segment_id): the coded id, or nothing where
 // segment_id_coded is false (the block must then carry the predicted id). `skip_flag` is its
 // value when read_segment_id runs.
@@ -407,9 +402,7 @@ void write_intra_block_mode_info(
 // codable, and the block has no intra-only tool.
 [[nodiscard]] bool intrabc_block_codable(IntraBlockSyntax const& block);
 
-// Writes every symbol of the block's mode info in an intra frame and adapts the CDFs. The
-// block's decisions must be legal for its size, tree and the frame tools; the contracts check
-// that each coded value is in range.
+// Writes the mode info of an intra frame and adapts the CDFs.
 template<class Encoder>
 void write_intra_frame_mode_info(
     Encoder& encoder,

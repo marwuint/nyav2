@@ -12,13 +12,12 @@ namespace nyav2 {
 
 namespace {
 
-// AVM spells out 2300 lines of tables; three rules reproduce every one of them exactly (the
-// oracle test compares each entry). A scan is a list of raster positions of a width x height
+// Three rules reproduce AVM's scan tables. A scan lists raster positions of a width by height
 // block.
 enum class ScanMode : uint8_t {
     Diagonal, // anti-diagonals, each walked from its bottom-left end to its top-right end
     Column, // column by column, top to bottom
-    Row, // raster order
+    Row,
 };
 
 inline constexpr size_t scan_mode_count = 3;

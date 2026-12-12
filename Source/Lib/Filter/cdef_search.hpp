@@ -69,8 +69,6 @@ void cdef_pair_totals(
 
 } // namespace avx512
 
-// The kernel the strength decision runs: the scalar one by default, the encoder's dispatch
-// table's when it passes it (`cdef_search_kernels` in Kernel/kernel_table.hpp).
 struct CdefSearchKernels {
     void (*pair_totals)(
         std::span<uint64_t const>,

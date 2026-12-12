@@ -27,10 +27,8 @@ constexpr size_t palette_colors = 8;
 // The spec's PALETTE_MAX_COLOR_CONTEXT_HASH.
 constexpr size_t max_color_context_hash = 8;
 
-// Palette_Color_Hash_Multipliers and Palette_Color_Context. The spec's attachments
-// (palette_color_hash_multipliers.h, palette_color_context.h) are not in our spec checkout, so
-// the values are the ones that reproduce AVM's colour context for every neighbour pattern; the
-// oracle checks all of them. A negative entry is a hash no neighbour pattern reaches.
+// Palette_Color_Hash_Multipliers and Palette_Color_Context. The values reproduce AVM's colour
+// context for every neighbour pattern. A negative entry is a hash no neighbour pattern reaches.
 constexpr std::array<int, palette_num_neighbors> color_hash_multipliers{1, 2, 2};
 constexpr std::array<int, max_color_context_hash + 1> color_context_of_hash{
     -1,
@@ -241,7 +239,6 @@ void write_palette_tokens(
     }
 }
 
-// The syntax is written by the range encoder and costed by the rate estimator.
 template void write_palette_tokens<RangeEncoder>(
     RangeEncoder&,
     FrameContext&,

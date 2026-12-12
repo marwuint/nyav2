@@ -16,7 +16,6 @@ namespace nyav2 {
 
 namespace {
 
-// Level of the element `idx` bytes into `levels`.
 int level_at(std::span<uint8_t const> levels, int idx) {
     return levels[static_cast<size_t>(idx)];
 }

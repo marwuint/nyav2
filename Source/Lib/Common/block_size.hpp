@@ -12,7 +12,7 @@
 
 namespace nyav2 {
 
-// Numeric values equal AVM's BLOCK_SIZE; the oracle test checks every one.
+// Numeric values equal AVM's BLOCK_SIZE.
 // NOLINTNEXTLINE(readability-enum-initial-value,cert-int09-c): Invalid keeps AVM's value 255.
 enum class BlockSize : uint8_t {
     Block4x4,
@@ -263,16 +263,14 @@ inline constexpr std::array<BlockSize, block_size_count * 4> ss_size{
     return detail::block_tables::pels_log2[to_index(size)];
 }
 
-// Size of one part when `size` is divided by `partition`. Invalid when the partition does not
-// apply to that size.
+// Invalid when the partition does not apply to that size.
 [[nodiscard]] constexpr BlockSize subsize(PartitionType partition, BlockSize size) NY_PRE(
     is_valid(partition)
 ) NY_PRE(is_valid(size)) {
     return detail::block_tables::subsize[(to_index(partition) * block_size_count) + to_index(size)];
 }
 
-// Size of the chroma block that covers `size` for the given subsampling, 0 or 1 per axis.
-// Invalid when no block size has that shape.
+// Chroma block covering `size`. Invalid when no block size has that shape.
 [[nodiscard]] constexpr BlockSize subsampled_size(BlockSize size, int ss_x, int ss_y) NY_PRE(
     is_valid(size)
 ) NY_PRE(ss_x == 0 || ss_x == 1) NY_PRE(ss_y == 0 || ss_y == 1) {
@@ -280,7 +278,7 @@ inline constexpr std::array<BlockSize, block_size_count * 4> ss_size{
         [(to_index(size) * 4) + (static_cast<size_t>(ss_x) * 2) + static_cast<size_t>(ss_y)];
 }
 
-// True when `a` is at least as wide and at least as tall as `b`. False if either is Invalid.
+// False if either is Invalid.
 [[nodiscard]] constexpr bool is_block_geq(BlockSize a, BlockSize b) {
     if (!is_valid(a) || !is_valid(b)) {
         return false;
@@ -288,7 +286,7 @@ inline constexpr std::array<BlockSize, block_size_count * 4> ss_size{
     return block_width(a) >= block_width(b) && block_height(a) >= block_height(b);
 }
 
-// True when `a` is wider and taller than `b`. False if either is Invalid.
+// False if either is Invalid.
 [[nodiscard]] constexpr bool is_block_gt(BlockSize a, BlockSize b) {
     if (!is_valid(a) || !is_valid(b)) {
         return false;

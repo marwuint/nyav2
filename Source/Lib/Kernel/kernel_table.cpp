@@ -53,7 +53,7 @@ KernelChoice choose_kernels(
 }
 
 KernelChoice select_kernels(std::optional<CpuLevel> limit) {
-    // Read when an encoder starts, before it starts threads; nothing here sets the environment.
+    // Read before threads start; nothing here sets the environment.
     char const* const level = std::getenv(cpu_level_variable); // NOLINT(concurrency-mt-unsafe)
     char const* const tuning = std::getenv(cpu_tuning_variable); // NOLINT(concurrency-mt-unsafe)
     return choose_kernels(detect_cpu(), kernel_request(limit, level, tuning));

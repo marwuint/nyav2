@@ -15,16 +15,14 @@
 // - A pass takes four rows of an 8 wide block, a row in each 128-bit lane: the pairs of
 //   samples are two registers (the low and high unpacks, one lane per row) where AVX2 builds
 //   one register of pairs from the unpacks of a single row. A block of 8 rows is two passes
-//   instead of eight, and 1.4 times faster for it (423 against 587 cycles for an 8x8 luma
-//   block). The loads of a tap are still one 128-bit load per row, so the ops saved are the
-//   unpacks, the madds and the adds of the extra rows.
+//   instead of eight. The loads of a tap are still one 128-bit load per row, so the ops saved
+//   are the unpacks, the madds and the adds of the extra rows.
 // - Blocks of another width, or of a height that is not a multiple of four, run the AVX2
-//   variants. A 4 wide block was tried (four rows in 256 bits, all 16 samples in one
-//   accumulator) and took as many cycles as AVX2's two passes (315 against 303): the loads of
-//   a tap, 64 bits from each row, are what the time goes on, and four rows hold as many
-//   loads as two passes of two. `pc_wiener_filter` is such blocks too (1975 cycles against
-//   1741), and `pc_wiener_classify` is mostly the scalar sums and lookups of each block, so
-//   the table keeps the AVX2 variants of both.
+//   variants. A 4 wide block (four rows in 256 bits, all 16 samples in one accumulator) is no
+//   faster than AVX2: the loads of a tap, 64 bits from each row, dominate, and four rows hold
+//   as many loads as two passes of two. `pc_wiener_filter` is such blocks too, and
+//   `pc_wiener_classify` is mostly the scalar sums and lookups of each block, so the table
+//   keeps the AVX2 variants of both.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -38,7 +36,6 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {

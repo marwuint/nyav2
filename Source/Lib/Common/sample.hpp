@@ -28,8 +28,7 @@ enum class BitDepth : uint8_t {
     return static_cast<Sample>((1U << static_cast<unsigned>(depth)) - 1U);
 }
 
-// Non-owning view of a rectangle of samples (or residuals, coefficients) with a row
-// stride. This is the argument type of every pixel kernel.
+// Non-owning view of a rectangle of samples (or residuals, coefficients) with a row stride.
 template<typename T>
 struct BasicPlaneView {
     T* data = nullptr;
@@ -45,7 +44,6 @@ struct BasicPlaneView {
         , width(width_in)
         , height(height_in) {}
 
-    // View of mutable data converts to a view of const data.
     template<typename U>
         requires std::is_const_v<T> && std::same_as<U const, T>
     constexpr BasicPlaneView(BasicPlaneView<U> other) // NOLINT(misc-explicit-constructor)
@@ -69,8 +67,7 @@ struct BasicPlaneView {
 using PlaneView = BasicPlaneView<Sample>;
 using ConstPlaneView = BasicPlaneView<Sample const>;
 
-// Prediction residual, original minus prediction. AVM stores it as int16 at every bit depth;
-// a residual lies in [-max_sample, max_sample].
+// AVM stores it as int16 at every bit depth; a residual lies in [-max_sample, max_sample].
 using Residual = int16_t;
 using ResidualView = BasicPlaneView<Residual>;
 using ConstResidualView = BasicPlaneView<Residual const>;
@@ -79,7 +76,6 @@ using ConstResidualView = BasicPlaneView<Residual const>;
 // 32 bits wide in every build, so the width is fixed here and not left to `int`.
 using Coeff = int32_t;
 
-// Number of samples in a `width` by `height` block.
 [[nodiscard]] constexpr size_t area(int const width, int const height) {
     return static_cast<size_t>(width) * static_cast<size_t>(height);
 }

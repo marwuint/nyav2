@@ -26,9 +26,6 @@ namespace nyav2 {
 // pointers: edge[i] for -lead <= i < end(). Index -1 is the above-left sample, index 0 the
 // sample next to the first row or column of the block.
 //
-// It lives here and not beside the directional predictors because those include this header
-// and every predictor of both kinds takes edges.
-//
 // It holds a pointer and two 32-bit counts, 16 bytes, so that it travels in two registers. A
 // `std::span` and an `int` would be 24 bytes and go through memory.
 template<typename T>
@@ -95,7 +92,6 @@ enum class IntraPredictor : uint8_t {
 
 inline constexpr size_t intra_predictor_count = 10;
 
-// Every predictor has this type.
 using IntraPredictFn =
     void (*)(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth);
 
@@ -208,7 +204,6 @@ void predict_smooth(
     BitDepth depth
 ) NY_PRE(intra_predictor_args_valid(IntraPredictor::Smooth, dst, above, left));
 
-// Smooth vertical.
 void predict_smooth_v(
     PlaneView dst,
     ConstIntraEdge above,
@@ -216,7 +211,6 @@ void predict_smooth_v(
     BitDepth depth
 ) NY_PRE(intra_predictor_args_valid(IntraPredictor::SmoothV, dst, above, left));
 
-// Smooth horizontal.
 void predict_smooth_h(
     PlaneView dst,
     ConstIntraEdge above,
@@ -283,8 +277,8 @@ void predict_smooth_h(
 } // namespace avx2
 
 // The AVX-512 variants (intra_predictors_avx512.cpp) of the predictors it speeds up (not DC, V
-// or H: a row of 32 samples is two AVX2 stores, and the bench shows no gain): the same
-// contracts and output; blocks narrower than 32 samples run the AVX2 ones.
+// or H: a row of 32 samples is two AVX2 stores): the same contracts and output; blocks narrower
+// than 32 samples run the AVX2 ones.
 namespace avx512 {
 
 void predict_paeth(

@@ -26,9 +26,9 @@
 //
 // The syntax puts the transform type between the end of block and the levels: `coeffs` reads
 // `all_zero` and the end of block, then `transform_type()` (5.20.8.2, plane 0, which also
-// holds `sec_tx_type`) or `cctx_type` (plane 1), then the levels, signs and escapes. So the
-// writer is two halves, `write_all_zero_and_eob` and `write_coeff_levels`, and
-// `write_coefficients` runs both around a caller-supplied transform type writer.
+// holds `sec_tx_type`) or `cctx_type` (plane 1), then the levels, signs and escapes.
+// `write_all_zero_and_eob` and `write_coeff_levels` are the two halves; `write_coefficients`
+// runs both around a transform type writer.
 
 // NOLINTBEGIN(bugprone-signed-bitwise)
 namespace nyav2 {
@@ -37,7 +37,6 @@ namespace nyav2 {
 // more ("Invalid coeff level beyond 20 bits").
 inline constexpr int32_t max_coeff_level = 1'048'575; // 2^20 - 1
 
-// The coding tools in effect for one transform block, as the spec names them.
 struct CoeffCodingFlags {
     bool is_inter = false; // `is_inter` of the block
     bool fsc_mode = false; // `fsc_mode` of the block (forward skip coding chosen)
@@ -47,7 +46,6 @@ struct CoeffCodingFlags {
     bool allow_parity_hiding = false; // frame `allow_parity_hiding`
 };
 
-// What the coefficients syntax of one transform block needs.
 struct CoeffBlock {
     // Quantized coefficients (TCQ indices when TCQ is used) in raster order of the coded size
     // (`txb_width(tx_size)` x `txb_height(tx_size)`, a 64 sample side counts as 32). With
@@ -81,8 +79,6 @@ inline constexpr int eob_pt_index_count = 8;
 // Spec: the largest value `coeff_base` plus `coeff_br` reaches outside the low-frequency
 // region (MAX_BASE_BR_RANGE), and the cap the parity sum applies to each level.
 inline constexpr int max_base_br_range = num_base_levels + coeff_base_range + 1;
-
-// The rules below are shared by the writer and the rate estimator (rate_estimator.hpp).
 
 // Spec `txSzCtx`. AVM: get_txsize_entropy_ctx.
 [[nodiscard]] int tx_size_ctx(TxSize size) NY_PRE(is_valid(size));
@@ -204,7 +200,6 @@ struct HiddenParity {
     int eob
 ) NY_PRE(eob >= 0 && std::cmp_less_equal(eob, block.coeffs.size()));
 
-// True when `block` is something the coefficients syntax can carry; the writers require it.
 [[nodiscard]] bool is_codable(CoeffBlock const& block);
 
 // The end of block value the syntax codes, which the transform type syntax also reads (spec
@@ -213,11 +208,6 @@ struct HiddenParity {
 // from the first non-zero coefficient to the end.
 [[nodiscard]] int coded_eob(CoeffBlock const& block) NY_PRE(is_codable(block));
 
-// `Encoder` is `RangeEncoder`, or `CostCounter` (rate_estimator.hpp) to cost the syntax
-// without coding it; the .cpp instantiates both. The writers take the block's end of block,
-// `coded_eob(block)`, from the caller, who mostly knows it: finding it reads every level.
-// Writes `all_zero` and, when the block has coefficients, the end of block. When `eob` is not
-// 0 the caller writes the transform type syntax next and then calls `write_coeff_levels`.
 template<class Encoder>
 void write_all_zero_and_eob(
     Encoder& enc,
@@ -241,10 +231,8 @@ template<class Encoder>
     int eob
 ) NY_PRE(is_codable(block) && eob > 0 && eob == coded_eob(block));
 
-// The whole coefficients syntax of one transform block whose end of block is `eob`.
-// `write_tx_type(eob)` is called between the end of block and the levels when the block has
-// coefficients, and must write the transform type syntax that goes there (or nothing).
-// Returns the context byte, 0 for an all-zero block.
+// When `eob` is not 0, `write_tx_type(eob)` runs between the end of block and the levels and
+// writes the transform type syntax (or nothing).
 template<class Encoder, std::invocable<int> WriteTxType>
 [[nodiscard]] uint8_t write_coefficients(
     Encoder& enc,
@@ -261,7 +249,6 @@ template<class Encoder, std::invocable<int> WriteTxType>
     return write_coeff_levels(enc, fc, block, eob);
 }
 
-// The same for a caller that does not know the end of block.
 template<class Encoder, std::invocable<int> WriteTxType>
 [[nodiscard]] uint8_t write_coefficients(
     Encoder& enc,

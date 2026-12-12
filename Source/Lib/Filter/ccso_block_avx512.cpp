@@ -17,10 +17,9 @@
 // - The class of a neighbour comes from compares into mask registers and masked moves.
 // - The offset comes from the table without a gather for up to eight bands (128 entries): one
 //   word permute of 32 entries, one two-source permute of 64, two of them and a blend for 128.
-//   A gather of 512 bits is by far the slowest instruction of the kernel on the machine
-//   measured (a 64x64 block took 8.9 us with two of them per vector and 0.6 us with a permute),
-//   so more bands gather 32-bit pieces of the 1024-entry table, as upstream does, in 256-bit
-//   gathers. The largest index is 1018, so a piece never ends past the table.
+//   A 512-bit gather is slower than those permutes, so more bands gather 32-bit pieces of the
+//   1024-entry table, as upstream does, in 256-bit gathers. The largest index is 1018, so a
+//   piece never ends past the table.
 
 #include "Common/sample.hpp"
 #include "Dsp/synonyms_avx512.hpp"
@@ -33,7 +32,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// The intrinsics are the point of an AVX-512 file.
 // NOLINTBEGIN(bugprone-signed-bitwise, modernize-avoid-c-arrays, portability-simd-intrinsics)
 
 namespace nyav2::avx512 {

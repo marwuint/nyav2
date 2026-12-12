@@ -14,8 +14,6 @@ namespace {
 
 using Error = std::unexpected<std::string_view>;
 
-// --- Derived values ----------------------------------------------------------------------------
-
 bool is_monochrome(SequenceHeader const& header) {
     return header.chroma_format == ChromaFormat::Yuv400;
 }
@@ -76,7 +74,7 @@ bool tlayer_entry_is_signaled(
     return layer_carried && curr >= 1 && curr <= max_tlayer && ref <= curr;
 }
 
-// --- Writer, AV2 spec 5.4 ----------------------------------------------------------------------
+// AV2 spec 5.4.
 
 // Layer and output syntax of AV2 spec 5.4.1 that a single picture header omits.
 void write_layer_config(BitWriter& writer, LayerConfig const& layers) {
@@ -423,8 +421,6 @@ void write_filter_config(BitWriter& writer, SequenceHeader const& header) {
     }
     writer.put_literal(tools.df_par_bits - 2U, 2);
 }
-
-// --- Validation --------------------------------------------------------------------------------
 
 // Table A.1 chroma formats, Table A.3 embedded layer counts.
 std::expected<void, std::string_view> validate_profile(SequenceHeader const& header) {

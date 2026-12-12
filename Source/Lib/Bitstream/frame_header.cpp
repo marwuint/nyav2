@@ -50,8 +50,6 @@ constexpr auto ccso_quant_size = std::to_array<std::array<uint16_t, 4>>({
     {80, 112, 160, 256},
 });
 
-// --- Derived values ----------------------------------------------------------------------------
-
 bool is_key_obu(ObuType const type) {
     return type == ObuType::ClosedLoopKey || type == ObuType::OpenLoopKey;
 }
@@ -134,8 +132,6 @@ bool coded_lossless(SequenceHeader const& sequence, FrameHeader const& frame) {
     return true;
 }
 
-// --- Frame forms -------------------------------------------------------------------------------
-
 bool is_tip_obu(ObuType const type) {
     return type == ObuType::RegularTip || type == ObuType::LeadingTip;
 }
@@ -173,9 +169,6 @@ bool restricted_switch(FrameHeader const& frame) {
     return is_switch(frame) && frame.inter && frame.inter->restricted_prediction_switch;
 }
 
-// The inter parameters of a frame its caller knows to be inter, and the TIP parameters of a
-// frame it knows to use TIP. clang-tidy cannot read the contracts, so its optional access check
-// is silenced here and nowhere else.
 InterFrameParams const& inter_of(FrameHeader const& frame) NY_PRE(frame.inter.has_value()) {
     return *frame.inter; // NOLINT(bugprone-unchecked-optional-access)
 }
@@ -222,7 +215,7 @@ int active_num_ref_frames(SequenceHeader const& sequence) {
     return std::min(refs_per_frame, int{sequence.inter.num_ref_frames});
 }
 
-// --- Reference state, AV2 spec 5.18.2, 7.7 and 7.8 ---------------------------------------------
+// AV2 spec 5.18.2, 7.7 and 7.8.
 
 constexpr int dist_weight_bits = 6; // DIST_WEIGHT_BITS
 constexpr int decay_dist_cap = 6; // DECAY_DIST_CAP
@@ -296,7 +289,6 @@ class References {
     }
 
     [[nodiscard]] ReferenceFrame const& at(int const slot) const NY_PRE(valid(slot)) {
-        // The contract is the check clang-tidy cannot read.
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         return *context_.slots[static_cast<size_t>(slot)];
     }
@@ -766,7 +758,7 @@ DerivedReferences derive(
     return derived;
 }
 
-// --- Global motion, AV2 spec 5.18.9 ------------------------------------------------------------
+// AV2 spec 5.18.9.
 
 // Round2Signed on 64 bits, n >= 1.
 int64_t round2_signed_64(int64_t const x, int const n) {
@@ -794,9 +786,8 @@ GmParamCoding gm_param_coding(int const idx) {
     };
 }
 
-// scale_warp_model(baseParams, baseDistance, dist), with resolve_divisor (7.13.3.22). Both
-// distances come from get_relative_dist, which clamps to 127, so resolve_divisor never takes its
-// rounding branch for n > DIV_LUT_BITS.
+// scale_warp_model, resolve_divisor (7.13.3.22). get_relative_dist clamps distances to 127, so
+// the n > DIV_LUT_BITS rounding branch is never taken.
 WarpParams scale_warp_model(WarpParams const& base, int base_distance, int dist) NY_PRE(
     std::abs(base_distance) < (1 << detail::div_lut_bits)
 ) {
@@ -883,7 +874,7 @@ std::span<int const> gm_coded_params(GlobalMotionType const type) {
     }
 }
 
-// --- Frame filter sources, AV2 spec 5.20.10.6 --------------------------------------------------
+// AV2 spec 5.20.10.6.
 
 constexpr int frame_filter_slots = 64; // matchIndices are below 64
 
@@ -954,7 +945,7 @@ std::optional<WienerNsFrameFilters> temporal_frame_filters(
     return copy;
 }
 
-// --- Tiles, AV2 spec 5.18.7.2 to 5.18.7.7 ------------------------------------------------------
+// AV2 spec 5.18.7.2 to 5.18.7.7.
 
 // tile_log2(blkSize, target)
 int tile_log2(uint32_t const block, uint32_t const target) {
@@ -1018,7 +1009,7 @@ struct TileLayout {
     }
 };
 
-// uniform_spacing(tileLog2, mis, sbSize): superblock starts, written to `starts`, and the count.
+// uniform_spacing(tileLog2, mis, sbSize): superblock starts.
 int uniform_spacing(
     int const tile_log2_count,
     uint32_t const mis,
@@ -1177,8 +1168,6 @@ bool context_update_tile_id_signaled(SequenceHeader const& sequence, TileLayout 
            && sequence.transform_quant_entropy.cdf_averaging != CdfAveraging::Tiles;
 }
 
-// --- Filter syntax helpers ---------------------------------------------------------------------
-
 // Whether gdf_params() reads gdf_per_block, AV2 spec 5.18.7.9. AVM reads it when its count of
 // GDF blocks over all tiles exceeds 1 (init_gdf); a second tile always makes the frame wider or
 // taller than one block, so the two conditions agree.
@@ -1281,7 +1270,7 @@ bool ccso_edge_clf_signaled(CcsoPlaneParams const& params) {
     return !params.bo_only && ccso_quant_size[params.scale_idx][params.quant_idx] != 0;
 }
 
-// --- Writer, AV2 spec 5.18 ---------------------------------------------------------------------
+// AV2 spec 5.18.
 
 // Frame type, long term ids, output flags, order hint and the primary reference signalling of
 // AV2 spec 5.18.2.
@@ -1943,15 +1932,14 @@ void write_cdef_params(
     }
 }
 
-// --- Frame-level Wiener filters (AV2 spec 5.18.7.11 and 5.20.10.6) -----------------------------
+// AV2 spec 5.18.7.11 and 5.20.10.6.
 
 constexpr int match_groups = 3; // the zero and earlier classes, reference frames, PC Wiener
 constexpr int pc_wiener_translated_taps = 12; // get_translated_pc_wiener is 0 from tap 12 on
 
 // get_translated_pc_wiener without the shuffle: Pc_Wiener_Filters[0][filt][j] for j < 12,
 // rounded to WIENER_NS_PREC_BITS (the same precision, so unchanged) and clipped to the luma
-// coefficient range. Computed from Filter/restoration_tables.cpp (Bitstream cannot include
-// Filter); the frame header oracle compares it with AVM's translate_pcwiener_filters_to_wienerns.
+// coefficient range. Computed from Filter/restoration_tables.cpp; Bitstream cannot include Filter.
 constexpr auto translated_pc_wiener = std::to_array<std::array<int8_t, pc_wiener_translated_taps>>({
     {39, 39, -14, -14, -16, -16, 7, 7, -1, -3, 1, 7},
     {-1, 3, 1, -1, -2, -1, 0, 0, 1, 0, 0, 0},
@@ -2479,8 +2467,6 @@ void write_global_motion_params(
     }
 }
 
-// --- Validation --------------------------------------------------------------------------------
-
 std::expected<void, std::string_view> validate_frame_type(
     SequenceHeader const& sequence,
     FrameHeader const& frame
@@ -2776,8 +2762,7 @@ std::expected<void, std::string_view> validate_references(
     return {};
 }
 
-// The conformance requirements of the setup TIP motion field process (AV2 spec 7.10.1), which a
-// frame with TIP_FRAME_AS_REF or TIP_FRAME_AS_OUTPUT invokes.
+// Setup TIP motion field (AV2 spec 7.10.1), for TIP_FRAME_AS_REF or TIP_FRAME_AS_OUTPUT.
 std::expected<void, std::string_view> validate_tip_references(
     References const& refs,
     FrameHeader const& frame,

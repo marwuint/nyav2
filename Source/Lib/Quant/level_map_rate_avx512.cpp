@@ -7,8 +7,6 @@
 // rate tables sit in registers and are indexed by `vpermw` and `vpermi2w` (a luma block's
 // `coeff_base` rows are 120 rates, four registers; its `coeff_br` rows are 28, one), where the
 // AVX2 variant gathers from memory.
-//
-// Written for this codebase.
 
 #include "Dsp/synonyms_avx512.hpp"
 #include "Entropy/coeff_writer.hpp"
@@ -24,7 +22,6 @@
 #include <cstring>
 #include <span>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx512 {
 
@@ -75,7 +72,6 @@ struct Rows {
     return row < lf_rows ? lanes_mask_16(static_cast<size_t>(lf_rows - row)) : __mmask32{0};
 }
 
-// The numbers of the 32 columns of a row.
 [[nodiscard]] __m256i level_map_columns() {
     // clang-format off
     return _mm256_setr_epi8(

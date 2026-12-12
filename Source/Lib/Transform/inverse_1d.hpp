@@ -19,9 +19,8 @@ enum class Kernel1d : uint8_t {
     Fddt,
 };
 
-// Transform lengths each family is defined for. DCT2 and IDTX stop at 32 (a 64-point
-// transform is a 32-point one with the upper half of the input zero). The other families
-// stop at 16.
+// DCT2 and IDTX stop at 32 (a 64-point transform is a 32-point one with the upper half of
+// the input zero). The other families stop at 16.
 [[nodiscard]] constexpr bool kernel_supports_size(Kernel1d const kernel, int const size) {
     bool const power_of_two_up_to_16 = size == 4 || size == 8 || size == 16;
     if (kernel == Kernel1d::Dct2 || kernel == Kernel1d::Idtx) {
@@ -40,8 +39,7 @@ struct Inverse1dParams {
     int shift;
     int line;
     int skip_line;
-    // Unused by the C kernels (upstream ignores it too); kept so the signature is stable
-    // for SIMD versions that read it.
+    // Scalar kernels ignore this; the SIMD kernels read it. Upstream ignores it too.
     int zero_line;
     int coef_min;
     int coef_max;
@@ -85,7 +83,7 @@ void inverse_fddt(int size, std::span<Coeff const> src, std::span<Coeff> dst, In
     p.line >= 1 && p.line >= p.skip_line
 ) NY_PRE(p.skip_line >= 0 && p.coef_min <= p.coef_max) NY_PRE(src.size() >= static_cast<size_t>(size * (p.line - p.skip_line))) NY_PRE(dst.size() >= static_cast<size_t>(size * p.line));
 
-// Upstream: inv_transform_1d_c, with the family and size given directly.
+// Upstream: inv_transform_1d_c.
 void inverse_transform_1d(
     Kernel1d kernel,
     int size,

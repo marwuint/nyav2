@@ -148,9 +148,7 @@ void ccso_filter_block(
 
 } // namespace avx512
 
-// The kernel `ccso_filter_rows` runs for a block without lossless parts: the scalar one by
-// default, the encoder's dispatch table's when it passes it (`ccso_kernels` in
-// Kernel/kernel_table.hpp; Filter cannot include Kernel).
+// For a block without lossless parts.
 struct CcsoKernels {
     void (*filter_block)(PlaneView, ConstPlaneView, CcsoOffsets const&, CcsoBlockParams const&) =
         ccso_filter_block;

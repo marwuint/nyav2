@@ -92,8 +92,7 @@ struct FundamentalQm {
     std::array<std::array<QmVal, 32>, qm_max_planes> tall;
 };
 
-// Matrix of `size` for `plane`, resampled from the base matrices. `out` holds
-// tx_area(size) values. AVM: scale_tx.
+// Matrix of `size` for `plane`, resampled from the base matrices. AVM: scale_tx.
 void scale_tx(TxSize size, int plane, std::span<QmVal> out, FundamentalQm const& base) NY_PRE(
     is_valid(size)
 ) NY_PRE(plane >= 0 && plane < qm_max_planes) NY_PRE(out.size() == static_cast<size_t>(tx_area(size)));
@@ -104,7 +103,7 @@ void calc_wt_matrix(std::span<QmVal const> iwt, std::span<QmVal> wt) NY_PRE(
     iwt.size() == wt.size()
 );
 
-// Whether quantization matrices apply. AVM: av2_use_qmatrix.
+// AVM: av2_use_qmatrix.
 [[nodiscard]] constexpr bool use_qmatrix(bool using_qmatrix, bool lossless) {
     return using_qmatrix && !lossless;
 }

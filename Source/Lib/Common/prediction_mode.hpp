@@ -17,8 +17,8 @@ namespace nyav2 {
 // NOLINTNEXTLINE(readability-enum-initial-value,cert-int09-c): Invalid keeps AVM's value 255.
 enum class PredictionMode : uint8_t {
     Dc, // average of the above and left samples
-    V, // vertical, 90 degrees
-    H, // horizontal, 180 degrees
+    V, // 90 degrees
+    H, // 180 degrees
     D45,
     D135,
     D113,

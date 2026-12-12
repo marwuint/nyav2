@@ -14,8 +14,6 @@
 // The rate tables of an anti-diagonal fit registers too: scaled to cost units once per block
 // (`pmulhrsw`, the rounding of the scalar `scaled_rate`), the `coeff_base` rows of a region
 // are at most 128 words and the `coeff_br` rows 28, so a rate is a `vpermi2w` away.
-//
-// Written for this codebase.
 
 #include "Dsp/synonyms_avx512.hpp"
 #include "Entropy/rate_estimator.hpp"
@@ -30,7 +28,6 @@
 #include <cstring>
 #include <utility>
 
-// The intrinsics are the point of an AVX-512 file: x86 SIMD by design.
 // NOLINTBEGIN(portability-simd-intrinsics, bugprone-signed-bitwise)
 namespace nyav2::avx512 {
 
