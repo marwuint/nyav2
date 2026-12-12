@@ -1371,7 +1371,16 @@ RdCost SuperblockSearch::inter_prediction_cost(
     InterCandidate const& candidate
 ) {
     ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
-    predict_inter_block(block, candidate.choice, 1);
+    // Rank implicit refinement on the shared list predictions. Keep the coded
+    // choice for its rate and the decoder's prediction for exact evaluation.
+    if (picture_.features.inter_refinemv_level < 3 && candidate.choice.refinemv == RefineMv::On
+        && candidate.choice.mode == PredictionMode::NearNearMv) {
+        InterChoice proxy = candidate.choice;
+        proxy.refinemv = RefineMv::Off;
+        predict_inter_block(block, proxy, 1);
+    } else {
+        predict_inter_block(block, candidate.choice, 1);
+    }
     Rate const rate = rates_.inter_frame_mode_info(
         inter_block_syntax(block, candidate.choice, candidate.choice.skip_mode, prediction)
     );
