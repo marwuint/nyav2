@@ -11,7 +11,7 @@ using namespace nyav2;
 
 void check_detector(BitDepth depth) {
     constexpr int width = 128;
-    constexpr int height = 64;
+    constexpr int height = 128;
     std::array<Sample, area(width, height)> samples{};
     PlaneView const plane(samples.data(), width, width, height);
     CHECK(!detect_screen_content(plane, depth));
@@ -31,6 +31,13 @@ void check_detector(BitDepth depth) {
         return ((x + y) % 13) < 3 ? 230 : 16;
     });
     CHECK(detect_screen_content(plane, depth));
+    // A small patch of two-colour tiles on a solid background.
+    for (int const tiles : {1, 3}) {
+        fill([&](int x, int y) {
+            return y < 16 && x < 16 * tiles && x % 16 < 8 ? 230 : 16;
+        });
+        CHECK(detect_screen_content(plane, depth) == (tiles == 3));
+    }
     // Repeated glyphs with antialiased edges and more than four colours.
     fill([](int x, int y) {
         return x % 16 < 3 ? (100 + (y % 16)) : 16;

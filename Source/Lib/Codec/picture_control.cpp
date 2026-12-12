@@ -88,9 +88,6 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
     , tile_cdfs(saved_cdf_tiles(sequence))
     , filters(sequence, std::move(cdef_frame))
     , decisions(sequence) {
-    if (sequence.screen_content != ScreenContent::Off) {
-        palettes.resize(area(sequence.mi_cols, sequence.mi_rows));
-    }
     if (sequence.intrabc) {
         copies.reserve(sequence.mi_rows, sequence.mi_cols);
     }

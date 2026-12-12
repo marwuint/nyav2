@@ -363,7 +363,8 @@ struct OptionChecks {
 };
 
 void check_filter_options(OptionChecks& read) {
-    CHECK(!read("--deblock", "0").config.filters.deblocking);
+    CHECK(read("--deblock", "0").config.filters.deblocking == false);
+    CHECK(read("--deblock", "1").config.filters.deblocking == true);
     CHECK(read("--deblock-delta-q", "3,2,1,0").config.filters.deblocking_delta_q[0] == 3);
     CHECK(!read("--cdef", "0").config.filters.cdef);
     CHECK(read("--cdef-damping", "5").config.filters.cdef_damping == 5);

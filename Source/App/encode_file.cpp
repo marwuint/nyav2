@@ -212,9 +212,10 @@ constexpr std::array filter_options{
         .value = "<0|1>",
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
-                return parse_switch(text, config.deblocking);
+                return parse_switch(text, config.deblocking.emplace());
             },
-        .help = "deblocking filter (default 1)",
+        .help =
+            "deblocking filter (default off for screen pictures with palette search, on otherwise)",
     },
     FilterOption{
         .name = "--deblock-delta-q",
@@ -491,7 +492,7 @@ constexpr std::array structure_options{
                 });
                 return parse_name(text, names, config.screen_content);
             },
-        .help = "screen tools (default off), auto detects per picture in sequences starting "
+        .help = "screen tools, auto (default) detects per picture in sequences starting "
                 "with screen content, force enables every picture",
     },
     StructureOption{

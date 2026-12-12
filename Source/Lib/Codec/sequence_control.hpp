@@ -52,7 +52,8 @@ enum class CcsoMode : uint8_t {
 // `Codec/loop_filter` derives every picture's parameters and per-unit choices from these by a fixed
 // rule. A filter that is off is off in the sequence header.
 struct LoopFilterConfig {
-    bool deblocking = true;
+    // By default preserve sharp edges on screen pictures with palette search.
+    std::optional<bool> deblocking;
     // DfDeltaQ of luma vertical edges, luma horizontal edges, U and V, -16 to 15.
     std::array<int, 4> deblocking_delta_q{};
     // The feature level may search DfDeltaQ. Off: every picture has `deblocking_delta_q`.
@@ -289,7 +290,7 @@ struct EncoderConfig {
     std::span<PassRecord const> first_pass{}; // NOLINT(readability-redundant-member-init):
                                               // designated initializers may omit it.
     // Screen coding tools are gated by picture classification.
-    ScreenContent screen_content = ScreenContent::Off;
+    ScreenContent screen_content = ScreenContent::Auto;
     bool palette = true;
     bool intrabc = false;
     bool fsc = false;
@@ -464,7 +465,7 @@ class SequenceControl {
     // Prediction structure, entropy state across frames and rate control.
     StructureConfig structure;
     CdfAveraging cdf_averaging = CdfAveraging::Tiles;
-    ScreenContent screen_content = ScreenContent::Off;
+    ScreenContent screen_content = ScreenContent::Auto;
     bool palette = true;
     bool intrabc = false;
     bool fsc = false;

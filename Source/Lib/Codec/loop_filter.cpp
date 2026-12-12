@@ -402,8 +402,9 @@ void save_gdf_rows(
 ) {
     LoopFilterConfig const& config = sequence.filters;
     return {
-        .deblock_level =
-            config.deblocking && config.deblocking_search ? features.deblock_level : uint8_t{0},
+        .deblock_level = config.deblocking.value_or(true) && config.deblocking_search
+                             ? features.deblock_level
+                             : uint8_t{0},
         .cdef_level = config.cdef && config.cdef_search ? features.cdef_level : uint8_t{0},
         .is_intra = traits.is_intra,
         .temporal_layer = traits.temporal_layer,
@@ -1035,7 +1036,8 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     int const height = coded_height(sequence);
 
     // deblocking_filter_params (5.18.5.2): every edge kind on, with the configured DfDeltaQ.
-    if (config.deblocking) {
+    bool const configured = !config.deblocking_search || picture.features.deblock_level != 0;
+    if (config.deblocking.value_or(configured || !picture.screen_content || !sequence.palette)) {
         params.deblocking.apply = {true, true, planes > 1, planes > 1};
         for (size_t i = 0; i < 4; ++i) {
             params.deblocking.delta_q[i] =

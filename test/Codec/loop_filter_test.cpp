@@ -413,6 +413,35 @@ struct SearchedPicture {
     return config;
 }
 
+void screen_deblocking() {
+    auto sequence = SequenceControl::create(searching(0, 0));
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    CHECK(sequence->screen_content == nyav2::ScreenContent::Auto);
+    std::mt19937 rng(97); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    SearchedPicture searched(*sequence, rng);
+    PictureControl& picture = searched.picture;
+    auto const enabled = [&] {
+        nyav2::choose_loop_filters(*sequence, picture);
+        return picture.coding->filters.params.deblocking.apply[0];
+    };
+    CHECK(enabled());
+    picture.screen_content = true;
+    CHECK(!enabled());
+    sequence->palette = false;
+    CHECK(enabled());
+    sequence->palette = true;
+    sequence->filters.deblocking = true;
+    CHECK(enabled());
+    sequence->filters.deblocking.reset();
+    sequence->filters.deblocking_search = false;
+    CHECK(enabled());
+    sequence->filters.deblocking = false;
+    CHECK(!enabled());
+}
+
 // With every row sampled, the sums of the deblocking trials are the errors of the picture
 // deblocked with each candidate, and the decision takes the least.
 void deblocking_trials_measure_the_filter() {
@@ -673,6 +702,7 @@ void restoration_switches_and_reuse() {
 int main() {
     ccso_switches_and_reuse();
     neighbouring_units_differ();
+    screen_deblocking();
     deblocking_trials_measure_the_filter();
     cdef_statistics_measure_the_filter();
     restoration_switches_and_reuse();

@@ -49,6 +49,9 @@ void prepare_mode_decision(
     picture.rdmult =
         apply_lambda_factor(rd_multiplier(picture.qindex, sequence.bit_depth), picture.lambda.mode);
     picture.inter.reset();
+    if (picture.screen_content) {
+        picture.coding->palettes.resize(area(sequence.mi_cols, sequence.mi_rows));
+    }
     if (picture.frame.allow_intrabc) {
         picture.coding->copies.build(picture.source.coded_plane(0));
         reset_motion_field(picture.coding->motion_field, sequence.mi_rows, sequence.mi_cols);
