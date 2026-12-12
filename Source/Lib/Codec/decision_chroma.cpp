@@ -348,7 +348,7 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
                 }
             );
         }
-        scores[i] = satd_cost(satd_multiplier_, out.rates[i], sum);
+        scores[i] = satd_cost(satd_multiplier_ * intra_rank_rate_scale, out.rates[i], sum);
         note.prediction_cost(static_cast<uint8_t>(out.modes[i]), scores[i]);
     }
     shortlist(out.order, scores, exact);
@@ -457,7 +457,7 @@ void SuperblockSearch::rank_cfl_choices(CflShortlist& list, size_t exact, Decisi
             }
             sum += satds[p][slot];
         }
-        scores[i] = satd_cost(satd_multiplier_, list.rates[i], sum);
+        scores[i] = satd_cost(satd_multiplier_ * intra_rank_rate_scale, list.rates[i], sum);
         note.prediction_cost(static_cast<uint16_t>(cfl_choice_index(choice)), scores[i]);
     }
     shortlist(list.order, scores, exact);

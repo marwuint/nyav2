@@ -122,6 +122,7 @@ inline constexpr size_t tx_choice_capacity = tx_type_count + (2 * ist_choice_cou
 // The dead zone of plain rounding, in 1/256 of a quantizer step (`RoundingOffsets`): a level is
 // rounded up from 256 - offset 256ths of the way to it.
 inline constexpr uint8_t plain_rounding_offset = 96;
+inline constexpr int64_t intra_rank_rate_scale = 1;
 
 inline FullPolicy const full_policy{};
 

@@ -345,7 +345,7 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         LumaMode const luma = out.modes[i];
         static_cast<void>(predict(block, whole, luma));
         scores[i] = satd_cost(
-            satd_multiplier_,
+            satd_multiplier_ * intra_rank_rate_scale,
             out.rates[i],
             satd(tx_width(whole.size), tx_height(whole.size))
         );
@@ -563,7 +563,7 @@ void SuperblockSearch::search_mrl(
             Rate const rate = mode_info_rate(mode_syntax(block, luma, UvPredictionMode::Dc, false));
             static_cast<void>(predict(block, whole, luma));
             scores[line] = satd_cost(
-                satd_multiplier_,
+                satd_multiplier_ * intra_rank_rate_scale,
                 rate,
                 satd(tx_width(whole.size), tx_height(whole.size))
             );
