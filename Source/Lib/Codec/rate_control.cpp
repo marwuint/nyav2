@@ -199,6 +199,20 @@ constexpr int64_t buffer_adjust_percent = 100;
     return picture.type == FrameType::Key ? 0 : 1 + size_t{picture.temporal_layer};
 }
 
+// The unstarted part of this mini-GOP in decode order. Low delay makes
+// a separate rate decision for each picture.
+[[nodiscard]] std::span<RatePicture const> rate_group(
+    std::span<RatePicture const> horizon,
+    StructureKind kind
+) {
+    size_t count = horizon.empty() ? 0 : 1;
+    while (kind != StructureKind::LowDelay && count < horizon.size()
+           && horizon[count].temporal_layer > 0) {
+        ++count;
+    }
+    return horizon.first(count);
+}
+
 // The lowest base in [low, high] at which `bits` is at most `limit`; `high` when none is.
 // `bits` does not grow with the base.
 template<typename Bits>
@@ -354,12 +368,7 @@ int RateController::two_pass_qp(
     std::span<RatePicture const> horizon,
     std::optional<int> retained_q16
 ) const {
-    size_t count = 1;
-    while (count < horizon.size() && horizon[count].temporal_layer > 0
-           && config_.structure.kind != StructureKind::LowDelay) {
-        ++count;
-    }
-    auto const group = horizon.first(count);
+    auto const group = rate_group(horizon, config_.structure.kind);
     int64_t weight = 0;
     for (RatePicture const& picture : group) {
         weight += estimates_[static_cast<size_t>(picture.display_order)].weight;
@@ -502,19 +511,12 @@ int RateController::planned_qp(
     std::optional<int> retained_q16
 ) const {
     bool const low_delay = config_.structure.kind == StructureKind::LowDelay;
-    // The mini-GOP that starts here: the picture and the pictures above the base layer after it.
-    size_t own = 1;
-    while (!low_delay && own < horizon.size() && horizon[own].temporal_layer > 0) {
-        ++own;
-    }
+    size_t const own = rate_group(horizon, config_.structure.kind).size();
     // The first listed mini-GOP of inter pictures stands for the pictures past the listed one.
     // A decision above the base layer lists its mini-GOP without the pictures that are started.
     bool const headless = !low_delay && horizon[0].temporal_layer > 0;
     size_t const typical_begin = horizon[0].type == FrameType::Inter ? 0 : own;
-    size_t typical_end = std::min(typical_begin + 1, horizon.size());
-    while (!low_delay && typical_end < horizon.size() && horizon[typical_end].temporal_layer > 0) {
-        ++typical_end;
-    }
+    auto const typical_group = rate_group(horizon.subspan(typical_begin), config_.structure.kind);
     bool const typical =
         typical_begin < horizon.size() && horizon[typical_begin].type == FrameType::Inter;
 
@@ -565,13 +567,12 @@ int RateController::planned_qp(
             if (low_delay) {
                 group = period_bits(base_qp, horizon[typical_begin]);
             } else {
-                for (RatePicture const& picture :
-                     horizon.subspan(typical_begin, typical_end - typical_begin)) {
+                for (RatePicture const& picture : typical_group) {
                     group += predicted_bits(picture, planned_qindex(base_qp, picture));
                 }
             }
             int64_t group_size = low_delay ? int64_t{1} << (config_.structure.levels - 1)
-                                           : static_cast<int64_t>(typical_end - typical_begin);
+                                           : std::ssize(typical_group);
             if (headless) {
                 for (RatePicture const& picture : group_) {
                     group += predicted_bits(picture, planned_qindex(base_qp, picture));
@@ -671,7 +672,16 @@ std::optional<int> RateController::start(
     if (!horizon.empty()) {
         // The decision reads every earlier picture's size.
         NY_ASSERT(pending_.empty());
-        if (picture.scene_cut) {
+        // Within the minimum key interval the cut may be a leaf with no
+        // rate decision. Restart once at the first decode of its mini-GOP.
+        bool const at_head =
+            config_.structure.kind == StructureKind::LowDelay || picture.temporal_layer == 0;
+        if (at_head
+            && (picture.scene_cut
+                || std::ranges::any_of(
+                    rate_group(horizon, config_.structure.kind).subspan(1),
+                    &RatePicture::scene_cut
+                ))) {
             // What the scene before taught the model is about other content: the new scene
             // starts as a stream does.
             classes_ = {};
