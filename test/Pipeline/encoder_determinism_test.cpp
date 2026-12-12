@@ -876,9 +876,7 @@ void shutdown_is_clean() {
     CHECK(!Encoder::create({.width = 0, .height = 0}).has_value());
 }
 
-} // namespace
-
-int main() {
+void intra_prediction_is_deterministic() {
     identical_for_every_thread_count("all intra", all_intra(), 24);
     EncoderConfig intra = all_intra();
     intra.intra_tools.dip = nyav2::ToolSwitch::On;
@@ -888,6 +886,12 @@ int main() {
     intra.intra_tools.cfl = nyav2::ToolSwitch::On;
     identical_for_every_thread_count("DIP, multiple reference lines and CfL", intra, 2);
     identical_for_every_cpu_level("DIP and multiple reference lines", intra, 2);
+}
+
+} // namespace
+
+int main() {
+    intra_prediction_is_deterministic();
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
