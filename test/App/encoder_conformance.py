@@ -246,10 +246,13 @@ def cases() -> list[Case]:
                        frames=3, clip=TEXTURE[0], map_from=record, same_stream_as=record))
     # A key picture uses 128x128 superblocks. The five search passes for
     # the inter pictures have two rows of 256x256 superblocks instead of three.
+    off = len(matrix)
+    big = [*sb256, "--speed-feature", "large_blocks=2"]
+    matrix.append(Case((384, 264), 10, FILTER_QP, [*big, *NO_FILTER],
+                       frames=5, clip=TEXTURE[0], origin=TEXTURE[1]))
     matrix.append(Case((384, 264), 10, FILTER_QP,
-                       [*sb256, *searches, "--speed-feature", "deblock_level=2",
-                        "--speed-feature", "cdef_level=3", "--speed-feature", "large_blocks=2"],
-                       frames=5, pan=(6, 2)))
+                       [*big, *searches, "--speed-feature", "deblock_level=2", "--speed-feature", "cdef_level=3"],
+                       frames=5, clip=TEXTURE[0], origin=TEXTURE[1], unfiltered=off))
     return matrix
 
 

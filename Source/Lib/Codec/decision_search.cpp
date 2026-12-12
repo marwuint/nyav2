@@ -284,7 +284,8 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
     BlockModeInfo const* const info = coding_.mode_info.find(PlaneGroup::Luma, mi_row, mi_col);
     NY_ASSERT(info != nullptr);
     unsigned flags = flag_if(info->fsc_mode, CellFlag::Fsc) | flag_if(info->skip, CellFlag::Skip)
-                     | flag_if(info->skip_mode, CellFlag::SkipMode);
+                     | flag_if(info->skip_mode, CellFlag::SkipMode)
+                     | flag_if(info->wedge != no_wedge, CellFlag::MaskedCompound);
     if (!info->is_inter || (tools_.allow_intrabc && sequence_.sdp != 0)) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).

@@ -488,6 +488,41 @@ class TileWriter {
         }
     }
 
+    // In a separate tree only the luma walk consumes copy modes and palettes.
+    [[nodiscard]] PaletteDirection screen_syntax(
+        PartitionBlock const& block,
+        BlockModeInfo const& info,
+        IntraBlockSyntax& syntax
+    ) {
+        int const r = block.mi_row;
+        int const c = block.mi_col;
+        if (tools_.allow_intrabc && info.is_inter) {
+            syntax.use_intrabc = true;
+            NY_ASSERT(!copy_modes_.empty());
+            syntax.intrabc = copy_modes_.front();
+            copy_modes_ = copy_modes_.subspan(1);
+            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
+            syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
+        }
+        PaletteDirection direction = PaletteDirection::Rows;
+        if (tools_.allow_screen_content_tools && !info.is_inter) {
+            // AV2 spec 5.20.8.1. The cache reads the final neighbours.
+            auto const& coding = *picture_.coding;
+            PaletteChoice const& choice = coding.palette_at(r, c);
+            syntax.palette = choice.palette;
+            direction = choice.direction;
+            if (syntax.palette.size != 0) {
+                if (bounds_.contains(r - 1, c)) {
+                    syntax.above_palette = coding.palette_at(r - 1, c).palette;
+                }
+                if (bounds_.contains(r, c - 1)) {
+                    syntax.left_palette = coding.palette_at(r, c - 1).palette;
+                }
+            }
+        }
+        return direction;
+    }
+
     // AV2 spec 5.20.4.1, decode_block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
@@ -545,30 +580,8 @@ class TileWriter {
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
         syntax.left_joint_mode = joint_mode(r + block_height_mi(block.size) - 1, c - 1);
         syntax.above_joint_mode = joint_mode(r - 1, c + block_width_mi(block.size) - 1);
-        if (!chroma_tree && tools_.allow_intrabc && info->is_inter) {
-            syntax.use_intrabc = true;
-            NY_ASSERT(!copy_modes_.empty());
-            syntax.intrabc = copy_modes_.front();
-            copy_modes_ = copy_modes_.subspan(1);
-            auto const neighbours = inter_neighbours(block, MvPrecision::OnePel)[1];
-            syntax.neighbour_skips = {neighbours.entries[0].skip, neighbours.entries[1].skip};
-        }
-        PaletteDirection direction = PaletteDirection::Rows;
-        if (!chroma_tree && tools_.allow_screen_content_tools && !info->is_inter) {
-            // AV2 spec 5.20.8.1. The cache reads the final neighbours.
-            auto const& coding = *picture_.coding;
-            PaletteChoice const& choice = coding.palette_at(r, c);
-            syntax.palette = choice.palette;
-            direction = choice.direction;
-            if (syntax.palette.size != 0) {
-                if (bounds_.contains(r - 1, c)) {
-                    syntax.above_palette = coding.palette_at(r - 1, c).palette;
-                }
-                if (bounds_.contains(r, c - 1)) {
-                    syntax.left_palette = coding.palette_at(r, c - 1).palette;
-                }
-            }
-        }
+        PaletteDirection const direction =
+            chroma_tree ? PaletteDirection::Rows : screen_syntax(block, *info, syntax);
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;

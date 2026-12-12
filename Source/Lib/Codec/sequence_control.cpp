@@ -95,6 +95,29 @@ constexpr int picture_border = 288;
     return tiles;
 }
 
+// The intra grid also serves pre-analysis and pictures whose grid is
+// unchanged by the frame type.
+[[nodiscard]] bool set_intra_grid(SequenceControl& seq, EncoderConfig const& config) {
+    seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
+                              ? BlockSize::Block128x128
+                              : seq.sequence_superblock_size;
+    seq.superblock_size_mi = block_width_mi(seq.superblock_size);
+    // The coded size is the picture size rounded up to a multiple of 8 samples.
+    seq.mi_rows = ((config.height + 7) / 8) * 2;
+    seq.mi_cols = ((config.width + 7) / 8) * 2;
+    seq.sb_rows = (seq.mi_rows + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
+    seq.sb_cols = (seq.mi_cols + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
+
+    auto const tiles_ok = [](int count, int superblocks) {
+        return count >= 1 && count <= std::min(superblocks, max_tiles_per_axis);
+    };
+    if (!tiles_ok(config.tile_rows, seq.sb_rows) || !tiles_ok(config.tile_columns, seq.sb_cols)) {
+        return false;
+    }
+    seq.tiles = uniform_tiles(seq.sb_rows, seq.sb_cols, config.tile_rows, config.tile_columns);
+    return true;
+}
+
 // Tile counts have passed the range checks on the intra grid. An
 // inter picture needs at least one 256x256 superblock per tile.
 [[nodiscard]] std::shared_ptr<SequenceControl const> inter_grid_256(
@@ -383,23 +406,9 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     if (!superblock_size_from(sb_samples, seq.sequence_superblock_size)) {
         return std::unexpected(ConfigError::SuperblockSize);
     }
-    seq.superblock_size = seq.sequence_superblock_size == BlockSize::Block256x256
-                              ? BlockSize::Block128x128
-                              : seq.sequence_superblock_size;
-    seq.superblock_size_mi = block_width_mi(seq.superblock_size);
-    // The coded size is the picture size rounded up to a multiple of 8 samples.
-    seq.mi_rows = ((config.height + 7) / 8) * 2;
-    seq.mi_cols = ((config.width + 7) / 8) * 2;
-    seq.sb_rows = (seq.mi_rows + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
-    seq.sb_cols = (seq.mi_cols + seq.superblock_size_mi - 1) / seq.superblock_size_mi;
-
-    auto const tiles_ok = [](int count, int superblocks) {
-        return count >= 1 && count <= std::min(superblocks, max_tiles_per_axis);
-    };
-    if (!tiles_ok(config.tile_rows, seq.sb_rows) || !tiles_ok(config.tile_columns, seq.sb_cols)) {
+    if (!set_intra_grid(seq, config)) {
         return std::unexpected(ConfigError::TileCount);
     }
-    seq.tiles = uniform_tiles(seq.sb_rows, seq.sb_cols, config.tile_rows, config.tile_columns);
 
     int levels = features.hierarchical_levels;
     if (config.intra_period == 1) {
