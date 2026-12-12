@@ -502,7 +502,7 @@ void a_divided_picture_takes_wedges() {
             if (!compound) {
                 CHECK(block.wedge == nyav2::no_wedge);
             }
-            wedged[static_cast<size_t>(on)] += block.wedge != nyav2::no_wedge ? area(block) : 0;
+            wedged[static_cast<size_t>(on)] += nyav2::has_wedge(block) ? area(block) : 0;
         }
         for (SuperblockRates const& rates : pictures[1].superblocks) {
             cost[static_cast<size_t>(on)] += rates.cost;
@@ -518,6 +518,56 @@ void a_divided_picture_takes_wedges() {
     CHECK(wedged[0] == 0);
     CHECK(wedged[1] > 0);
     CHECK(cost[1] < cost[0]);
+}
+
+// A sheared picture: every band of 16 rows of the picture before lies one sample further
+// right than the band above it, and of the picture after one sample further left. One vector
+// fits a block of one band; refine MV fits a block of several, a tile of 16x16 at a time.
+// With it most of the picture is in refined blocks and costs no more; without it in the
+// sequence no block is. (Blocks of one band predict as well, so the cost falls little.)
+void a_sheared_picture_refines_its_vectors() {
+    constexpr int width = 128;
+    constexpr int height = 128;
+    std::array<int64_t, 2> refined{};
+    std::array<int64_t, 2> cost{};
+    for (bool const on : {false, true}) {
+        EncoderConfig config = low_delay(width, height);
+        config.prediction_structure = StructureKind::RandomAccess;
+        config.hierarchical_levels = 2;
+        config.max_references = 2;
+        config.inter_tools.refinemv = on ? nyav2::ToolSwitch::On : nyav2::ToolSwitch::Off;
+        config.scene.enabled = false;
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::inter_refinemv_level, .level = 3}
+        );
+        std::vector<PictureDecisions> const pictures =
+            encode(config, 3, [](int frame, int plane, int x, int y) {
+                // The band's shift in luma samples, halved for the chroma planes.
+                int const scale = plane == 0 ? 1 : 2;
+                int const shift = ((scale * y) / 16) / scale;
+                return texture(plane, x + ((1 - frame) * shift), y);
+            });
+        CHECK(pictures.size() == 3);
+        if (pictures.size() != 3) {
+            return;
+        }
+        for (BlockModeInfo const& block : pictures[1].blocks) {
+            refined[static_cast<size_t>(on)] += nyav2::has_refined_mvs(block) ? area(block) : 0;
+        }
+        for (SuperblockRates const& rates : pictures[1].superblocks) {
+            cost[static_cast<size_t>(on)] += rates.cost;
+        }
+    }
+    std::println(
+        "sheared picture: {} of {} samples in refined blocks, cost {} against {} without",
+        refined[1],
+        width * height,
+        cost[1],
+        cost[0]
+    );
+    CHECK(refined[0] == 0);
+    CHECK(refined[1] * 2 >= int64_t{width} * height);
+    CHECK(cost[1] * 100 <= cost[0] * 101);
 }
 
 [[nodiscard]] bool within(int64_t a, int64_t b, int64_t of, int64_t share_q8, int64_t bits) {
@@ -608,6 +658,7 @@ int main() {
     a_cross_fade_takes_both_references();
     an_uneven_cross_fade_takes_a_weight();
     a_divided_picture_takes_wedges();
+    a_sheared_picture_refines_its_vectors();
     the_inter_rates_agree_with_the_writer();
     return check_result();
 }

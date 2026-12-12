@@ -147,7 +147,7 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     inter.enable_cwp = sequence.inter_tools.cwp;
     inter.enable_imp_msk_bld = false;
     inter.opfl_refine = OpflRefine::None;
-    inter.enable_refinemv = false;
+    inter.enable_refinemv = sequence.inter_tools.refinemv;
     inter.enable_adaptive_mvd = false;
     inter.enable_mvd_sign_derive = false;
     inter.enable_flex_mvres = false;

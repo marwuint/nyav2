@@ -172,6 +172,7 @@ struct IntraToolConfig {
 struct InterToolConfig {
     ToolSwitch cwp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
+    ToolSwitch refinemv = ToolSwitch::Preset;
 };
 
 class TemporalPrefilter;

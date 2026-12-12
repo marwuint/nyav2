@@ -523,6 +523,13 @@ constexpr std::array tool_options{
         },
         .help = "compounds blended along a wedge (enable_masked_compound)",
     },
+    ToolOption{
+        .name = "--refinemv",
+        .field = [](EncoderConfig& c) -> ToolSwitch& {
+            return c.inter_tools.refinemv;
+        },
+        .help = "compound vectors refined by the decoder (enable_refinemv)",
+    },
 };
 
 struct DecisionOption {

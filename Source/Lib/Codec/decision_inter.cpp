@@ -69,10 +69,46 @@ namespace {
            && wedge_allowed(size);
 }
 
-// Whether the block codes cwp_idx (5.20.7.6): a NEAR_NEARMV average outside skip mode.
+// Whether the block codes cwp_idx (5.20.7.6): a NEAR_NEARMV average outside skip mode whose
+// vectors the decoder does not refine.
 [[nodiscard]] bool codes_cwp(InterFrameTools const& tools, InterChoice const& choice) {
     return tools.enable_cwp && is_compound(choice) && !choice.skip_mode && choice.wedge < 0
-           && choice.mode == PredictionMode::NearNearMv;
+           && choice.refinemv != RefineMv::On && choice.mode == PredictionMode::NearNearMv;
+}
+
+// relative_dist( OrderHint, OrderHints[ ref ] ).
+[[nodiscard]] int reference_distance(InterFrameTools const& tools, int8_t const ref) {
+    return relative_dist(tools.order_hint, tools.ref_order_hints[static_cast<uint8_t>(ref)]);
+}
+
+// read_refinemv (5.20.7.17) without optical flow: whether a block of `size` with this
+// choice's references and mode reads use_refinemv, or takes it as 1 (NEAR_NEARMV, which is
+// not switchable). The references lie at equal distances on either side of the frame.
+[[nodiscard]] bool reads_refinemv(
+    InterFrameTools const& tools,
+    InterChoice const& choice,
+    BlockSize const size
+) {
+    int const width = block_width(size);
+    int const height = block_height(size);
+    if (!tools.enable_refinemv || !is_compound(choice) || choice.skip_mode
+        || choice.mode == PredictionMode::GlobalGlobalMv || std::max(width, height) < 16
+        || std::min(width, height) < 8) {
+        return false;
+    }
+    if (tools.switch_frame || reference_scaled(tools, choice.refs[0])
+        || reference_scaled(tools, choice.refs[1])) {
+        return false;
+    }
+    int const first = reference_distance(tools, choice.refs[0]);
+    return first != 0 && first == -reference_distance(tools, choice.refs[1]);
+}
+
+// interp_filter of the block (5.20.7.6): the sharp filter in skip mode and wherever
+// use_refinemv was read as 1; else the frame's.
+[[nodiscard]] InterpFilter choice_filter(InterChoice const& choice) {
+    return choice.skip_mode || choice.refinemv != RefineMv::Off ? InterpFilter::EightTapSharp
+                                                                : InterpFilter::EightTap;
 }
 
 // The weights cwp_idx chooses from for the block's references.
@@ -278,7 +314,9 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
             mode.diffs[list] = mv_difference(choice.mv[list], pred, precision, false);
         }
     }
-    mode.interp_filter = choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    mode.interp_filter = choice_filter(choice);
+    // The value read_refinemv gives; a wedge then clears it (DecidedAgainstRefinemv).
+    mode.use_refinemv = choice.refinemv != RefineMv::Off;
     mode.new_mv_context = prediction.new_mv_context;
     if (codes_cwp(inter_->tools, choice)) {
         auto const& weights = cwp_weights(inter_->tools, choice);
@@ -295,7 +333,8 @@ InterBlockSyntax SuperblockSearch::inter_block_syntax(
 
 InterChoice SuperblockSearch::codable_choice(
     InterChoice choice,
-    ReferencePrediction const& prediction
+    ReferencePrediction const& prediction,
+    BlockSize const size
 ) const {
     choice = codable_vectors(choice, prediction);
     InterFrameTools const& tools = inter_->tools;
@@ -306,6 +345,16 @@ InterChoice SuperblockSearch::codable_choice(
     }
     if (choice.wedge < 0) {
         choice.wedge_sign = false;
+    }
+    // use_refinemv: NEAR_NEARMV reads it as 1 and a wedge then declines it; the other modes
+    // code it, and coded 1 they code no mask, so a wedge there means it was coded 0.
+    bool const reads = reads_refinemv(tools, choice, size);
+    if (reads && choice.mode == PredictionMode::NearNearMv) {
+        choice.refinemv = choice.wedge >= 0 ? RefineMv::Declined : RefineMv::On;
+    } else if (reads && choice.wedge < 0 && choice.refinemv != RefineMv::Off) {
+        choice.refinemv = RefineMv::On;
+    } else {
+        choice.refinemv = RefineMv::Off;
     }
     // The weight: skip mode takes its predictor's, NEAR_NEARMV codes one of its pair's.
     if (tools.enable_cwp && is_compound(choice) && choice.skip_mode) {
@@ -470,8 +519,11 @@ void SuperblockSearch::predict_inter_block(
     InterChoice const& choice,
     int planes
 ) {
-    InterpFilter const filter =
-        choice.skip_mode ? InterpFilter::EightTapSharp : InterpFilter::EightTap;
+    if (choice.refinemv == RefineMv::On) {
+        predict_refined_block(block, choice, planes);
+        return;
+    }
+    InterpFilter const filter = choice_filter(choice);
     bool const compound = is_compound(choice);
     ConstMaskView mask;
     if (choice.wedge >= 0) {
@@ -540,6 +592,57 @@ void SuperblockSearch::predict_inter_block(
             sequence_.kernels
                 ->compound_average(lists[0], lists[1], choice.cwp, dst, sequence_.bit_depth);
         }
+    }
+}
+
+void SuperblockSearch::predict_refined_block(
+    PartitionBlock const& block,
+    InterChoice const& choice,
+    int const planes
+) {
+    if (!buffers_.refined_mvs) {
+        buffers_.refined_mvs = std::make_unique<RefinedMvs>();
+    }
+    InterFrameTools const& tools = inter_->tools;
+    std::array<Picture const*, 2> const references{
+        &picture_.references[static_cast<uint8_t>(choice.refs[0])]->reconstruction(),
+        &picture_.references[static_cast<uint8_t>(choice.refs[1])]->reconstruction(),
+    };
+    for (int plane = 0; plane < planes; ++plane) {
+        int const sx = ss_x(plane);
+        int const sy = ss_y(plane);
+        int const width = block_width(block.size) >> sx;
+        int const height = block_height(block.size) >> sy;
+        RefinedCompoundBlock const refined{
+            .x = (block.mi_col >> sx) * 4,
+            .y = (block.mi_row >> sy) * 4,
+            .width = width,
+            .height = height,
+            .chroma = plane > 0,
+            .sub = {.x = sx, .y = sy},
+            .mvs = choice.mv,
+            .references = {references[0]->coded_plane(plane), references[1]->coded_plane(plane)},
+            .distances =
+                {
+                    reference_distance(tools, choice.refs[0]),
+                    reference_distance(tools, choice.refs[1]),
+                },
+            .optflow = false,
+            .refinemv = true,
+            // is_switchable_refinemv: only a block that could have coded 0 must move.
+            .keep_centre = choice.mode == PredictionMode::NearNearMv,
+            .depth = sequence_.bit_depth,
+            .kernels = refinement_kernels(*sequence_.kernels),
+        };
+        std::array<InterPredView, 2> const lists{
+            InterPredView(buffers_.compound_prediction[0].data(), width, width, height),
+            InterPredView(buffers_.compound_prediction[1].data(), width, width, height),
+        };
+        predict_refined_compound(refined, *buffers_.refined_mvs, lists[0], lists[1]);
+        PlaneView const
+            dst(buffers_.inter_prediction[static_cast<size_t>(plane)].data(), width, width, height);
+        sequence_.kernels
+            ->compound_average(lists[0], lists[1], cwp_equal, dst, sequence_.bit_depth);
     }
 }
 
@@ -944,8 +1047,13 @@ std::optional<MotionEstimate> SuperblockSearch::motion_estimate(
     );
 }
 
-void SuperblockSearch::add_inter_candidate(InterChoice const& choice, size_t const prediction) {
-    InterChoice const codable = codable_choice(choice, buffers_.inter_predictions[prediction]);
+void SuperblockSearch::add_inter_candidate(
+    BlockSize const size,
+    InterChoice const& choice,
+    size_t const prediction
+) {
+    InterChoice const codable =
+        codable_choice(choice, buffers_.inter_predictions[prediction], size);
     std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
     bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
         return c.choice == codable;
@@ -971,11 +1079,12 @@ Mv SuperblockSearch::add_reference_candidates(
     };
     for (int drl = 0; drl < drls; ++drl) {
         add_inter_candidate(
+            block.size,
             {.refs = single, .mode = PredictionMode::NearMv, .drl = {static_cast<uint8_t>(drl), 0}},
             slot
         );
     }
-    add_inter_candidate({.refs = single, .mode = PredictionMode::GlobalMv}, slot);
+    add_inter_candidate(block.size, {.refs = single, .mode = PredictionMode::GlobalMv}, slot);
     if (std::optional<MotionEstimate> const estimate = motion_estimate(block, ref)) {
         for (FullpelMatch const& match : estimate->area) {
             motion.area.push_back(to_mv(match.mv));
@@ -995,6 +1104,7 @@ Mv SuperblockSearch::add_reference_candidates(
             first = refined;
         }
         add_inter_candidate(
+            block.size,
             {
                 .refs = single,
                 .mode = PredictionMode::NewMv,
@@ -1008,6 +1118,7 @@ Mv SuperblockSearch::add_reference_candidates(
 }
 
 void SuperblockSearch::add_compound_candidates(
+    BlockSize const size,
     std::array<int8_t, 2> const refs,
     size_t const slot,
     int const predictors,
@@ -1023,6 +1134,7 @@ void SuperblockSearch::add_compound_candidates(
     int const second_drls = count(prediction.list_counts[1]);
     auto const add = [&](PredictionMode mode, int drl0, int drl1, std::array<Mv, 2> mv) {
         add_inter_candidate(
+            size,
             {
                 .refs = refs,
                 .mode = mode,
@@ -1093,6 +1205,7 @@ void SuperblockSearch::search_compounds(
             false
         );
         add_compound_candidates(
+            block.size,
             pair_refs,
             slot,
             std::min(predictors, compound_predictors),
@@ -1159,7 +1272,7 @@ bool SuperblockSearch::refine_joint_candidates(
                 )
             );
         }
-        joint.choice = codable_choice(joint.choice, prediction);
+        joint.choice = codable_choice(joint.choice, prediction, block.size);
         bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
             return c.choice == joint.choice;
         });
@@ -1241,11 +1354,21 @@ void SuperblockSearch::add_wedge_candidates(
         if (!within_margin(average.score, best, plan.wedge_margin)) {
             break;
         }
-        if (average.tool != InterTool::Plain
+        // A wedge on a compound that codes use_refinemv means the flag was coded 0: the
+        // candidate without it gives the same wedges.
+        bool const coded_refined = average.choice.refinemv == RefineMv::On
+                                   && average.choice.mode != PredictionMode::NearNearMv;
+        if (average.tool != InterTool::Plain || coded_refined
             || !wedge_codable(inter_->tools, average.choice, block.size)) {
             continue;
         }
         ++pairs;
+        // NEAR_NEARMV that the syntax refines declines the refinement with the wedge and
+        // keeps the sharp filter.
+        InterChoice masked = average.choice;
+        if (masked.refinemv == RefineMv::On) {
+            masked.refinemv = RefineMv::Declined;
+        }
         // Each list's prediction as samples: its average with itself.
         std::array<PlaneView, 2> const samples{
             PlaneView(buffers_.inter_prediction[0].data(), width, width, height),
@@ -1254,9 +1377,9 @@ void SuperblockSearch::add_wedge_candidates(
         for (size_t list = 0; list < 2; ++list) {
             ConstInterPredView const pred = luma_list_prediction(
                 block,
-                average.choice.refs[list],
-                average.choice.mv[list],
-                InterpFilter::EightTap,
+                masked.refs[list],
+                masked.mv[list],
+                choice_filter(masked),
                 list
             );
             sequence_.kernels
@@ -1318,12 +1441,41 @@ void SuperblockSearch::add_wedge_candidates(
         }
         for (Estimate const& estimate : kept) {
             InterCandidate wedged = average;
+            wedged.choice = masked;
             wedged.choice.wedge = estimate.wedge;
             wedged.choice.wedge_sign = estimate.sign;
             wedged.tool = InterTool::Wedge;
             wedged.score = inter_prediction_cost(block, wedged);
             candidates.push_back(wedged);
         }
+    }
+}
+
+void SuperblockSearch::add_refined_candidates(
+    PartitionBlock const& block,
+    size_t const count,
+    InterToolPlan const& plan
+) {
+    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    RdCost const best = candidates.front().score;
+    uint8_t tried = 0;
+    for (size_t i = 0; i < count && tried < plan.refine_candidates; ++i) {
+        // A copy: the candidates grow below.
+        InterCandidate refined = candidates[i];
+        if (!within_margin(refined.score, best, plan.refine_margin)) {
+            break;
+        }
+        // NEAR_NEARMV has no choice, and a wedge codes the flag 0.
+        if (refined.tool != InterTool::Plain || refined.choice.refinemv != RefineMv::Off
+            || refined.choice.mode == PredictionMode::NearNearMv
+            || !reads_refinemv(inter_->tools, refined.choice, block.size)) {
+            continue;
+        }
+        ++tried;
+        refined.choice.refinemv = RefineMv::On;
+        refined.tool = InterTool::Refined;
+        refined.score = inter_prediction_cost(block, refined);
+        candidates.push_back(refined);
     }
 }
 
@@ -1345,8 +1497,9 @@ void SuperblockSearch::rank_inter_candidates(
                        && std::ranges::any_of(candidates, [](InterCandidate const& c) {
                               return is_compound(c.choice) && !c.choice.skip_mode;
                           });
+    bool const refines = plan.refine_candidates > 0 && inter_->tools.enable_refinemv;
     if (stage_size(exact_count, candidates.size()) >= candidates.size() && margin == no_margin
-        && !weights && !wedges && !joint) {
+        && !weights && !wedges && !joint && !refines) {
         return;
     }
     for (InterCandidate& candidate : candidates) {
@@ -1356,13 +1509,16 @@ void SuperblockSearch::rank_inter_candidates(
     if (joint && refine_joint_candidates(block, plan)) {
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
-    if ((weights || wedges) && !candidates.empty()) {
+    if ((weights || wedges || refines) && !candidates.empty()) {
         size_t const plain = candidates.size();
         if (weights) {
             add_weighted_candidates(block, plan);
         }
         if (wedges) {
             add_wedge_candidates(block, plain, plan);
+        }
+        if (refines) {
+            add_refined_candidates(block, plain, plan);
         }
         std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
     }
@@ -1439,6 +1595,7 @@ void SuperblockSearch::search_inter(
         );
         for (int drl = 0; drl < std::max(1, std::min(entries, predictors)); ++drl) {
             add_inter_candidate(
+                block.size,
                 {
                     .refs = pair,
                     .mode = PredictionMode::NearNearMv,
@@ -1489,7 +1646,7 @@ SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(
         choice.refs = skip_mode_pair(block);
     }
     ReferencePrediction prediction = choice_prediction(block, choice);
-    choice = codable_choice(choice, prediction);
+    choice = codable_choice(choice, prediction, block.size);
     return prediction;
 }
 
@@ -1501,6 +1658,20 @@ RdCost SuperblockSearch::code_inter_block(
     // The list cache holds another block's predictions.
     buffers_.list_keys.clear();
     predict_inter_block(block, leaf.inter, planes_);
+    if (final_ && leaf.inter.refinemv == RefineMv::On) {
+        // RefineMvs, for the motion field the picture saves (7.22).
+        int const rows =
+            std::min(block.mi_row + (block_height(block.size) / 4), coding_.mode_info.mi_rows());
+        int const cols =
+            std::min(block.mi_col + (block_width(block.size) / 4), coding_.mode_info.mi_cols());
+        for (int row = block.mi_row; row < rows; row += 2) {
+            for (int col = block.mi_col; col < cols; col += 2) {
+                coding_.mode_info.refined_mv(row, col) =
+                    buffers_.refined_mvs
+                        ->refine[RefinedMvs::index(row - block.mi_row, col - block.mi_col)];
+            }
+        }
+    }
     BlockFeatures const no_features{};
     RdCost const total =
         code_inter(block, no_features, prediction, leaf, infeasible_cost, true).cost;

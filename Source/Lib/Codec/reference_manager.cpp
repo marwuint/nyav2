@@ -213,16 +213,23 @@ constexpr int32_t refmvs_limit = 2047;
 }
 
 // The motion 7.22 saves for the 8x8 position at luma sample (`x`, `y`), which `block` covers.
-SavedMv saved_mv(BlockModeInfo const& block, FrameSetup const& frame, int const x, int const y) {
+SavedMv saved_mv(
+    ModeInfoGrid const& grid,
+    BlockModeInfo const& block,
+    FrameSetup const& frame,
+    int const x,
+    int const y
+) {
     std::array<int, 2> refs{no_ref_frame, no_ref_frame};
     std::array<Mv, 2> mvs{};
     std::array<bool, 2> allowed{true, true};
-    if (block.is_inter && block.wedge != no_wedge) {
+    if (has_wedge(block)) {
         allowed = wedge_lists(block, x - (block.mi_col * 4), y - (block.mi_row * 4));
     }
     for (size_t list = 0; list < 2 && block.is_inter; ++list) {
         int const ref{block.ref_frame[list]};
-        Mv const mv = block.mv[list];
+        // A block with use_refinemv saves the vectors the decoder refined (mvMethod 2).
+        Mv const mv = has_refined_mvs(block) ? grid.refined_mv(y / 4, x / 4)[list] : block.mv[list];
         if (is_inter_ref_frame(ref) && allowed[list] && std::abs(mv.row) <= refmvs_limit
             && std::abs(mv.col) <= refmvs_limit) {
             refs[list] = ref;
@@ -290,7 +297,7 @@ void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedM
             NY_ASSERT(block != nullptr);
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
-                 + static_cast<size_t>(x8)] = saved_mv(*block, frame, x8 * 8, y8 * 8);
+                 + static_cast<size_t>(x8)] = saved_mv(grid, *block, frame, x8 * 8, y8 * 8);
         }
     }
 }

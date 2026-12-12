@@ -1055,6 +1055,22 @@ InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
         wedges = 2;
         break;
     }
+    auto& refined = plan.exact_budget[static_cast<size_t>(InterTool::Refined)];
+    switch (speed.inter_refinemv_level) {
+    case 0:
+    case 1:
+        refined = 0;
+        break;
+    case 2:
+        plan.refine_candidates = 1;
+        plan.refine_margin = 10;
+        refined = 1;
+        break;
+    default:
+        plan.refine_candidates = all_candidates;
+        refined = 2;
+        break;
+    }
     return plan;
 }
 

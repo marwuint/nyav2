@@ -482,13 +482,13 @@ struct SubpelRefinement {
 
 // The tool of an inter candidate, for the budgets of the exact stage. A candidate that uses
 // none of the tools below is `Plain`: one reference, or two averaged with equal weights.
-// `Refined` has no candidates yet; warp and BAWP would each add a value (the table of tools
-// in Docs/architecture.md names where each tool that is still off enters the search).
+// Warp and BAWP would each add a value (the table of tools in Docs/architecture.md names
+// where each tool that is still off enters the search).
 enum class InterTool : uint8_t {
     Plain,
     Weighted, // a compound weight other than CWP_EQUAL (cwp_idx)
     Wedge, // COMPOUND_WEDGE
-    Refined, // refine MV or optical flow refinement
+    Refined, // use_refinemv coded 1 (optical flow refinement would count here too)
 };
 
 inline constexpr size_t inter_tool_count = 4;
@@ -527,6 +527,11 @@ struct InterToolPlan {
     uint8_t wedge_pairs = 0;
     uint8_t wedge_margin = no_margin;
     uint8_t wedges_scored = 0;
+    // Refine MV: the compound candidates with a new vector, cheapest first and within
+    // `refine_margin` percent of the cheapest candidate, that are also tried with
+    // use_refinemv (0: none; NEAR_NEARMV is refined wherever the syntax refines it).
+    uint8_t refine_candidates = 0;
+    uint8_t refine_margin = no_margin;
 
     [[nodiscard]] constexpr size_t budget(InterTool tool) const {
         return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];

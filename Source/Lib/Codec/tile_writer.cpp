@@ -378,7 +378,7 @@ class TileWriter {
                     info->is_inter,
                     info->skip_mode,
                     info->skip,
-                    info->wedge != no_wedge,
+                    has_wedge(*info),
                     precision
                 );
             }
