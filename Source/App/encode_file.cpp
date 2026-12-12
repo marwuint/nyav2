@@ -77,6 +77,12 @@ constexpr std::array int_options{
         .help = "superblock size: 64, 128 or 256, 0 for the preset's choice",
     },
     IntOption{
+        .name = "--sdp",
+        .field = &EncoderConfig::sdp,
+        .help = "separate chroma tree: 0 off, 1 intra frames, 2 also intra regions of inter "
+                "frames, 3 force eligible regions",
+    },
+    IntOption{
         .name = "--tile-columns",
         .field = &EncoderConfig::tile_columns,
         .help = "tile columns",
@@ -893,12 +899,13 @@ constexpr std::array decision_options{
                 overrides.push_back(*parsed);
                 return true;
             },
-        .help = "set a speed feature's level in place of the preset's, in every picture or in "
-                "intra or inter pictures only, repeatable. Features include ccso_level, "
-                "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
-                "inter_wedge_level, inter_joint_search, inter_frame_filter, partition_none_stop, "
-                "primary_ref_search, cctx_level, inter_ist_level, inter_tx_partition_level, "
-                "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
+        .help =
+            "set a speed feature's level in place of the preset's, in every picture or in "
+            "intra or inter pictures only, repeatable. Features include large_blocks, ccso_level, "
+            "cdef_level, deblock_level, gdf_level, restoration_level, inter_cwp_level, "
+            "inter_wedge_level, inter_joint_search, inter_frame_filter, partition_none_stop, "
+            "primary_ref_search, cctx_level, inter_ist_level, inter_tx_partition_level, "
+            "subpel_search_level, tx_type_level, tx_type_net_inter, tx_type_net_intra",
     },
     DecisionOption{
         .name = "--decision-map-in",

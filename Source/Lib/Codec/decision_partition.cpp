@@ -72,6 +72,9 @@ namespace {
 
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
     NY_ASSERT(is_coded_block(partition_picture_, block));
+    if (large_block(block.size)) {
+        return search_large(block, bound, out);
+    }
     BlockFeatures const features = block_features(block);
     if (tools_.allow_intrabc) {
         return search_copy(block, features, bound, out);
@@ -192,6 +195,16 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
     if (inferred != PartitionType::Invalid) {
         allowed = {};
         allowed.insert(inferred);
+    } else if (
+        sequence_.sdp != 0 && inter_ == nullptr && partition_picture_.ss_y == 0
+        && block_width(block.size) <= 64 && block_height(block.size) <= 64
+        && !is_coded_block(partition_picture_, block)
+    ) {
+        // At a partial 4:2:2 or 4:4:4 edge a chroma merge may cross the
+        // frame, and the chroma tree cannot follow luma down to four.
+        // Halve the longer side until the remainder fits in both trees.
+        allowed = {};
+        allowed.insert(choose_intra_partition(partition_picture_, block));
     }
     PartitionSet legal;
     for (size_t p = 0; p < partition_type_count; ++p) {
@@ -200,7 +213,8 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
             continue;
         }
         if (partition == PartitionType::None) {
-            if (is_coded_block(partition_picture_, block)) {
+            if (is_coded_block(partition_picture_, block)
+                && (!large_block(block.size) || allow_large_blocks(picture_.features))) {
                 legal.insert(partition);
             }
             continue;
@@ -274,7 +288,7 @@ std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const
     );
 }
 
-// The partition search recurses over the partition tree, at most six levels from a 128x128
+// The partition search recurses over the partition tree, from a 256x256
 // superblock to 4x4 blocks. An explicit stack would carry every level's checkpoint, candidates
 // and best by hand.
 // NOLINTBEGIN(misc-no-recursion)
@@ -292,6 +306,10 @@ RdCost SuperblockSearch::apply(PartitionBlock const& block) {
     }
     RdCost total = cost(partition_rate(partition_syntax(block, partition)), 0);
     if (partition == PartitionType::None) {
+        if (large_block(block.size)) {
+            LeafOutcome out{.leaf = leaf};
+            return total + code_large(block, out);
+        }
         return total + code_block(block, leaf);
     }
     size_t const parts = partition_children(partition, block.size).size();

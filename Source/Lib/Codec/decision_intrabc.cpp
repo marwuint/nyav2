@@ -94,7 +94,8 @@ Mv SuperblockSearch::find_copy(PartitionBlock const& block) const {
 
 RdCost SuperblockSearch::code_copy(PartitionBlock const& block, LeafDecision const& leaf) {
     Mv const mv = leaf.inter.mv[0];
-    auto syntax = mode_syntax(block, {}, UvPredictionMode::Dc, planes_ > 1);
+    int const planes = block.tree_type == TreeType::Luma ? 1 : planes_;
+    auto syntax = mode_syntax(block, {}, UvPredictionMode::Dc, planes > 1);
     syntax.use_intrabc = true;
     syntax.skip = true;
     syntax.intrabc = copy_syntax(block, mv);
@@ -102,7 +103,7 @@ RdCost SuperblockSearch::code_copy(PartitionBlock const& block, LeafDecision con
         superblock_.copy_modes.push_back(syntax.intrabc);
     }
     Rate const rate = mode_info_rate(syntax);
-    for (int plane = 0; plane < planes_; ++plane) {
+    for (int plane = 0; plane < planes; ++plane) {
         int const sx = 1 + ss_x(plane);
         int const sy = 1 + ss_y(plane);
         int const w = block_width(block.size) / sx;

@@ -52,18 +52,31 @@ void adaptive_quantization(SequenceControl const& sequence, PictureControl& pict
     if (!sequence.lookahead_tools.aq || !sequence.lookahead_tools.delta_q) {
         return;
     }
+    // Analysis precedes the choice of frame type. A 256x256 inter
+    // superblock covers up to four of the original 128x128 probe grids.
+    SequenceControl const& grid = sequence.for_frame(picture.is_intra());
+    int const span = grid.superblock_size_mi / sequence.superblock_size_mi;
     auto& cells = picture.superblock_priors;
-    cells.resize(picture.sb_activity.size());
-    for (int row = 0; row < sequence.sb_rows; ++row) {
-        for (int col = 0; col < sequence.sb_cols; ++col) {
-            auto const i = static_cast<size_t>(sequence.superblock_index(row, col));
-            PlaneRect const rect = sequence.superblock_rect(0, row, col);
+    cells.resize(static_cast<size_t>(grid.superblock_count()));
+    for (int row = 0; row < grid.sb_rows; ++row) {
+        for (int col = 0; col < grid.sb_cols; ++col) {
+            auto const i = static_cast<size_t>(grid.superblock_index(row, col));
+            PlaneRect const rect = grid.superblock_rect(0, row, col);
+            uint32_t activity = 0;
+            int const end_row = std::min((row + 1) * span, sequence.sb_rows);
+            int const end_col = std::min((col + 1) * span, sequence.sb_cols);
+            for (int r = row * span; r < end_row; ++r) {
+                for (int c = col * span; c < end_col; ++c) {
+                    activity +=
+                        picture.sb_activity[static_cast<size_t>(sequence.superblock_index(r, c))];
+                }
+            }
             int const nx = (rect.width + probe_step - 1) / probe_step;
             int const ny = (rect.height + probe_step - 1) / probe_step;
             auto const samples = static_cast<uint32_t>(nx * ny * probe_size * probe_size);
             // Three qindex units per doubling of local variance, with a noise floor of
             // two sample levels RMS. A textured superblock can mask more error.
-            uint32_t const variance = picture.sb_activity[i] / samples;
+            uint32_t const variance = activity / samples;
             int const score = ((3 * learned_log2(variance + 4)) + (learned_one / 2)) / learned_one;
             cells[i].qindex_offset = static_cast<int8_t>(cells[i].qindex_offset + score);
         }

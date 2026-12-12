@@ -150,6 +150,9 @@ struct PictureFeatures {
     // there when the model scores NONE above every other partition. 0 off; from 1 the lead NONE
     // needs, `level - 1` eighths of a logit. Intra and inter pictures take their own ladders.
     uint8_t partition_none_stop = 0;
+
+    // Blocks with a side of 128. 1 tries them, 2 forces them wherever legal.
+    uint8_t large_blocks = 0;
     // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
     // 2 every delta of every directional mode.
     uint8_t intra_angle_delta_level = 1;

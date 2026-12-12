@@ -272,6 +272,64 @@ def cases() -> list[Case]:
     matrix.append(Case((176, 144), 10, QPS[0],
                        ["--speed-feature", "inter_tx_partition_level=3", "--decision-log", "{log}"],
                        frames=5, clip=clip, origin=origin, chooses=(("tx_partition", range(4, 8)),)))
+    large = ["--sb-size", "128", "--speed-feature", "large_blocks=2"]
+    for depth in (8, 10):
+        matrix.append(Case((192, 192), depth, 125, [*large, *ALL_FILTERS], frames=5))
+    sb256 = ["--sb-size", "256", "--preset", "12"]
+    matrix.append(Case((384, 264), 10, 125, [*sb256, "--tile-columns", "2", "--tile-rows", "2", *ALL_FILTERS], frames=5))
+    matrix.append(Case((520, 272), 8, 165, [*sb256, "--speed-feature", "large_blocks=1"], frames=5))
+    # Levels 2 and 3 write the same sequence flags. Their streams must
+    # differ when level 3 forces an intra region in an inter picture.
+    for depth in (8, 10):
+        for level in (1, 2, 3):
+            options = ["--sdp", str(level), "--sb-size", "64" if level == 1 else "128",
+                       "--cfl", "1", "--mhccp", "1", "--preset", "10"]
+            matrix.append(Case((176, 144), depth, 125, [*options, *ALL_FILTERS], frames=4,
+                               clip=TEXTURE[0], origin=TEXTURE[1], chroma_from_luma="curve",
+                               differs_from=len(matrix) - 1 if level == 3 else None))
+    # The shared search and the separate chroma tree can ask for different
+    # chroma modes and CfL choices on the same rectangle.
+    record = len(matrix)
+    sdp = [*sb256, "--sdp", "3", "--cfl", "1", "--mhccp", "1"]
+    matrix.append(Case((384, 256), 10, 145, [*sdp, "--decision-map-out", "{map_out}"], frames=3, clip=TEXTURE[0]))
+    matrix.append(Case((384, 256), 10, 145, [*sdp, "--decision-map-in", "{map_in}", "--map-fallback", "full"],
+                       frames=3, clip=TEXTURE[0], map_from=record, same_stream_as=record))
+    # A key picture uses 128x128 superblocks. The five search passes for
+    # the inter pictures have two rows of 256x256 superblocks instead of three.
+    off = len(matrix)
+    big = [*sb256, "--speed-feature", "large_blocks=2"]
+    matrix.append(Case((384, 264), 10, FILTER_QP, [*big, *NO_FILTER],
+                       frames=5, clip=TEXTURE[0], origin=TEXTURE[1]))
+    matrix.append(Case((384, 264), 10, FILTER_QP,
+                       [*big, *searches, "--speed-feature", "deblock_level=2", "--speed-feature", "cdef_level=3"],
+                       frames=5, clip=TEXTURE[0], origin=TEXTURE[1], unfiltered=off))
+    # CCTX pairs U and V in a large leaf's first chunk or on the chroma walk.
+    for tools in (big, sdp):
+        matrix.append(Case((256, 192), 10, 125, [*tools, "--speed-feature", "cctx_level=1"],
+                           frames=3, clip=clip, origin=origin, chroma_from_luma="line"))
+    # AQ combines up to four analysis cells for each inter superblock.
+    # Force the segment map on both the shared and the separate luma walk.
+    for tools in (big, sdp):
+        opts = [*tools, "--aq", "1", "--qm", "1", "--chroma-q", "-6"]
+        for extra in ([], ["--aq-segments", "on"]):
+            matrix.append(Case((384, 264), 10, 145, [*opts, *extra], frames=5,
+                               clip=clip, origin=origin, differs_from=len(matrix) - 1 if extra else None))
+    matrix.append(Case((384, 264), 10, 145,
+                       [*sb256, "--hierarchical-levels", "3", "--lookahead", "8",
+                        "--tf", "1", "--tpl", "1", "--tpl-bounded", "1"],
+                       frames=9, clip=clip, origin=origin))
+    # In each inter row the second tile starts with empty banks and
+    # carries both banks to its next superblock.
+    matrix.append(Case((640, 288), 10, 145,
+                       [*sb256, "--tile-columns", "2", "--ref-mv-bank", "1", "--warp-mv", "1",
+                        "--warp-delta", "1", "--warp-extend", "1", "--speed-feature", "large_blocks=1",
+                        "--speed-feature", "primary_ref_search=3", "--speed-feature", "inter_frame_filter=6",
+                        "--hierarchical-levels", "3", "--tip", "1", "--inter-intra", "1"],
+                       frames=9, clip=clip, origin=origin))
+    matrix.append(Case((176, 144), 10, 125,
+                       ["--sb-size", "256", "--sdp", "3", "--preset", "6", "--chroma-tx-types", "1",
+                        "--speed-feature", "cctx_level=1", "--ref-mv-bank", "1"],
+                       frames=3, clip=clip, origin=origin, chroma_from_luma="curve"))
     return matrix
 
 
