@@ -1151,9 +1151,21 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     });
     InterReferenceCandidates out;
     for (InterReference const& reference : ranked) {
-        if (out.items.size() < speed.inter_reference_count) {
-            out.items.push_back(reference.ref);
+        if (out.items.size() >= speed.inter_reference_count) {
+            break;
         }
+        // SVT-AV1 perform_md_reference_pruning, PRED_ME_GROUP thresholds
+        // from svt_aom_set_dist_based_ref_pruning_controls. AV2 has one
+        // ranked list here. An unsearched reference has no comparable SAD.
+        if (speed.ref_sad_pruning != 0 && reference.searched) {
+            uint64_t const best = std::max(1U, ranked.front().sad);
+            uint64_t const sad = std::max(1U, reference.sad);
+            unsigned const threshold = speed.ref_sad_pruning == 1 ? 60U : 10U;
+            if ((sad - best) * 100 >= best * threshold) {
+                continue;
+            }
+        }
+        out.items.push_back(reference.ref);
     }
     out.exact_count = speed.inter_exact_count;
     out.refine_count = speed.inter_predictor_count;

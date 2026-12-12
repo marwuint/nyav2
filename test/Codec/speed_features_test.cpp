@@ -477,6 +477,32 @@ void shape_pruning_preserves_a_split() {
     CHECK(keeps(Horz));
 }
 
+void reference_pruning_by_presearch() {
+    nyav2::DecisionPicture picture;
+    picture.speed.inter_reference_count = 5;
+    nyav2::InterFeatures request;
+    request.block.picture = &picture;
+    request.references = {
+        {.ref = 0, .searched = true, .sad = 160},
+        {.ref = 1, .searched = true, .sad = 110},
+        {.ref = 2, .searched = true, .sad = 100},
+        {.ref = 3, .searched = true, .sad = 109},
+        {.ref = 4},
+    };
+    auto const refs = [&](uint8_t level) {
+        picture.speed.ref_sad_pruning = level;
+        return nyav2::PresetPolicy{}.inter_references(request).items;
+    };
+    CHECK(refs(0).size() == 5);
+    CHECK(refs(1).size() == 4);
+    CHECK(std::ranges::equal(refs(2), std::array{2, 3, 4}));
+    request.references[1].sad = 1;
+    request.references[2].sad = 0;
+    CHECK(std::ranges::equal(refs(2), std::array{2, 1, 4}));
+    request.references[0].sad = UINT32_MAX;
+    CHECK(refs(2).size() == 3);
+}
+
 void overrides_replace_levels() {
     using nyav2::FeatureOverride;
     using nyav2::FeaturePictures;
@@ -605,6 +631,7 @@ int main() {
     luma_pruning_by_rank();
     transform_bound_after_rounding();
     shape_pruning_preserves_a_split();
+    reference_pruning_by_presearch();
     overrides_replace_levels();
     subpel_levels_name_a_refinement();
     multiple_reference_lines_follow_the_best_direction();
