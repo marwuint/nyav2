@@ -105,12 +105,6 @@ std::vector<Packet> encode(EncoderConfig config, int threads, Input const& input
     return packets;
 }
 
-bool same(Packet const& a, Packet const& b) {
-    return a.decode_order == b.decode_order && a.display_order == b.display_order
-           && a.type == b.type && a.temporal_layer == b.temporal_layer && a.qindex == b.qindex
-           && a.data == b.data && a.digest == b.digest;
-}
-
 // Decode order counts up from 0 and every input picture comes out once.
 void check_stream(std::vector<Packet> const& packets, int picture_count) {
     CHECK(std::cmp_equal(packets.size(), picture_count));
@@ -144,7 +138,7 @@ void identical_for_every_thread_count(
         for (int repeat = 0; repeat < 2; ++repeat) {
             std::vector<Packet> const packets =
                 encode(config, threads, {.picture_count = count, .noise = noise});
-            bool const equal = std::ranges::equal(reference, packets, same);
+            bool const equal = std::ranges::equal(reference, packets);
             CHECK(equal);
             if (!equal) {
                 std::println(stderr, "{}: {} threads differ from 1 thread", name, threads);
@@ -169,7 +163,7 @@ void identical_for_every_cpu_level(char const* name, EncoderConfig config, int c
     for (nyav2::CpuLevel const level : {nyav2::CpuLevel::Avx2, nyav2::CpuLevel::Avx512}) {
         config.max_cpu_level = level;
         std::vector<Packet> const packets = encode(config, hardware, {.picture_count = count});
-        bool const equal = std::ranges::equal(reference, packets, same);
+        bool const equal = std::ranges::equal(reference, packets);
         CHECK(equal);
         if (!equal) {
             std::println(stderr, "{}: a CPU level differs from scalar", name);
@@ -355,7 +349,7 @@ void the_decision_models_reach_the_search() {
         std::vector<Packet> const packets =
             encode(with_features(one, c.coarse), hardware, {.picture_count = count});
         check_stream(packets, count);
-        bool const changed = !std::ranges::equal(fixed, packets, same);
+        bool const changed = !std::ranges::equal(fixed, packets);
         CHECK(changed);
         if (!changed) {
             std::println(stderr, "{} leaves the stream as it was", c.feature);
@@ -414,8 +408,8 @@ void the_lambda_factors_reach_the_search() {
         std::vector<Packet> const packets = encode(layers, hardware, input);
         check_stream(packets, count);
         bool const reached = !packets.empty() && !measured.empty()
-                             && same(packets.front(), measured.front())
-                             && !std::ranges::equal(packets, measured, same);
+                             && packets.front() == measured.front()
+                             && !std::ranges::equal(packets, measured);
         CHECK(reached);
         if (!reached) {
             std::println(stderr, "the {} factor of the layers", c.name);
@@ -489,7 +483,7 @@ void the_filter_searches_change_the_stream() {
                 {.picture_count = count}
             );
             check_stream(searched, count);
-            CHECK(!std::ranges::equal(fixed, searched, same));
+            CHECK(!std::ranges::equal(fixed, searched));
         }
     }
 }
@@ -787,7 +781,7 @@ void a_scene_cut_is_a_key_picture() {
                                            11, 19, 15, 13, 12, 14, 17, 16, 18, 20}));
     std::vector<Packet> const many =
         encode(hierarchical(), 8, {.picture_count = count, .forced_key = cut});
-    CHECK(std::ranges::equal(packets, many, same));
+    CHECK(std::ranges::equal(packets, many));
 }
 
 // A scene the detector finds starts with a key picture, at any thread count, and the pictures
@@ -808,7 +802,7 @@ void a_detected_scene_starts_with_a_key_picture() {
     std::ranges::transform(packets, display.begin(), &Packet::display_order);
     CHECK((display == std::vector<int64_t>{0,  8,  4,  2,  1,  3,  6,  5,  7,  10, 9,
                                            11, 19, 15, 13, 12, 14, 17, 16, 18, 20}));
-    CHECK(std::ranges::equal(packets, encode(hierarchical(), 8, input), same));
+    CHECK(std::ranges::equal(packets, encode(hierarchical(), 8, input)));
 
     EncoderConfig undetected = hierarchical();
     undetected.scene.enabled = false;
