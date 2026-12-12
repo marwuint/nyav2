@@ -296,6 +296,31 @@ EncoderConfig inter_tools() {
     config.inter_tools.local_warp = nyav2::ToolSwitch::On;
     config.inter_tools.wedge = nyav2::ToolSwitch::On;
     config.inter_tools.refinemv = nyav2::ToolSwitch::On;
+    config.inter_tools.tip_output = nyav2::ToolSwitch::On;
+    config.inter_tools.tip = nyav2::ToolSwitch::On;
+    config.inter_tools.inter_intra = nyav2::ToolSwitch::On;
+    config.inter_tools.switchable_filter = nyav2::ToolSwitch::On;
+    config.inter_tools.mvd_sign_derive = nyav2::ToolSwitch::On;
+    config.inter_tools.adaptive_mvd = nyav2::ToolSwitch::On;
+    config.inter_tools.jmvd = nyav2::ToolSwitch::On;
+    config.inter_tools.flex_mvres = nyav2::ToolSwitch::On;
+    config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
+    return config;
+}
+
+// The tools the decoder derives and the frame header's choices, all on: the bank of recent
+// vectors follows the decode order across the superblock wavefront, chroma takes the derived
+// transform types, each inter frame compares the interpolation filters on its references, and
+// each signals another primary reference than the derived one, whose CDFs it waits for.
+EncoderConfig derived_tools_and_frame_choices() {
+    constexpr std::array<char const*, 2> on{
+        "inter_frame_filter=6",
+        "primary_ref_search=3",
+    };
+    EncoderConfig config = with_features(on, false);
+    config.derived_tools.ref_mv_bank = nyav2::ToolSwitch::On;
+    config.derived_tools.chroma_tx_types = nyav2::ToolSwitch::On;
+    config.tile_columns = 2;
     return config;
 }
 
@@ -346,8 +371,8 @@ void the_lambda_factors_reach_the_search() {
     EncoderConfig base = small();
     base.hierarchical_levels = 3;
     base.lookahead = 0;
-    // Keep CDEF parameters fixed. Changes to filtered references can outweigh the
-    // trellis's saving on the following pictures of this short sequence.
+    // Keep CDEF strengths fixed. Searching them changes later reference pictures
+    // enough to reverse the small byte saving from the luma trellis in this clip.
     base.filters.cdef_search = false;
     Input const input{.picture_count = count, .noise = 6};
     std::vector<Packet> const measured = encode(base, hardware, input);
@@ -870,6 +895,11 @@ int main() {
     transforms.enable_inter_ddt = true;
     identical_for_every_thread_count("transform tools", transforms, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
+    identical_for_every_thread_count(
+        "derived tools and frame choices",
+        derived_tools_and_frame_choices(),
+        20
+    );
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);

@@ -3,6 +3,11 @@
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <utility>
+
 // The tile data of a picture whose blocks are all intra: AV2 spec 5.20.2 (decode_tile) from the
 // encoder's side, for the decisions `decide_superblock` records.
 
@@ -22,5 +27,14 @@ namespace nyav2 {
 void write_tile(SequenceControl const& sequence, PictureControl& picture, int tile_index) NY_PRE(
     tile_index >= 0 && std::cmp_less(tile_index, sequence.tiles.size())
 );
+
+// The bytes `write_tile` would give tile `tile_index` if the frame started from the CDF sources
+// `cdf_sources` (`load_cdfs`) instead of its own. Writes nothing in the picture.
+[[nodiscard]] size_t tile_bytes(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    int tile_index,
+    std::span<uint8_t const> cdf_sources
+) NY_PRE(tile_index >= 0 && std::cmp_less(tile_index, sequence.tiles.size()));
 
 } // namespace nyav2

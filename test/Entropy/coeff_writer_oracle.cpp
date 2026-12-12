@@ -1,10 +1,13 @@
 #include "Common/block_size.hpp"
+#include "Common/prediction_mode.hpp"
 #include "Common/tx_size.hpp"
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/frame_context.hpp"
 #include "Entropy/range_encoder.hpp"
 #include "Entropy/scan.hpp"
+#include "Entropy/tx_writer.hpp"
 #include "Entropy/txb_context.hpp"
+#include "Intra/intra_block.hpp"
 #include "check.hpp"
 
 #include <algorithm>
@@ -23,6 +26,7 @@
 #include <vector>
 
 extern "C" {
+#include "av2/common/reconintra.h"
 #include "av2/common/scan.h"
 #include "av2/common/txb_common.h"
 #include "av2/decoder/decoder.h"
@@ -108,6 +112,7 @@ struct BlockCase {
     // the block's type from them (`tx_type`).
     TX_TYPE map_type = DCT_DCT;
     UV_PREDICTION_MODE uv_mode = UV_DC_PRED;
+    int uv_angle_delta = 0;
     TxType tx_type = TxType::DctDct;
     bool eob_u_nonzero = false;
     alignas(8) std::array<uint8_t, 16> above{};
@@ -204,7 +209,22 @@ struct AvmState {
         mbmi->skip_txfm[0] = b.lossless ? 0 : 1;
         mbmi->mode = DC_PRED;
         mbmi->uv_mode = b.uv_mode;
+        mbmi->angle_delta[1] = static_cast<int8_t>(b.uv_angle_delta);
         mbmi->tx_size = static_cast<TX_SIZE>(b.tx_size);
+        // The decoder maps a wide angle before it derives a chroma type (read_coeffs_txb), and
+        // the mapping stays in the mode info: set it for this block, as the decoder would.
+        if (b.plane > 0 && !b.is_inter) {
+            wide_angle_mapping(
+                mbmi.get(),
+                b.uv_angle_delta * ANGLE_STEP,
+                static_cast<TX_SIZE>(b.tx_size),
+                get_uv_mode(b.uv_mode),
+                b.plane
+            );
+        } else {
+            mbmi->is_wide_angle[1][0] = 0;
+            mbmi->mapped_intra_mode[1][0] = DC_PRED;
+        }
         tx_type_map[0] = b.map_type;
         xd.lossless[0] = b.lossless ? 1 : 0;
         xd.eob_u_flag = b.eob_u_nonzero ? 1 : 0;
@@ -421,13 +441,46 @@ void fill_coeffs(std::mt19937& rng, BlockCase& b, int const shape, int32_t const
     }
 }
 
-constexpr std::array<UV_PREDICTION_MODE, 5> non_directional_uv_modes{
+// Every chroma mode.
+constexpr std::array<UV_PREDICTION_MODE, 14> uv_modes{
     UV_DC_PRED,
+    UV_V_PRED,
+    UV_H_PRED,
+    UV_D45_PRED,
+    UV_D135_PRED,
+    UV_D113_PRED,
+    UV_D157_PRED,
+    UV_D203_PRED,
+    UV_D67_PRED,
     UV_SMOOTH_PRED,
     UV_SMOOTH_V_PRED,
     UV_SMOOTH_H_PRED,
     UV_PAETH_PRED,
+    UV_CFL_PRED,
 };
+
+// `chroma_tx_type` of a chroma block of a frame that is not lossless, whose type AVM derived
+// as `b.tx_type`.
+[[nodiscard]] TxType our_chroma_tx_type(BlockCase const& b) {
+    auto mode = nyav2::to_prediction_mode(static_cast<nyav2::UvPredictionMode>(b.uv_mode));
+    if (nyav2::is_directional_mode(mode)) {
+        mode = nyav2::intra_direction(
+                   mode,
+                   b.uv_angle_delta,
+                   0,
+                   nyav2::tx_width(b.tx_size),
+                   nyav2::tx_height(b.tx_size)
+        )
+                   .mode;
+    }
+    return nyav2::chroma_tx_type(
+        b.tx_size,
+        b.is_inter,
+        false,
+        static_cast<TxType>(b.map_type),
+        mode
+    );
+}
 
 uint8_t random_context_byte(std::mt19937& rng) {
     switch (rng() % 4) {
@@ -479,9 +532,11 @@ BlockCase random_block(
     // Lossless inter luma 4x4 codes DCT_DCT or IDTX only (lossless_inter_tx_type).
     b.map_type =
         static_cast<TX_TYPE>(b.lossless ? ((map_type & 1) != 0 ? IDTX : DCT_DCT) : map_type);
-    b.uv_mode = non_directional_uv_modes
-        [targeted ? static_cast<size_t>(map_type) % non_directional_uv_modes.size()
-                  : rng() % non_directional_uv_modes.size()];
+    b.uv_mode = uv_modes
+        [targeted ? static_cast<size_t>(map_type) % uv_modes.size() : rng() % uv_modes.size()];
+    if (av2_is_directional_mode(get_uv_mode(b.uv_mode))) {
+        b.uv_angle_delta = static_cast<int>(rng() % 7) - 3;
+    }
     b.eob_u_nonzero = (rng() & 1U) != 0;
     for (uint8_t& v : b.above) {
         v = random_context_byte(rng);
@@ -490,6 +545,9 @@ BlockCase random_block(
         v = random_context_byte(rng);
     }
     b.tx_type = avm.derive_tx_type(b);
+    if (b.plane > 0 && !b.lossless) {
+        CHECK(our_chroma_tx_type(b) == b.tx_type);
+    }
     fill_coeffs(rng, b, static_cast<int>(rng() % (targeted ? 5 : 6)), max_level);
     return b;
 }
@@ -646,8 +704,16 @@ std::set<std::tuple<int, int, int>> reachable_size_class_plane(AvmState& avm) {
                     b.plane = plane;
                     b.is_inter = is_inter;
                     b.map_type = static_cast<TX_TYPE>(map_type);
-                    for (UV_PREDICTION_MODE const uv_mode : non_directional_uv_modes) {
+                    for (UV_PREDICTION_MODE const uv_mode : uv_modes) {
                         b.uv_mode = uv_mode;
+                        bool const directional = av2_is_directional_mode(get_uv_mode(uv_mode));
+                        for (int delta = directional ? -3 : 0;
+                             plane > 0 && delta <= (directional ? 3 : 0);
+                             ++delta) {
+                            b.uv_angle_delta = delta;
+                            CHECK(our_chroma_tx_type(b) == avm.derive_tx_type(b));
+                        }
+                        b.uv_angle_delta = 0;
                         reachable.emplace(
                             static_cast<int>(s),
                             static_cast<int>(nyav2::tx_class(avm.derive_tx_type(b))),

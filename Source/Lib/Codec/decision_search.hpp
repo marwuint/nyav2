@@ -69,7 +69,8 @@
 // the policy's transform partitions, and for each transform block the policy's transform types,
 // each evaluated exactly: transform, quantize, the rate of the coefficients, reconstruct, SSE.
 // Then chroma: the policy's chroma modes for the chosen luma mode, ranked and evaluated the same
-// way (one transform type: the sequence codes chroma with DCT_DCT only).
+// way (one transform type: DCT_DCT, or with the sequence's chroma types the one the decoder
+// derives from the chroma mode, or for an inter block from its first luma transform).
 //
 // Rates. Every rate is the rate model's (`EstimatedRateModel`, or the real writers' bit count
 // with `ExactRateModel`) with the entropy state the superblock starts from, frozen for the whole
@@ -166,6 +167,10 @@ struct ModeDecisionScratch::Buffers {
         // The blocks whose levels came from the trellis rather than from plain rounding, one
         // bit per block: coding the block again runs only that quantizer.
         uint8_t trellis = 0;
+        // TxTypes at the block's top left, which the chroma transforms of an inter block take
+        // (spec compute_tx_type): the first block's primary type, DCT_DCT when it codes no
+        // coefficient. Set again each time the blocks are coded.
+        TxType first_coded = TxType::DctDct;
     };
 
     // use_refinemv of a compound (5.20.7.17). `Declined` is a NEAR_NEARMV block that reads the
@@ -196,6 +201,12 @@ struct ModeDecisionScratch::Buffers {
         // COMPOUND_WEDGE), -1 for the average; and wedge_sign.
         int8_t wedge = -1;
         bool wedge_sign = false;
+        MvPrecision precision = MvPrecision::EighthPel; // capped by FrameMvPrecision
+        bool use_amvd = false;
+        uint8_t jmvd_scale_mode = 0;
+        std::optional<InterIntraMode> intra = std::nullopt;
+        int8_t intra_wedge = -1;
+        InterpFilter filter = InterpFilter::EightTap;
         MotionMode motion = MotionMode::Simple;
         WarpModel model{};
         WarpDelta delta{};
@@ -203,6 +214,11 @@ struct ModeDecisionScratch::Buffers {
         // Whether the decoder refines the vectors (use_refinemv). NEAR_NEARMV takes it from
         // its references and size; a compound with a new vector codes it.
         RefineMv refinemv = RefineMv::Off;
+
+        // 5.20.7.6 also requires the sharp filter after a wedge declines refinement.
+        [[nodiscard]] constexpr InterpFilter prediction_filter() const {
+            return refinemv == RefineMv::Off ? filter : InterpFilter::EightTapSharp;
+        }
 
         friend constexpr bool operator==(InterChoice const&, InterChoice const&) = default;
     };
@@ -299,6 +315,10 @@ struct ModeDecisionScratch::Buffers {
         // In inter pictures, where the rectangle's motion units and records start.
         size_t units = 0;
         size_t motion = 0;
+        // Whether the checkpoint holds the banks of recent vectors (`StateStack::banks`): a
+        // checkpoint of every plane, in a picture that uses them. A block changes the banks
+        // once, when it is finished, so a checkpoint of some planes never sees them change.
+        bool banks = false;
         int planes_begin = 0;
         int planes_end = 0;
         BlockRect rect;
@@ -355,15 +375,7 @@ struct ModeDecisionScratch::Buffers {
         CopyStack<std::byte> context;
         CopyStack<MvRefUnit> units;
         std::vector<SavedMotion> motion;
-
-        struct SavedWarpBank {
-            decltype(MvBanks::warp) models;
-            decltype(MvBanks::warp_size) size;
-            decltype(MvBanks::warp_start) start;
-            int hits;
-        };
-
-        std::vector<SavedWarpBank> warp_banks;
+        std::vector<MvBanks> banks;
 
         void clear() {
             checkpoints.clear();
@@ -371,7 +383,7 @@ struct ModeDecisionScratch::Buffers {
             context.resize_down(0);
             units.resize_down(0);
             motion.clear();
-            warp_banks.clear();
+            banks.clear();
         }
     };
 
@@ -454,7 +466,7 @@ struct ModeDecisionScratch::Buffers {
             stack->context.reserve(64 * sizeof(BlockContext));
             stack->units.reserve(size_t{16} * decision::max_sb_mi * decision::max_sb_mi);
             stack->motion.reserve(4096);
-            stack->warp_banks.reserve(64);
+            stack->banks.reserve(256);
         }
         nodes.reserve(4096);
         for (std::vector<Sample>& plane : inter_prediction) {
@@ -463,8 +475,8 @@ struct ModeDecisionScratch::Buffers {
         for (std::vector<InterPred>& list : compound_prediction) {
             list.resize(decision::max_block_samples);
         }
-        // Every reference, every pair and the skip mode pair.
-        inter_predictions.resize(refs_per_frame + max_compound_pairs + 1);
+        // Every reference, every pair, the skip mode pair and TIP.
+        inter_predictions.resize(refs_per_frame + max_compound_pairs + 2);
         list_predictions.resize(list_slots * list_slot_samples);
         joint_target.resize(list_slot_samples);
         wedge_mask.resize(list_slot_samples);
@@ -662,6 +674,9 @@ using CflBlock = ModeDecisionScratch::Buffers::CflBlock;
 using Checkpoint = ModeDecisionScratch::Buffers::Checkpoint;
 using StateStack = ModeDecisionScratch::Buffers::StateStack;
 
+// The motion record decode_block stores for both the spatial grid and the vector bank.
+[[nodiscard]] MvRefBlock motion_record(PartitionBlock const& block, LeafDecision const& leaf);
+
 // The legal set's bits, for the log.
 [[nodiscard]] inline uint16_t partition_bits(PartitionSet set) {
     uint16_t bits = 0;
@@ -835,7 +850,7 @@ class SuperblockSearch {
 
     void restore_state(StateStack const& stack);
 
-    void pop_state(StateStack& stack);
+    static void pop_state(StateStack& stack);
 
     // Calls `visit` with each run of `context_` that coding a block inside `rect` can change,
     // as writable bytes, always in the same order: the partition and coefficient contexts over
@@ -1308,19 +1323,21 @@ class SuperblockSearch {
         uint8_t trellis = 0;
     };
 
+    // What the chroma of a block is coded from: an intra block's mode and its chroma from luma
+    // choice, and for an inter block the type its transform types follow (`LumaTx::first_coded`).
+    struct ChromaCoding {
+        UvPredictionMode uv = UvPredictionMode::Dc;
+        CflChoice cfl{};
+        TxType luma_type = TxType::DctDct;
+    };
+
     // Where cross-chroma transforms are allowed, search colocated U and V pairs.
     struct ChromaPair;
 
-    struct ChromaPrediction {
-        LumaMode luma;
-        UvPredictionMode uv = UvPredictionMode::Dc;
-        CflChoice cfl;
-        TxType primary = TxType::DctDct;
-    };
-
     ChromaOutcome code_chroma_pairs(
         PartitionBlock const& block,
-        ChromaPrediction const& prediction,
+        LumaMode luma,
+        ChromaCoding const& prediction,
         CctxContext const& context,
         RdCost bound
     );
@@ -1330,10 +1347,9 @@ class SuperblockSearch {
     ChromaOutcome code_chroma_blocks(
         PartitionBlock const& block,
         LumaMode luma,
-        UvPredictionMode uv,
+        ChromaCoding chroma,
         RdCost bound,
-        std::optional<uint8_t> fixed = std::nullopt,
-        CflChoice cfl = {}
+        std::optional<uint8_t> fixed = std::nullopt
     );
 
     // ---- Blocks.
@@ -1506,10 +1522,11 @@ class SuperblockSearch {
     using InterCandidate = ModeDecisionScratch::Buffers::InterCandidate;
 
     // Where the block's predictions lie in `inter_predictions`: each reference's at its
-    // position, then each compound pair's, then the skip mode pair's.
+    // position, followed by every compound pair, the skip mode pair and TIP.
     static constexpr size_t pair_predictions = refs_per_frame;
     static constexpr size_t skip_mode_prediction = refs_per_frame + max_compound_pairs;
-    static constexpr size_t prediction_slots = skip_mode_prediction + 1;
+    static constexpr size_t tip_prediction = skip_mode_prediction + 1;
+    static constexpr size_t prediction_slots = tip_prediction + 1;
 
     // The block as motion vector prediction reads it. A skip mode block's stack takes temporal
     // candidates even when its pair names one reference twice.
@@ -1599,6 +1616,13 @@ class SuperblockSearch {
     // (`predict_refined_compound`), a tile of 16x16 luma samples at a time, then the plain
     // average. Leaves the refined vectors in `refined_mvs`.
     void predict_refined_block(PartitionBlock const& block, InterChoice const& choice, int planes);
+
+    // Skip mode uses EIGHTTAP_SHARP. For a switchable filter, ordinary candidates
+    // start with EIGHTTAP until choose_block_filters compares the alternatives.
+    [[nodiscard]] InterpFilter block_filter(bool skip_mode) const {
+        return skip_mode ? InterpFilter::EightTapSharp
+                         : inter_->tools.interpolation_filter.value_or(InterpFilter::EightTap);
+    }
 
     // The part of the block's prediction of `plane` inside the picture.
     [[nodiscard]] ConstPlaneView inter_prediction(PartitionBlock const& block, int plane) const;
@@ -1788,6 +1812,26 @@ class SuperblockSearch {
     // of the rows (`wedge_runs`), which gives all 68 wedges and both signs of a pair for about
     // the cost of one prediction.
     void add_wedge_candidates(PartitionBlock const& block, size_t count, InterToolPlan const& plan);
+    void add_difference_candidates(
+        PartitionBlock const& block,
+        size_t count,
+        InterToolPlan const& plan
+    );
+    void settle_differences(InterChoice& choice, ReferencePrediction const& prediction) const;
+    void add_intra_blends(PartitionBlock const& block, size_t count);
+    void blend_intra_prediction(
+        PartitionBlock const& block,
+        InterChoice const& choice,
+        int plane,
+        PlaneView dst
+    );
+    void predict_tip_block(PartitionBlock const& block, InterChoice const& choice, int planes);
+    void choose_block_filters(PartitionBlock const& block);
+    void add_precision_candidates(
+        PartitionBlock const& block,
+        size_t count,
+        InterToolPlan const& plan
+    );
 
     // Adds, for the compound candidates with a new vector nearest the best (`candidates` in
     // ascending order of prediction cost, `count` of them), the same candidates with
@@ -1826,12 +1870,6 @@ class SuperblockSearch {
         PartitionBlock const& block,
         LeafDecision& leaf,
         ReferencePrediction const& prediction
-    );
-
-    // The motion record decode_block stores for the block.
-    [[nodiscard]] static MvRefBlock motion_record(
-        PartitionBlock const& block,
-        LeafDecision const& leaf
     );
 
     // ---- Partitions.
@@ -1906,8 +1944,16 @@ class SuperblockSearch {
     // The inter values of an inter picture, null in an intra one, and the mode info grid as
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
-    MvBanks* warp_banks_ = nullptr;
     MvRefGrid motion_grid_;
+    // Both banks follow the decode order. When neither is in use, the stacks
+    // read a shared empty state and there is nothing to checkpoint.
+    MvBanks* banks_ = nullptr;
+
+    [[nodiscard]] MvBanks const& motion_banks() const {
+        static constexpr MvBanks empty{};
+        return banks_ != nullptr ? *banks_ : empty;
+    }
+
     // Whether the block being coded is an inter block: its prediction is `inter_prediction`
     // and its transforms use the inter sets and contexts.
     bool inter_block_ = false;

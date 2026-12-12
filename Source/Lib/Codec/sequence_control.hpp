@@ -193,6 +193,20 @@ struct InterToolConfig {
     ToolSwitch bawp = ToolSwitch::Preset;
     ToolSwitch wedge = ToolSwitch::Preset;
     ToolSwitch refinemv = ToolSwitch::Preset;
+    ToolSwitch tip_output = ToolSwitch::Preset;
+    ToolSwitch tip = ToolSwitch::Preset;
+    ToolSwitch inter_intra = ToolSwitch::Preset;
+    ToolSwitch switchable_filter = ToolSwitch::Preset;
+    ToolSwitch mvd_sign_derive = ToolSwitch::Preset;
+    ToolSwitch adaptive_mvd = ToolSwitch::Preset;
+    ToolSwitch jmvd = ToolSwitch::Preset;
+    ToolSwitch flex_mvres = ToolSwitch::Preset;
+};
+
+// The tools of `DerivedToolSet`, each as the user sets it.
+struct DerivedToolConfig {
+    ToolSwitch ref_mv_bank = ToolSwitch::Preset;
+    ToolSwitch chroma_tx_types = ToolSwitch::Preset;
 };
 
 class TemporalPrefilter;
@@ -302,6 +316,7 @@ struct EncoderConfig {
     IntraToolConfig intra_tools{};
     TuningConfig tuning{};
     InterToolConfig inter_tools{};
+    DerivedToolConfig derived_tools{};
     // Replace eligible inter ADST axes throughout the sequence (AV2 7.15.4).
     bool enable_inter_ddt = false;
 };
@@ -415,6 +430,8 @@ class SequenceControl {
     // The intra and inter tools the sequence header turns on.
     IntraToolSet intra_tools{};
     InterToolSet inter_tools{};
+    // The tools it turns on that the decoder derives.
+    DerivedToolSet derived_tools{};
     bool enable_cctx = false;
     bool enable_inter_ist = false;
     bool enable_inter_ddt = false;

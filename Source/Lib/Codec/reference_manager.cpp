@@ -4,6 +4,7 @@
 #include "Codec/mode_info.hpp"
 #include "Codec/rate_control.hpp"
 #include "Codec/stream_headers.hpp"
+#include "Codec/tip_field.hpp"
 #include "Codec/tpl.hpp"
 #include "Codec/warp_search.hpp"
 #include "Common/inter_mode.hpp"
@@ -114,16 +115,7 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         frame.inter.reference_select =
             picture.features.inter_compound_count > 0 && derived.num_total_refs >= 2;
         frame.inter.skip_mode_present = picture.features.inter_skip_mode != 0;
-        if (derived.primary_ref_frame != primary_ref_none
-            && !derived.disable_cross_frame_cdf_init) {
-            frame.cdf_sources.push_back(derived.primary_ref_frame);
-            uint8_t const blend = derived.primary_ref_frame == derived.derived_primary_ref_frame
-                                      ? derived.derived_secondary_ref_frame
-                                      : derived.derived_primary_ref_frame;
-            if (sequence_.cdf_averaging == CdfAveraging::Frames && blend != primary_ref_none) {
-                frame.cdf_sources.push_back(blend);
-            }
-        }
+        frame.cdf_sources = cdf_sources(derived);
     }
 
     for (size_t i = 0; i < plan.references.size(); ++i) {
@@ -131,6 +123,9 @@ void ReferenceManager::start(PictureControl& picture, PoolPtr<ReferenceEntry> en
         // The plan named a slot that does not hold the picture.
         NY_ASSERT(static_cast<bool>(held) && held->display_order == plan.references[i]);
         picture.references.emplace_back(held);
+    }
+    if (header.inter) {
+        find_primary_alternatives(picture, header);
     }
     entry->display_order = plan.display_order;
     picture.reference = std::move(entry).share();
@@ -167,9 +162,82 @@ void ReferenceManager::finish() {
     entries_ = {};
 }
 
-void load_frame_cdfs(SequenceControl const& /*sequence*/, PictureControl& picture) {
-    FrameContext& fc = *picture.coding->initial_cdfs;
-    std::inplace_vector<uint8_t, 2> const& sources = picture.frame.cdf_sources;
+std::inplace_vector<uint8_t, 2> ReferenceManager::cdf_sources(
+    DerivedReferences const& derived
+) const {
+    std::inplace_vector<uint8_t, 2> sources;
+    if (derived.primary_ref_frame == primary_ref_none || derived.disable_cross_frame_cdf_init) {
+        return sources;
+    }
+    sources.push_back(derived.primary_ref_frame);
+    uint8_t const blend = derived.primary_ref_frame == derived.derived_primary_ref_frame
+                              ? derived.derived_secondary_ref_frame
+                              : derived.derived_primary_ref_frame;
+    if (sequence_.cdf_averaging == CdfAveraging::Frames && blend != primary_ref_none) {
+        sources.push_back(blend);
+    }
+    return sources;
+}
+
+void ReferenceManager::find_primary_alternatives(
+    PictureControl& picture,
+    FrameHeader header
+) const {
+    FrameSetup& frame = picture.frame;
+    DerivedReferences const& derived = frame.derived;
+    uint8_t const level = picture.features.primary_ref_search;
+    if (level == 0 || frame.cdf_sources.empty() || !header.inter) {
+        return;
+    }
+    InterFrameParams& inter = *header.inter;
+    // dav2d blends nothing for a signalled primary when the decoder derives no second choice
+    // (Docs/avm-spec-divergences.md); then no other inter reference exists to signal anyway.
+    if (sequence_.cdf_averaging == CdfAveraging::Frames
+        && derived.derived_secondary_ref_frame == primary_ref_none) {
+        return;
+    }
+    for (uint8_t ref = 0; ref < derived.num_total_refs; ++ref) {
+        if (ref == derived.primary_ref_frame
+            || (level == 1 && ref != derived.derived_secondary_ref_frame)) {
+            continue;
+        }
+        // AVM searches the inter references (encoder.c, the primary_ref_frame loop). A frame
+        // listed twice is one candidate.
+        std::optional<ReferenceFrame> const& saved =
+            frame.context.slots[static_cast<size_t>(derived.ref_frame_idx[ref])];
+        auto const same_picture = [&](uint8_t const other) {
+            return &*picture.references[other] == &*picture.references[ref];
+        };
+        bool repeated = same_picture(derived.primary_ref_frame);
+        for (uint8_t earlier = 0; earlier < ref; ++earlier) {
+            repeated = repeated || same_picture(earlier);
+        }
+        if (!saved || saved->frame_type != FrameType::Inter
+            || derived.order_hints[ref] == restricted_order_hint || repeated) {
+            continue;
+        }
+        inter.primary_ref_frame = ref;
+        DerivedReferences const signalled = derive_references(header_, frame.context, header);
+        frame.primary_alternatives.push_back({
+            .ref = ref,
+            .secondary = signalled.derived_secondary_ref_frame,
+            .cdf_sources = cdf_sources(signalled),
+        });
+    }
+}
+
+void signal_primary_reference(PictureControl& picture, PrimaryAlternative const& choice) {
+    FrameSetup& frame = picture.frame;
+    frame.inter.primary_ref_frame = choice.ref;
+    // set_primary_ref_frame_and_ctx with signal_primary_ref_frame: the signalled reference is
+    // the derived one from here on.
+    frame.derived.primary_ref_frame = choice.ref;
+    frame.derived.derived_primary_ref_frame = choice.ref;
+    frame.derived.derived_secondary_ref_frame = choice.secondary;
+    frame.cdf_sources = choice.cdf_sources;
+}
+
+void load_cdfs(FrameContext& fc, PictureControl const& picture, std::span<uint8_t const> sources) {
     if (sources.empty()) {
         init_default(fc, picture.qindex, false);
         return;
@@ -178,6 +246,10 @@ void load_frame_cdfs(SequenceControl const& /*sequence*/, PictureControl& pictur
     if (sources.size() > 1) {
         blend_cdfs(fc, picture.references[sources[1]]->saved_cdfs());
     }
+}
+
+void load_frame_cdfs(SequenceControl const& /*sequence*/, PictureControl& picture) {
+    load_cdfs(*picture.coding->initial_cdfs, picture, picture.frame.cdf_sources);
 }
 
 void save_frame_cdfs(SequenceControl const& sequence, PictureControl& picture) {
@@ -310,19 +382,55 @@ void save_motion_field(SequenceControl const& sequence, PictureControl const& pi
     // Intra blocks save no reference and no vector.
     std::ranges::fill(field.mvs, SavedMv{});
     if (!picture.is_intra()) {
-        save_block_motion(picture.coding->mode_info, frame, field);
+        save_block_motion(
+            picture.coding->mode_info,
+            frame,
+            field,
+            picture.inter ? &picture.inter->prediction : nullptr,
+            &picture.coding->motion_field
+        );
     }
 }
 
-void save_block_motion(ModeInfoGrid const& grid, FrameSetup const& frame, SavedMotionField& field) {
+void save_block_motion(
+    ModeInfoGrid const& grid,
+    FrameSetup const& frame,
+    SavedMotionField& field,
+    MvPredFrame const* prediction,
+    MotionField const* projected
+) {
     // 7.22 runs for every block in decode order, and each block saves the 8x8 positions its
     // 8x8 steps start in. Of the blocks that save a position, the one that holds its bottom
     // right 4x4 comes last, so it is the one the field keeps.
     for (int y8 = 0; y8 < field.height8; ++y8) {
         for (int x8 = 0; x8 < field.width8; ++x8) {
-            BlockModeInfo const* const block =
-                grid.find(PlaneGroup::Luma, (2 * y8) + 1, (2 * x8) + 1);
+            BlockModeInfo const* block = grid.find(PlaneGroup::Luma, (2 * y8) + 1, (2 * x8) + 1);
             NY_ASSERT(block != nullptr);
+            // A TIP block stores its base vector for spatial prediction. For
+            // temporal prediction, expand each 16x16 region to the two lists.
+            BlockModeInfo expanded;
+            if (block->ref_frame[0] == tip_frame || frame.inter.tip == TipFrameMode::AsOutput) {
+                NY_ASSERT(prediction != nullptr && projected != nullptr);
+                [[assume(prediction != nullptr && projected != nullptr)]];
+                bool const output = frame.inter.tip == TipFrameMode::AsOutput;
+                auto const origin = [output](int pos8, int base4) {
+                    return output ? (pos8 / 2) * 2
+                                  : (base4 + ((((2 * pos8) + 1 - base4) / 4) * 4)) / 2;
+                };
+                expanded.is_inter = true;
+                expanded.ref_frame = {
+                    static_cast<int8_t>(prediction->closest_past),
+                    static_cast<int8_t>(prediction->closest_future),
+                };
+                expanded.mv = tip_vectors(
+                    *prediction,
+                    *projected,
+                    origin(y8, block->mi_row),
+                    origin(x8, block->mi_col),
+                    output ? Mv{} : block->mv[0]
+                );
+                block = &expanded;
+            }
             field.mvs
                 [(static_cast<size_t>(y8) * static_cast<size_t>(field.width8))
                  + static_cast<size_t>(x8)] = saved_mv(grid, *block, frame, x8 * 8, y8 * 8);

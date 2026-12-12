@@ -156,6 +156,15 @@ struct LumaMode {
     is_valid(size)
 );
 
+// The mode spec compute_tx_type reads for an intra chroma transform of `size`: the chroma mode
+// `uv` of a block whose luma mode is `luma` (AngleDeltaUV is the luma delta where the two modes
+// are one, else 0) after wide angle mapping; DC_PRED for UV_CFL_PRED.
+[[nodiscard]] PredictionMode chroma_intra_dir(
+    UvPredictionMode uv,
+    LumaMode luma,
+    TxSize size
+) NY_PRE(is_valid(uv)) NY_PRE(is_valid(luma)) NY_PRE(is_valid(size));
+
 // IntraJointMode of a luma mode, 0 to 60: the index decision maps and logs use. The reference
 // line is not part of it; luma_mode_of_joint gives line 0.
 [[nodiscard]] int joint_index(LumaMode luma) NY_PRE(is_valid(luma));
@@ -497,9 +506,12 @@ enum class InterTool : uint8_t {
     Warp,
     Bawp,
     Refined, // use_refinemv coded 1 (optical flow refinement would count here too)
+    InterIntra,
+    Difference,
+    Precision,
 };
 
-inline constexpr size_t inter_tool_count = 6;
+inline constexpr size_t inter_tool_count = 9;
 
 // How the inter search of a picture treats the tools beyond the plain candidates
 // (`inter_tool_plan`). The search ranks the candidates of every tool together by prediction
@@ -508,6 +520,9 @@ inline constexpr size_t inter_tool_count = 6;
 // rest. Plain candidates have no budget of their own.
 struct InterToolPlan {
     std::array<uint8_t, inter_tool_count> exact_budget{
+        all_candidates,
+        all_candidates,
+        all_candidates,
         all_candidates,
         all_candidates,
         all_candidates,
@@ -542,6 +557,10 @@ struct InterToolPlan {
     // use_refinemv (0: none; NEAR_NEARMV is refined wherever the syntax refines it).
     uint8_t refine_candidates = 0;
     uint8_t refine_margin = no_margin;
+    uint8_t inter_intra = 0;
+    uint8_t jmvd = 0;
+    bool adaptive_mvd = false;
+    uint8_t flex_mvres = 0;
 
     [[nodiscard]] constexpr size_t budget(InterTool tool) const {
         return tool == InterTool::Plain ? SIZE_MAX : exact_budget[static_cast<size_t>(tool)];

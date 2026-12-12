@@ -85,7 +85,8 @@ BawpBlock SuperblockSearch::illumination_block(
 
 // A settled vector may put the reference template outside the frame.
 bool SuperblockSearch::can_weight(PartitionBlock const& block, InterChoice const& choice) const {
-    if ((choice.mode != PredictionMode::NearMv && choice.mode != PredictionMode::NewMv)
+    if (choice.refs[0] == tip_frame
+        || (choice.mode != PredictionMode::NearMv && choice.mode != PredictionMode::NewMv)
         || std::min(block_width(block.size), block_height(block.size)) < 8) {
         return false;
     }

@@ -100,9 +100,19 @@ void sequence_features_are_valid() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
         nyav2::SequenceFeatures const features =
             nyav2::derive_sequence_features(Preset{preset});
-        CHECK(features.inter_tools == nyav2::InterToolSet{});
         CHECK(features.hierarchical_levels >= 1);
         CHECK(features.hierarchical_levels <= 6);
+        CHECK(features.inter_tools == nyav2::InterToolSet{});
+        CHECK(!features.derived_tools.ref_mv_bank);
+        CHECK(features.derived_tools.chroma_tx_types == (preset == 6));
+        PictureFeatures const picture = nyav2::derive_picture_features(
+            Preset{preset},
+            base,
+            features.intra_tools,
+            features.inter_tools
+        );
+        CHECK(picture.inter_frame_filter == 0);
+        CHECK(picture.primary_ref_search == 0);
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;
         CHECK(valid_size);
@@ -118,6 +128,7 @@ void traits_change_the_levels() {
         PictureFeatures const fast = features(preset, leaf);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
+        CHECK(intra.inter_frame_filter == 0);
         CHECK(fast.tx_type_level <= reference.tx_type_level);
         CHECK(fast.intra_luma_exact_count >= 1);
         CHECK(fast.intra_luma_refine_count >= 1);
