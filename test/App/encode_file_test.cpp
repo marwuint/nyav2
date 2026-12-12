@@ -227,11 +227,12 @@ void writes_the_pass_statistics(std::string const& dir) {
     CHECK(nyav2::encode_file(second).has_value());
     // Every output must protect the first pass, even through another name for the file.
     auto const original = read_file(stats_path);
-    for (auto const output : {&EncodeOptions::output_path,
-                              &EncodeOptions::reconstruction_path,
-                              &EncodeOptions::stats_path,
-                              &EncodeOptions::decision_map_output,
-                              &EncodeOptions::decision_log_path}) {
+    for (auto const output :
+         {&EncodeOptions::output_path,
+          &EncodeOptions::reconstruction_path,
+          &EncodeOptions::stats_path,
+          &EncodeOptions::decision_map_output,
+          &EncodeOptions::decision_log_path}) {
         EncodeOptions collision = second;
         collision.*output = dir + "/./encode_file_test.stats";
         auto const result = nyav2::encode_file(collision);
@@ -340,8 +341,11 @@ std::expected<EncodeOptions, std::string> parse(std::vector<char const*> const& 
 struct OptionChecks {
     std::set<std::string> checked;
 
-    EncodeOptions operator()(char const* name, char const* value,
-                             std::initializer_list<char const*> setup = {}) {
+    EncodeOptions operator()(
+        char const* name,
+        char const* value,
+        std::initializer_list<char const*> setup = {}
+    ) {
         std::vector<char const*> arguments{"-i", "clip.y4m"};
         arguments.insert(arguments.end(), setup.begin(), setup.end());
         arguments.push_back(name);
@@ -363,20 +367,28 @@ void check_filter_options(OptionChecks& read) {
     auto const filters = read("--cdef-strengths", "9.2.3.1").config.filters;
     CHECK(filters.cdef_strengths.size() == 1 && filters.cdef_strengths.front().y_pri == 9);
     CHECK(read("--ccso", "1").config.filters.ccso);
-    CHECK(read("--ccso-modes", "band,off,off").config.filters.ccso_modes[0] == nyav2::CcsoMode::Band);
+    CHECK(
+        read("--ccso-modes", "band,off,off").config.filters.ccso_modes[0] == nyav2::CcsoMode::Band
+    );
     CHECK(read("--gdf", "1").config.filters.gdf);
     CHECK(read("--gdf-per-block", "1").config.filters.gdf_per_block);
     CHECK(read("--gdf-qc", "2").config.filters.gdf_qc == 2);
     CHECK(read("--gdf-scale", "3").config.filters.gdf_scale == 3);
     CHECK(read("--lr", "1").config.filters.restoration);
-    CHECK(read("--lr-types", "none,none,none").config.filters.restoration_types[0] == nyav2::RestorationType::None);
+    CHECK(
+        read("--lr-types", "none,none,none").config.filters.restoration_types[0]
+        == nyav2::RestorationType::None
+    );
     CHECK(read("--independent-tiles", "1").config.filters.independent_tiles);
 }
 
 void check_structure_options(OptionChecks& read) {
     CHECK(!read("--intra-edges", "auto").config.intra_edges);
     CHECK(!read("--cfl-filter", "auto").config.cfl_filter);
-    CHECK(read("--pred-structure", "ld").config.prediction_structure == nyav2::StructureKind::LowDelay);
+    CHECK(
+        read("--pred-structure", "ld").config.prediction_structure
+        == nyav2::StructureKind::LowDelay
+    );
     CHECK(read("--open-gop", "1").config.open_gop);
     CHECK(read("--cdf-averaging", "frames").config.cdf_averaging == nyav2::CdfAveraging::Frames);
     CHECK(read("--screen-content", "force").config.screen_content == nyav2::ScreenContent::Force);
@@ -387,7 +399,9 @@ void check_structure_options(OptionChecks& read) {
     CHECK(!read("--delta-q", "0").config.lookahead_tools.delta_q);
     CHECK(read("--aq", "1").config.lookahead_tools.aq);
     CHECK(read("--tpl-bounded", "1").config.lookahead_tools.tpl_bounded);
-    CHECK(read("--aq-segments", "on").config.lookahead_tools.aq_segments == nyav2::AqSegments::On);
+    CHECK(
+        read("--aq-segments", "on").config.lookahead_tools.aq_segments == nyav2::AqSegments::On
+    );
     CHECK(read("--chroma-q", "-6").config.decisions.offsets.v_ac == -6);
     CHECK(read("--q-deltas", "3,2,1,0,-1").config.decisions.offsets.y_dc == 3);
     CHECK(read("--qm", "1").config.decisions.qm);
@@ -397,7 +411,10 @@ void check_structure_options(OptionChecks& read) {
 }
 
 void check_rate_options(OptionChecks& read) {
-    CHECK(read("--rc", "vbr", {"--tbr", "500"}).config.rate_control_mode == nyav2::RateControlMode::Vbr);
+    CHECK(
+        read("--rc", "vbr", {"--tbr", "500"}).config.rate_control_mode
+        == nyav2::RateControlMode::Vbr
+    );
     CHECK(read("--tbr", "500", {"--rc", "vbr"}).config.bitrate == 500'000);
     CHECK(read("--mbr", "900").config.bitrate == 900'000);
     CHECK(read("--cbr-padding", "1", {"--rc", "cbr", "--tbr", "500"}).config.buffer.padding);
@@ -449,10 +466,20 @@ void check_decision_options(OptionChecks& read) {
     CHECK(read("--lambda-trellis-luma", "180").config.tuning.lambda_trellis_luma[0] == 180);
     CHECK(read("--lambda-trellis-chroma", "180").config.tuning.lambda_trellis_chroma[0] == 180);
     CHECK(read("--policy", "full").config.decisions.policy == nyav2::PolicyKind::Full);
-    CHECK(read("--map-fallback", "full").config.decisions.map_fallback == nyav2::PolicyKind::Full);
-    CHECK(read("--rate-model", "exact").config.decisions.rate_model == nyav2::RateModelKind::Exact);
-    CHECK(read("--coefficient-tool", "none").config.decisions.coefficient_tool == nyav2::CoefficientTool::None);
-    CHECK(read("--quantizer", "trellis").config.decisions.quantizer == nyav2::QuantizerChoice::Trellis);
+    CHECK(
+        read("--map-fallback", "full").config.decisions.map_fallback == nyav2::PolicyKind::Full
+    );
+    CHECK(
+        read("--rate-model", "exact").config.decisions.rate_model == nyav2::RateModelKind::Exact
+    );
+    CHECK(
+        read("--coefficient-tool", "none").config.decisions.coefficient_tool
+        == nyav2::CoefficientTool::None
+    );
+    CHECK(
+        read("--quantizer", "trellis").config.decisions.quantizer
+        == nyav2::QuantizerChoice::Trellis
+    );
     CHECK(read("--decision-map-in", "in").decision_map_input == "in");
     CHECK(read("--decision-map-out", "out").decision_map_output == "out");
     CHECK(read("--decision-log", "log").decision_log_path == "log");
@@ -462,9 +489,12 @@ void check_decision_options(OptionChecks& read) {
     for (auto const& option : nyav2::feature_options()) {
         CHECK(help.contains(std::format("  {:<25} 0 to {}\n", option.name, option.maximum)));
         auto const text = std::format("{}={}", option.name, option.maximum);
-        auto const overrides = read("--speed-feature", text.c_str()).config.decisions.feature_overrides;
-        CHECK(overrides.size() == 1 && overrides.front().field == option.field
-              && overrides.front().level == option.maximum);
+        auto const overrides =
+            read("--speed-feature", text.c_str()).config.decisions.feature_overrides;
+        CHECK(
+            overrides.size() == 1 && overrides.front().field == option.field
+            && overrides.front().level == option.maximum
+        );
     }
 }
 

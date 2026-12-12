@@ -58,7 +58,14 @@ int jitter(int noise, int index, int plane, int x, int y) {
     return static_cast<int>(hash % static_cast<uint32_t>((2 * noise) + 1)) - noise;
 }
 
-void fill(nyav2::Picture& picture, int index, bool spoil, int noise, bool second_scene, bool flat = false) {
+void fill(
+    nyav2::Picture& picture,
+    int index,
+    bool spoil,
+    int noise,
+    bool second_scene,
+    bool flat = false
+) {
     for (int plane = 0; plane < picture.plane_count(); ++plane) {
         PlaneView const view = picture.plane(plane);
         for (int y = 0; y < view.height; ++y) {

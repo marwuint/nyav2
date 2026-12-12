@@ -8,7 +8,8 @@
 
 int main(int argc, char** argv) {
     std::span<char const* const> const arguments(argv + 1, static_cast<size_t>(argc - 1));
-    if (arguments.empty() || (arguments.size() == 1 && std::string_view(arguments.front()) == "--help")) {
+    if (arguments.empty()
+        || (arguments.size() == 1 && std::string_view(arguments.front()) == "--help")) {
         std::print("nyav2 {}\n{}", nyav2_version(), nyav2::usage());
         return EXIT_SUCCESS;
     }
