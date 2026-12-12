@@ -22,8 +22,8 @@
 //
 // A search is a statistics pass between two filters of the chain: units of superblock rows
 // measure in parallel into tables of the coding state, and one decision per picture reads the
-// tables before the filter that uses the parameters starts. Deblocking and CDEF are searched
-// this way; CCSO, loop restoration and GDF can add theirs on the same pattern.
+// tables before the filter that uses the parameters starts. All five in-loop filters use
+// this pattern.
 
 namespace nyav2 {
 
