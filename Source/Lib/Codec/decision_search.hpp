@@ -1607,6 +1607,12 @@ class SuperblockSearch {
     // `inter_prediction`, as the decoder predicts it, so a tool that changes the prediction
     // (a weight, a mask, decoder-side refinement) is applied in this one place.
     void predict_inter_block(PartitionBlock const& block, InterChoice const& choice, int planes);
+    void predict_inter_planes(
+        PartitionBlock const& block,
+        InterChoice const& choice,
+        int begin,
+        int end
+    );
 
     // The same for a compound with use_refinemv: the decoder's search of the two vectors
     // (`predict_refined_compound`), a tile of 16x16 luma samples at a time, then the plain
@@ -1646,8 +1652,14 @@ class SuperblockSearch {
         LeafDecision& leaf
     );
 
+    enum class InterPass : uint8_t {
+        Fixed,
+        Trial,
+        TrialLumaOnly, // Chroma prediction is still pending.
+    };
+
     // Codes the residual of the predicted block: luma with the policy's transform partitions
-    // and types (or, when `fixed`, `leaf`'s), then chroma. Returns the cost with `mode_rate`,
+    // and types (or, on replay, `leaf`'s), then chroma. Returns the cost with `mode_rate`,
     // infeasible from `bound` on; fills the transform decisions of `leaf`.
     InterOutcome code_inter_residual(
         PartitionBlock const& block,
@@ -1655,7 +1667,7 @@ class SuperblockSearch {
         Rate mode_rate,
         RdCost bound,
         LeafDecision& leaf,
-        bool fixed
+        InterPass pass
     );
 
     // Codes the block, its prediction in `inter_prediction`, as the inter block `leaf`: its
@@ -1667,7 +1679,7 @@ class SuperblockSearch {
         ReferencePrediction const& prediction,
         LeafDecision& leaf,
         RdCost bound,
-        bool fixed
+        InterPass pass
     );
 
     // Motion estimation of the superblock in the references it searches (an inter picture).

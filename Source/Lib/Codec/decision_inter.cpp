@@ -614,6 +614,16 @@ void SuperblockSearch::predict_inter_block(
         predict_tip_block(block, choice, planes);
         return;
     }
+    predict_inter_planes(block, choice, 0, planes);
+}
+
+void SuperblockSearch::predict_inter_planes(
+    PartitionBlock const& block,
+    InterChoice const& choice,
+    int begin,
+    int end
+) {
+    NY_ASSERT(begin == 0 || choice.bawp == BawpChoice::Off);
     InterpFilter const filter = choice.prediction_filter();
     bool const compound = is_compound(choice);
     int luma_alpha = 256;
@@ -624,7 +634,7 @@ void SuperblockSearch::predict_inter_block(
         wedge_mask(block.size, choice.wedge, choice.wedge_sign ? 1 : 0, weights);
         mask = weights;
     }
-    for (int plane = 0; plane < planes; ++plane) {
+    for (int plane = begin; plane < end; ++plane) {
         int const sx = ss_x(plane);
         int const sy = ss_y(plane);
         // The whole block, as the decoder predicts it: the filter of a side of 4 differs.
@@ -896,8 +906,9 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     Rate mode_rate,
     RdCost bound,
     LeafDecision& leaf,
-    bool fixed
+    InterPass pass
 ) {
+    bool const fixed = pass == InterPass::Fixed;
     InterOutcome luma_out;
     TxType first_coded = TxType::DctDct;
     if (fixed) {
@@ -928,6 +939,9 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     if (planes_ == 1) {
         return luma_out;
     }
+    if (pass == InterPass::TrialLumaOnly) {
+        predict_inter_planes(block, leaf.inter, 1, planes_);
+    }
     std::optional<uint8_t> trellis;
     if (fixed) {
         trellis = leaf.chroma_trellis;
@@ -955,7 +969,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter(
     ReferencePrediction const& prediction,
     LeafDecision& leaf,
     RdCost bound,
-    bool fixed
+    InterPass pass
 ) {
     InterBlockSyntax const syntax = inter_block_syntax(block, leaf.inter, leaf.skip, prediction);
     Rate const mode_rate = inter_mode_info_rate(syntax);
@@ -968,7 +982,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter(
         leaf.tx_partition = TxPartition::None;
         out = {.cost = cost(mode_rate, code_inter_skip(block)), .has_coefficients = false};
     } else {
-        out = code_inter_residual(block, features, mode_rate, bound, leaf, fixed);
+        out = code_inter_residual(block, features, mode_rate, bound, leaf, pass);
     }
     inter_block_ = false;
     if (out.cost >= bound) {
@@ -1972,17 +1986,27 @@ SuperblockSearch::InterOutcome SuperblockSearch::try_inter_candidate(
     // Price skip without touching the picture. It wins ties, so its cost
     // bounds the residual trial. Only the better form finishes the block.
     ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
-    predict_inter_block(block, candidate.choice, planes_);
-    Rate const rate =
-        inter_mode_info_rate(inter_block_syntax(block, candidate.choice, true, prediction));
+    // BAWP carries the luma scale into chroma. Keep it and the
+    // specialised all-plane predictors together.
+    InterChoice const& choice = candidate.choice;
+    bool const defer = limit < infeasible_cost && planes_ > 1 && !choice.intra
+                       && choice.bawp == BawpChoice::Off && choice.refinemv != RefineMv::On
+                       && choice.refs[0] != tip_frame;
+    predict_inter_block(block, choice, defer ? 1 : planes_);
+    Rate const rate = inter_mode_info_rate(inter_block_syntax(block, choice, true, prediction));
     int64_t const luma = inter_skip_sse(block, 0, 1);
-    RdCost const skip = cost(rate, luma) < limit
-                            ? cost(rate, luma + inter_skip_sse(block, 1, planes_))
-                            : infeasible_cost;
-
+    RdCost skip = infeasible_cost;
+    InterPass pass = defer ? InterPass::TrialLumaOnly : InterPass::Trial;
+    if (cost(rate, luma) < limit) {
+        if (defer) {
+            predict_inter_planes(block, choice, 1, planes_);
+            pass = InterPass::Trial;
+        }
+        skip = cost(rate, luma + inter_skip_sse(block, 1, planes_));
+    }
     if (!candidate.choice.skip_mode) {
         InterOutcome const coded =
-            code_inter(block, features, prediction, leaf, std::min(limit, skip), false);
+            code_inter(block, features, prediction, leaf, std::min(limit, skip), pass);
         if (coded.cost < infeasible_cost) {
             return coded;
         }
@@ -2164,7 +2188,7 @@ RdCost SuperblockSearch::code_inter_block(
     }
     BlockFeatures const no_features{};
     RdCost const total =
-        code_inter(block, no_features, prediction, leaf, infeasible_cost, true).cost;
+        code_inter(block, no_features, prediction, leaf, infeasible_cost, InterPass::Fixed).cost;
     NY_ASSERT(total < infeasible_cost);
     return total;
 }
