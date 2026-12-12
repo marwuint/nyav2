@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Summarize one encoder worker trace. See Docs/architecture.md for capture and attribution.
+
+    python3 tools/worker_trace.py FILE [--timeline intervals.csv] [--json]
+
+The timeline has one row per change of state. For per-worker units, sort the original
+records by time. Times there are steady-clock nanoseconds, followed by worker (-1 for
+input), event, display picture, stage, row and column. Negative rows denote ordered
+process (-1), finish or wake (-2), flush (-3). admit carries decode order and layer,
+ref and cdf carry the source display number in the stage field.
+"""
+import argparse
+import collections
+import csv
+import json
+from pathlib import Path
+
+STAGES = """input analysis decision motion lookahead source manager rate config encdec
+            db-search db cdef-search cdef ccso-search ccso lr-search lr gdf-search gdf
+            entropy packet""".split()
+MS = 1_000_000
+
+
+def events(path):
+    for line in path.read_text().splitlines():
+        time, worker, kind, picture, stage, row, col = line.split()
+        yield int(time), int(worker), kind, int(picture), int(stage), int(row), int(col)
+
+
+def critical_path(units, order, dependencies):
+    """Longest duration path from admission, with infinite workers and pools.
+
+    Includes per-picture joins, deblocking's two passes, the SB wavefront and actual
+    reconstruction/CDF edges. Durations include preemption but exclude queue delay.
+    """
+    ready = {}
+    pictures = {}
+    for picture in sorted(order, key=order.get):
+        elapsed, chain = max((ready[edge] for edge in dependencies[picture]), default=(0, []))
+        chain = chain + [picture]
+        row = {}
+        for stage in range(7, 21):
+            grid = units[picture, stage]
+            done = {}
+            for (r, c), duration in sorted(grid.items()):
+                if r < 0:
+                    continue
+                start = 0
+                if stage == 9:
+                    start = max(done.get((r, c - 1), 0),
+                                done.get((r - 1, c + 1), done.get((r - 1, c), 0)))
+                if stage == 11 and c == 1:
+                    start = max(done[r, 0], done.get((r - 1, 0), 0))
+                done[r, c] = start + duration
+            span = max(done.values()) + grid[-2, -1]
+            elapsed += span
+            row[STAGES[stage]] = round(span / MS, 3)
+            if stage in (19, 20):
+                ready[picture, stage] = elapsed, chain
+        pictures[picture] = row
+    span, chain = max(ready.values())
+    return dict(chain=chain, span_ms=round(span / MS, 3), picture_ms=pictures)
+
+
+def cause(active, waiting, pooled, eos):
+    # A worker has no assigned picture while idle. Attribute unused capacity to the
+    # executing frontier, keeping the manager's reason for holding other pictures.
+    if pooled:
+        return 'pool'
+    if active[9]:
+        return 'wavefront+references' if waiting else 'wavefront'
+    if active[20]:
+        return 'entropy'
+    if active[19, -2]:
+        return 'reference publication'
+    if any(active[i] for i in range(10, 20)):
+        return 'filter barrier'
+    for i in (8, 7, 6, 5, 4, 3, 2, 1, 0, 21):
+        if active[i]:
+            return STAGES[i]
+    if waiting:
+        return 'references'
+    return 'scheduler' if eos else 'reader'
+
+
+def analyze(records, timeline=None):
+    records.sort(key=lambda event: event[0])
+    workers = 1 + max(e[1] for e in records)
+    first = next(t for t, _, k, *_ in records if k == 'input')
+    last = max(t for t, _, k, *_ in records if k == 'end')
+    elapsed = last - first
+    states = collections.Counter()
+    current = {}
+    active = collections.Counter()
+    pictures = collections.Counter()
+    waiting, pooled = set(), set()
+    idle = collections.Counter()
+    busy = collections.Counter()
+    work = collections.Counter()
+    front = collections.Counter()
+    units = collections.defaultdict(dict)
+    bounds = {}
+    order = {}
+    dependencies = collections.defaultdict(set)
+    begin = {}
+    eos = False
+    previous = first
+    queue = 0
+    if timeline:
+        timeline.writerow(['start_ms', 'duration_ms', 'runnable', 'queued', 'waiting',
+                           'reference_blocked', 'pool_blocked', 'frontier', 'encdec_pictures'])
+    for t, worker, kind, picture, stage, row, col in records:
+        if t > last:
+            break
+        if t > previous:
+            dt = t - previous
+            reason = cause(active, waiting, pooled, eos)
+            sleeping = states['wait']
+            dispatch = min(sleeping, queue)
+            idle[reason] += (sleeping - dispatch) * dt
+            idle['ready queue'] += dispatch * dt
+            idle['queue lock'] += (states['lock'] + states['submit']) * dt
+            running = workers - sleeping - states['lock'] - states['submit']
+            busy[running] += dt
+            front[sum(n > 0 for n in pictures.values())] += dt
+            if timeline:
+                timeline.writerow([(previous-first)/MS, dt/MS, running, queue, sleeping,
+                                   len(waiting), len(pooled), reason,
+                                   ' '.join(str(p) for p in pictures if pictures[p])])
+            previous = t
+        if kind == 'eos':
+            eos = True
+        elif kind == 'admit':
+            order[picture] = stage
+        elif kind in ('ref', 'cdf'):
+            dependencies[picture].add((stage, 19 if kind == 'ref' else 20))
+        elif kind == 'blocked':
+            waiting.add(picture)
+        elif kind in ('start', 'pool'):
+            waiting.discard(picture)
+            if kind == 'pool':
+                pooled.add(picture)
+            else:
+                pooled.discard(picture)
+        elif kind == 'begin':
+            begin[worker] = t, picture, stage, row, col
+            active[stage] += 1
+            active[stage, row] += 1
+            if stage == 9:
+                pictures[picture] += 1
+        elif kind == 'end':
+            start, p, s, r, c = begin.pop(worker)
+            active[s] -= 1
+            active[s, r] -= 1
+            if s == 9:
+                pictures[p] -= 1
+            work[STAGES[s]] += t - start
+            if 7 <= s <= 20:
+                units[p, s][r, c] = t - start
+                bounds[p, s] = min(bounds.get((p, s), (start,))[0], start), t
+        if kind == 'enqueue':
+            queue += 1
+        elif kind == 'take':
+            queue -= 1
+        if worker >= 0 and kind in ('wait', 'take', 'lock', 'submit', 'enqueue'):
+            states[current.get(worker)] -= 1
+            current[worker] = kind
+            states[kind] += 1
+    total_idle = sum(idle.values())
+    assert total_idle + sum(n * dt for n, dt in busy.items()) == elapsed * workers
+    filters = {p: round((bounds[p, 19][1] - bounds[p, 9][1])/MS, 3) for p in order}
+    return dict(workers=workers, elapsed_ms=round(elapsed/MS, 3),
+                runnable=round(workers-total_idle/elapsed, 3),
+                runnable_ms={n: round(dt/MS, 3) for n, dt in sorted(busy.items())},
+                encdec_pictures_ms={n: round(dt/MS, 3) for n, dt in sorted(front.items())},
+                idle_ms={k: round(dt/MS, 3) for k, dt in idle.most_common() if dt},
+                idle_pct={k: round(100*dt/total_idle, 2) for k, dt in idle.most_common() if dt},
+                work_ms={k: round(dt/MS, 3) for k, dt in work.most_common()},
+                filter_chain_ms=filters, critical=critical_path(units, order, dependencies))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('file', type=Path)
+    parser.add_argument('--timeline', type=Path)
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    records = list(events(args.file))
+    if args.timeline:
+        with args.timeline.open('w', newline='') as out:
+            result = analyze(records, csv.writer(out))
+    else:
+        result = analyze(records)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for key, value in result.items():
+            if key != 'critical':
+                print(key, value)
+        critical = result['critical']
+        print('critical path (ms)', critical['span_ms'], 'pictures', critical['chain'])
+        for p in critical['chain']:
+            print(p, critical['picture_ms'][p])
+
+
+if __name__ == '__main__':
+    main()

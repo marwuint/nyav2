@@ -2,6 +2,7 @@
 #include "Codec/reference_manager.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/stages.hpp"
+#include "Runtime/worker_trace.hpp"
 
 #include <algorithm>
 #include <deque>
@@ -91,6 +92,33 @@ class PictureManager final : public OrderedStage {
                 tpl_retained_q16(picture->tpl)
             );
             references_.start(*picture, std::move(entry));
+#ifdef NYAV2_TRACE
+            NY_TRACE(
+                "admit",
+                picture->display_order,
+                picture->decode_order,
+                picture->temporal_layer
+            );
+            for (auto const& ref : picture->references) {
+                NY_TRACE("ref", picture->display_order, ref->display_order);
+            }
+            for (auto const source : picture->frame.cdf_sources) {
+                NY_TRACE(
+                    "cdf",
+                    picture->display_order,
+                    picture->references[source]->display_order
+                );
+            }
+            for (auto const& alternative : picture->frame.primary_alternatives) {
+                for (auto const source : alternative.cdf_sources) {
+                    NY_TRACE(
+                        "cdf",
+                        picture->display_order,
+                        picture->references[source]->display_order
+                    );
+                }
+            }
+#endif
             in_flight_.emplace_back(picture->reference);
             waiting_.push_back(std::move(picture));
         }
@@ -105,11 +133,18 @@ class PictureManager final : public OrderedStage {
         for (auto it = waiting_.begin(); it != waiting_.end();) {
             PictureControl& picture = **it;
             bool const filtered = !picture.filter_neighbours.empty();
-            if (!ready(picture) || pools_.coding_states.free_count() == 0
-                || (filtered && pools_.filter_buffers.free_count() == 0)) {
+            if (!ready(picture)) {
+                NY_TRACE("blocked", picture.display_order);
                 ++it;
                 continue;
             }
+            if (pools_.coding_states.free_count() == 0
+                || (filtered && pools_.filter_buffers.free_count() == 0)) {
+                NY_TRACE("pool", picture.display_order);
+                ++it;
+                continue;
+            }
+            NY_TRACE("start", picture.display_order);
             if (filtered) {
                 picture.filter_buffer = pools_.filter_buffers.try_acquire();
                 NY_ASSERT(static_cast<bool>(picture.filter_buffer));

@@ -1,5 +1,7 @@
 #include "Runtime/task_pool.hpp"
 
+#include "Runtime/worker_trace.hpp"
+
 #include <algorithm>
 
 namespace nyav2 {
@@ -7,8 +9,14 @@ namespace nyav2 {
 TaskPool::TaskPool(int thread_count) {
     workers_.reserve(static_cast<size_t>(thread_count));
     for (int i = 0; i < thread_count; ++i) {
-        workers_.emplace_back([this](std::stop_token const& stop) {
+        workers_.emplace_back([this, i](std::stop_token const& stop) {
+#ifdef NYAV2_TRACE
+            worker_trace::worker = i;
+#endif
             work(stop);
+#ifdef NYAV2_TRACE
+            worker_trace::flush();
+#endif
         });
     }
 }
@@ -40,29 +48,36 @@ bool TaskPool::runs_after(Entry const& a, Entry const& b) {
 }
 
 void TaskPool::submit(TaskPriority priority, Task task) {
+    NY_TRACE("submit");
     {
         std::scoped_lock const lock(mutex_);
+        NY_TRACE("enqueue");
         heap_.push_back({.priority = priority, .sequence = next_sequence_++, .task = task});
         std::ranges::push_heap(heap_, runs_after);
     }
     ready_.notify_one();
+    NY_TRACE("submitted");
 }
 
 void TaskPool::work(std::stop_token const& stop) {
     while (true) {
+        NY_TRACE("lock");
         Task task;
         {
             std::unique_lock lock(mutex_);
+            NY_TRACE("wait");
             ready_.wait(lock, stop, [this] {
                 return !heap_.empty();
             });
             if (stop.stop_requested()) {
                 return;
             }
+            NY_TRACE("take");
             std::ranges::pop_heap(heap_, runs_after);
             task = heap_.back().task;
             heap_.pop_back();
         }
+        NY_TRACE("dispatch");
         task.run(task.target, task.a, task.b);
     }
 }
