@@ -1562,6 +1562,42 @@ void the_search_picks_secondary_transforms_on_rings() {
     CHECK(total_cost(on) * 50 < total_cost(off) * 49);
 }
 
+// Inspect the leaves the writer receives. A decodable stream alone would
+// also pass if the search silently stopped trying 128x128 blocks.
+void large_leaves_follow_the_picture_grid() {
+    for (int side : {64, 128, 256}) {
+        for (int tiles : {1, 2}) {
+            int const extent = tiles == 1 ? 128 : 264;
+            for (uint8_t level : {uint8_t{0}, uint8_t{2}}) {
+                EncoderConfig config = all_intra(extent, extent);
+                config.intra_period = 0;
+                config.preset = 12;
+                config.superblock_size = side;
+                config.tile_columns = tiles;
+                config.tile_rows = tiles;
+                config.decisions.feature_overrides.push_back({
+                    .field = &nyav2::PictureFeatures::large_blocks,
+                    .level = level,
+                });
+                Run const run = encode(config, 2);
+                CHECK(run.decisions.size() == 2);
+                for (auto const& picture : run.decisions) {
+                    int const sb = picture.display_order == 0 ? std::min(side, 128) : side;
+                    int const rows = (extent + sb - 1) / sb;
+                    CHECK(picture.superblocks.size() == static_cast<size_t>(rows * rows));
+                    auto const large = std::ranges::count(
+                        picture.blocks,
+                        BlockSize::Block128x128,
+                        &nyav2::BlockModeInfo::size
+                    );
+                    int const whole = level == 2 && side >= 128 ? extent / 128 : 0;
+                    CHECK(large == whole * whole);
+                }
+            }
+        }
+    }
+}
+
 void check_intra_superblock(int sdp) {
     EncoderConfig config = all_intra(64, 64);
     config.sdp = sdp;
@@ -1644,6 +1680,7 @@ void motion_banks_follow_the_inter_grid() {
 } // namespace
 
 int main() {
+    large_leaves_follow_the_picture_grid();
     for (int sdp = 0; sdp <= 3; ++sdp) {
         check_intra_superblock(sdp);
     }
