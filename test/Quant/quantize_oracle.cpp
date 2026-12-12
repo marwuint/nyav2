@@ -635,8 +635,7 @@ void check_dequantization(std::mt19937& rng) {
 
         int32_t const ours = nyav2::dequantize_coefficient(level, step, shift, depth);
         CHECK(
-            ours
-            == avm_dequantize(std::abs(level), level < 0, step, shift, nyav2::bit_count(depth))
+            ours == avm_dequantize(std::abs(level), level < 0, step, shift, nyav2::bit_count(depth))
         );
         CHECK(ours == spec_dequantize(level, step, 0, shift, depth));
     }

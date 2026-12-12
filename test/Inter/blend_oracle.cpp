@@ -367,9 +367,7 @@ void check_diff_masks() {
                         }
                         CHECK(equal);
                         ++cover.diff_inverted[static_cast<size_t>(inverted)];
-                        ++cover.diff_depths[static_cast<size_t>(
-                            (nyav2::bit_count(depth) - 8) / 2
-                        )];
+                        ++cover.diff_depths[static_cast<size_t>((nyav2::bit_count(depth) - 8) / 2)];
                     }
                 }
             }
@@ -720,8 +718,7 @@ void check_inter_intra() {
                 InterIntraCase const c{size, plane, used, depth, true, InterIntraMode::Dc, index};
                 run_inter_intra(*avm, c, index % 5 == 0);
                 ++cover.wedge_blend_subsamplings[static_cast<size_t>(used.x + used.y)];
-                ++cover
-                      .wedge_blend_depths[static_cast<size_t>((nyav2::bit_count(depth) - 8) / 2)];
+                ++cover.wedge_blend_depths[static_cast<size_t>((nyav2::bit_count(depth) - 8) / 2)];
             }
         }
     }
@@ -733,12 +730,9 @@ void check_predicates() {
     MaskBuffer mask(8, 8, 0);
     CHECK(nyav2::wedge_mask_args_valid(BlockSize::Block8x8, 0, 0, mask_view(mask)));
     CHECK(!nyav2::wedge_mask_args_valid(BlockSize::Block4x4, 0, 0, mask_view(mask)));
-    CHECK(!nyav2::wedge_mask_args_valid(
-        BlockSize::Block8x8,
-        nyav2::wedge_count,
-        0,
-        mask_view(mask)
-    ));
+    CHECK(
+        !nyav2::wedge_mask_args_valid(BlockSize::Block8x8, nyav2::wedge_count, 0, mask_view(mask))
+    );
     CHECK(!nyav2::wedge_mask_args_valid(BlockSize::Block8x8, 0, 2, mask_view(mask)));
     CHECK(!nyav2::wedge_mask_args_valid(BlockSize::Block8x8, -1, 0, mask_view(mask)));
     MaskBuffer big(16, 8, 0);

@@ -84,7 +84,7 @@ void check_prob_tables(std::mt19937& rng) {
             AVM_CDF##N(__VA_ARGS__),                                                               \
             AVM_PARA##N(ra, rb, rc),                                                               \
         };                                                                                         \
-        auto const ours = nyav2::make_cdf<(N)>(cum, nyav2::para_rates((N), ra, rb, rc));       \
+        auto const ours = nyav2::make_cdf<(N)>(cum, nyav2::para_rates((N), ra, rb, rc));           \
         for (size_t i = 0; i < ours.size(); ++i) {                                                 \
             CHECK(ours[i] == ref[i]);                                                              \
         }                                                                                          \

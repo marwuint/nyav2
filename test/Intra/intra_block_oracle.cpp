@@ -135,9 +135,7 @@ void check_modes() {
         CHECK(nyav2::is_intra_mode(mode_of(i)) == (i < INTRA_MODES));
         CHECK(nyav2::is_directional_mode(mode_of(i)) == (av2_is_directional_mode(avm) != 0));
         CHECK(nyav2::is_inter_mode(mode_of(i)) == (::is_inter_mode(avm) != 0));
-        CHECK(
-            nyav2::is_single_ref_inter_mode(mode_of(i)) == (::is_inter_singleref_mode(avm) != 0)
-        );
+        CHECK(nyav2::is_single_ref_inter_mode(mode_of(i)) == (::is_inter_singleref_mode(avm) != 0));
         CHECK(nyav2::is_compound_inter_mode(mode_of(i)) == (::is_inter_compound_mode(avm) != 0));
         if (i < INTRA_MODES) {
             CHECK(nyav2::mode_to_angle(mode_of(i)) == mode_to_angle_map[i]);
@@ -283,9 +281,8 @@ struct AvmBlockState {
     void set_current(IntraPredictionParams const& p) {
         xd.bd = static_cast<int>(p.depth);
         current.mode = static_cast<PREDICTION_MODE>(nyav2::to_index(p.mode));
-        current.uv_mode = static_cast<UV_PREDICTION_MODE>(
-            p.cfl_dc ? int{UV_CFL_PRED} : nyav2::to_index(p.mode)
-        );
+        current.uv_mode =
+            static_cast<UV_PREDICTION_MODE>(p.cfl_dc ? int{UV_CFL_PRED} : nyav2::to_index(p.mode));
         current.mrl_index = static_cast<uint8_t>(p.mrl_index);
         current.multi_line_mrl = p.mrl_second_line;
         current.use_intra_dip = p.dip != 0;

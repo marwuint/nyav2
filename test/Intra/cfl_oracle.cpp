@@ -593,15 +593,7 @@ int test_predict(std::mt19937& rng) {
                 }
                 // Derived alpha, including the largest magnitude.
                 for (int const alpha :
-                     {-nyav2::cfl_max_alpha,
-                      -300,
-                      -64,
-                      -1,
-                      0,
-                      1,
-                      33,
-                      255,
-                      nyav2::cfl_max_alpha}) {
+                     {-nyav2::cfl_max_alpha, -300, -64, -1, 0, 1, 33, 255, nyav2::cfl_max_alpha}) {
                     run(CFL_DERIVED_ALPHA, 0, 1, alpha, 1, alpha);
                     run(CFL_DERIVED_ALPHA, 0, 1, alpha, 2, alpha);
                 }
@@ -1031,9 +1023,7 @@ void test_api() {
     CHECK(!nyav2::is_cfl_luma_region(ConstPlaneView(nullptr, 8, 7, 8), ChromaFormat::Yuv420));
     CHECK(nyav2::is_cfl_luma_region(ConstPlaneView(nullptr, 8, 8, 7), ChromaFormat::Yuv422));
     CHECK(!nyav2::is_cfl_luma_region(ConstPlaneView(nullptr, 8, 8, 8), ChromaFormat::Yuv400));
-    CHECK(
-        !nyav2::is_cfl_luma_region(ConstPlaneView(nullptr, 256, 256, 256), ChromaFormat::Yuv444)
-    );
+    CHECK(!nyav2::is_cfl_luma_region(ConstPlaneView(nullptr, 256, 256, 256), ChromaFormat::Yuv444));
     CHECK(nyav2::resolve_division(0, 5, 8) == 0);
     CHECK(nyav2::resolve_division(5, 0, 8) == 0);
 }

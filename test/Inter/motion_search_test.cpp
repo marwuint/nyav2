@@ -235,13 +235,8 @@ void window_search_finds_planted(std::mt19937& rng) {
                 CHECK(found.mv == p.mv);
                 CHECK(found.cost == 0);
                 // The rate is added, and is small enough not to move the result.
-                FullpelMatch const rated = nyav2::fullpel_search(
-                    block,
-                    plane,
-                    {.windows = windows},
-                    length_rate,
-                    kernels
-                );
+                FullpelMatch const rated =
+                    nyav2::fullpel_search(block, plane, {.windows = windows}, length_rate, kernels);
                 CHECK(rated.mv == p.mv);
                 CHECK(rated.cost == length_rate(nyav2::to_mv(p.mv)));
                 // Rows read alternately still see no mismatch at the planted vector.
@@ -340,9 +335,7 @@ void square_search_matches_sums(std::mt19937& rng) {
         Block const flat(128, 128);
         for (int trial = 0; trial < 16; ++trial) {
             std::ranges::generate(source.samples, [&] {
-                return static_cast<Sample>(
-                    rng() & static_cast<unsigned>(nyav2::max_sample(depth))
-                );
+                return static_cast<Sample>(rng() & static_cast<unsigned>(nyav2::max_sample(depth)));
             });
             SearchPlane candidate = plane;
             if (trial < 2) {
@@ -374,8 +367,7 @@ void multi_size_equals_window_search(std::mt19937& rng) {
         for (auto const rows : {nyav2::SadRows::All, nyav2::SadRows::Alternate}) {
             for (auto const [aw, ah] :
                  {std::array{64, 64}, std::array{32, 16}, std::array{128, 64}}) {
-                nyav2::GridBlocks const blocks =
-                    nyav2::aligned_grid_blocks(aw / 8, ah / 8, true);
+                nyav2::GridBlocks const blocks = nyav2::aligned_grid_blocks(aw / 8, ah / 8, true);
                 int const x = aw == 128 ? 16 : 40;
                 ConstPlaneView const source = cur.coded_plane(0).subview(x, 24, aw, ah);
                 std::array const windows{
@@ -412,8 +404,7 @@ void multi_size_equals_window_search(std::mt19937& rng) {
 Picture moved_picture(Picture const& ref, FullpelMv mv) {
     int const width = ref.width();
     int const height = ref.height();
-    Picture cur =
-        Picture::create(width, height, nyav2::ChromaFormat::Yuv400, test_border).value();
+    Picture cur = Picture::create(width, height, nyav2::ChromaFormat::Yuv400, test_border).value();
     Block const whole = shifted_block(ref, 0, 0, width, height, mv);
     PlaneView const plane = cur.coded_plane(0);
     for (int r = 0; r < height; ++r) {
@@ -426,8 +417,7 @@ Picture moved_picture(Picture const& ref, FullpelMv mv) {
 void hierarchical_finds_planted(std::mt19937& rng) {
     for (BitDepth const depth : depths) {
         Picture const ref = make_picture(320, 256, depth, Texture::Smooth, rng);
-        nyav2::MotionPyramid ref_pyramid =
-            nyav2::MotionPyramid::create(320, 256, 3, test_border);
+        nyav2::MotionPyramid ref_pyramid = nyav2::MotionPyramid::create(320, 256, 3, test_border);
         ref_pyramid.build(ref.coded_plane(0), kernels);
         auto const ref_planes = ref_pyramid.planes(nyav2::search_plane(ref, 0));
         CHECK(ref_planes.size() == 3);
@@ -530,8 +520,7 @@ void pattern_finds_planted(std::mt19937& rng) {
             for (Placement const& p : placements(160, 128, w, h)) {
                 Block const source = shifted_block(ref, p.x, p.y, w, h, p.mv);
                 SearchBlock const block{.source = source.const_view(), .x = p.x, .y = p.y};
-                nyav2::FullpelBounds const bounds =
-                    nyav2::fullpel_bounds(plane, p.x, p.y, w, h);
+                nyav2::FullpelBounds const bounds = nyav2::fullpel_bounds(plane, p.x, p.y, w, h);
                 for (Case const& c : cases) {
                     std::array const starts{
                         FullpelMv{
@@ -786,9 +775,7 @@ void subpel_prediction_is_the_real_one(std::mt19937& rng) {
                     MotionCost const expected =
                         metric == nyav2::SubpelMetric::Sad
                             ? nyav2::sad(source, prediction.const_view())
-                            : static_cast<MotionCost>(
-                                  nyav2::sse(source, prediction.const_view())
-                              );
+                            : static_cast<MotionCost>(nyav2::sse(source, prediction.const_view()));
                     CHECK(found.distortion == expected);
                     CHECK(found.cost == expected + length_rate(found.mv));
                     CHECK(nyav2::fullpel_bounds(plane, p.x, p.y, w, h).contains(found.mv));
@@ -974,8 +961,7 @@ void subpel_equals_one_by_one(std::mt19937& rng) {
 // matches, so the rate alone decides: of the four corners only the top-left one is reached.
 void tree_takes_the_first_of_equal_sides() {
     for (BitDepth const depth : depths) {
-        Picture flat =
-            Picture::create(160, 128, nyav2::ChromaFormat::Yuv400, test_border).value();
+        Picture flat = Picture::create(160, 128, nyav2::ChromaFormat::Yuv400, test_border).value();
         PlaneView const samples = flat.coded_plane(0);
         for (int r = 0; r < samples.height; ++r) {
             std::fill_n(samples.data + (r * samples.stride), samples.width, Sample{100});
@@ -1034,13 +1020,8 @@ void wider_window_is_never_worse(std::mt19937& rng) {
             std::array const wide_plan{wide};
             ConstPlaneView const source = cur.coded_plane(0).subview(40, 32, 32, 32);
             SearchBlock const block{.source = source, .x = 40, .y = 32};
-            FullpelMatch const a = nyav2::fullpel_search(
-                block,
-                plane,
-                {.windows = narrow_plan},
-                length_rate,
-                kernels
-            );
+            FullpelMatch const a =
+                nyav2::fullpel_search(block, plane, {.windows = narrow_plan}, length_rate, kernels);
             FullpelMatch const b =
                 nyav2::fullpel_search(block, plane, {.windows = wide_plan}, length_rate, kernels);
             CHECK(b.cost <= a.cost);
@@ -1232,8 +1213,7 @@ BlockResults search_block(Scene const& scene, int index) {
         .x = x + 16,
         .y = y + 16,
     };
-    results.window =
-        nyav2::fullpel_search(block, ref, {.windows = windows}, length_rate, kernels);
+    results.window = nyav2::fullpel_search(block, ref, {.windows = windows}, length_rate, kernels);
     std::array const starts{results.window.mv, FullpelMv{}};
     constexpr std::array steps{4, 2, 1};
     results.pattern = nyav2::pattern_search(

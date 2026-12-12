@@ -232,9 +232,7 @@ void matches_scalar(KernelTable const& table, std::mt19937& rng) {
     // Dsp
     CHECK(table.sad(view_a, view_b) == nyav2::sad(view_a, view_b));
     CHECK(table.sse(view_a, view_b) == nyav2::sse(view_a, view_b));
-    CHECK(
-        table.variance(view_a, view_b, depth).sse == nyav2::variance(view_a, view_b, depth).sse
-    );
+    CHECK(table.variance(view_a, view_b, depth).sse == nyav2::variance(view_a, view_b, depth).sse);
 
     std::array<Residual, 64> diff{};
     for (size_t i = 0; i < diff.size(); ++i) {
@@ -355,25 +353,16 @@ constexpr std::array entries{
     entry<&KernelTable::hadamard_8x8>("hadamard_8x8", nyav2::test::check_hadamard_8x8),
     entry<&KernelTable::satd>("satd", nyav2::test::check_satd),
     entry<&KernelTable::hadamard_satd>("hadamard_satd", nyav2::test::check_hadamard_satd),
-    entry<&KernelTable::compute_residual>(
-        "compute_residual",
-        nyav2::test::check_compute_residual
-    ),
+    entry<&KernelTable::compute_residual>("compute_residual", nyav2::test::check_compute_residual),
     entry<&KernelTable::compute_residual_sse>(
         "compute_residual_sse",
         nyav2::test::check_compute_residual_sse
     ),
-    entry<&KernelTable::residual_abs_sum>(
-        "residual_abs_sum",
-        nyav2::test::check_residual_abs_sum
-    ),
+    entry<&KernelTable::residual_abs_sum>("residual_abs_sum", nyav2::test::check_residual_abs_sum),
     entry<&KernelTable::downsample_2x2>("downsample_2x2", nyav2::test::check_downsample_2x2),
     entry<&KernelTable::sad_grid>("sad_grid", nyav2::test::check_sad_grid),
     entry<&KernelTable::sad_grid_row>("sad_grid_row", nyav2::test::check_sad_grid_row),
-    entry<&KernelTable::dequantize_block>(
-        "dequantize_block",
-        nyav2::test::check_dequantize_block
-    ),
+    entry<&KernelTable::dequantize_block>("dequantize_block", nyav2::test::check_dequantize_block),
     entry<&KernelTable::scale_coefficients>(
         "scale_coefficients",
         nyav2::test::check_scale_coefficients
@@ -390,10 +379,7 @@ constexpr std::array entries{
         "round_plain_levels",
         nyav2::test::check_round_plain_levels
     ),
-    entry<&KernelTable::round_tcq_levels>(
-        "round_tcq_levels",
-        nyav2::test::check_round_tcq_levels
-    ),
+    entry<&KernelTable::round_tcq_levels>("round_tcq_levels", nyav2::test::check_round_tcq_levels),
     entry<&KernelTable::tcq_indices>("tcq_indices", nyav2::test::check_tcq_indices),
     entry<&KernelTable::level_map_rate>("level_map_rate", nyav2::test::check_level_map_rate),
     entry<&KernelTable::predict_intra>("predict_intra", nyav2::test::check_predict_intra),
@@ -445,10 +431,7 @@ constexpr std::array entries{
         "cdef_filter_block",
         nyav2::test::check_cdef_filter_block
     ),
-    entry<&KernelTable::cdef_pair_totals>(
-        "cdef_pair_totals",
-        nyav2::test::check_cdef_pair_totals
-    ),
+    entry<&KernelTable::cdef_pair_totals>("cdef_pair_totals", nyav2::test::check_cdef_pair_totals),
     entry<&KernelTable::deblock_edge>("deblock_edge", nyav2::test::check_deblock_edge),
     entry<&KernelTable::ccso_filter_block>(
         "ccso_filter_block",
@@ -458,10 +441,7 @@ constexpr std::array entries{
         "gdf_set_lap_and_cls_unit",
         nyav2::test::check_gdf_lap_and_cls
     ),
-    entry<&KernelTable::gdf_inference_unit>(
-        "gdf_inference_unit",
-        nyav2::test::check_gdf_inference
-    ),
+    entry<&KernelTable::gdf_inference_unit>("gdf_inference_unit", nyav2::test::check_gdf_inference),
     entry<&KernelTable::gdf_compensation_unit>(
         "gdf_compensation_unit",
         nyav2::test::check_gdf_compensation
@@ -475,10 +455,7 @@ constexpr std::array entries{
         "pc_wiener_classify",
         nyav2::test::check_pc_wiener_classify
     ),
-    entry<&KernelTable::pc_wiener_filter>(
-        "pc_wiener_filter",
-        nyav2::test::check_pc_wiener_filter
-    ),
+    entry<&KernelTable::pc_wiener_filter>("pc_wiener_filter", nyav2::test::check_pc_wiener_filter),
     entry<&KernelTable::filter_add>("filter_add", nyav2::test::check_filter_add),
     entry<&KernelTable::filter_finish>("filter_finish", nyav2::test::check_filter_finish),
     entry<&KernelTable::convolve_horizontal>(
@@ -493,10 +470,7 @@ constexpr std::array entries{
         "convolve_vertical_compound",
         nyav2::test::check_convolve_vertical_compound
     ),
-    entry<&KernelTable::compound_average>(
-        "compound_average",
-        nyav2::test::check_compound_average
-    ),
+    entry<&KernelTable::compound_average>("compound_average", nyav2::test::check_compound_average),
     entry<&KernelTable::blend_compound>("blend_compound", nyav2::test::check_blend_compound),
     entry<&KernelTable::blend_inter_intra>(
         "blend_inter_intra",
@@ -677,9 +651,7 @@ void the_caps_combine() {
     CHECK(selected.level == expected.level);
     CHECK(selected.table == expected.table);
     CHECK(&nyav2::select_kernel_table() == expected.table);
-    CHECK(
-        &nyav2::select_kernel_table(CpuLevel::Scalar) == &nyav2::kernel_table(CpuLevel::Scalar)
-    );
+    CHECK(&nyav2::select_kernel_table(CpuLevel::Scalar) == &nyav2::kernel_table(CpuLevel::Scalar));
 }
 
 // A tuning replaces its level's table on the CPUs it matches, or when the request names it, and

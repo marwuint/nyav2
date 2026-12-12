@@ -545,11 +545,7 @@ void check_tables() {
         nyav2::coeff_base_ph_cdfs,
         av2_default_coeff_base_ph_cdfs
     );
-    check_table(
-        "av2_default_v_txb_skip_cdfs",
-        nyav2::v_txb_skip_cdfs,
-        av2_default_v_txb_skip_cdfs
-    );
+    check_table("av2_default_v_txb_skip_cdfs", nyav2::v_txb_skip_cdfs, av2_default_v_txb_skip_cdfs);
     check_table(
         "default_nmv_context.joint_shell_set_cdf",
         nyav2::nmv_context_joint_shell_set_cdf,

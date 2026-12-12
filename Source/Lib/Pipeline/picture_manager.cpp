@@ -88,11 +88,7 @@ class PictureManager final : public OrderedStage {
                 NY_TRACE("ref", picture->display_order, ref->display_order);
             }
             for (auto const source : picture->frame.cdf_sources) {
-                NY_TRACE(
-                    "cdf",
-                    picture->display_order,
-                    picture->references[source]->display_order
-                );
+                NY_TRACE("cdf", picture->display_order, picture->references[source]->display_order);
             }
             for (auto const& alternative : picture->frame.primary_alternatives) {
                 for (auto const source : alternative.cdf_sources) {

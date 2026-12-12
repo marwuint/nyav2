@@ -124,8 +124,7 @@ void model_rules_spare_the_slow_presets() {
 
 void sequence_features_are_valid() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
-        nyav2::SequenceFeatures const features =
-            nyav2::derive_sequence_features(Preset{preset});
+        nyav2::SequenceFeatures const features = nyav2::derive_sequence_features(Preset{preset});
         CHECK(features.hierarchical_levels >= 1);
         CHECK(features.hierarchical_levels <= 6);
         CHECK(features.inter_tools == nyav2::InterToolSet{});
@@ -191,12 +190,8 @@ void intra_rules_of_inter_pictures() {
 void sequence_tools_gate_the_levels() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
         for (PictureTraits const traits : {key, base, leaf}) {
-            PictureFeatures const off = nyav2::derive_picture_features(
-                Preset{preset},
-                traits,
-                nyav2::IntraToolSet{},
-                {}
-            );
+            PictureFeatures const off =
+                nyav2::derive_picture_features(Preset{preset}, traits, nyav2::IntraToolSet{}, {});
             CHECK(off.inter_cwp_level == 0);
             CHECK(off.inter_wedge_level == 0);
             CHECK(off.inter_refinemv_level == 0);

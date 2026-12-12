@@ -624,9 +624,8 @@ void count(CoeffCoverage& cov, CoeffCase const& b, CoeffRate const& r) {
     cov.lossless += static_cast<int>(b.flags.lossless);
     int const eob = nyav2::coded_eob(view);
     int const ms = nyav2::eob_multisize(b.tx_size);
-    cov.eob_literal += static_cast<int>(
-        ms >= 4 && nyav2::eob_pos_token(eob) - 1 >= nyav2::eob_pt_index_count - 1
-    );
+    cov.eob_literal +=
+        static_cast<int>(ms >= 4 && nyav2::eob_pos_token(eob) - 1 >= nyav2::eob_pt_index_count - 1);
     if (!nyav2::uses_fsc(view)) {
         cov.hidden += static_cast<int>(nyav2::hidden_parity(view, scan, nz.end).is_hidden);
     }
@@ -748,8 +747,7 @@ void check_non_zero_range(uint32_t const seed) {
                            * static_cast<size_t>(nyav2::txb_height(size));
         std::span<int32_t> const block = std::span{coeffs}.first(count);
         for (size_t type_index = 0; type_index < nyav2::tx_type_count; ++type_index) {
-            nyav2::ScanOrder const scan =
-                nyav2::scan_order(size, static_cast<TxType>(type_index));
+            nyav2::ScanOrder const scan = nyav2::scan_order(size, static_cast<TxType>(type_index));
             for (int trial = 0; trial < 40; ++trial) {
                 // None, one, a few, or about one in `sparsity`.
                 std::ranges::fill(block, 0);
@@ -807,8 +805,7 @@ void check_trellis_pieces(uint32_t const seed) {
             nyav2::LevelRates const lr =
                 nyav2::level_rates(ctx, levels, {.scan_idx = c, .is_last = c == eob - 1}, pos);
             total += lr.rate(level, (tcq_state >> 1) & 1).value;
-            nyav2::SplitLevel const split =
-                nyav2::split_level(level, lr.max_level, ctx.use_tcq);
+            nyav2::SplitLevel const split = nyav2::split_level(level, lr.max_level, ctx.use_tcq);
             if (ctx.use_tcq) {
                 tcq_state = nyav2::next_tcq_state(tcq_state, split.coded);
             }

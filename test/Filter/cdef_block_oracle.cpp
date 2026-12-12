@@ -89,8 +89,7 @@ void check_find_dir(std::mt19937& rng) {
         auto const run = [&] {
             int32_t ref_var = 0;
             int const ref_dir = av2_cdef_find_dir_c(block.data(), 8, &ref_var, coeff_shift);
-            nyav2::CdefDirection const got =
-                nyav2::cdef_find_dir({block.data(), 8, 8, 8}, depth);
+            nyav2::CdefDirection const got = nyav2::cdef_find_dir({block.data(), 8, 8, 8}, depth);
             CHECK(got.dir == ref_dir);
             CHECK(got.var == ref_var);
         };
@@ -195,8 +194,8 @@ void check_filter(std::mt19937& rng) {
                 s = static_cast<Sample>(std::min(v, static_cast<int>(nyav2::max_sample(depth))));
             }
             fill_border(buf, round % 16 == 0 ? 0U : static_cast<unsigned>(rng() % 16));
-            Sample const* const origin = buf.data() + nyav2::cdef_hborder
-                                         + (nyav2::cdef_vborder * nyav2::cdef_bstride);
+            Sample const* const origin =
+                buf.data() + nyav2::cdef_hborder + (nyav2::cdef_vborder * nyav2::cdef_bstride);
             for (auto const& [width, height] : block_sizes) {
                 for (int dir = 0; dir < 8; ++dir) {
                     for (int pi = 0; pi < pri_count; ++pi) {

@@ -303,8 +303,7 @@ class MotionPyramid {
   public:
     // `width` x `height` is the coded luma size; level n is (width >> n) x (height >> n) with a
     // border of max(border >> n, 32) samples.
-    [[nodiscard]] static MotionPyramid
-    create(int width, int height, int levels, int border) NY_PRE(
+    [[nodiscard]] static MotionPyramid create(int width, int height, int levels, int border) NY_PRE(
         width >= 4 && height >= 4 && levels >= 1 && levels <= max_pyramid_levels && border >= 0
     );
 

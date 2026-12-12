@@ -191,7 +191,7 @@ ModelStream model_stream(
 }
 
 // A coder whose pictures cost `overhead + cost * 2^(level - slope * qindex)` bits, with the
-// level lower by `layer_step` for each temporal layer: the shape ticket 88 measured, with the
+// level lower by `layer_step` for each temporal layer: the measured shape, with the
 // constants of one clip.
 struct ModelCoder {
     double key_level = 2.0;
@@ -199,7 +199,7 @@ struct ModelCoder {
     double layer_step = 0.0;
     // Halvings of the bits per doubling of the quantizer step (24 indices).
     double slope = 1.3;
-    // Noise that inter pictures code only where the step is fine enough, as ticket 88 measured
+    // Noise that inter pictures code only where the step is fine enough, as measured
     // on a noisy clip: the quantizer index at the middle of the rise, its width in indices and
     // its height in doublings of the bits. Keys keep the one slope.
     int rise_middle = 0;
@@ -345,7 +345,7 @@ Outcome code(
     return false;
 }
 
-// Coders as far apart as the clips ticket 88 measured: half and twice the bits the model
+// Coders as far apart as the measured clips: half and twice the bits the model
 // starts from, bits that halve once and twice per doubling of the step, and one whose inter
 // pictures cost eight times as much once the step is fine enough to code their noise.
 constexpr std::array<ModelCoder, 5> model_coders{

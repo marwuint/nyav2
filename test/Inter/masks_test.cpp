@@ -25,12 +25,7 @@ void a_part_of_a_mask_is_that_part() {
         std::array<MaskWeight, size_t{8} * 8> part{};
         for (int wedge = 0; wedge < nyav2::wedge_count; ++wedge) {
             for (int const sign : {0, 1}) {
-                nyav2::wedge_mask(
-                    size,
-                    wedge,
-                    sign,
-                    MaskView(whole.data(), width, width, height)
-                );
+                nyav2::wedge_mask(size, wedge, sign, MaskView(whole.data(), width, width, height));
                 for (int y = 0; y < height; y += 8) {
                     for (int x = 0; x < width; x += 8) {
                         nyav2::wedge_mask_at(

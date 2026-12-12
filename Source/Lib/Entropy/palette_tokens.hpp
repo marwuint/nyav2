@@ -77,10 +77,13 @@ struct OnscreenSize {
 
 // Spec 5.20.8.4: `Min(block size, (MiCols - MiCol) * MI_SIZE)` and the same for the height.
 // `mi_row` and `mi_col` are in 4x4 units and inside the frame.
-[[nodiscard]] OnscreenSize
-onscreen_size(BlockSize size, int mi_row, int mi_col, int mi_rows, int mi_cols) NY_PRE(
-    is_valid(size)
-) NY_PRE(mi_row >= 0 && mi_row < mi_rows && mi_col >= 0 && mi_col < mi_cols);
+[[nodiscard]] OnscreenSize onscreen_size(
+    BlockSize size,
+    int mi_row,
+    int mi_col,
+    int mi_rows,
+    int mi_cols
+) NY_PRE(is_valid(size)) NY_PRE(mi_row >= 0 && mi_row < mi_rows && mi_col >= 0 && mi_col < mi_cols);
 
 // Spec 5.20.8.4: whether `palette_direction` is coded (both sides below 64); otherwise the
 // map is coded by rows.

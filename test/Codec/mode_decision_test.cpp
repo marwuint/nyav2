@@ -362,9 +362,7 @@ class ProbePolicy final : public CandidatePolicy {
         return full_.tx_types(features);
     }
 
-    [[nodiscard]] nyav2::IstCandidates ist_choices(
-        TxTypeFeatures const& features
-    ) const override {
+    [[nodiscard]] nyav2::IstCandidates ist_choices(TxTypeFeatures const& features) const override {
         return full_.ist_choices(features);
     }
 
@@ -798,9 +796,7 @@ class WholeSuperblockPolicy final : public CandidatePolicy {
         return full_.tx_types(features);
     }
 
-    [[nodiscard]] nyav2::IstCandidates ist_choices(
-        TxTypeFeatures const& features
-    ) const override {
+    [[nodiscard]] nyav2::IstCandidates ist_choices(TxTypeFeatures const& features) const override {
         return full_.ist_choices(features);
     }
 
@@ -1122,9 +1118,7 @@ class GarbagePolicy final : public CandidatePolicy {
     }
 
     // Kernels past the three and sets past the seven, and sets an ADST_ADST block lacks.
-    [[nodiscard]] nyav2::IstCandidates ist_choices(
-        TxTypeFeatures const& features
-    ) const override {
+    [[nodiscard]] nyav2::IstCandidates ist_choices(TxTypeFeatures const& features) const override {
         return answer<nyav2::IstCandidates>(
             features.block.rect,
             23,

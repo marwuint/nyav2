@@ -892,8 +892,7 @@ struct Coverage {
             ccso += nyav2::ccso_flags_coded(b) ? 1 : 0;
             if (nyav2::delta_qindex_coded(b)) {
                 ++delta_q;
-                delta_q_escape +=
-                    std::abs(b.filters.delta_qindex) >= nyav2::delta_q_small ? 1 : 0;
+                delta_q_escape += std::abs(b.filters.delta_qindex) >= nyav2::delta_q_small ? 1 : 0;
             }
             luma_dpcm += b.luma.dpcm != Dpcm::Off ? 1 : 0;
             if (b.luma.dpcm == Dpcm::Off) {

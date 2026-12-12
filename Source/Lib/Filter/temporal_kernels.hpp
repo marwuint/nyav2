@@ -63,11 +63,9 @@ void filter_add(
 
 // target = (total + count / 2) / count. Every count is at least 1 and at most 255, and every
 // total is at most its count times 4095, so that the mean is a sample.
-void filter_finish(
-    ConstFilterCountView count,
-    ConstFilterTotalView total,
-    PlaneView target
-) NY_PRE(filter_finish_args_valid(count, total, target));
+void filter_finish(ConstFilterCountView count, ConstFilterTotalView total, PlaneView target) NY_PRE(
+    filter_finish_args_valid(count, total, target)
+);
 
 // The AVX2 variants (temporal_kernels_avx2.cpp): the same contracts and output.
 namespace avx2 {
@@ -81,11 +79,9 @@ void filter_add(
     int strength
 ) NY_PRE(filter_add_args_valid(centre, predicted, count, total, block_weight, strength));
 
-void filter_finish(
-    ConstFilterCountView count,
-    ConstFilterTotalView total,
-    PlaneView target
-) NY_PRE(filter_finish_args_valid(count, total, target));
+void filter_finish(ConstFilterCountView count, ConstFilterTotalView total, PlaneView target) NY_PRE(
+    filter_finish_args_valid(count, total, target)
+);
 
 } // namespace avx2
 
@@ -101,11 +97,9 @@ void filter_add(
     int strength
 ) NY_PRE(filter_add_args_valid(centre, predicted, count, total, block_weight, strength));
 
-void filter_finish(
-    ConstFilterCountView count,
-    ConstFilterTotalView total,
-    PlaneView target
-) NY_PRE(filter_finish_args_valid(count, total, target));
+void filter_finish(ConstFilterCountView count, ConstFilterTotalView total, PlaneView target) NY_PRE(
+    filter_finish_args_valid(count, total, target)
+);
 
 } // namespace avx512
 

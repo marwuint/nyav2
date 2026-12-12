@@ -494,7 +494,7 @@ class VshipBackend(Backend):
         if self.gpu is not None:
             return None
         # The probe runs in a child with a time limit: a Vulkan driver that stalls in its
-        # setup (seen once, ticket 67) then costs a retry instead of hanging the caller. The
+        # setup (seen once) then costs a retry instead of hanging the caller. The
         # device it picks is kept, so scoring does not probe again.
         probe = (
             "import sys; sys.path.insert(0, sys.argv[1]); import metrics; "

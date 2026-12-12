@@ -213,11 +213,9 @@ struct ConstGdfFeatures {
 // Each sum is the 16 curvature values |2 * s - a - c| of the 4x4 samples centred on the group,
 // reduced to 16 bits at 10 and 12 bits and to 14 bits at 8 bits. The spec keeps all bits at
 // 12 bits, see Docs/avm-spec-divergences.md.
-void gdf_set_lap_and_cls_unit(
-    ConstPlaneView window,
-    BitDepth depth,
-    GdfFeatures const& out
-) NY_PRE(is_gdf_window(window));
+void gdf_set_lap_and_cls_unit(ConstPlaneView window, BitDepth depth, GdfFeatures const& out) NY_PRE(
+    is_gdf_window(window)
+);
 
 // Preconditions of `gdf_inference_unit`.
 [[nodiscard]] constexpr bool gdf_inference_args_valid(
@@ -255,11 +253,9 @@ void gdf_compensation_unit(PlaneView rec, ConstResidualView err, BitDepth depth,
 // The AVX2 variants (gdf_block_avx2.cpp): the same contracts and output.
 namespace avx2 {
 
-void gdf_set_lap_and_cls_unit(
-    ConstPlaneView window,
-    BitDepth depth,
-    GdfFeatures const& out
-) NY_PRE(is_gdf_window(window));
+void gdf_set_lap_and_cls_unit(ConstPlaneView window, BitDepth depth, GdfFeatures const& out) NY_PRE(
+    is_gdf_window(window)
+);
 
 void gdf_inference_unit(
     ConstPlaneView window,
@@ -279,11 +275,9 @@ void gdf_compensation_unit(PlaneView rec, ConstResidualView err, BitDepth depth,
 // The AVX-512 variants (gdf_block_avx512.cpp): the same contracts and output.
 namespace avx512 {
 
-void gdf_set_lap_and_cls_unit(
-    ConstPlaneView window,
-    BitDepth depth,
-    GdfFeatures const& out
-) NY_PRE(is_gdf_window(window));
+void gdf_set_lap_and_cls_unit(ConstPlaneView window, BitDepth depth, GdfFeatures const& out) NY_PRE(
+    is_gdf_window(window)
+);
 
 void gdf_inference_unit(
     ConstPlaneView window,

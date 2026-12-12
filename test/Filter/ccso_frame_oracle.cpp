@@ -325,12 +325,8 @@ Scenario make_scenario(std::mt19937& rng, BitDepth depth, Format format, Pins co
 
     // The unit size: ours against AVM's, below, once AVM's common struct exists. Here ours
     // decides, and `check_unit_size` makes AVM agree.
-    s.unit_log2 = nyav2::ccso_luma_size_log2(
-        s.sb_log2,
-        s.unit_matches_sb,
-        s.col_starts_mi,
-        s.row_starts_mi
-    );
+    s.unit_log2 =
+        nyav2::ccso_luma_size_log2(s.sb_log2, s.unit_matches_sb, s.col_starts_mi, s.row_starts_mi);
 
     size_t const mi_count = static_cast<size_t>(s.mi_cols) * static_cast<size_t>(s.mi_rows);
     s.use_sdp = chance(rng, 50);

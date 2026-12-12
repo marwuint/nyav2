@@ -336,9 +336,7 @@ void shapes_of_the_structures() {
     CHECK(plans[4].display_order == 1);
     CHECK(plans[4].temporal_layer == 3);
     CHECK(!plans[4].is_reference);
-    CHECK(
-        (plans[4].references == std::inplace_vector<int64_t, nyav2::max_references>{0, 2, 4, 8})
-    );
+    CHECK((plans[4].references == std::inplace_vector<int64_t, nyav2::max_references>{0, 2, 4, 8}));
     // Pictures ahead of a gap are output when the gap closes.
     CHECK(plans[1].implicit_output);
     CHECK(plans[2].implicit_output);

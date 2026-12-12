@@ -687,8 +687,7 @@ void a_prefilter_replaces_the_filter() {
         auto created = Encoder::create(other);
         CHECK(created.has_value());
         return created
-               && (*created)->sequence().reproducibility()
-                      == nyav2::Reproducibility::Reproducible;
+               && (*created)->sequence().reproducibility() == nyav2::Reproducibility::Reproducible;
     };
     TestPrefilter const random(false, nyav2::Reproducibility::NonReproducible);
     CHECK(reproducible(&copy, true));

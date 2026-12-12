@@ -143,9 +143,8 @@ struct RestorationUnitRange {
 // read_lr(row, col, SbSize) for one plane: the units whose syntax the superblock at (mi_row,
 // mi_col) carries, in the order read_lr_unit takes them (rows, then columns). `sb_size_mi` is
 // Num_4x4_Blocks_Wide[SbSize].
-[[nodiscard]] RestorationUnitRange
-restoration_units_in_superblock(RestorationUnitArea const& area, int mi_row, int mi_col, int sb_size_mi) NY_PRE(
-    area.mi_row_start >= 0 && area.mi_row_start < area.mi_row_end
-) NY_PRE(area.mi_col_start >= 0 && area.mi_col_start < area.mi_col_end) NY_PRE(area.unit_size >= 32 && area.unit_size <= 512) NY_PRE(area.ss_x >= 0 && area.ss_x <= 1 && area.ss_y >= 0 && area.ss_y <= 1) NY_PRE(mi_row >= area.mi_row_start && mi_row < area.mi_row_end) NY_PRE(mi_col >= area.mi_col_start && mi_col < area.mi_col_end) NY_PRE(sb_size_mi == 16 || sb_size_mi == 32 || sb_size_mi == 64);
+[[nodiscard]] RestorationUnitRange restoration_units_in_superblock(RestorationUnitArea const& area, int mi_row, int mi_col, int sb_size_mi) NY_PRE(area.mi_row_start >= 0 && area.mi_row_start < area.mi_row_end) NY_PRE(area.mi_col_start >= 0 && area.mi_col_start < area.mi_col_end) NY_PRE(area.unit_size >= 32 && area.unit_size <= 512) NY_PRE(
+    area.ss_x >= 0 && area.ss_x <= 1 && area.ss_y >= 0 && area.ss_y <= 1
+) NY_PRE(mi_row >= area.mi_row_start && mi_row < area.mi_row_end) NY_PRE(mi_col >= area.mi_col_start && mi_col < area.mi_col_end) NY_PRE(sb_size_mi == 16 || sb_size_mi == 32 || sb_size_mi == 64);
 
 } // namespace nyav2

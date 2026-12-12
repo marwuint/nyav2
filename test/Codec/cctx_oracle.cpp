@@ -20,8 +20,7 @@ using nyav2::Coeff;
 
 void check_rotation(std::mt19937& rng, BitDepth depth, TX_SIZE size) {
     auto const tx = static_cast<nyav2::TxSize>(size);
-    auto const count =
-        static_cast<size_t>(nyav2::coded_tx_width(tx) * nyav2::coded_tx_height(tx));
+    auto const count = static_cast<size_t>(nyav2::coded_tx_width(tx) * nyav2::coded_tx_height(tx));
     int const bits = nyav2::bit_count(depth);
     int const limit = nyav2::pow2(bits + 7);
     std::uniform_int_distribution<int> sample(-limit, limit - 1);

@@ -124,8 +124,7 @@ void check_tables() {
                 CHECK(
                     params->subset_config[s][j]
                     == nyav2::wiener_ns_taps_present[static_cast<size_t>(chroma)]
-                                                      [static_cast<size_t>(s)]
-                                                      [static_cast<size_t>(j)]
+                                                    [static_cast<size_t>(s)][static_cast<size_t>(j)]
                 );
             }
         }

@@ -241,8 +241,7 @@ void sad_grid_row_matches_sad(std::mt19937& rng) {
 
 void table_matches_scalar(std::mt19937& rng) {
     for (size_t level = 0; level < nyav2::cpu_level_count; ++level) {
-        nyav2::KernelTable const& table =
-            nyav2::kernel_table(static_cast<nyav2::CpuLevel>(level));
+        nyav2::KernelTable const& table = nyav2::kernel_table(static_cast<nyav2::CpuLevel>(level));
         CHECK(table.sad_grid != nullptr);
         CHECK(table.downsample_2x2 != nullptr);
         for (BitDepth const depth : {BitDepth::Eight, BitDepth::Ten}) {

@@ -281,8 +281,7 @@ void check_variance(std::mt19937& rng) {
                         static_cast<int>(b.stride),
                         &expected_sse
                     );
-                    nyav2::VarianceResult const got =
-                        nyav2::variance(a.view(), b.view(), depth);
+                    nyav2::VarianceResult const got = nyav2::variance(a.view(), b.view(), depth);
                     CHECK(got.variance == expected_variance);
                     CHECK(got.sse == expected_sse);
                 }

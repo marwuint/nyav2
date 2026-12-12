@@ -148,8 +148,8 @@ struct BlockCase {
     }
 
     [[nodiscard]] bool uses_tcq() const {
-        return allow_tcq && plane == 0 && !lossless
-               && nyav2::tx_class(tx_type) == TxClass::Class2d && !nyav2::uses_fsc(view());
+        return allow_tcq && plane == 0 && !lossless && nyav2::tx_class(tx_type) == TxClass::Class2d
+               && !nyav2::uses_fsc(view());
     }
 };
 
@@ -375,8 +375,7 @@ int random_level(std::mt19937& rng, int32_t const max_level) {
 // Fills `b.coeffs` with one of several shapes, then makes the block codable: an intra luma
 // block whose only coefficient is the first must be DCT_DCT, and a hidden DC parity must match.
 void fill_coeffs(std::mt19937& rng, BlockCase& b, int const shape, int32_t const max_level) {
-    auto const n =
-        static_cast<size_t>(nyav2::txb_width(b.tx_size) * nyav2::txb_height(b.tx_size));
+    auto const n = static_cast<size_t>(nyav2::txb_width(b.tx_size) * nyav2::txb_height(b.tx_size));
     b.coeffs.assign(n, 0);
     auto const scan = nyav2::scan_order(b.tx_size, b.tx_type).scan;
     auto const set = [&](size_t const c) {
@@ -652,8 +651,7 @@ void check_all_sizes_types_planes(AvmState& avm, Coverage& cov) {
     std::mt19937 rng(20261209);
     for (size_t s = 0; s < nyav2::tx_size_count; ++s) {
         for (int plane = 0; plane < 3; ++plane) {
-            for (int map_type = 0; map_type < static_cast<int>(nyav2::tx_type_count);
-                 ++map_type) {
+            for (int map_type = 0; map_type < static_cast<int>(nyav2::tx_type_count); ++map_type) {
                 for (bool const is_inter : {false, true}) {
                     std::vector<BlockCase> blocks;
                     blocks.push_back(random_block(
@@ -696,8 +694,7 @@ std::set<std::tuple<int, int, int>> reachable_size_class_plane(AvmState& avm) {
     std::set<std::tuple<int, int, int>> reachable;
     for (size_t s = 0; s < nyav2::tx_size_count; ++s) {
         for (int plane = 0; plane < 3; ++plane) {
-            for (int map_type = 0; map_type < static_cast<int>(nyav2::tx_type_count);
-                 ++map_type) {
+            for (int map_type = 0; map_type < static_cast<int>(nyav2::tx_type_count); ++map_type) {
                 for (bool const is_inter : {false, true}) {
                     BlockCase b;
                     b.tx_size = static_cast<TxSize>(s);

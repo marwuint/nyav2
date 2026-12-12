@@ -361,11 +361,9 @@ struct MhccpReference {
 // Spec 7.13.2.1: the extent of the reference and CflRef[0]. `luma` is the luma plane in
 // picture coordinates, reconstructed in the block and wherever the place says a neighbour is.
 // AVM: mhccp_implicit_fetch_neighbor_luma.
-void mhccp_luma_reference(
-    ConstPlaneView luma,
-    MhccpPlace const& place,
-    MhccpReference& out
-) NY_PRE(is_valid(place));
+void mhccp_luma_reference(ConstPlaneView luma, MhccpPlace const& place, MhccpReference& out) NY_PRE(
+    is_valid(place)
+);
 
 // Spec 7.13.2.1: CflRef[plane] of the chroma plane `chroma`, in picture coordinates, for the
 // `reference` of mhccp_luma_reference; written only where i < CflAbove or j < CflLeft. AVM:

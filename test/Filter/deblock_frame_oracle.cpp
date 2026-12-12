@@ -727,8 +727,7 @@ class Case {
                 b.lossless = lossless_[static_cast<size_t>(m.segment)];
             }
         }
-        (tree == 0 ? cov_.luma_block_sizes : cov_.chroma_block_sizes)
-            .insert(nyav2::to_index(size));
+        (tree == 0 ? cov_.luma_block_sizes : cov_.chroma_block_sizes).insert(nyav2::to_index(size));
     }
 
     void set_final_qindex(MB_MODE_INFO& mbmi, int const qindex) const {

@@ -546,12 +546,7 @@ void check_warp(
     nyav2::warp_predict(
         ref0.coded(),
         model,
-        nyav2::WarpTarget{
-            .pred = view(pred0, first),
-            .x = first.x,
-            .y = first.y,
-            .sub = first.sub
-        },
+        nyav2::WarpTarget{.pred = view(pred0, first), .x = first.x, .y = first.y, .sub = first.sub},
         {},
         boxes,
         nyav2::inter_rounding(depth, true)

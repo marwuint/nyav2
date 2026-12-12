@@ -189,12 +189,9 @@ void predict_h(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDept
 );
 
 // Paeth. Reads the sample above-left of the block, `above[-1]` (AVM's above[-1]).
-void predict_paeth(
-    PlaneView dst,
-    ConstIntraEdge above,
-    ConstIntraEdge left,
-    BitDepth depth
-) NY_PRE(intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left));
+void predict_paeth(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
+    intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left)
+);
 
 // Smooth (AV2 blend of vertical and horizontal ramps).
 void predict_smooth(
@@ -249,12 +246,9 @@ void predict_v(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDept
 void predict_h(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
     intra_predictor_args_valid(IntraPredictor::H, dst, above, left)
 );
-void predict_paeth(
-    PlaneView dst,
-    ConstIntraEdge above,
-    ConstIntraEdge left,
-    BitDepth depth
-) NY_PRE(intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left));
+void predict_paeth(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
+    intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left)
+);
 void predict_smooth(
     PlaneView dst,
     ConstIntraEdge above,
@@ -281,12 +275,9 @@ void predict_smooth_h(
 // than 32 samples run the AVX2 ones.
 namespace avx512 {
 
-void predict_paeth(
-    PlaneView dst,
-    ConstIntraEdge above,
-    ConstIntraEdge left,
-    BitDepth depth
-) NY_PRE(intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left));
+void predict_paeth(PlaneView dst, ConstIntraEdge above, ConstIntraEdge left, BitDepth depth) NY_PRE(
+    intra_predictor_args_valid(IntraPredictor::Paeth, dst, above, left)
+);
 void predict_smooth(
     PlaneView dst,
     ConstIntraEdge above,

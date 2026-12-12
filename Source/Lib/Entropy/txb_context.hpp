@@ -340,10 +340,12 @@ txb_ctx(BlockSize plane_bsize, TxSize tx_size, int plane, NeighbourContexts cons
 // caller picks with `lf_limits`; the precondition checks it). Spec 8.3.2 `coeff_base`. AVM:
 // get_lower_levels_ctx, get_lower_levels_lf_ctx, get_lower_levels_ctx_chroma,
 // get_lower_levels_lf_ctx_chroma. AVM's 2D-only decoder shortcuts compute the same values.
-[[nodiscard]] int
-base_ctx(std::span<uint8_t const> levels, int coeff_idx, int bwl, TxClass cls) NY_PRE(
-    covers_right_padded(levels, coeff_idx, bwl)
-) NY_PRE(!is_lf_coeff(coeff_idx, bwl, cls, 0));
+[[nodiscard]] int base_ctx(
+    std::span<uint8_t const> levels,
+    int coeff_idx,
+    int bwl,
+    TxClass cls
+) NY_PRE(covers_right_padded(levels, coeff_idx, bwl)) NY_PRE(!is_lf_coeff(coeff_idx, bwl, cls, 0));
 [[nodiscard]] int base_ctx_lf(
     std::span<uint8_t const> levels,
     int coeff_idx,
@@ -439,10 +441,14 @@ base_ctx_general(ScanPosition scan, BlockShape shape, std::span<uint8_t const> l
 // Context of a forward skip coded coefficient for the encoder's rate estimation: the
 // first-coded (`is_first`) context from the scan position, else `upper_levels_ctx_2d`. AVM:
 // get_upper_levels_ctx_general.
-[[nodiscard]] int
-upper_levels_ctx_general(bool is_first, int scan_idx, int bwl, int height, std::span<uint8_t const> levels, int coeff_idx) NY_PRE(
-    is_valid_bwl(bwl) && height >= 4 && scan_idx >= 0
-) NY_PRE(is_first || covers_left_padded(levels, coeff_idx, bwl));
+[[nodiscard]] int upper_levels_ctx_general(
+    bool is_first,
+    int scan_idx,
+    int bwl,
+    int height,
+    std::span<uint8_t const> levels,
+    int coeff_idx
+) NY_PRE(is_valid_bwl(bwl) && height >= 4 && scan_idx >= 0) NY_PRE(is_first || covers_left_padded(levels, coeff_idx, bwl));
 
 } // namespace nyav2
 

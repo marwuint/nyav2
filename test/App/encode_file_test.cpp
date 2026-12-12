@@ -392,8 +392,7 @@ void check_structure_options(OptionChecks& read) {
     CHECK(!read("--intra-edges", "auto").config.intra_edges);
     CHECK(!read("--cfl-filter", "auto").config.cfl_filter);
     CHECK(
-        read("--pred-structure", "ld").config.prediction_structure
-        == nyav2::StructureKind::LowDelay
+        read("--pred-structure", "ld").config.prediction_structure == nyav2::StructureKind::LowDelay
     );
     CHECK(read("--open-gop", "1").config.open_gop);
     CHECK(read("--cdf-averaging", "frames").config.cdf_averaging == nyav2::CdfAveraging::Frames);
@@ -405,9 +404,7 @@ void check_structure_options(OptionChecks& read) {
     CHECK(!read("--delta-q", "0").config.lookahead_tools.delta_q);
     CHECK(read("--aq", "1").config.lookahead_tools.aq);
     CHECK(read("--tpl-bounded", "1").config.lookahead_tools.tpl_bounded);
-    CHECK(
-        read("--aq-segments", "on").config.lookahead_tools.aq_segments == nyav2::AqSegments::On
-    );
+    CHECK(read("--aq-segments", "on").config.lookahead_tools.aq_segments == nyav2::AqSegments::On);
     CHECK(read("--chroma-q", "-6").config.decisions.offsets.v_ac == -6);
     CHECK(read("--q-deltas", "3,2,1,0,-1").config.decisions.offsets.y_dc == 3);
     CHECK(read("--qm", "1").config.decisions.qm);
@@ -473,19 +470,14 @@ void check_decision_options(OptionChecks& read) {
     CHECK(read("--lambda-trellis-luma", "180").config.tuning.lambda_trellis_luma[0] == 180);
     CHECK(read("--lambda-trellis-chroma", "180").config.tuning.lambda_trellis_chroma[0] == 180);
     CHECK(read("--policy", "full").config.decisions.policy == nyav2::PolicyKind::Full);
-    CHECK(
-        read("--map-fallback", "full").config.decisions.map_fallback == nyav2::PolicyKind::Full
-    );
-    CHECK(
-        read("--rate-model", "exact").config.decisions.rate_model == nyav2::RateModelKind::Exact
-    );
+    CHECK(read("--map-fallback", "full").config.decisions.map_fallback == nyav2::PolicyKind::Full);
+    CHECK(read("--rate-model", "exact").config.decisions.rate_model == nyav2::RateModelKind::Exact);
     CHECK(
         read("--coefficient-tool", "none").config.decisions.coefficient_tool
         == nyav2::CoefficientTool::None
     );
     CHECK(
-        read("--quantizer", "trellis").config.decisions.quantizer
-        == nyav2::QuantizerChoice::Trellis
+        read("--quantizer", "trellis").config.decisions.quantizer == nyav2::QuantizerChoice::Trellis
     );
     CHECK(read("--decision-map-in", "in").decision_map_input == "in");
     CHECK(read("--decision-map-out", "out").decision_map_output == "out");

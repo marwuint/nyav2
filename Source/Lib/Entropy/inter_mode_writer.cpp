@@ -1280,9 +1280,7 @@ void write_inter_frame_mode_info(Encoder& encoder, FrameContext& fc, InterBlockS
     write_block_filters(encoder, fc, block);
 
     if (block.use_intrabc) {
-        NY_ASSERT(
-            intrabc_syntax_codable(block.intrabc) && !block.intrabc.tools.morph_pred_allowed
-        );
+        NY_ASSERT(intrabc_syntax_codable(block.intrabc) && !block.intrabc.tools.morph_pred_allowed);
         write_intrabc_info(encoder, fc, block.intrabc);
     } else if (b.is_inter) {
         write_inter_block_mode_info(encoder, fc, b);

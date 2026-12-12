@@ -1285,9 +1285,8 @@ std::pair<Context, Frame> random_inter_references(Random& r, Sequence const& s) 
     }
     if (sw || (s.inter.explicit_ref_frame_map && r.coin())) {
         std::vector<uint8_t> slots;
-        int const count = candidates.empty() || r.one_in(12)
-                              ? 0
-                              : r.range(1, std::min(nyav2::refs_per_frame, n));
+        int const count =
+            candidates.empty() || r.one_in(12) ? 0 : r.range(1, std::min(nyav2::refs_per_frame, n));
         for (int i = 0; i < count; ++i) {
             slots.push_back(r.pick<uint8_t>(candidates));
         }
@@ -2303,7 +2302,7 @@ class AvmDecoder {
             gm = default_warp_params;
             nyav2::WarpParams const& params = ref.saved_gm_params[i];
             std::ranges::copy(params, gm.wmmat);
-            gm.wmtype = params == nyav2::default_warp_params              ? IDENTITY
+            gm.wmtype = params == nyav2::default_warp_params                ? IDENTITY
                         : params[2] == params[5] && params[3] == -params[4] ? ROTZOOM
                                                                             : AFFINE;
             gm.invalid = 0;
@@ -2842,8 +2841,7 @@ void compare_frame(Sequence const& s, Context const& ctx, Frame const& f, AV2Dec
                 int const count = nyav2::wiener_ns_coeff_count(plane > 0);
                 for (int c = 0; c < std::min<int>(filters->num_classes, rst.num_filter_classes);
                      ++c) {
-                    nyav2::WienerNsFrameClass const& cls =
-                        filters->classes[static_cast<size_t>(c)];
+                    nyav2::WienerNsFrameClass const& cls = filters->classes[static_cast<size_t>(c)];
                     same(
                         "frame filter match index",
                         cls.match_index,
@@ -4219,8 +4217,7 @@ void bru_inactive(Sequence& s, Context& ctx, Frame& f) {
 void with_global_motion(Sequence& s, Context& ctx, Frame& f) {
     s.inter.enable_global_motion = true;
     inter_base(s, ctx, f);
-    f.inter->global_motion =
-        nyav2::GlobalMotionParams{.our_ref = 0, .their_ref = 0, .models = {}};
+    f.inter->global_motion = nyav2::GlobalMotionParams{.our_ref = 0, .their_ref = 0, .models = {}};
 }
 
 // Luma frame filters copied from the inter frame at 12.

@@ -92,8 +92,7 @@ void check_filter_params(bool is_uv) {
         CHECK(mine.taps2[i].pos == avm_config.config2[i][NONSEP_BUF_POS]);
     }
 
-    std::span<nyav2::WienerNsCoeffRange const> const ranges =
-        nyav2::wienerns_coeff_ranges(is_uv);
+    std::span<nyav2::WienerNsCoeffRange const> const ranges = nyav2::wienerns_coeff_ranges(is_uv);
     CHECK(static_cast<int>(ranges.size()) == avm.ncoeffs);
     for (size_t i = 0; i < ranges.size(); ++i) {
         CHECK(ranges[i].bits == avm.coeffs[i][WIENERNS_BIT_ID]);
@@ -635,8 +634,7 @@ struct Region {
 
 void fill_region(Region& region, BitDepth depth, int variant, std::mt19937& rng) {
     Sample const peak = nyav2::max_sample(depth);
-    int const bits =
-        (static_cast<int>(rng() % static_cast<unsigned>(nyav2::bit_count(depth)))) + 1;
+    int const bits = (static_cast<int>(rng() % static_cast<unsigned>(nyav2::bit_count(depth)))) + 1;
     auto const level = static_cast<int>(rng() % (static_cast<unsigned>(peak) + 1U));
     int const slope = static_cast<int>(rng() % 5U);
     for (size_t i = 0; i < region.plane.size(); ++i) {

@@ -91,9 +91,9 @@ struct SecondaryTxBlock {
 // coefficient is 0. Returns the energy of the secondary coefficients, scaled like the
 // primary transform's (AVM `sec_tx_sse`). AVM: av2_fwd_stxfm.
 int64_t
-forward_secondary_block(std::span<int> coeffs, SecondaryTxBlock const& block, std::span<int16_t const> scan, SecondaryKernels const& kernels = {}) NY_PRE(is_valid(block)) NY_PRE(
-    coeffs.size() >= stx_block_area(block.tx_size)
-) NY_PRE(scan.size() >= stx_block_area(block.tx_size));
+forward_secondary_block(std::span<int> coeffs, SecondaryTxBlock const& block, std::span<int16_t const> scan, SecondaryKernels const& kernels = {}) NY_PRE(
+    is_valid(block)
+) NY_PRE(coeffs.size() >= stx_block_area(block.tx_size)) NY_PRE(scan.size() >= stx_block_area(block.tx_size));
 
 // The same out of place: reads `primary`, writes only the first `stx_coded_count` scan
 // positions of `secondary`, so a caller that keeps the rest of `secondary` zero (and clears
@@ -110,8 +110,8 @@ int64_t forward_secondary_block(
 
 // AV2 spec 7.15.3: inverse secondary transform in place, on dequantized coefficients whose end
 // of block is at most `stx_coded_count`. AVM: av2_inv_stxfm.
-void inverse_secondary_block(std::span<int> coeffs, SecondaryTxBlock const& block, std::span<int16_t const> scan, SecondaryKernels const& kernels = {}) NY_PRE(is_valid(block)) NY_PRE(
-    coeffs.size() >= stx_block_area(block.tx_size)
-) NY_PRE(scan.size() >= stx_block_area(block.tx_size));
+void inverse_secondary_block(std::span<int> coeffs, SecondaryTxBlock const& block, std::span<int16_t const> scan, SecondaryKernels const& kernels = {}) NY_PRE(
+    is_valid(block)
+) NY_PRE(coeffs.size() >= stx_block_area(block.tx_size)) NY_PRE(scan.size() >= stx_block_area(block.tx_size));
 
 } // namespace nyav2

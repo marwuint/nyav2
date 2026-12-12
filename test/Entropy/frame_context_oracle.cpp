@@ -84,8 +84,7 @@ static_assert(
     offsetof(nyav2::SegmentationProbs, tree_cdf) == offsetof(struct segmentation_probs, tree_cdf)
 );
 static_assert(
-    offsetof(nyav2::SegmentationProbs, tree_cdf1)
-    == offsetof(struct segmentation_probs, tree_cdf1)
+    offsetof(nyav2::SegmentationProbs, tree_cdf1) == offsetof(struct segmentation_probs, tree_cdf1)
 );
 static_assert(
     offsetof(nyav2::SegmentationProbs, spatial_pred_seg_cdf)
@@ -99,9 +98,7 @@ static_assert(
     offsetof(nyav2::SegmentationProbs, seg_id_ext_flag_cdf)
     == offsetof(struct segmentation_probs, seg_id_ext_flag_cdf)
 );
-static_assert(
-    offsetof(nyav2::FrameContext, txb_skip_cdf) == offsetof(FRAME_CONTEXT, txb_skip_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, txb_skip_cdf) == offsetof(FRAME_CONTEXT, txb_skip_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, v_txb_skip_cdf) == offsetof(FRAME_CONTEXT, v_txb_skip_cdf)
 );
@@ -141,15 +138,12 @@ static_assert(
     offsetof(nyav2::FrameContext, coeff_base_cdf) == offsetof(FRAME_CONTEXT, coeff_base_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, coeff_base_eob_cdf)
-    == offsetof(FRAME_CONTEXT, coeff_base_eob_cdf)
+    offsetof(nyav2::FrameContext, coeff_base_eob_cdf) == offsetof(FRAME_CONTEXT, coeff_base_eob_cdf)
 );
 static_assert(
     offsetof(nyav2::FrameContext, coeff_br_lf_cdf) == offsetof(FRAME_CONTEXT, coeff_br_lf_cdf)
 );
-static_assert(
-    offsetof(nyav2::FrameContext, coeff_br_cdf) == offsetof(FRAME_CONTEXT, coeff_br_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, coeff_br_cdf) == offsetof(FRAME_CONTEXT, coeff_br_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, coeff_base_lf_uv_cdf)
     == offsetof(FRAME_CONTEXT, coeff_base_lf_uv_cdf)
@@ -179,8 +173,7 @@ static_assert(
     offsetof(nyav2::FrameContext, coeff_br_cdf_idtx) == offsetof(FRAME_CONTEXT, coeff_br_cdf_idtx)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, coeff_base_bob_cdf)
-    == offsetof(FRAME_CONTEXT, coeff_base_bob_cdf)
+    offsetof(nyav2::FrameContext, coeff_base_bob_cdf) == offsetof(FRAME_CONTEXT, coeff_base_bob_cdf)
 );
 static_assert(
     offsetof(nyav2::FrameContext, coeff_base_ph_cdf) == offsetof(FRAME_CONTEXT, coeff_base_ph_cdf)
@@ -198,9 +191,7 @@ static_assert(
     == offsetof(FRAME_CONTEXT, is_warpmv_or_warp_newmv_cdf)
 );
 static_assert(offsetof(nyav2::FrameContext, drl_cdf) == offsetof(FRAME_CONTEXT, drl_cdf));
-static_assert(
-    offsetof(nyav2::FrameContext, skip_drl_cdf) == offsetof(FRAME_CONTEXT, skip_drl_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, skip_drl_cdf) == offsetof(FRAME_CONTEXT, skip_drl_cdf));
 static_assert(offsetof(nyav2::FrameContext, tip_drl_cdf) == offsetof(FRAME_CONTEXT, tip_drl_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, refinemv_flag_cdf) == offsetof(FRAME_CONTEXT, refinemv_flag_cdf)
@@ -304,16 +295,14 @@ static_assert(
     offsetof(nyav2::FrameContext, tip_pred_mode_cdf) == offsetof(FRAME_CONTEXT, tip_pred_mode_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, palette_y_size_cdf)
-    == offsetof(FRAME_CONTEXT, palette_y_size_cdf)
+    offsetof(nyav2::FrameContext, palette_y_size_cdf) == offsetof(FRAME_CONTEXT, palette_y_size_cdf)
 );
 static_assert(
     offsetof(nyav2::FrameContext, palette_uv_size_cdf)
     == offsetof(FRAME_CONTEXT, palette_uv_size_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, identity_row_cdf_y)
-    == offsetof(FRAME_CONTEXT, identity_row_cdf_y)
+    offsetof(nyav2::FrameContext, identity_row_cdf_y) == offsetof(FRAME_CONTEXT, identity_row_cdf_y)
 );
 static_assert(
     offsetof(nyav2::FrameContext, identity_row_cdf_uv)
@@ -324,8 +313,7 @@ static_assert(
     == offsetof(FRAME_CONTEXT, palette_y_color_index_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, palette_y_mode_cdf)
-    == offsetof(FRAME_CONTEXT, palette_y_mode_cdf)
+    offsetof(nyav2::FrameContext, palette_y_mode_cdf) == offsetof(FRAME_CONTEXT, palette_y_mode_cdf)
 );
 static_assert(
     offsetof(nyav2::FrameContext, palette_uv_mode_cdf)
@@ -364,12 +352,9 @@ static_assert(
     == offsetof(FRAME_CONTEXT, lossless_inter_tx_type_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, comp_group_idx_cdf)
-    == offsetof(FRAME_CONTEXT, comp_group_idx_cdf)
+    offsetof(nyav2::FrameContext, comp_group_idx_cdf) == offsetof(FRAME_CONTEXT, comp_group_idx_cdf)
 );
-static_assert(
-    offsetof(nyav2::FrameContext, bru_mode_cdf) == offsetof(FRAME_CONTEXT, bru_mode_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, bru_mode_cdf) == offsetof(FRAME_CONTEXT, bru_mode_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, skip_mode_cdfs) == offsetof(FRAME_CONTEXT, skip_mode_cdfs)
 );
@@ -424,8 +409,7 @@ static_assert(
     == offsetof(FRAME_CONTEXT, wienerns_uv_sym_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, wienerns_4part_cdf)
-    == offsetof(FRAME_CONTEXT, wienerns_4part_cdf)
+    offsetof(nyav2::FrameContext, wienerns_4part_cdf) == offsetof(FRAME_CONTEXT, wienerns_4part_cdf)
 );
 static_assert(
     offsetof(nyav2::FrameContext, pc_wiener_restore_cdf)
@@ -435,22 +419,18 @@ static_assert(
     offsetof(nyav2::FrameContext, mrl_index_cdf) == offsetof(FRAME_CONTEXT, mrl_index_cdf)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, multi_line_mrl_cdf)
-    == offsetof(FRAME_CONTEXT, multi_line_mrl_cdf)
+    offsetof(nyav2::FrameContext, multi_line_mrl_cdf) == offsetof(FRAME_CONTEXT, multi_line_mrl_cdf)
 );
 static_assert(offsetof(nyav2::FrameContext, dpcm_cdf) == offsetof(FRAME_CONTEXT, dpcm_cdf));
 static_assert(
-    offsetof(nyav2::FrameContext, dpcm_vert_horz_cdf)
-    == offsetof(FRAME_CONTEXT, dpcm_vert_horz_cdf)
+    offsetof(nyav2::FrameContext, dpcm_vert_horz_cdf) == offsetof(FRAME_CONTEXT, dpcm_vert_horz_cdf)
 );
 static_assert(offsetof(nyav2::FrameContext, dpcm_uv_cdf) == offsetof(FRAME_CONTEXT, dpcm_uv_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, dpcm_uv_vert_horz_cdf)
     == offsetof(FRAME_CONTEXT, dpcm_uv_vert_horz_cdf)
 );
-static_assert(
-    offsetof(nyav2::FrameContext, fsc_mode_cdf) == offsetof(FRAME_CONTEXT, fsc_mode_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, fsc_mode_cdf) == offsetof(FRAME_CONTEXT, fsc_mode_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, cfl_mhccp_cdf) == offsetof(FRAME_CONTEXT, cfl_mhccp_cdf)
 );
@@ -472,9 +452,7 @@ static_assert(
 );
 static_assert(offsetof(nyav2::FrameContext, uv_mode_cdf) == offsetof(FRAME_CONTEXT, uv_mode_cdf));
 static_assert(offsetof(nyav2::FrameContext, cfl_cdf) == offsetof(FRAME_CONTEXT, cfl_cdf));
-static_assert(
-    offsetof(nyav2::FrameContext, do_split_cdf) == offsetof(FRAME_CONTEXT, do_split_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, do_split_cdf) == offsetof(FRAME_CONTEXT, do_split_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, do_square_split_cdf)
     == offsetof(FRAME_CONTEXT, do_square_split_cdf)
@@ -529,9 +507,7 @@ static_assert(
     offsetof(nyav2::FrameContext, inter_ext_tx_short_side_cdf)
     == offsetof(FRAME_CONTEXT, inter_ext_tx_short_side_cdf)
 );
-static_assert(
-    offsetof(nyav2::FrameContext, cfl_sign_cdf) == offsetof(FRAME_CONTEXT, cfl_sign_cdf)
-);
+static_assert(offsetof(nyav2::FrameContext, cfl_sign_cdf) == offsetof(FRAME_CONTEXT, cfl_sign_cdf));
 static_assert(
     offsetof(nyav2::FrameContext, cfl_alpha_cdf) == offsetof(FRAME_CONTEXT, cfl_alpha_cdf)
 );
@@ -545,8 +521,7 @@ static_assert(
     == offsetof(FRAME_CONTEXT, most_probable_stx_set_cdf_ADST_ADST)
 );
 static_assert(
-    offsetof(nyav2::FrameContext, pb_mv_mpp_flag_cdf)
-    == offsetof(FRAME_CONTEXT, pb_mv_mpp_flag_cdf)
+    offsetof(nyav2::FrameContext, pb_mv_mpp_flag_cdf) == offsetof(FRAME_CONTEXT, pb_mv_mpp_flag_cdf)
 );
 static_assert(
     offsetof(nyav2::FrameContext, pb_mv_precision_cdf)

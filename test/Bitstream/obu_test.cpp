@@ -53,11 +53,7 @@ void check_known_bytes() {
 
     // Extension byte: mlayer 5, xlayer 9.
     out.clear();
-    nyav2::write_obu(
-        out,
-        ObuHeader{.type = ObuType::Padding, .mlayer_id = 5, .xlayer_id = 9},
-        {}
-    );
+    nyav2::write_obu(out, ObuHeader{.type = ObuType::Padding, .mlayer_id = 5, .xlayer_id = 9}, {});
     CHECK((out == std::vector<uint8_t>{0x02, 0xE4, 0xA9}));
 }
 

@@ -13,12 +13,7 @@ constexpr auto make_cdf4() {
     return nyav2::make_cdf<4>({8000, 16000, 24000}, nyav2::para_rates(4, 0, 0, 0));
 }
 
-void encode_some(
-    nyav2::RangeEncoder& enc,
-    nyav2::Cdf<4>& cdf,
-    int const first,
-    int const count
-) {
+void encode_some(nyav2::RangeEncoder& enc, nyav2::Cdf<4>& cdf, int const first, int const count) {
     for (int i = first; i < first + count; ++i) {
         enc.encode_symbol(i % 4, cdf, 4);
         enc.encode_bool(i % 3 == 0, 12000);

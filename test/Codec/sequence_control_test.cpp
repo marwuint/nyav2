@@ -465,8 +465,7 @@ void carries_the_rate_control_settings() {
 // A tuning value replaces the measured one of its class of pictures and no other, and one out
 // of range is an error.
 void tuning_replaces_single_table_values() {
-    for (auto const kind :
-         {nyav2::StructureKind::RandomAccess, nyav2::StructureKind::LowDelay}) {
+    for (auto const kind : {nyav2::StructureKind::RandomAccess, nyav2::StructureKind::LowDelay}) {
         EncoderConfig config = valid();
         config.prediction_structure = kind;
         auto const measured = SequenceControl::create(config);

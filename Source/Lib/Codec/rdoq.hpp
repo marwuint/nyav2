@@ -218,8 +218,7 @@ RdoqResult round_levels(RdoqBlock const& block, QuantOutput const& out) NY_PRE(
 
 // The same, and the step and scaled value of every coefficient are left in `work` for a search
 // of the block that follows (`RdoqFacts::InWorkspace`).
-RdoqResult
-round_levels(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out) NY_PRE(
+RdoqResult round_levels(RdoqBlock const& block, RdoqWorkspace& work, QuantOutput const& out) NY_PRE(
     rdoq_block_valid(block)
 ) NY_PRE(out.qcoeff.size() == block.coeff.size()) NY_PRE(out.dqcoeff.size() == block.coeff.size());
 

@@ -262,8 +262,7 @@ struct Sampling {
         if (s.partition == PartitionType::None || coin(rng, stop_percent)) {
             return nyav2::is_codable(s) ? std::optional{s} : std::nullopt;
         }
-        nyav2::PartitionChildren const parts =
-            nyav2::partition_children(s.partition, block.size);
+        nyav2::PartitionChildren const parts = nyav2::partition_children(s.partition, block.size);
         std::array<size_t, 4> inside{};
         size_t inside_count = 0;
         for (size_t i = 0; i < parts.size(); ++i) {
@@ -900,9 +899,8 @@ struct TxTypeCase {
     while (true) {
         nyav2::TxTypeSyntax s;
         nyav2::TxTypeContext& ctx = s.context;
-        ctx.tx_size = static_cast<nyav2::TxSize>(
-            detail::below(rng, static_cast<int>(nyav2::tx_size_count))
-        );
+        ctx.tx_size =
+            static_cast<nyav2::TxSize>(detail::below(rng, static_cast<int>(nyav2::tx_size_count)));
         ctx.is_inter = detail::coin(rng, 45);
         ctx.lossless = detail::coin(rng, 8);
         ctx.fsc_mode = !ctx.is_inter && detail::coin(rng, 8);
@@ -919,10 +917,8 @@ struct TxTypeCase {
         if (nyav2::secondary_tx_coded(ctx, s.tx_type, eob)) {
             s.sec_tx_type = detail::coin(rng, 30) ? 0 : detail::below(rng, 4);
             if (s.sec_tx_type != 0 && !ctx.is_inter) {
-                s.most_probable_stx_set = detail::below(
-                    rng,
-                    nyav2::most_probable_stx_set_count(ctx.tx_size, s.tx_type)
-                );
+                s.most_probable_stx_set =
+                    detail::below(rng, nyav2::most_probable_stx_set_count(ctx.tx_size, s.tx_type));
             }
         }
         if (nyav2::is_codable(s, eob)) {

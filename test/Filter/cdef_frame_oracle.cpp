@@ -349,9 +349,9 @@ void setup_mode_info(AvmFrame& avm, Spec const& spec, ModeInfo const& mode) {
     int const units_cols = nyav2::cdef_unit_cols(mode.mi_cols);
     for (int ur = 0; ur < nyav2::cdef_unit_rows(mode.mi_rows); ++ur) {
         for (int uc = 0; uc < units_cols; ++uc) {
-            size_t const corner = (static_cast<size_t>(ur * nyav2::cdef_unit_mi)
-                                   * static_cast<size_t>(mode.mi_cols))
-                                  + static_cast<size_t>(uc * nyav2::cdef_unit_mi);
+            size_t const corner =
+                (static_cast<size_t>(ur * nyav2::cdef_unit_mi) * static_cast<size_t>(mode.mi_cols))
+                + static_cast<size_t>(uc * nyav2::cdef_unit_mi);
             int const idx = mode.unit_idx
                                 [(static_cast<size_t>(ur) * static_cast<size_t>(units_cols))
                                  + static_cast<size_t>(uc)];
@@ -893,9 +893,9 @@ void check_search(
         std::vector<uint64_t> want_chroma(units * nyav2::cdef_block_classes, 0);
         for (int r = 0; r < mode.mi_rows; r += 2) {
             for (int c = 0; c < mode.mi_cols; c += 2) {
-                size_t const unit = (static_cast<size_t>(r / nyav2::cdef_unit_mi)
-                                     * static_cast<size_t>(unit_cols))
-                                    + static_cast<size_t>(c / nyav2::cdef_unit_mi);
+                size_t const unit =
+                    (static_cast<size_t>(r / nyav2::cdef_unit_mi) * static_cast<size_t>(unit_cols))
+                    + static_cast<size_t>(c / nyav2::cdef_unit_mi);
                 size_t const slot = (unit * nyav2::cdef_block_classes)
                                     + (block_facts(mode, r, c).all_skip ? 1U : 0U);
                 want_luma[slot] += block_error(filtered[0], target[0], c * 4, r * 4, 8, 8);

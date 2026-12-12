@@ -104,9 +104,7 @@ Geometry geometry_of(TxSize const size) {
 
 // Right padded layout, exactly the documented minimum size.
 std::vector<uint8_t> right_padded_levels(Geometry const& g, std::mt19937& rng) {
-    std::vector<uint8_t> levels(
-        static_cast<size_t>((g.height + nyav2::tx_pad_bottom) * g.stride)
-    );
+    std::vector<uint8_t> levels(static_cast<size_t>((g.height + nyav2::tx_pad_bottom) * g.stride));
     for (int row = 0; row < g.height; ++row) {
         for (int col = 0; col < g.width; ++col) {
             levels[static_cast<size_t>(row * g.stride + col)] = random_level(rng);

@@ -101,9 +101,7 @@ class Picture {
 
     // Visible area of a plane.
     [[nodiscard]] PlaneView plane(int index) NY_PRE(index >= 0 && index < plane_count());
-    [[nodiscard]] ConstPlaneView plane(int index) const NY_PRE(
-        index >= 0 && index < plane_count()
-    );
+    [[nodiscard]] ConstPlaneView plane(int index) const NY_PRE(index >= 0 && index < plane_count());
 
     // Coded area of a plane: the visible area rounded up to a multiple of 8 in luma units.
     [[nodiscard]] PlaneView coded_plane(int index) NY_PRE(index >= 0 && index < plane_count());

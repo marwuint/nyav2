@@ -429,9 +429,7 @@ void restore_region(
         copy_block(dst, plane.cdef.subview(x0, y0, width, height));
         return;
     }
-    NY_ASSERT(
-        unit.type == RestorationType::PcWiener || unit.type == RestorationType::WienerNonsep
-    );
+    NY_ASSERT(unit.type == RestorationType::PcWiener || unit.type == RestorationType::WienerNonsep);
     LrPlaneParams const& params = frame.params.planes[static_cast<size_t>(plane.index)];
     BitDepth const depth = frame.params.depth;
     PlaneView const source = padded_view(scratch.source, width, height, region_border);

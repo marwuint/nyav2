@@ -39,8 +39,7 @@ void frames_each_tile_but_the_last_with_its_size() {
     }
     nyav2::SequenceHeader const header =
         nyav2::make_sequence_header(*sequence, false, nyav2::CflFilter::Default, {});
-    nyav2::FrameHeader const frame =
-        nyav2::make_key_frame_header(*sequence, header, 100, 0, {});
+    nyav2::FrameHeader const frame = nyav2::make_key_frame_header(*sequence, header, 100, 0, {});
     auto const* const spacing = std::get_if<nyav2::ExplicitTileSpacing>(&frame.tile_info.spacing);
     CHECK(spacing != nullptr);
     if (spacing != nullptr) {

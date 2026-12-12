@@ -549,8 +549,7 @@ Frame random_frame(Rng& rng) {
     t.per_block_precision = t.frame_precision >= MvPrecision::HalfPel && coin(rng, 70);
     t.max_drl_bits = 1 + below(rng, nyav2::max_ref_mv_stack_size - 1);
     if (coin(rng, 30)) {
-        t.interpolation_filter =
-            static_cast<InterpFilter>(below(rng, nyav2::interp_filter_count));
+        t.interpolation_filter = static_cast<InterpFilter>(below(rng, nyav2::interp_filter_count));
     }
     t.segmentation_update_map = !it.segmentation_enabled || coin(rng, 75);
     t.segmentation_temporal_update = t.segmentation_update_map && coin(rng);
@@ -1779,9 +1778,8 @@ void random_inter_modes(Rng& rng, Frame const& f, Avm& avm, Case& k, Coverage& c
     if (compound && !early_type) {
         if (t.enable_masked_compound && !nyav2::thin_block(size) && coin(rng)) {
             in.comp_group_idx = 1;
-            in.compound_type = nyav2::wedge_allowed(size) && coin(rng)
-                                   ? CompoundType::Wedge
-                                   : CompoundType::DiffWeighted;
+            in.compound_type = nyav2::wedge_allowed(size) && coin(rng) ? CompoundType::Wedge
+                                                                       : CompoundType::DiffWeighted;
             if (in.compound_type == CompoundType::Wedge) {
                 random_wedge(rng, in.wedge_index);
                 in.wedge_sign = coin(rng);
@@ -1805,8 +1803,7 @@ void random_inter_modes(Rng& rng, Frame const& f, Avm& avm, Case& k, Coverage& c
 
     // The interpolation filter.
     in.interp_filter = InterpFilter::EightTap;
-    if (ib.skip_mode || in.use_optflow || in.use_refinemv
-        || in.ref_frames[0] == nyav2::tip_frame) {
+    if (ib.skip_mode || in.use_optflow || in.use_refinemv || in.ref_frames[0] == nyav2::tip_frame) {
         in.interp_filter = InterpFilter::EightTapSharp;
     } else if (t.interpolation_filter) {
         in.interp_filter = *t.interpolation_filter;
@@ -1834,8 +1831,7 @@ void random_intrabc(Rng& rng, Frame const& f, Case& k, std::vector<size_t> const
         Cell const& cell = *k.cells[npos[i]];
         morphs[i] = cell.intra.intrabc && cell.morph_pred;
     }
-    s.morph_context =
-        nyav2::morph_pred_context(std::span<bool const>(morphs.data(), npos.size()));
+    s.morph_context = nyav2::morph_pred_context(std::span<bool const>(morphs.data(), npos.size()));
     s.intrabc_mode = coin(rng, 30);
     s.ref_mv_idx = below(rng, s.tools.max_bvp_drl_bits + 1);
     bool const precision_coded = !s.intrabc_mode && !s.tools.force_integer_mv;
@@ -2645,8 +2641,7 @@ bool same_contexts(FrameContext const& ours, FRAME_CONTEXT const& theirs, int co
 // by block with AVM's av2_read_mode_info.
 void check_frame(Rng& rng, Avm& avm, Coverage& coverage, int const frame) {
     Frame const f = random_frame(rng);
-    int const max_qindex =
-        f.intra.bit_depth == nyav2::BitDepth::Eight ? MAXQ_8_BITS : MAXQ_10_BITS;
+    int const max_qindex = f.intra.bit_depth == nyav2::BitDepth::Eight ? MAXQ_8_BITS : MAXQ_10_BITS;
     FrameContext fc;
     nyav2::init_default(fc, below(rng, nyav2::max_base_qindex + 1), coin(rng));
     avm.set_frame(f, fc);

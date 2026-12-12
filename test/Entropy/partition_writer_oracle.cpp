@@ -568,12 +568,7 @@ void check_rules(Avm const& a, Case const& k) {
         int const square =
             partition_plane_context(xd, b.mi_row, b.mi_col, bsize, 0, SQUARE_SPLIT_CTX_MODE);
         if (nyav2::square_split_context(b.size, n) != square) {
-            mismatch(
-                "do_square_split context",
-                nyav2::square_split_context(b.size, n),
-                square,
-                k
-            );
+            mismatch("do_square_split context", nyav2::square_split_context(b.size, n), square, k);
         }
     }
     for (RectType const rt : {RectType::Horz, RectType::Vert}) {

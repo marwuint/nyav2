@@ -1330,7 +1330,7 @@ struct Digest {
     }
 };
 
-// Recorded from the searches of ticket 65 (the scalar trellis before ticket 67 restructured it).
+// Recorded from the searches of the scalar trellis before it was restructured.
 constexpr uint64_t expected_sweep_digest = 0x3f6c10efd69efb69;
 
 void check_sweep_digest() {
@@ -1378,7 +1378,6 @@ void check_sweep_digest() {
     );
     CHECK(digest.value == expected_sweep_digest);
 }
-
 
 } // namespace
 

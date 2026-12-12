@@ -88,8 +88,7 @@ void compare_tables() {
 // kernel row or column has an L1 norm of 4096 or more (2^19 * 2^12 = 2^31).
 void check_accumulator_headroom() {
     long worst = 0;
-    for (int size_class = nyav2::stx_size_4x4; size_class <= nyav2::stx_size_adst;
-         ++size_class) {
+    for (int size_class = nyav2::stx_size_4x4; size_class <= nyav2::stx_size_adst; ++size_class) {
         int const width = nyav2::stx_input_count(size_class);
         int const height = nyav2::stx_output_count(size_class);
         for (int set = 0; set < nyav2::stx_set_count(size_class); ++set) {

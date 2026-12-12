@@ -50,9 +50,9 @@ struct DirectionalStep {
 // Zone kernels with 2-tap interpolation at 1/32 sample.
 
 // AVM: av2_highbd_dr_prediction_z1_c. Reads above[0] to above[directional_max_base].
-void predict_directional_z1(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index) NY_PRE(is_intra_block_size(dst.width, dst.height)) NY_PRE(dx > 0) NY_PRE(
-    mrl_index >= 0 && mrl_index <= max_mrl_index
-) NY_PRE(above.lead >= 0 && above.end() > directional_max_base(dst.width, dst.height, mrl_index));
+void predict_directional_z1(PlaneView dst, ConstIntraEdge above, int dx, int mrl_index) NY_PRE(
+    is_intra_block_size(dst.width, dst.height)
+) NY_PRE(dx > 0) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(above.lead >= 0 && above.end() > directional_max_base(dst.width, dst.height, mrl_index));
 
 // AVM: av2_highbd_dr_prediction_z2_c. Reads above[-1 - mrl_index] to above[width - 1] and
 // left[-1 - mrl_index] to left[height - 1].
@@ -61,9 +61,9 @@ void predict_directional_z2(PlaneView dst, ConstIntraEdge above, ConstIntraEdge 
 ) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(above.lead > mrl_index && above.end() >= dst.width) NY_PRE(left.lead > mrl_index && left.end() >= dst.height);
 
 // AVM: av2_highbd_dr_prediction_z3_c. Reads left[0] to left[directional_max_base].
-void predict_directional_z3(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index) NY_PRE(is_intra_block_size(dst.width, dst.height)) NY_PRE(dy > 0) NY_PRE(
-    mrl_index >= 0 && mrl_index <= max_mrl_index
-) NY_PRE(left.lead >= 0 && left.end() > directional_max_base(dst.width, dst.height, mrl_index));
+void predict_directional_z3(PlaneView dst, ConstIntraEdge left, int dy, int mrl_index) NY_PRE(
+    is_intra_block_size(dst.width, dst.height)
+) NY_PRE(dy > 0) NY_PRE(mrl_index >= 0 && mrl_index <= max_mrl_index) NY_PRE(left.lead >= 0 && left.end() > directional_max_base(dst.width, dst.height, mrl_index));
 
 // Zone kernels with the 4-tap IDIF interpolation at 1/32 sample, clipped to `depth`.
 

@@ -657,7 +657,10 @@ def portability() -> int:
     return 1 if failures else 0
 
 
-LICENSE_MARKERS = ("BSD 3-Clause Clear License", "BSD 2 Clause License")
+LICENSE_MARKERS = (
+    "SPDX-License-Identifier: BSD-3-Clause-Clear",
+    "SPDX-License-Identifier: BSD-2-Clause",
+)
 
 
 def provenance() -> int:
@@ -667,7 +670,7 @@ def provenance() -> int:
         text = pathlib.Path(name).read_text(encoding="utf-8")
         if "Derived from " not in text:
             continue
-        if not any(m in text for m in LICENSE_MARKERS) or "Patent License 1.0" not in text:
+        if not any(m in text for m in LICENSE_MARKERS) or "// Copyright" not in text:
             print(f"{name}: derived file lacks the upstream license header", file=sys.stderr)
             failures += 1
     return 1 if failures else 0

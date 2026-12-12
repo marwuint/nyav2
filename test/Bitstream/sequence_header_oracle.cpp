@@ -203,8 +203,7 @@ void random_general(Random& r, Header& h) {
     do {
         h.profile = r.pick<Profile>(profiles);
     } while (!profile_allows(h.profile, h.chroma_format, h.layers.max_mlayer_count));
-    h.level_idx =
-        static_cast<uint8_t>(r.one_in(8) ? nyav2::max_parameters_level : r.range(0, 21));
+    h.level_idx = static_cast<uint8_t>(r.one_in(8) ? nyav2::max_parameters_level : r.range(0, 21));
     bool const tier_signaled = h.level_idx > 3 && !h.single_picture_header;
     h.tier = tier_signaled && r.coin() ? nyav2::Tier::High : nyav2::Tier::Main;
 

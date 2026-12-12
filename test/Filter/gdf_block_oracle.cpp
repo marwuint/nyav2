@@ -209,8 +209,7 @@ void check_tables() {
     }
     for (int k = 0; k < nyav2::gdf_inputs; ++k) {
         CHECK(
-            nyav2::gdf_vertical_masks[static_cast<size_t>(k)]
-            == gdf_guided_sample_vertical_masks[k]
+            nyav2::gdf_vertical_masks[static_cast<size_t>(k)] == gdf_guided_sample_vertical_masks[k]
         );
         CHECK(
             nyav2::gdf_horizontal_masks[static_cast<size_t>(k)]

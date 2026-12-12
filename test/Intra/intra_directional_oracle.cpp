@@ -356,19 +356,9 @@ int check_ibp_blend(AvmWeights const& avm_weights, std::mt19937& rng) {
                             ConstPlaneView const
                                 second_view(second.data(), second_stride, s.w, s.h);
                             if (z3) {
-                                nyav2::blend_ibp_z3(
-                                    ours_weights,
-                                    mode,
-                                    ours.view(s),
-                                    second_view
-                                );
+                                nyav2::blend_ibp_z3(ours_weights, mode, ours.view(s), second_view);
                             } else {
-                                nyav2::blend_ibp_z1(
-                                    ours_weights,
-                                    mode,
-                                    ours.view(s),
-                                    second_view
-                                );
+                                nyav2::blend_ibp_z1(ours_weights, mode, ours.view(s), second_view);
                             }
                             CHECK(ours.data == expected.data);
                             ++cases;
@@ -380,7 +370,6 @@ int check_ibp_blend(AvmWeights const& avm_weights, std::mt19937& rng) {
     }
     return cases;
 }
-
 
 } // namespace
 

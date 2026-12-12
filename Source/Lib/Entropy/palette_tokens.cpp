@@ -55,9 +55,9 @@ struct Position {
 
 // The spec's NS(n) for a value in 0 to n - 1: AVM write_uniform. `n` is at least 2.
 template<class Encoder>
-void write_uniform(Encoder& encoder, int const n, int const value) NY_PRE(
-    n >= 2 && n <= 8
-) NY_PRE(value >= 0 && value < n) {
+void write_uniform(Encoder& encoder, int const n, int const value) NY_PRE(n >= 2 && n <= 8) NY_PRE(
+    value >= 0 && value < n
+) {
     int const w = std::bit_width(static_cast<unsigned>(n)); // FloorLog2( n ) + 1
     int const m = static_cast<int>(1U << static_cast<unsigned>(w)) - n;
     if (value < m) {

@@ -331,9 +331,7 @@ struct SegmentPrediction {
 [[nodiscard]] int ccso_context(std::optional<bool> left);
 
 // 5.20.5.5 allow_fsc_intra.
-[[nodiscard]] bool fsc_allowed(IntraFrameTools const& tools, BlockSize size) NY_PRE(
-    is_valid(size)
-);
+[[nodiscard]] bool fsc_allowed(IntraFrameTools const& tools, BlockSize size) NY_PRE(is_valid(size));
 
 // 5.20.5.6 cflAllowed and is_mhccp_allowed.
 [[nodiscard]] bool cfl_allowed(IntraBlockSyntax const& block);

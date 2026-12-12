@@ -365,7 +365,7 @@ Case random_case(Rng& rng, int const counter, std::vector<int> const& sizes) {
     k.mi_cols = coin(rng, 55) ? k.mi_col + wmi + below(rng, 4) : k.mi_col + 1 + below(rng, wmi);
     k.onscreen = nyav2::onscreen_size(k.size, k.mi_row, k.mi_col, k.mi_rows, k.mi_cols);
     k.direction = nyav2::palette_direction_coded(k.size) && coin(rng) ? PaletteDirection::Columns
-                                                                        : PaletteDirection::Rows;
+                                                                      : PaletteDirection::Rows;
     k.kind = below(rng, map_kinds);
     int const n = std::max(k.palette_size, nyav2::palette_min_size);
     random_map(rng, k.map, k.kind, n, w, h);

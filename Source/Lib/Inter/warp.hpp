@@ -159,11 +159,9 @@ struct WarpBlock {
 
 // AV2 spec 7.13.3.23, get_warp_translation: model's params[0] and params[1] replaced so that
 // the centre of the block moves by `mv` (1/8 luma samples). AVM: av2_set_warp_translation.
-[[nodiscard]] WarpModel set_warp_translation(
-    WarpModel const& model,
-    WarpBlock block,
-    Mv mv
-) NY_PRE(warp_block_valid(block));
+[[nodiscard]] WarpModel set_warp_translation(WarpModel const& model, WarpBlock block, Mv mv) NY_PRE(
+    warp_block_valid(block)
+);
 
 // One CandList entry of spec 7.12.3.2: the centre of a neighbouring block and where its
 // motion vector moves it, in 1/8 luma samples of the frame. Row first, as in the spec.

@@ -430,8 +430,7 @@ TxPartitionCandidates MapPolicy::tx_partitions(TxPartitionFeatures const& featur
             copy_hints(*exact, out);
             for (uint8_t const value : exact->candidates) {
                 if (value < tx_partition_count
-                    && out.items.size()
-                           < std::inplace_vector<nyav2::TxPartition, 8>::capacity()) {
+                    && out.items.size() < std::inplace_vector<nyav2::TxPartition, 8>::capacity()) {
                     out.items.push_back(static_cast<TxPartition>(value));
                 }
             }
