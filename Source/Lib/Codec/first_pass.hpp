@@ -107,18 +107,27 @@ void first_pass_intra(
     FirstPassPicture& picture
 ) NY_PRE(search_plane_valid(plane)) NY_PRE(first_pass_fits(plane, picture));
 
-// Save the first-pass plane, with only the border the search can reach. The next
-// inter measurement consumes it. Both buffers are reused across candidates.
+// Scratch for the second reference search. When both sources are still in
+// the decision window, compare directly against the older pyramid. Otherwise
+// save just the plane and border the next inter measurement will read.
 struct FirstPassReference {
     std::vector<Sample> samples;
     std::vector<uint32_t> coded_costs;
 
     void save(SearchPlane plane);
+    void compare(
+        SearchPlane plane,
+        SearchPlane older,
+        KernelTable const& kernels,
+        FirstPassPicture& picture,
+        std::vector<int8_t>& motion
+    ) const;
 };
 
 // Measures `plane` against `previous`, the plane of the picture before it in display order,
 // and replaces the temporal statistics of `picture`, which `first_pass_intra` has filled from
 // `plane`. Both planes have the same size and borders. `motion` is scratch the caller keeps.
+// With `second`, keep the coded costs for compare() and consume any saved plane.
 void first_pass_inter(
     SearchPlane plane,
     SearchPlane previous,

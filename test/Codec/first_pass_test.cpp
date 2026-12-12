@@ -357,6 +357,15 @@ void the_second_reference_only_counts_strict_improvements() {
     CHECK(picture.second_ref_cost == 0);
     CHECK(picture.second_ref_blocks == single.blocks);
     CHECK(saved.samples.empty());
+    // The longer live window still owns the older source. Searching it
+    // directly must produce the same result as searching the saved plane.
+    FirstPassReference live;
+    first_pass_inter(original, white, kernels(), picture, motion, &live);
+    live.compare(original, original, kernels(), picture, motion);
+    CHECK(picture.stats == single);
+    CHECK(picture.second_ref_cost == 0);
+    CHECK(picture.second_ref_blocks == single.blocks);
+    CHECK(live.samples.capacity() == 0);
     // Both references predict perfectly. A tie gives no vote to the older one.
     saved.save(original);
     first_pass_inter(original, original, kernels(), picture, motion, &saved);

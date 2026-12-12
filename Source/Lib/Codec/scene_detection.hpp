@@ -31,6 +31,8 @@
 
 namespace nyav2 {
 
+inline constexpr int max_scene_horizon = 16;
+
 struct SceneConfig {
     // Whether the encoder acts on a cut. When it does not, no picture is named a scene cut.
     bool enabled = true;
@@ -38,10 +40,14 @@ struct SceneConfig {
     int threshold = 20;
     // Track larger, sustained brightness ramps and keep flashes out of the reference set.
     bool transitions = false;
+    // Following pictures to wait for in one-pass random access. SequenceControl
+    // resolves this to one when there is no need to wait for more live inputs.
+    int horizon = 3;
 };
 
 [[nodiscard]] constexpr bool is_valid(SceneConfig const& config) {
-    return config.threshold >= 0 && config.threshold <= 100;
+    return config.threshold >= 0 && config.threshold <= 100 && config.horizon >= 1
+           && config.horizon <= max_scene_horizon;
 }
 
 enum class SceneChange : uint8_t {
@@ -64,8 +70,8 @@ class SceneDetector {
   public:
     explicit SceneDetector(SceneConfig const& config);
 
-    // At the arrival of `current`, decide whether to save the preceding plane
-    // for the next search. In two passes we already know the next picture's costs.
+    // The following picture needs a second search if either picture is a
+    // candidate. A single live successor only reveals the first of those costs.
     [[nodiscard]] bool needs_reference(
         FirstPassStats const& current,
         FirstPassStats const* following
@@ -73,8 +79,8 @@ class SceneDetector {
 
     // Judges `current`, the picture after the last one judged. `next` is the picture after it,
     // null when the stream ends with `current`. The first picture of a stream is no change.
-    // The following records start at `next` in display order. One pass supplies just
-    // the live successor, two passes supply up to 16 records from the statistics file.
+    // The following records start at `next` in display order, from the live
+    // window or the statistics file. Both may be short at the end of the stream.
     [[nodiscard]] SceneChange judge(
         FirstPassPicture const& current,
         FirstPassPicture const* next,

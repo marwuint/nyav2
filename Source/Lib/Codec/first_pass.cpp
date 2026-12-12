@@ -278,6 +278,29 @@ void FirstPassReference::save(SearchPlane plane) {
     }
 }
 
+void FirstPassReference::compare(
+    SearchPlane plane,
+    SearchPlane older,
+    KernelTable const& kernels,
+    FirstPassPicture& picture,
+    std::vector<int8_t>& motion
+) const {
+    NY_ASSERT(coded_costs.size() == picture.block_costs.size());
+    measure_motion(
+        plane,
+        older,
+        kernels,
+        picture,
+        motion,
+        [&](size_t index, uint32_t temporal, PassVector) {
+            if (temporal < coded_costs[index]) {
+                ++picture.second_ref_blocks;
+            }
+            picture.second_ref_cost += std::min(temporal, picture.block_costs[index]);
+        }
+    );
+}
+
 void first_pass_inter(
     SearchPlane plane,
     SearchPlane previous,
@@ -286,8 +309,7 @@ void first_pass_inter(
     std::vector<int8_t>& motion,
     FirstPassReference* second
 ) {
-    bool const compare = second != nullptr && !second->samples.empty();
-    if (compare) {
+    if (second != nullptr) {
         second->coded_costs.resize(picture.block_costs.size());
     }
     int64_t inter_cost = 0;
@@ -311,7 +333,7 @@ void first_pass_inter(
             }
             uint32_t const cost = std::min(temporal, spatial);
             inter_cost += cost;
-            if (compare) {
+            if (second != nullptr) {
                 second->coded_costs[index] = cost;
             }
         }
@@ -321,25 +343,13 @@ void first_pass_inter(
     picture.stats.intra_blocks = intra_blocks;
     picture.second_ref_blocks = 0;
     picture.second_ref_cost = 0;
-    if (compare) {
+    if (second != nullptr && !second->samples.empty()) {
         SearchPlane const area = search_area(plane);
         SearchPlane saved = area;
         int const width = area.padded.width;
         NY_ASSERT(std::ssize(second->samples) == int64_t{width} * area.padded.height);
         saved.padded = ConstPlaneView(second->samples.data(), width, width, area.padded.height);
-        measure_motion(
-            area,
-            saved,
-            kernels,
-            picture,
-            motion,
-            [&](size_t index, uint32_t temporal, PassVector) {
-                if (temporal < second->coded_costs[index]) {
-                    ++picture.second_ref_blocks;
-                }
-                picture.second_ref_cost += std::min(temporal, picture.block_costs[index]);
-            }
-        );
+        second->compare(area, saved, kernels, picture, motion);
         second->samples.clear();
     }
 }

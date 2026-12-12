@@ -325,6 +325,7 @@ void parses_the_rate_control_options() {
         CHECK(defaults->config.bitrate == 0);
         CHECK(defaults->config.scene.enabled);
         CHECK(defaults->config.scene.threshold == 20);
+        CHECK(defaults->config.scene.horizon == 3);
         CHECK(defaults->config.min_key_interval == 0);
         CHECK(defaults->forced_keys.empty());
         CHECK(defaults->stats_path.empty());
@@ -398,6 +399,8 @@ void parses_the_rate_control_options() {
         "0",
         "--scd-threshold",
         "35",
+        "--scd-horizon",
+        "16",
         "--min-keyint",
         "12",
         "--force-key",
@@ -409,6 +412,7 @@ void parses_the_rate_control_options() {
     if (scenes) {
         CHECK(!scenes->config.scene.enabled);
         CHECK(scenes->config.scene.threshold == 35);
+        CHECK(scenes->config.scene.horizon == 16);
         CHECK(scenes->config.min_key_interval == 12);
         CHECK((scenes->forced_keys == std::vector<int64_t>{3, 9, 40}));
         CHECK(scenes->stats_path == "pass.txt");
