@@ -62,9 +62,10 @@ struct MotionEstimationPlan {
     int levels
 ) NY_PRE(levels >= 1 && levels <= max_pyramid_levels);
 
-[[nodiscard]] MotionEstimationPlan lookahead_motion_plan(int levels) NY_PRE(
-    levels >= 1 && levels <= max_pyramid_levels
-);
+[[nodiscard]] MotionEstimationPlan lookahead_motion_plan(
+    PictureFeatures const& speed,
+    int levels
+) NY_PRE(levels >= 1 && levels <= max_pyramid_levels);
 
 // A reference's luma and its pyramid.
 struct MotionReference {

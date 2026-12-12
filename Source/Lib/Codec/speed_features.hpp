@@ -233,11 +233,10 @@ struct PictureFeatures {
     // or half a step at level 1.
     uint8_t tcq_start_pruning = 0;
     // Motion estimation ahead of mode decision (Codec/motion_estimation.hpp): 0 none (intra
-    // pictures); from 1 the hierarchical search and the window search of every aligned block,
-    // with the window radius `motion_search_radius` around each of the hierarchical search's
-    // best `motion_search_level` centres.
+    // pictures), otherwise search the aligned blocks around the best `motion_search_level`
+    // centres from the hierarchical search.
     uint8_t motion_search_level = 1;
-    // Half the side of the full-sample window around each motion estimation centre.
+    // Base full-sample radius, before motion_window_reduction in open-loop search.
     uint8_t motion_search_radius = 8;
     // How NEWMV refines a whole-sample vector to the picture's precision
     // (`subpel_refinement`), per step of the precision: 0 the square of eight vectors around
@@ -309,6 +308,8 @@ struct PictureFeatures {
     uint8_t restoration_level = 0;
     // GDF search. 1 uses two quantizer classes on references, 2 uses all four.
     uint8_t gdf_level = 0;
+    // Narrow the finer hierarchical steps and halve the final open-loop radius.
+    uint8_t motion_window_reduction = 0;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };

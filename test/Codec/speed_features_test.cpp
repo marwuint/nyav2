@@ -176,6 +176,8 @@ void traits_change_the_levels() {
         PictureFeatures const fast = features(preset, leaf);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
+        CHECK(reference.motion_window_reduction == (preset >= 6 && preset <= 9));
+        CHECK(fast.motion_window_reduction == reference.motion_window_reduction);
         if (preset >= 6 && preset <= 9) {
             CHECK(reference.motion_search_radius == (preset < 8 ? 8 : 4));
             CHECK(fast.motion_search_radius == reference.motion_search_radius);

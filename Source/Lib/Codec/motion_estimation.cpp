@@ -52,24 +52,26 @@ MotionEstimationPlan motion_estimation_plan(PictureFeatures const& speed, int co
     int const reach = speed.motion_search_level >= 3 ? 24 : 16;
     // The quarter-size reach in samples of each level: 4x at full size, 2x at half size.
     constexpr std::array<int, max_pyramid_levels> scale{4, 2, 1};
-    constexpr std::array<int, max_pyramid_levels> correction{2, 3, 3};
+    bool const compact = speed.motion_window_reduction != 0;
+    std::array<int, max_pyramid_levels> const correction{compact ? 1 : 2, compact ? 2 : 3, 3};
     for (int level = levels - 1; level >= 0; --level) {
         auto const at = static_cast<size_t>(level);
         int const radius = level == levels - 1 ? reach * scale[at] : correction[at];
         plan.radii.push_back({.x = radius, .y = radius});
     }
     plan.keep = std::clamp<int>(speed.motion_search_level, 1, max_hierarchical_keep);
-    plan.window_radius = speed.motion_search_radius;
+    plan.window_radius = compact ? speed.motion_search_radius / 2 : speed.motion_search_radius;
     plan.references = std::clamp<int>(speed.inter_reference_count, 1, refs_per_frame);
     return plan;
 }
 
-MotionEstimationPlan lookahead_motion_plan(int const levels) {
+MotionEstimationPlan lookahead_motion_plan(PictureFeatures const& speed, int const levels) {
     MotionEstimationPlan plan = motion_estimation_plan(
         {
             .motion_search_level = 1,
             .motion_search_radius = 4,
             .inter_reference_count = refs_per_frame,
+            .motion_window_reduction = speed.motion_window_reduction,
         },
         levels
     );

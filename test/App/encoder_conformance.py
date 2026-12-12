@@ -448,9 +448,9 @@ def quantizer_cases(first: int) -> list[Case]:
         matrix.append(Case((202, 118), depth, 125, [*opts, "--aq", "1"], differs_from=plain))
     opts = ["--sb-size", "64", "--hierarchical-levels", "3", "--tf", "1"]
     plain = first + len(matrix)
-    matrix.append(Case((256, 144), 10, 125, opts, frames=9, pan=(8, 4)))
+    matrix.append(Case((256, 144), 10, 125, opts, frames=9, pan=(8, 2)))
     matrix.append(Case((256, 144), 10, 125, [*opts, "--tpl-bounded", "1"], frames=9,
-                       pan=(8, 4), differs_from=plain))
+                       pan=(8, 2), differs_from=plain))
     for depth in (8, 10):
         opts = ["--sb-size", "64", "--tile-columns", "2", "--aq", "1"]
         plain = first + len(matrix)
@@ -748,12 +748,12 @@ def lookahead_cases(first: int) -> list[Case]:
         # random access and low delay, against both off. With --tpl-sb 1 the model codes its
         # superblock offsets with delta q, or with --delta-q 0 scales lambdas instead, which
         # must differ; without it, the model sets only picture quantizers.
-        Case(small, 8, FILTER_QP, [*ra3, *off], frames=9, pan=(4, 2)),
-        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1", "--tpl-sb", "1", "--tf", "0"], frames=9, pan=(4, 2),
+        Case(small, 8, FILTER_QP, [*ra3, *off], frames=9, pan=(8, 2)),
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1", "--tpl-sb", "1", "--tf", "0"], frames=9, pan=(8, 2),
              differs_from=ra_off),
         Case(small, 8, FILTER_QP, [*ra3, "--tpl", "1", "--tpl-sb", "1", "--tf", "0", "--delta-q", "0"], frames=9,
-             pan=(4, 2), differs_from=ra_off + 1),
-        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "0", "--tf", "1"], frames=9, pan=(4, 2), differs_from=ra_off),
+             pan=(8, 2), differs_from=ra_off + 1),
+        Case(small, 8, FILTER_QP, [*ra3, "--tpl", "0", "--tf", "1"], frames=9, pan=(8, 2), differs_from=ra_off),
         Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", *off], frames=7, pan=(6, 2)),
         Case(odd, 10, QPS[0], [*ld, "--hierarchical-levels", "2", "--tpl", "1", "--tf", "1"], frames=7, pan=(6, 2),
              differs_from=ld_off),

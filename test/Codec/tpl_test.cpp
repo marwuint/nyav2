@@ -192,6 +192,32 @@ void the_picture_step_follows_the_square_root() {
     }
 }
 
+void motion_windows_keep_the_coarsest_range() {
+    for (int levels = 1; levels <= max_pyramid_levels; ++levels) {
+        PictureFeatures speed;
+        speed.motion_search_level = 3;
+        speed.motion_search_radius = 8;
+        MotionEstimationPlan const original = motion_estimation_plan(speed, levels);
+        speed.motion_window_reduction = 1;
+        MotionEstimationPlan const reduced = motion_estimation_plan(speed, levels);
+        MotionEstimationPlan const analysis = lookahead_motion_plan(speed, levels);
+        CHECK(original.radii.front().x == reduced.radii.front().x);
+        CHECK(original.window_radius == 8);
+        CHECK(reduced.window_radius == 4);
+        CHECK(analysis.window_radius == 2);
+        if (levels > 1) {
+            CHECK(original.radii.back().x == 2);
+            CHECK(reduced.radii.back().x == 1);
+            CHECK(analysis.radii.back().x == 1);
+        }
+        if (levels == 3) {
+            CHECK(original.radii[1].y == 3);
+            CHECK(reduced.radii[1].y == 2);
+            CHECK(analysis.radii[1].y == 2);
+        }
+    }
+}
+
 // The analysis on real samples: a textured picture and the same picture moved 8 samples right
 // and 4 down. The moved picture finds the motion in its reference's source and predicts its
 // inside blocks better than intra does.
@@ -400,6 +426,7 @@ int main() {
     an_occluded_region_gets_no_credit();
     credit_splits_by_area();
     the_picture_step_follows_the_square_root();
+    motion_windows_keep_the_coarsest_range();
     the_analysis_finds_motion_between_sources();
     the_priors_favour_what_is_inherited();
     the_model_allocates_only_when_it_runs();

@@ -239,7 +239,7 @@ void filter_strip(
         neighbour_references(picture);
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture.source_pyramid.planes(search_plane(centre, 0));
-    MotionEstimationPlan const plan = lookahead_motion_plan(picture.source_pyramid.levels());
+    auto const plan = lookahead_motion_plan(picture.features, picture.source_pyramid.levels());
     MotionSearchKernels const search_kernels = motion_kernels(kernels);
     ConvolveKernels const convolve = convolve_kernels(kernels, &scratch.inter);
 

@@ -438,7 +438,7 @@ void analyse_tpl_strip(
     }
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture.source_pyramid.planes(search_plane(own, 0));
-    MotionEstimationPlan const plan = lookahead_motion_plan(picture.source_pyramid.levels());
+    auto const plan = lookahead_motion_plan(picture.features, picture.source_pyramid.levels());
 
     int const top = strip * tpl_strip_side;
     int const height = std::min(tpl_strip_side, plane.height - top);
