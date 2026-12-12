@@ -6,9 +6,8 @@
 // step, the sign restored under a mask (there is no `sign_epi32`), the DC step in the first lane
 // of the first run by a masked broadcast, and the last run of a span, shorter than a vector,
 // loaded and stored under a mask (a masked-off lane faults nothing), where AVX2 builds a lane
-// mask from a compare. `scale_coefficients` converts between 64-bit integers and doubles with
-// AVX-512DQ's `cvtepi64_pd` and `cvttpd_epi64`, which are exact below 2^53, instead of the
-// bit trick of AVX2, and floors with `roundscale`.
+// mask from a compare. Scaling multiplies by a power of two in double precision.
+// The quotient is non-negative, so truncation gives the floor.
 
 #include "Common/sample.hpp"
 #include "Common/syntax_limits.hpp"
@@ -95,20 +94,13 @@ void scale_coefficients(
     std::span<int64_t> out
 ) {
     size_t const n = coeff.size();
-    __m128i const shift_count = _mm_cvtsi32_si128(bits);
+    __m512d const scale = _mm512_set1_pd(static_cast<double>(1U << static_cast<unsigned>(bits)));
     __m256i const one = _mm256_set1_epi32(1);
     auto const run = [&](__m256i values, __m256i steps) {
-        // |INT32_MIN| is 2^31 when read as unsigned; |coeff| << bits is below 2^52, where the
-        // conversions to double and back are exact.
-        __m512i const numerator =
-            _mm512_sll_epi64(_mm512_cvtepu32_epi64(_mm256_abs_epi32(values)), shift_count);
-        __m512d const dividend = _mm512_cvtepi64_pd(numerator);
+        // Treat |INT32_MIN| as unsigned. Scaling is exact since the product is below 2^52.
+        __m512d const magnitude = _mm512_cvtepu32_pd(_mm256_abs_epi32(values));
         __m512d const divisor = _mm512_cvtepi32_pd(_mm256_max_epi32(steps, one));
-        __m512d const quotient = _mm512_roundscale_pd(
-            _mm512_div_pd(dividend, divisor),
-            _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC
-        );
-        return _mm512_cvttpd_epi64(quotient);
+        return _mm512_cvttpd_epi64(_mm512_div_pd(_mm512_mul_pd(magnitude, scale), divisor));
     };
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
