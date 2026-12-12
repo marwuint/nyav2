@@ -67,7 +67,7 @@ constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255,
 constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30};
 constexpr Ladder<uint8_t> cctx_level_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_ist_level_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> inter_tx_part_ladder{        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_tx_part_ladder{        1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_partition_ladder{         3,   3,   3,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_ladder{              3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> tx_type_net_inter_ladder{    0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0};
