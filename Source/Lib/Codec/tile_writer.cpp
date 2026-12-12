@@ -4,6 +4,7 @@
 #include "Codec/candidate_policy.hpp"
 #include "Codec/inter_frame.hpp"
 #include "Codec/intra_coder.hpp"
+#include "Codec/segmentation.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Common/prediction_mode.hpp"
 #include "Common/restoration_syntax.hpp"
@@ -474,6 +475,27 @@ class TileWriter {
         return choice.direction;
     }
 
+    // The neighbours whose modes give the contexts of the block's intra mode syntax.
+    [[nodiscard]] auto mode_neighbours(PartitionBlock const& block) const {
+        return intra_mode_neighbours(
+            block.mi_row,
+            block.mi_col,
+            block.size,
+            sequence_.superblock_size,
+            bounds_,
+            [&](int row, int col) {
+                BlockModeInfo const* const neighbour =
+                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
+                NY_ASSERT(neighbour != nullptr);
+                return IntraNeighbour{
+                    .fsc_mode = neighbour->fsc_mode,
+                    .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
+                    .intrabc = tools_.allow_intrabc && neighbour->is_inter,
+                };
+            }
+        );
+    }
+
     // AV2 spec 5.20.4.1, decode_block.
     void write_block(PartitionBlock const& block) {
         NY_ASSERT(is_coded_block(partition_picture_, block));
@@ -495,28 +517,17 @@ class TileWriter {
         syntax.chroma_size = block.size;
         syntax.filters = block_filters(block, info->skip);
         syntax.skip = info->skip;
-        write_delta_q(syntax);
+        InterSegmentSyntax segment;
+        if (picture_.segmentation) {
+            segment = segment_syntax(sequence_, picture_, bounds_, syntax);
+        } else {
+            write_delta_q(syntax);
+        }
         syntax.luma =
             {.mode = luma.mode, .angle_delta = luma.angle_delta, .mrl_index = luma.mrl_index};
         syntax.luma.fsc_mode = info->fsc_mode;
         syntax.chroma = chroma_mode_syntax(static_cast<UvPredictionMode>(info->uv_mode), info->cfl);
-        syntax.neighbours = intra_mode_neighbours(
-            r,
-            c,
-            block.size,
-            sequence_.superblock_size,
-            bounds_,
-            [&](int row, int col) {
-                BlockModeInfo const* const neighbour =
-                    picture_.coding->mode_info.find(PlaneGroup::Luma, row, col);
-                NY_ASSERT(neighbour != nullptr);
-                return IntraNeighbour{
-                    .fsc_mode = neighbour->fsc_mode,
-                    .uses_mrl = neighbour->mrl_index > 0 ? 1 : 0,
-                    .intrabc = tools_.allow_intrabc && neighbour->is_inter,
-                };
-            }
-        );
+        syntax.neighbours = mode_neighbours(block);
         // The block carries its own chroma, so ChromaMiRow and ChromaMiCol are its own.
         syntax.chroma_above_cfl = chroma_cfl(r - 1, c);
         syntax.chroma_left_cfl = chroma_cfl(r, c - 1);
@@ -534,6 +545,10 @@ class TileWriter {
         if (picture_.inter) {
             InterBlockSyntax inter;
             inter.tools = picture_.inter->tools;
+            if (picture_.segmentation) {
+                inter.tools.segmentation_temporal_update = picture_.segmentation->temporal_update;
+                inter.segment = segment;
+            }
             auto const [npos, npos_buf] = inter_neighbours(block, inter.tools.frame_precision);
             inter.block = syntax;
             inter.npos = npos;

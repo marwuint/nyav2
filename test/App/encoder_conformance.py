@@ -206,6 +206,7 @@ def cases() -> list[Case]:
     matrix += inter_tool_cases(len(matrix))
     matrix += intra_tool_cases(len(matrix))
     matrix += lookahead_cases(len(matrix))
+    matrix += quantizer_cases(len(matrix))
     matrix += rate_cases(len(matrix))
     matrix += filter_search_cases(len(matrix))
     # The searches must actually select a filter. Test each against an unfiltered
@@ -258,6 +259,42 @@ def cases() -> list[Case]:
     matrix.append(Case((176, 144), 10, QPS[0],
                        ["--speed-feature", "inter_tx_partition_level=3", "--decision-log", "{log}"],
                        frames=5, clip=clip, origin=origin, chooses=(("tx_partition", range(4, 8)),)))
+    return matrix
+
+
+def quantizer_cases(first: int) -> list[Case]:
+    """Quantizer controls on and off, with the index of the first case for comparisons."""
+    matrix: list[Case] = []
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--tile-columns", "2"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--aq", "1"], differs_from=plain))
+    opts = ["--sb-size", "64", "--hierarchical-levels", "3", "--tf", "1"]
+    plain = first + len(matrix)
+    matrix.append(Case((256, 144), 10, 125, opts, frames=9, pan=(8, 4)))
+    matrix.append(Case((256, 144), 10, 125, [*opts, "--tpl-bounded", "1"], frames=9,
+                       pan=(8, 4), differs_from=plain))
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--tile-columns", "2", "--aq", "1"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts, frames=5))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--aq-segments", "on"], frames=5, differs_from=plain))
+    matrix.append(Case((202, 118), 10, 165, ["--aq-segments", "auto", "--sb-size", "64"], frames=5))
+    for depth, tool, quantizer in ((8, "tcq", "block-search"), (10, "tcq", "trellis"),
+                                   (10, "parity-hiding", "fast-trellis"), (8, "none", "rounding")):
+        opts = ["--coefficient-tool", tool, "--quantizer", quantizer, "--aq", "1", "--sb-size", "64"]
+        plain = first + len(matrix)
+        matrix.append(Case((176, 144), depth, 125, opts))
+        matrix.append(Case((176, 144), depth, 125, [*opts, "--qm", "1"], differs_from=plain))
+    for depth in (8, 10):
+        opts = ["--sb-size", "64", "--aq", "1"]
+        plain = first + len(matrix)
+        matrix.append(Case((202, 118), depth, 125, opts))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--chroma-q", "-8"], differs_from=plain))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--q-deltas", "-3,6,9,-5,-12"], differs_from=plain))
+        matrix.append(Case((202, 118), depth, 125, [*opts, "--q-deltas", "3,0,-12,7,24",
+                                                  "--qm", "1", "--aq-segments", "on"]))
     return matrix
 
 

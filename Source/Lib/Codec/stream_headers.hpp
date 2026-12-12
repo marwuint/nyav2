@@ -32,7 +32,8 @@ namespace nyav2 {
 
 // The header of a shown closed loop key frame of `sequence` at quantizer index `qindex` with
 // the in-loop filter parameters of `filters`: one tile per tile of `sequence`,
-// TX_MODE_SELECT, and no segmentation, quantizer matrices or delta q.
+// TX_MODE_SELECT and the frame matrix levels when enabled. The picture's
+// segmentation or delta q is added in make_frame_header.
 [[nodiscard]] FrameHeader make_key_frame_header(
     SequenceControl const& sequence,
     SequenceHeader const& header,

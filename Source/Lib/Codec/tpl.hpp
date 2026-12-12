@@ -99,6 +99,11 @@ struct TplStats {
     bool analysed = false;
     // Per block, the cost the later pictures inherit; empty until propagated.
     std::vector<int64_t> inherited;
+    // With bounded TPL only. A second propagation discounts indirect dependencies.
+    // The filter records the nearest neighbours' MSE per block, 255 for no match.
+    std::vector<int64_t> damped;
+    std::vector<uint8_t> filter_error;
+    std::vector<uint8_t> sb_limits;
 };
 
 // Whether the sequence runs the model: a lookahead, and pictures that are not all keys.
@@ -138,7 +143,8 @@ struct TplWindowPicture {
 void propagate_tpl(
     std::span<TplWindowPicture const> window,
     std::vector<int64_t>& workspace,
-    std::vector<int64_t>& inherited
+    std::vector<int64_t>& inherited,
+    bool damp = false
 ) NY_PRE(!window.empty());
 
 // The share of the picture's cost that no later picture inherits, r0, in 1/65536; nullopt
@@ -159,7 +165,7 @@ inline constexpr int tpl_max_delta_q = 32;
 // quantizers.
 void tpl_superblock_priors(
     SequenceControl const& sequence,
-    PictureControl const& picture,
+    PictureControl& picture,
     std::vector<SuperblockCell>& priors
 );
 

@@ -195,7 +195,7 @@ class TemporalPrefilter {
 // buffer that becomes the picture's source, with a worker's `scratch`.
 void filter_strip(
     SequenceControl const& sequence,
-    PictureControl const& picture,
+    PictureControl& picture,
     int strength,
     int strip,
     FilterScratch& scratch,
