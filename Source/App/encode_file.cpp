@@ -1401,12 +1401,13 @@ void print_packet(Packet const& packet) {
     if (options.stats_input.empty()) {
         return {};
     }
-    for (auto const* output :
-         {&options.output_path,
-          &options.reconstruction_path,
-          &options.stats_path,
-          &options.decision_map_output,
-          &options.decision_log_path}) {
+    for (auto const* output : {
+             &options.output_path,
+             &options.reconstruction_path,
+             &options.stats_path,
+             &options.decision_map_output,
+             &options.decision_log_path,
+         }) {
         std::error_code error;
         if (*output == options.stats_input
             || (!output->empty()

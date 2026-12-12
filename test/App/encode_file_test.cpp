@@ -227,19 +227,22 @@ void writes_the_pass_statistics(std::string const& dir) {
     CHECK(nyav2::encode_file(second).has_value());
     // Every output must protect the first pass, even through another name for the file.
     auto const original = read_file(stats_path);
-    for (auto const output :
-         {&EncodeOptions::output_path,
-          &EncodeOptions::reconstruction_path,
-          &EncodeOptions::stats_path,
-          &EncodeOptions::decision_map_output,
-          &EncodeOptions::decision_log_path}) {
+    for (auto const output : {
+             &EncodeOptions::output_path,
+             &EncodeOptions::reconstruction_path,
+             &EncodeOptions::stats_path,
+             &EncodeOptions::decision_map_output,
+             &EncodeOptions::decision_log_path,
+         }) {
         EncodeOptions collision = second;
         collision.*output = dir + "/./encode_file_test.stats";
         auto const result = nyav2::encode_file(collision);
-        CHECK(!result && result.error() == "--stats-in needs a path separate from the outputs");
+        CHECK(!result);
         CHECK(read_file(stats_path) == original);
         if (result) {
             std::ofstream{stats_path} << text;
+        } else {
+            CHECK(result.error() == "--stats-in needs a path separate from the outputs");
         }
     }
     second.frame_limit = frames - 1;
@@ -365,7 +368,10 @@ void check_filter_options(OptionChecks& read) {
     CHECK(!read("--cdef", "0").config.filters.cdef);
     CHECK(read("--cdef-damping", "5").config.filters.cdef_damping == 5);
     auto const filters = read("--cdef-strengths", "9.2.3.1").config.filters;
-    CHECK(filters.cdef_strengths.size() == 1 && filters.cdef_strengths.front().y_pri == 9);
+    CHECK(filters.cdef_strengths.size() == 1);
+    if (!filters.cdef_strengths.empty()) {
+        CHECK(filters.cdef_strengths.front().y_pri == 9);
+    }
     CHECK(read("--ccso", "1").config.filters.ccso);
     CHECK(
         read("--ccso-modes", "band,off,off").config.filters.ccso_modes[0] == nyav2::CcsoMode::Band
@@ -491,10 +497,11 @@ void check_decision_options(OptionChecks& read) {
         auto const text = std::format("{}={}", option.name, option.maximum);
         auto const overrides =
             read("--speed-feature", text.c_str()).config.decisions.feature_overrides;
-        CHECK(
-            overrides.size() == 1 && overrides.front().field == option.field
-            && overrides.front().level == option.maximum
-        );
+        CHECK(overrides.size() == 1);
+        if (!overrides.empty()) {
+            CHECK(overrides.front().field == option.field);
+            CHECK(overrides.front().level == option.maximum);
+        }
     }
 }
 

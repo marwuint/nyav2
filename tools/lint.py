@@ -476,7 +476,7 @@ def speed_features() -> int:
     ladders = set(re.findall(r"\.(\w+)\s*=\s*[^;\n]*?_ladder\[", source))
     # A public override takes the field's own name. The remaining levels are internal
     # budgets, thresholds or controlled by separate tool switches.
-    public = set(re.findall(r'"(\w+)",\s*&PictureFeatures::\1\b', source))
+    public = set(re.findall(r'\.name\s*=\s*"(\w+)",\s*\.field\s*=\s*&PictureFeatures::\1\b', source))
     internal = set("""
         ext_partition_level rect_partition_level partition_early_exit partition_exit_cost
         partition_child_exit partition_depth_prediction partition_depth_window partition_none_skip
