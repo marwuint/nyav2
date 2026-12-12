@@ -11,9 +11,6 @@
 // - A wider window never returns a higher cost; a pattern search never costs more than its
 //   best start; every result lies inside the bounds.
 // - Results do not depend on call order or on the number of threads.
-//
-// With NYAV2_MOTION_BENCH set in the environment, it also prints a micro-benchmark per block
-// size.
 
 #include "Common/mv.hpp"
 #include "Common/picture.hpp"
@@ -25,11 +22,8 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
-#include <functional>
 #include <print>
 #include <random>
 #include <span>
@@ -1297,184 +1291,6 @@ void results_do_not_depend_on_order_or_threads(std::mt19937& rng) {
         CHECK(forward == parallel);
     }
 }
-
-// --- Micro-benchmark ---------------------------------------------------------------------------
-
-template<typename Call>
-double nanoseconds_per_call(int calls, Call call) {
-    uint64_t sink = 0;
-    auto const start = std::chrono::steady_clock::now();
-    for (int i = 0; i < calls; ++i) {
-        sink += call(i);
-    }
-    auto const elapsed = std::chrono::steady_clock::now() - start;
-    if (sink == 1) {
-        std::println("");
-    }
-    return std::chrono::duration<double, std::nano>(elapsed).count() / calls;
-}
-
-void benchmark_blocks(Picture const& ref, Picture const& cur) {
-    SearchPlane const plane = nyav2::search_plane(ref, 0);
-    std::println("block\tfullpel r16 ns\tns/position\tpattern ns\tsubpel 1/8 ns\tsubpel ns/eval");
-    for (int const size : {4, 8, 16, 32, 64, 128}) {
-        auto const block = [&](int i) {
-            int const x = 128 + ((i % 8) * 32);
-            int const y = 128 + (((i / 8) % 8) * 32);
-            return SearchBlock{
-                .source = cur.coded_plane(0).subview(x, y, size, size),
-                .x = x,
-                .y = y,
-            };
-        };
-        std::array const windows{SearchWindow{.centre = {}, .radius = {.x = 16, .y = 16}}};
-        int const calls = std::max(4, 20000 / ((size * size / 4) + 16));
-        double const full = nanoseconds_per_call(calls, [&](int i) {
-            return nyav2::fullpel_search(
-                       block(i),
-                       plane,
-                       {.windows = windows},
-                       length_rate,
-                       kernels
-            )
-                .cost;
-        });
-        constexpr std::array steps{8, 4, 2, 1};
-        std::array const starts{FullpelMv{.row = 3, .col = -2}};
-        double const pattern = nanoseconds_per_call(calls * 20, [&](int i) {
-            return nyav2::pattern_search(
-                       block(i),
-                       plane,
-                       {
-                           .starts = starts,
-                           .pattern = nyav2::diamond_pattern,
-                           .steps = steps,
-                           .max_moves = 4,
-                       },
-                       length_rate,
-                       kernels
-            )
-                .cost;
-        });
-        std::array const subpel_starts{Mv{.row = 8, .col = -16}};
-        int evaluations = 0;
-        auto const counted = [&](Mv mv) {
-            ++evaluations;
-            return length_rate(mv);
-        };
-        double const subpel = nanoseconds_per_call(calls * 10, [&](int i) {
-            return nyav2::subpel_search(
-                       block(i),
-                       plane,
-                       {
-                           .starts = subpel_starts,
-                           .pattern = nyav2::square_pattern,
-                           .max_moves = 2,
-                       },
-                       BitDepth::Ten,
-                       nyav2::each_mv_cost(counted),
-                       kernels
-            )
-                .cost;
-        });
-        double const per_eval = subpel * (calls * 10) / evaluations;
-        std::println(
-            "{}x{}\t{:.0f}\t{:.1f}\t{:.0f}\t{:.0f}\t{:.0f}",
-            size,
-            size,
-            full,
-            full / (33 * 33),
-            pattern,
-            subpel,
-            per_eval
-        );
-    }
-}
-
-void benchmark_areas(Picture const& ref, Picture const& cur) {
-    SearchPlane const plane = nyav2::search_plane(ref, 0);
-    // The kernels of one multi-size position, alone.
-    {
-        std::array<uint32_t, nyav2::sad_grid_max_cells> cells{};
-        auto const area = [&](int i) {
-            return cur.coded_plane(0)
-                .subview(128 + ((i % 16) * 4), 128 + (((i / 16) % 16) * 4), 64, 64);
-        };
-        ConstPlaneView const fixed = ref.coded_plane(0).subview(200, 200, 64, 64);
-        double const grid = nanoseconds_per_call(20000, [&](int i) {
-            kernels.sad_grid(area(i), fixed, 8, cells);
-            return uint64_t{cells[static_cast<size_t>(i % 64)]};
-        });
-        double const whole = nanoseconds_per_call(20000, [&](int i) {
-            return uint64_t{kernels.sad(area(i), fixed)};
-        });
-        std::println("sad_grid 64x64 (64 cells): {:.0f} ns; sad 64x64: {:.0f} ns", grid, whole);
-    }
-    // Multi-size: one 64x64 area, every aligned square and half block, radius 16.
-    nyav2::GridBlocks const blocks = nyav2::aligned_grid_blocks(8, 8, true);
-    std::array const windows{SearchWindow{.centre = {}, .radius = {.x = 16, .y = 16}}};
-    for (auto const rows : {nyav2::SadRows::All, nyav2::SadRows::Alternate}) {
-        double const multi = nanoseconds_per_call(20, [&](int i) {
-            int const x = 128 + ((i % 4) * 64);
-            SearchBlock const area{
-                .source = cur.coded_plane(0).subview(x, 128, 64, 64),
-                .x = x,
-                .y = 128,
-            };
-            return nyav2::multi_size_search(
-                       area,
-                       plane,
-                       {.windows = windows, .rows = rows},
-                       blocks,
-                       kernels
-            )[0]
-                .cost;
-        });
-        std::println(
-            "multi-size 64x64 {} blocks r16 {}: {:.0f} ns, {:.1f} ns/position",
-            blocks.size(),
-            rows == nyav2::SadRows::All ? "all rows" : "alternate rows",
-            multi,
-            multi / (33 * 33)
-        );
-    }
-    nyav2::MotionPyramid ref_pyramid = nyav2::MotionPyramid::create(640, 512, 3, test_border);
-    nyav2::MotionPyramid cur_pyramid = nyav2::MotionPyramid::create(640, 512, 3, test_border);
-    double const build = nanoseconds_per_call(20, [&](int /*i*/) {
-        ref_pyramid.build(ref.coded_plane(0), kernels);
-        return uint64_t{1};
-    });
-    cur_pyramid.build(cur.coded_plane(0), kernels);
-    std::println("pyramid build 640x512: {:.0f} ns", build);
-    auto const ref_planes = ref_pyramid.planes(plane);
-    auto const cur_planes = cur_pyramid.planes(nyav2::search_plane(cur, 0));
-    std::array const seeds{FullpelMv{}};
-    std::array const radii{
-        SearchRadius{.x = 16, .y = 16},
-        SearchRadius{.x = 4, .y = 4},
-        SearchRadius{.x = 4, .y = 4},
-    };
-    double const hme = nanoseconds_per_call(50, [&](int i) {
-        int const x = 128 + ((i % 4) * 64);
-        return nyav2::hierarchical_search(
-                   {.x = x, .y = 128, .width = 64, .height = 64},
-                   cur_planes,
-                   ref_planes,
-                   {.seeds = seeds, .radii = radii},
-                   kernels
-        )[0]
-            .cost;
-    });
-    std::println("hierarchical 64x64, radii 16/4/4 (= +-64 samples): {:.0f} ns", hme);
-}
-
-void benchmark(std::mt19937& rng) {
-    Picture const ref = make_picture(640, 512, BitDepth::Ten, Texture::Smooth, rng);
-    Picture const cur = make_picture(640, 512, BitDepth::Ten, Texture::Smooth, rng);
-    benchmark_blocks(ref, cur);
-    benchmark_areas(ref, cur);
-}
-
 } // namespace
 
 int main() {
@@ -1498,9 +1314,6 @@ int main() {
     pyramid_levels(rng);
     default_policy();
     results_do_not_depend_on_order_or_threads(rng);
-    if (std::getenv("NYAV2_MOTION_BENCH") != nullptr) { // NOLINT(concurrency-mt-unsafe)
-        benchmark(rng);
-    }
     return check_result();
 }
 

@@ -8,8 +8,6 @@
 // (`tell_frac`) and its cost under the CDF as adapted within the item. That splits the gap of
 // each element kind into adaptation within the item (adapted - estimate) and the range coder's
 // arithmetic (real - adapted), and each part has a stated bound.
-//
-// Run with `--bench` for the coefficient rate micro-benchmark.
 
 #include "Entropy/rate_estimator.hpp"
 #include "Kernel/kernel_table.hpp"
@@ -20,7 +18,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -832,130 +829,6 @@ void check_trellis_pieces(uint32_t const seed) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The other writers.
-
-// ---------------------------------------------------------------------------------------------
-// Micro-benchmark (`--bench`): the rate of luma DCT blocks whose levels decay along the scan, as
-// quantized residuals do, by three methods: coeff_rate on the tables; the writer through a
-// CostCounter; and what an exact rate model does, the real writer on a copy of the context.
-
-// A block of `size` whose coefficients decay along the scan; about `density` of the positions
-// before the end of block are non-zero.
-CoeffCase decaying_block(Rng& rng, TxSize const size) {
-    CoeffCase b;
-    b.tx_size = size;
-    b.tx_type = TxType::DctDct;
-    b.plane_bsize = BlockSize::Block32x32;
-    b.flags.allow_parity_hiding = true;
-    int const area = nyav2::txb_width(size) * nyav2::txb_height(size);
-    auto const n = static_cast<size_t>(area);
-    b.coeffs.assign(n, 0);
-    auto const scan = nyav2::scan_order(size, b.tx_type).scan;
-    size_t const eob = std::max<size_t>(1, (n / 2) + (rng() % (n / 2)));
-    for (size_t c = 0; c < eob; ++c) {
-        double const decay = 1.0 - (static_cast<double>(c) / static_cast<double>(eob));
-        int const top = 1 + static_cast<int>(12.0 * decay * decay);
-        int const level = below(rng, 3) == 0 ? 0 : 1 + below(rng, top);
-        b.coeffs[static_cast<size_t>(scan[c])] = coin(rng) ? -level : level;
-    }
-    b.coeffs[static_cast<size_t>(scan[eob - 1])] = 1;
-    int const end = nyav2::non_zero_range(b.view().coeffs, scan).end;
-    nyav2::HiddenParity const hidden = nyav2::hidden_parity(b.view(), scan, end);
-    int32_t& dc = b.coeffs[0];
-    if (hidden.is_hidden && (std::abs(dc) & 1) != hidden.sum_parity) {
-        dc = dc < 0 ? dc - 1 : dc + 1;
-    }
-    return b;
-}
-
-template<class F>
-double nanoseconds_per_call(int const calls, F&& f) {
-    auto const start = std::chrono::steady_clock::now();
-    for (int i = 0; i < calls; ++i) {
-        f(i);
-    }
-    auto const stop = std::chrono::steady_clock::now();
-    return std::chrono::duration<double, std::nano>(stop - start).count() / calls;
-}
-
-void benchmark(uint32_t const seed) {
-    Rng rng(seed);
-    FrameContext fc{};
-    nyav2::init_default(fc, 120, false);
-    CoeffRateTables tables;
-    static_cast<void>(tables.refresh(fc));
-    std::println("coefficient rate, ns per block (per coded position):");
-    std::println(
-        "{:>8} {:>18} {:>18} {:>18} {:>18} {:>18}",
-        "size",
-        "coeff_rate",
-        "context, eob known",
-        "CostCounter",
-        "within item",
-        "RangeEncoder+copy"
-    );
-    for (TxSize const size : {TxSize::Tx4x4, TxSize::Tx8x8, TxSize::Tx16x16, TxSize::Tx32x32}) {
-        std::vector<CoeffCase> blocks;
-        int64_t positions = 0;
-        for (int i = 0; i < 256; ++i) {
-            blocks.push_back(decaying_block(rng, size));
-            positions += nyav2::coded_eob(blocks.back().view());
-        }
-        double const per_block_positions = static_cast<double>(positions) / 256.0;
-        int const calls = 200000 / (1 << ((2 * nyav2::tx_width_log2(size)) - 4));
-        int64_t sink = 0;
-        double const fast = nanoseconds_per_call(calls, [&](int const i) {
-            sink += nyav2::coeff_rate(tables, blocks[static_cast<size_t>(i) & 255U].view())
-                        .total()
-                        .value;
-        });
-        // A quantizer knows its end of block and keeps the context while it tries levels.
-        std::vector<nyav2::CoeffRateContext> contexts;
-        std::vector<nyav2::NonZeroRange> ranges;
-        for (CoeffCase const& b : blocks) {
-            contexts.push_back(nyav2::coeff_rate_context(tables, b.view()));
-            ranges.push_back(nyav2::non_zero_range(b.view().coeffs, contexts.back().scan.scan));
-        }
-        double const known = nanoseconds_per_call(calls, [&](int const i) {
-            auto const k = static_cast<size_t>(i) & 255U;
-            sink += nyav2::coeff_rate(contexts[k], blocks[k].view(), ranges[k]).total().value;
-        });
-        double const counted = nanoseconds_per_call(calls, [&](int const i) {
-            CostCounter counter;
-            write_coeffs(counter, fc, blocks[static_cast<size_t>(i) & 255U].view());
-            sink += counter.rate().value;
-        });
-        double const within_item = nanoseconds_per_call(calls, [&](int const i) {
-            CostCounter counter(nyav2::Adaptation::WithinItem);
-            write_coeffs(counter, fc, blocks[static_cast<size_t>(i) & 255U].view());
-            sink += counter.rate().value;
-        });
-        double const exact = nanoseconds_per_call(calls, [&](int const i) {
-            FrameContext copy = fc;
-            RangeEncoder enc;
-            write_coeffs(enc, copy, blocks[static_cast<size_t>(i) & 255U].view());
-            sink += static_cast<int64_t>(enc.tell_frac());
-        });
-        std::println(
-            "{:>8} {:9.0f} ({:5.2f}) {:9.0f} ({:5.2f}) {:9.0f} ({:5.2f}) {:9.0f} ({:5.2f}) {:9.0f} "
-            "({:5.2f})   [{}]",
-            nyav2::tx_width(size),
-            fast,
-            fast / per_block_positions,
-            known,
-            known / per_block_positions,
-            counted,
-            counted / per_block_positions,
-            within_item,
-            within_item / per_block_positions,
-            exact,
-            exact / per_block_positions,
-            sink & 1
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // The other writers' syntax.
 
 // Codes `items` random cases from `generate` with the real writer, estimating each first; the
@@ -1128,11 +1001,7 @@ void report_and_check_bounds() {
 
 // NOLINTEND(bugprone-signed-bitwise)
 
-int main(int const argc, char const* const* const argv) {
-    if (argc > 1 && std::string_view(argv[1]) == "--bench") {
-        benchmark(3);
-        return 0;
-    }
+int main() {
     check_prob_rate_table();
     check_symbol_rates(1);
     check_non_zero_range(5);
