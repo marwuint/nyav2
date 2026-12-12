@@ -360,8 +360,10 @@ SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
         sequence_.decisions.rate_model == RateModelKind::Estimated
             ? buffers_.estimated.coefficients(syntax, type_syntax, levels.rate, eob)
             : rates_.coefficients(syntax, type_syntax);
+    // FSC codes distance from the first nonzero to the end of the scan.
+    int const end = uses_fsc(syntax) ? static_cast<int>(syntax.coeffs.size()) : eob;
     return {
-        .cost = cost(rate.rate, reconstruct(place, coded, eob, type_context.intra_mode)),
+        .cost = cost(rate.rate, reconstruct(place, coded, end, type_context.intra_mode)),
         .rate = rate.rate,
         .eob = eob,
         .context = rate.context,
@@ -386,10 +388,6 @@ int64_t SuperblockSearch::reconstruct(
     );
     if (eob > 0) {
         std::span<Coeff> const dqcoeff = std::span{buffers_.dqcoeff}.first(coded);
-        if (tools_.enable_idtx_intra && choice.type == TxType::Idtx) {
-            // FSC codes distance from the first nonzero to the end of the scan.
-            eob = static_cast<int>(coded);
-        }
         if (choice.sec_tx_type != 0) {
             // The primary inverse then reads the whole low-frequency corner the secondary one
             // fills, which `eob` does not bound.
@@ -447,6 +445,7 @@ SuperblockSearch::QuantizedTxKey SuperblockSearch::quantized_key(
         .choice = choice,
         .trellis = trellis,
         .is_inter = inter_block_,
+        .fsc_mode = type_context.fsc_mode,
         .intra_mode = type_context.intra_mode,
     };
     std::ranges::copy(neighbours.above, key.above.begin());
@@ -743,7 +742,16 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
             if (known->eob == 0 && tx.tried_empty) {
                 return {};
             }
-            return offer_tx_levels(tx, take_quantized(place, *known), choice, trellis, first, true);
+            TxCandidate const candidate = take_quantized(place, *known);
+            // IDTX has two scan directions. The cached EOB must match the current syntax.
+            NY_ASSERT(
+                !tools_.enable_idtx_intra || choice.type != TxType::Idtx
+                || candidate.eob
+                       == coded_eob(
+                           coeff_block(tx.block, place, choice.type, tx.search, tx.neighbours)
+                       )
+            );
+            return offer_tx_levels(tx, candidate, choice, trellis, first, true);
         }
     }
     std::optional<SecondaryTxBlock> secondary;
@@ -814,11 +822,12 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     // The trellis runs on empty roundings too: skipping them (as svt-av1 does) saves 2% of the
     // time at preset 8 and costs 0.5% BD-rate, 1.8% on one clip (ticket 63).
     if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
-        std::ranges::stable_sort(tx.rounded, {}, &RoundedTx::cost);
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
+        refine_order(tx.rounded, survivors, &RoundedTx::cost);
         for (size_t i = 0; i < survivors; ++i) {
             RoundedTx const& first = tx.rounded[i];
-            if (tools_.enable_idtx_intra && first.choice.type == TxType::Idtx) {
+            if (first.choice.type == TxType::Idtx
+                && uses_fsc(coeff_block(block, place, first.choice.type, search, tx.neighbours))) {
                 continue;
             }
             TxTried const tried = try_tx_levels(tx, first.choice, true, &first);

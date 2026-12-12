@@ -25,7 +25,13 @@ IntrabcSyntax SuperblockSearch::copy_syntax(PartitionBlock const& block, Mv mv) 
     static constexpr MvBanks banks{};
     auto const stack = find_mv_stack(target, frame, motion_grid_, coding_.motion_field, banks);
     IntrabcSyntax result{
-        .tools = {.force_integer_mv = true, .max_bvp_drl_bits = picture_.frame.max_bvp_drl_bits},
+        .tools =
+            {
+                .force_integer_mv = true,
+                .max_bvp_drl_bits = picture_.frame.max_bvp_drl_bits,
+                // On a screen key frame enable_bawp requires an explicit zero morph_pred.
+                .morph_pred_allowed = sequence_.inter_tools.bawp,
+            },
         .precision = MvPrecision::OnePel,
         .diff = {},
     };

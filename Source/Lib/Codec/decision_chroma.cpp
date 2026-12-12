@@ -350,10 +350,7 @@ SuperblockSearch::ChromaShortlist SuperblockSearch::chroma_shortlist(
         scores[i] = satd_cost(satd_multiplier_, out.rates[i], sum);
         note.prediction_cost(static_cast<uint8_t>(out.modes[i]), scores[i]);
     }
-    std::ranges::stable_sort(out.order, [&](size_t a, size_t b) {
-        return scores[a] < scores[b];
-    });
-    out.order.resize(exact);
+    shortlist(out.order, scores, exact);
     return out;
 }
 
@@ -462,10 +459,7 @@ void SuperblockSearch::rank_cfl_choices(CflShortlist& list, size_t exact, Decisi
         scores[i] = satd_cost(satd_multiplier_, list.rates[i], sum);
         note.prediction_cost(static_cast<uint16_t>(cfl_choice_index(choice)), scores[i]);
     }
-    std::ranges::stable_sort(list.order, [&](size_t a, size_t b) {
-        return scores[a] < scores[b];
-    });
-    list.order.resize(exact);
+    shortlist(list.order, scores, exact);
     list.best_score = scores[list.order.front()];
 }
 

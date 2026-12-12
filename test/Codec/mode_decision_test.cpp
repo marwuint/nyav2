@@ -3,21 +3,48 @@
 #include "Codec/decision_map.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/picture_control.hpp"
+#include "Codec/reference_manager.hpp"
+#include "Codec/tile_writer.hpp"
 #include "Pipeline/encoder.hpp"
 #include "check.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <print>
 #include <span>
 #include <utility>
 #include <vector>
+
+namespace {
+std::atomic<size_t> allocations{0};
+} // namespace
+
+// Count allocations during mode decision, including standard library scratch buffers.
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+
+void* operator new(std::size_t size) {
+    allocations.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(size == 0 ? 1 : size)) {
+        return p;
+    }
+    std::abort();
+}
+
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t /*size*/) noexcept {
+    std::free(p);
+}
 
 // Properties of the mode decision search, observed through the encoder and its decision sink:
 // a candidate costs the same whatever was tried before it, the search keeps the cheapest, a
@@ -1535,6 +1562,102 @@ void the_search_picks_secondary_transforms_on_rings() {
     CHECK(total_cost(on) * 50 < total_cost(off) * 49);
 }
 
+// Inspect the leaves the writer receives. A decodable stream alone would
+// also pass if the search silently stopped trying 128x128 blocks.
+void large_leaves_follow_the_picture_grid() {
+    for (int const side : {64, 128, 256}) {
+        for (int const tiles : {1, 2}) {
+            int const extent = tiles == 1 ? 128 : 264;
+            for (uint8_t const level : {uint8_t{0}, uint8_t{2}}) {
+                EncoderConfig config = all_intra(extent, extent);
+                config.intra_period = 0;
+                config.preset = 12;
+                config.superblock_size = side;
+                config.tile_columns = tiles;
+                config.tile_rows = tiles;
+                config.decisions.feature_overrides.push_back({
+                    .field = &nyav2::PictureFeatures::large_blocks,
+                    .level = level,
+                });
+                Run const run = encode(config, 2);
+                CHECK(run.decisions.size() == 2);
+                for (auto const& picture : run.decisions) {
+                    int const sb = picture.display_order == 0 ? std::min(side, 128) : side;
+                    int const rows = (extent + sb - 1) / sb;
+                    CHECK(picture.superblocks.size() == static_cast<size_t>(rows * rows));
+                    auto const large = std::ranges::count(
+                        picture.blocks,
+                        BlockSize::Block128x128,
+                        &nyav2::BlockModeInfo::size
+                    );
+                    ptrdiff_t const whole = level == 2 && side >= 128 ? extent / 128 : 0;
+                    CHECK(large == whole * whole);
+                }
+            }
+        }
+    }
+}
+
+void check_intra_superblock(int sdp) {
+    EncoderConfig config = all_intra(64, 64);
+    config.sdp = sdp;
+    config.preset = 12;
+    config.intra_tools.cfl = nyav2::ToolSwitch::On;
+    auto const sequence = nyav2::SequenceControl::create(config);
+    CHECK(sequence.has_value());
+    if (!sequence) {
+        return;
+    }
+    auto make = [&](int border) {
+        auto picture = nyav2::Picture::create(64, 64, sequence->format, border);
+        CHECK(picture.has_value());
+        return std::move(*picture);
+    };
+    nyav2::ObjectPool<nyav2::CodingState> states(1, [&](size_t) {
+        return nyav2::CodingState(*sequence, make(0));
+    });
+    nyav2::ObjectPool<nyav2::Picture> buffers(1, [&](size_t) {
+        return make(sequence->border);
+    });
+    nyav2::PictureControl picture(*sequence, make(sequence->border), 0);
+    picture.coding = states.try_acquire();
+    picture.reconstruction = buffers.try_acquire();
+    picture.qindex = 120;
+    picture.features = sequence->picture_features({});
+    // Exercise both luma ranking passes, chroma and CfL ranking and the trellis.
+    picture.features.intra_mode_reduction = 1;
+    picture.features.intra_luma_exact_count = 3;
+    picture.features.intra_luma_refine_count = 2;
+    picture.features.intra_chroma_level = 1;
+    picture.features.intra_chroma_exact_count = 2;
+    picture.features.intra_cfl_level = 2;
+    picture.features.intra_cfl_exact_count = 2;
+    picture.features.quantizer_level = 2;
+    picture.features.tx_type_level = 2;
+    fill_chroma_from_luma(picture.source, 1);
+    nyav2::MotionFieldScratch field;
+    nyav2::ModeDecisionScratch scratch(*sequence);
+    load_frame_cdfs(*sequence, picture);
+    prepare_mode_decision(*sequence, picture, field);
+    prepare_superblock_quantizers(*sequence, picture);
+    // Let the quantized block cache grow once, then reuse the same scratch.
+    decide_superblock(*sequence, picture, scratch, 0, 0);
+    picture.coding->recycle();
+    load_frame_cdfs(*sequence, picture);
+    auto const before = allocations.load();
+    decide_superblock(*sequence, picture, scratch, 0, 0);
+    CHECK(allocations.load() == before);
+
+    // A primary-reference trial must leave the committed rate alone on both tree walks.
+    auto const& sb = picture.coding->superblocks.front();
+    CHECK(sb.sdp_nodes.empty() == (sdp == 0));
+    size_t const bytes = tile_bytes(*sequence, picture, 0, {});
+    CHECK(sb.written_rate.value == 0);
+    write_tile(*sequence, picture, 0);
+    CHECK(sb.written_rate.value > 0);
+    CHECK(bytes == picture.coding->tiles.front().size());
+}
+
 void motion_banks_follow_the_inter_grid() {
     EncoderConfig config;
     config.width = 640;
@@ -1557,6 +1680,10 @@ void motion_banks_follow_the_inter_grid() {
 } // namespace
 
 int main() {
+    large_leaves_follow_the_picture_grid();
+    for (int sdp = 0; sdp <= 3; ++sdp) {
+        check_intra_superblock(sdp);
+    }
     motion_banks_follow_the_inter_grid();
     luma_modes_cost_the_same_whatever_came_before();
     chroma_modes_cost_the_same_whatever_came_before();
