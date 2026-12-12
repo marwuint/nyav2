@@ -114,11 +114,16 @@ struct Observations { // NOLINT(cppcoreguidelines-pro-type-member-init)
     return delta * (delta - (2 * diff));
 }
 
+[[nodiscard]] constexpr int sample_step(uint8_t level) {
+    return level == 1 ? 4 : 1;
+}
+
 void measure_region(
     PlaneStats& plane,
     LrRegion const& region,
     ConstPlaneView source,
-    LrFrameParams const& params
+    LrFrameParams const& params,
+    int step
 ) {
     bool const chroma = region.plane != 0;
     auto const offsets = tap_offsets(region);
@@ -132,10 +137,11 @@ void measure_region(
     [[gnu::uninitialized]] std::array<Observations, wiener_ns_classes> observations;
     auto* const stats = plane.stats.data() + (region.unit * plane.classes);
     int64_t pc = 0;
-    for (int y = 0; y < input.height; ++y) {
+    for (int y = 0; y < input.height; y += step) {
         auto const src = source.row(region.y + y);
         auto const rec = input.row(y);
-        for (int x = 0; x < input.width; ++x) {
+        // Change the column on each sampled row to cover all horizontal phases.
+        for (int x = (y / step) % step; x < input.width; x += step) {
             int const center = rec[static_cast<size_t>(x)];
             int const diff = src[static_cast<size_t>(region.x) + static_cast<size_t>(x)] - center;
             [[gnu::uninitialized]] Features f;
@@ -490,7 +496,10 @@ void choose_plane(LoopRestorationSearch& search, PictureControl& picture, size_t
     if (output.units.empty()) {
         return;
     }
-    double const lambda = static_cast<double>(picture.rdmult) / (16 * pow2(rd_dist_shift));
+    // Distortion covers a fraction of the samples. Scale the rate by that fraction too.
+    int const step = sample_step(search.level);
+    double const lambda =
+        static_cast<double>(picture.rdmult) / (16 * pow2(rd_dist_shift) * step * step);
     int const set = pc_wiener_filter_set_index(lr.base_q_idx);
     WienerPlaneDecision decision{
         .data = data,
@@ -618,7 +627,8 @@ void LoopRestorationSearch::measure(
             planes[static_cast<size_t>(region.plane)],
             region,
             picture.source.coded_plane(region.plane),
-            input.params
+            input.params,
+            sample_step(level)
         );
     });
 }

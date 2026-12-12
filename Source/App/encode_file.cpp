@@ -332,9 +332,9 @@ constexpr std::array filter_options{
         .value = "<0|1>",
         .parse =
             [](std::string_view text, LoopFilterConfig& config) {
-                return parse_switch(text, config.restoration);
+                return parse_switch(text, config.restoration.emplace());
             },
-        .help = "loop restoration (default 0)",
+        .help = "fixed loop restoration on or off (default from preset)",
     },
     FilterOption{
         .name = "--lr-types",

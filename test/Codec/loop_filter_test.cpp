@@ -636,8 +636,8 @@ void cdef_statistics_measure_the_filter() {
 // A partial batch at the end of a class must count only the real samples.
 void restoration_correlations() {
     EncoderConfig config;
-    config.width = 36;
-    config.height = 36;
+    config.width = 40;
+    config.height = 40;
     config.superblock_size = 64;
     config.thread_count = 1;
     auto const sequence = SequenceControl::create(config);
@@ -683,6 +683,21 @@ void restoration_correlations() {
         CHECK(total.b[0] == row * ((2 * (rec.height - 2)) + 2));
         CHECK(total.e[1] == 0);
     }
+    picture.plan.is_reference = true;
+    picture.features.restoration_level = 1;
+    nyav2::choose_loop_filters(*sequence, picture);
+    search.measure(*sequence, picture, 0, scratch);
+    auto const& sampled = search.planes[0].stats;
+    CHECK(sampled.size() == 1);
+    if (sampled.size() == 1) {
+        // Only the first sampled row has a clamped neighbour.
+        constexpr int64_t side = 40 / 4;
+        CHECK(sampled[0].samples == side * side);
+        CHECK(sampled[0].b[0] == side * 255 * 255 * ((2 * side) - 1));
+    }
+    picture.plan.is_reference = false;
+    nyav2::choose_loop_filters(*sequence, picture);
+    CHECK(search.level == 0);
 }
 
 // Three units that need a fitted correction, the fixed PC filter, and no

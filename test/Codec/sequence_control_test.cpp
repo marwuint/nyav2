@@ -85,6 +85,18 @@ void reference_budget_follows_the_configured_levels() {
     }
 }
 
+void fixed_restoration_disables_the_preset_search() {
+    EncoderConfig config = valid();
+    for (bool const enabled : {false, true}) {
+        config.filters.restoration = enabled;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        if (sequence) {
+            CHECK(sequence->picture_features({}).restoration_level == 0);
+        }
+    }
+}
+
 // The pools are large enough for the stages that hold pictures back.
 void pool_sizes_cover_the_structure() {
     for (int levels = 1; levels <= 6; ++levels) {
@@ -570,6 +582,7 @@ void tuning_replaces_single_table_values() {
 int main() {
     derives_the_block_grid();
     reference_budget_follows_the_configured_levels();
+    fixed_restoration_disables_the_preset_search();
     pool_sizes_cover_the_structure();
     random_access_tpl_covers_both_sides_of_the_anchor();
     only_live_random_access_needs_extra_pictures();

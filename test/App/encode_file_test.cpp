@@ -381,7 +381,8 @@ void check_filter_options(OptionChecks& read) {
     CHECK(read("--gdf-per-block", "1").config.filters.gdf_per_block);
     CHECK(read("--gdf-qc", "2").config.filters.gdf_qc == 2);
     CHECK(read("--gdf-scale", "3").config.filters.gdf_scale == 3);
-    CHECK(read("--lr", "1").config.filters.restoration);
+    CHECK(read("--lr", "0").config.filters.restoration == false);
+    CHECK(read("--lr", "1").config.filters.restoration == true);
     CHECK(
         read("--lr-types", "none,none,none").config.filters.restoration_types[0]
         == nyav2::RestorationType::None

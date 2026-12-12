@@ -1108,7 +1108,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     }
 
     // lr_params (5.18.7.11).
-    if (config.restoration || levels.restoration != 0) {
+    if (config.restoration.value_or(false) || levels.restoration != 0) {
         choose_restoration(sequence, state, picture.qindex, params);
         params.restoration_units.cfl_ds_filter_index = std::to_underlying(picture.cfl_filter);
     }

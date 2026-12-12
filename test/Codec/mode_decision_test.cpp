@@ -264,6 +264,7 @@ EncoderConfig all_intra(int width, int height) {
     config.qp = 120;
     config.filters.deblocking = false;
     config.filters.cdef = false;
+    config.filters.restoration = false;
     return config;
 }
 

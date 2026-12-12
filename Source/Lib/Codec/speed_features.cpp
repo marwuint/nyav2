@@ -96,7 +96,7 @@ constexpr Ladder<uint8_t> inter_rank_ladder{           0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> deblock_ladder{              0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> cdef_ladder{                 1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> narrow_motion_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> screen_fsc_ladder{          1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -188,6 +188,9 @@ void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits
 void set_inter_picture_levels(PictureFeatures& features, PictureTraits traits, size_t p) {
     if (in_top_layers(traits, p, two_refs_top_layers_ladder[p])) {
         features.inter_reference_count = std::min<uint8_t>(features.inter_reference_count, 2);
+    }
+    if (features.restoration_level == 1 && traits.temporal_layer > 1) {
+        features.restoration_level = 0;
     }
     features.partition_flat_exit = inter_pic_flat_exit_ladder[p];
     features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];

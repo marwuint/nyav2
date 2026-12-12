@@ -131,7 +131,7 @@ SequenceHeader make_sequence_header(
         .enable_cdef = filters.cdef,
         .enable_gdf = filters.gdf || intra_filters.gdf != 0 || inter_filters.gdf != 0,
         .gdf_unit_matches_sb_size = false,
-        .restoration = (filters.restoration || intra_filters.restoration != 0
+        .restoration = (filters.restoration.value_or(false) || intra_filters.restoration != 0
                         || inter_filters.restoration != 0)
                            ? std::optional(LoopRestorationTools{})
                            : std::nullopt,

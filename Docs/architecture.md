@@ -18,14 +18,14 @@ The in-loop filter order is the spec order: deblock, CDEF, CCSO, loop restoratio
 
 A searched filter has its own stage in front of the filter (`FilterSearchPass`). `measure` runs a row on any worker and writes only that row's statistics. `decide` runs once after the last row. The pass does not write the reconstruction. `--deblock-delta-q`, `--cdef-strengths` and `--cdef-damping` turn that filter's search off and use the given parameters.
 
-`PictureFeatures` in `Codec/speed_features.hpp` is what each level searches. The ladders in `speed_features.cpp` are the preset values: deblocking search is off, CDEF search is level 1, and CCSO, restoration and GDF are off. `filter_levels` turns level 1 of CCSO, restoration and GDF into 0 on a picture that is not a reference, and caps the value at 3. A non-zero CCSO, restoration or GDF level turns that tool on in the sequence header.
+`PictureFeatures` in `Codec/speed_features.hpp` is what each level searches. The ladders in `speed_features.cpp` set CDEF search to level 1 and turn off deblocking search, CCSO and GDF. Presets 7 to 9 search restoration at level 1 on intra pictures and on the bottom two temporal layers. The other presets leave it off. An explicit `--lr` replaces the preset search with the fixed choice. `filter_levels` turns level 1 of CCSO, restoration and GDF into 0 on a picture that is not a reference, and caps the value at 3. A non-zero CCSO, restoration or GDF level turns that tool on in the sequence header.
 
 | Feature | Levels |
 |---|---|
 | `deblock_level` | 0 uses the configured offsets. 1 to 4 search more pictures, rows and offsets (`preset_deblock_plan`). |
 | `cdef_level` | 0 uses the configured strengths. 1 to 5 search more strengths (`preset_cdef_plan`). |
 | `ccso_level` | 1 is axial edges. 2 adds diagonals. 3 is every support. |
-| `restoration_level` | 1 is one class. 2 is up to four. 3 is up to sixteen. |
+| `restoration_level` | 1 fits a single class from one sample per 4×4. 2 and 3 use all samples with up to four and sixteen classes respectively. |
 | `gdf_level` | 1 is two quantizer classes. 2 is all four. The maximum is 2. |
 
 With `--sb-size 256`, spec 5.18.2 requires 128x128 superblocks on intra pictures and 256x256 on inter pictures. `SequenceControl::for_frame` selects the grid once the picture type is known. Analysis, before the type is known, uses the base grid.

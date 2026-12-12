@@ -74,7 +74,8 @@ struct LoopFilterConfig {
     bool gdf_per_block = false;
     int gdf_qc = 0; // gdf_pic_qc_idx, 0 to 3
     int gdf_scale = 0; // gdf_pic_scale_idx, 0 to 3
-    bool restoration = false;
+    // With no fixed choice, use the preset's restoration search.
+    std::optional<bool> restoration;
     // FrameRestorationType per plane; PcWiener and Switchable are for luma only.
     std::array<RestorationType, 3> restoration_types{
         RestorationType::Switchable,
@@ -385,6 +386,9 @@ class SequenceControl {
         traits.hierarchical_levels = structure.levels;
         PictureFeatures features =
             derive_picture_features(preset_, traits, intra_tools, inter_tools);
+        if (filters.restoration.has_value()) {
+            features.restoration_level = 0;
+        }
         apply_feature_overrides(decisions.feature_overrides, traits, features);
         return features;
     }

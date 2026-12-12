@@ -122,17 +122,18 @@ ALL_FILTERS = [
     "--gdf", "1", "--gdf-per-block", "1", "--gdf-qc", "2", "--gdf-scale", "2",
     "--lr", "1",
 ]
-NO_FILTER = ["--deblock", "0", "--cdef", "0"]
+NO_DEBLOCK_OR_CDEF = ["--deblock", "0", "--cdef", "0"]
+NO_FILTER = [*NO_DEBLOCK_OR_CDEF, "--lr", "0"]
 FILTER_SETS = {
     "off": NO_FILTER,
-    "deblock": ["--cdef", "0", "--deblock-delta-q", "3,-2,5,-7"],
-    "cdef": ["--deblock", "0", "--cdef-damping", "5", "--cdef-strengths", "6.2.3.1,0.0.0.0,15.4.7.4"],
+    "deblock": ["--lr", "0", "--cdef", "0", "--deblock-delta-q", "3,-2,5,-7"],
+    "cdef": ["--lr", "0", "--deblock", "0", "--cdef-damping", "5", "--cdef-strengths", "6.2.3.1,0.0.0.0,15.4.7.4"],
     "ccso edge": [*NO_FILTER, "--ccso", "1", "--ccso-modes", "edge,edge,edge"],
     "ccso band": [*NO_FILTER, "--ccso", "1", "--ccso-modes", "band,band,band"],
     "gdf": [*NO_FILTER, "--gdf", "1", "--gdf-qc", "3", "--gdf-scale", "3"],
     "gdf per block": [*NO_FILTER, "--gdf", "1", "--gdf-per-block", "1", "--gdf-qc", "3", "--gdf-scale", "3"],
-    "lr": [*NO_FILTER, "--lr", "1", "--lr-types", "switchable,wiener,wiener"],
-    "lr pc-wiener": [*NO_FILTER, "--lr", "1", "--lr-types", "pc-wiener,none,wiener"],
+    "lr": [*NO_DEBLOCK_OR_CDEF, "--lr", "1", "--lr-types", "switchable,wiener,wiener"],
+    "lr pc-wiener": [*NO_DEBLOCK_OR_CDEF, "--lr", "1", "--lr-types", "pc-wiener,none,wiener"],
     "all": ALL_FILTERS,
 }
 # The pictures the filter sets are checked on: every size and bit depth, in one tile and in

@@ -308,7 +308,8 @@ struct PictureFeatures {
     uint8_t cdef_level = 0;
     // CCSO search. 1 uses axial edges on references, 2 adds diagonals, 3 all supports.
     uint8_t ccso_level = 0;
-    // Wiener search. 1 uses one class on references, 2 up to four, 3 up to sixteen.
+    // Wiener search. 1 samples one pixel per 4x4 on references with one class.
+    // 2 and 3 use all samples with up to four and sixteen classes respectively.
     uint8_t restoration_level = 0;
     // GDF search. 1 uses two quantizer classes on references, 2 uses all four.
     uint8_t gdf_level = 0;

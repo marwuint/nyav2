@@ -66,7 +66,7 @@ void multiple_reference_lines_follow_the_best_direction() {
     CHECK(policy.mrl_lines(request).items.size() == 3);
 }
 
-// The compound searches have their own preset bands, checked below.
+// Compound and restoration searches have their own preset bands, checked below.
 void ladder_is_monotonic() {
     for (PictureTraits const traits : {key, base, leaf}) {
         for (int preset = nyav2::min_preset; preset < nyav2::max_preset; ++preset) {
@@ -106,7 +106,6 @@ void ladder_is_monotonic() {
             CHECK(fast.deblock_level <= slow.deblock_level);
             CHECK(fast.cdef_level <= slow.cdef_level);
             CHECK(fast.ccso_level <= slow.ccso_level);
-            CHECK(fast.restoration_level <= slow.restoration_level);
             CHECK(fast.gdf_level <= slow.gdf_level);
             CHECK(fast.intra_after_inter >= slow.intra_after_inter);
             CHECK(fast.intra_mode_reduction >= slow.intra_mode_reduction);
@@ -177,6 +176,14 @@ void traits_change_the_levels() {
         PictureFeatures const reference = features(preset, base);
         PictureFeatures const fast = features(preset, leaf);
         bool const calibrated = preset >= 6 && preset <= 9;
+        CHECK(intra.restoration_level == (preset >= 7 && preset <= 9 ? 1 : 0));
+        CHECK(reference.restoration_level == intra.restoration_level);
+        CHECK(
+            features(preset, {.is_intra = false, .temporal_layer = 1}).restoration_level
+            == reference.restoration_level
+        );
+        CHECK(features(preset, {.is_intra = false, .temporal_layer = 2}).restoration_level == 0);
+        CHECK(fast.restoration_level == 0);
         CHECK(intra.intra_rank_level == (calibrated ? 2 : 0));
         CHECK(reference.intra_rank_level == (calibrated ? 1 : 0));
         CHECK(fast.intra_rank_level == reference.intra_rank_level);
