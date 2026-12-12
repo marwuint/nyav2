@@ -1,5 +1,6 @@
 #include "Codec/decision_search.hpp"
 #include "Codec/mv_precision_search.hpp"
+#include "Common/search_census.hpp"
 #include "Entropy/rate_estimator.hpp"
 
 #include <algorithm>
@@ -963,6 +964,7 @@ Mv SuperblockSearch::search_vector(
     // SAD + sqrt(lambda) * the difference's rate, as the prediction-cost stage weighs SATD,
     // with the picture's motion factor.
     auto const mv_cost = [&](Mv const mv) -> MotionCost {
+        census<"mv_points">();
         Mv const diff = mv_difference(mv, pred, precision, false);
         Rate const rate = mv_difference_codable(diff, precision, false)
                               ? mv_difference_estimate(diff, precision)
@@ -970,6 +972,7 @@ Mv SuperblockSearch::search_vector(
         return static_cast<MotionCost>(((int64_t{rate.value} * multiplier) >> rate_shift) >> 8);
     };
     MotionSearchKernels const kernels = motion_kernels(*sequence_.kernels);
+    census<"mv_search">();
     FullpelMatch const coarse = pattern_search(
         target,
         plane,
@@ -1005,6 +1008,7 @@ Mv SuperblockSearch::search_vector(
         each_mv_cost(mv_cost),
         kernels
     );
+    census<"mv_changed">(0, fine.mv != to_mv(coarse.mv));
     return fine.mv;
 }
 
@@ -1744,11 +1748,15 @@ void SuperblockSearch::search_inter(
     }
 
     // The prediction-cost stage: luma SATD and the mode info rate of the residual form.
+    census<"inter_blocks">();
+    census<"refs">(0, chosen.size());
+    census<"inter_modes">(0, buffers_.inter_candidates.size());
     rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
 
     // The exact stage: each candidate skipped, then with its residual coded (skip mode only
     // skipped).
     for (InterCandidate const& candidate : buffers_.inter_candidates) {
+        census<"inter_exact">();
         ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
         predict_inter_block(block, candidate.choice, planes_);
         bool stop = false;
@@ -1771,6 +1779,10 @@ void SuperblockSearch::search_inter(
         if (stop) {
             break;
         }
+    }
+    if (out.leaf.is_inter && best < infeasible_cost) {
+        census<"inter_win">();
+        census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
     }
 }
 

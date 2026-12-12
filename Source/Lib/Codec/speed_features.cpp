@@ -35,6 +35,14 @@ constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+// Two 1080p clips at presets 6, 8, 10 and 12. The reference and secondary
+// transform gates missed the rate budget. See the fast decisions report.
+constexpr Ladder<uint8_t> ist_group_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   2,   1,   1,   1};
+constexpr Ladder<uint8_t> ref_sad_pruning_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> shape_pruning_ladder{        0,   0,   0,   0,   0,   0,   1,   1,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> tx_bound_pruning_ladder{     0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   0,   0,   0};
+constexpr Ladder<uint8_t> intra_rank_pruning_ladder{   0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   2,   0,   0,   0};
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
@@ -49,6 +57,10 @@ constexpr Ladder<uint8_t> dip_ladder{                  2,   2,   2,   2,   2,   
 constexpr Ladder<uint8_t> mrl_ladder{                  2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ist_ladder{                  3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> mhccp_ladder{                2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1};
+// At 8 keep the key picture's wider partition search. Its reconstruction feeds
+// the inter prediction and affects the rate estimates of later superblocks.
+constexpr Ladder<uint8_t> inter_pic_shape_ladder{         0,   0,   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_flat_exit_ladder{     0,   0,   0,   0,   0,   0,   2,   2,   2,   2,   2,   1,   1,   1};
 // Intra blocks of inter pictures: their own intra levels, then the inter-first search's rules.
 constexpr Ladder<uint8_t> inter_pic_angle_delta_ladder{   2,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_pic_luma_exact_ladder{  255, 255,  16,  12,  10,   8,   6,   5,   4,   3,   3,   2,   2,   1};
@@ -117,6 +129,16 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "inter_frame_filter", .field = &PictureFeatures::inter_frame_filter, .maximum = 6},
     {.name = "intra_dip_level", .field = &PictureFeatures::intra_dip_level, .maximum = 2},
     {.name = "intra_mrl_level", .field = &PictureFeatures::intra_mrl_level, .maximum = 2},
+    {.name = "intra_rank_pruning", .field = &PictureFeatures::intra_rank_pruning, .maximum = 2},
+    {.name = "tx_bound_pruning", .field = &PictureFeatures::tx_bound_pruning, .maximum = 2},
+    {
+        .name = "partition_shape_pruning",
+        .field = &PictureFeatures::partition_shape_pruning,
+        .maximum = 2,
+    },
+    {.name = "ref_sad_pruning", .field = &PictureFeatures::ref_sad_pruning, .maximum = 2},
+    {.name = "partition_flat_exit", .field = &PictureFeatures::partition_flat_exit, .maximum = 2},
+    {.name = "ist_group_pruning", .field = &PictureFeatures::ist_group_pruning, .maximum = 2},
     {.name = "large_blocks", .field = &PictureFeatures::large_blocks, .maximum = 2},
     {.name = "partition_none_stop", .field = &PictureFeatures::partition_none_stop, .maximum = 255},
     {.name = "primary_ref_search", .field = &PictureFeatures::primary_ref_search, .maximum = 3},
@@ -132,6 +154,20 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "tx_type_net_inter", .field = &PictureFeatures::tx_type_net_inter, .maximum = 255},
     {.name = "tx_type_net_intra", .field = &PictureFeatures::tx_type_net_intra, .maximum = 255},
 });
+
+void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
+    features.rect_partition_level = lowered(features.rect_partition_level, drop, 0);
+    features.intra_angle_delta_level = lowered(features.intra_angle_delta_level, drop, 0);
+    features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
+    features.tx_type_level = lowered(features.tx_type_level, drop, 0);
+    features.motion_search_level = lowered(features.motion_search_level, drop, 0);
+    // An intra picture keeps its modes (nothing else can code its blocks), and so does an
+    // inter picture whose preset does not reduce them.
+    if (!traits.is_intra && features.intra_mode_reduction != 0) {
+        features.intra_mode_reduction =
+            static_cast<uint8_t>(std::min(features.intra_mode_reduction + drop, 2));
+    }
+}
 
 } // namespace
 
@@ -237,6 +273,12 @@ PictureFeatures derive_picture_features(
         .partition_rect_motion = rect_motion_ladder[p],
         .partition_none_stop = none_stop_ladder[p],
         .large_blocks = large_blocks_ladder[p],
+        .ist_group_pruning = ist_group_pruning_ladder[p],
+        .partition_flat_exit = partition_flat_exit_ladder[p],
+        .ref_sad_pruning = ref_sad_pruning_ladder[p],
+        .partition_shape_pruning = shape_pruning_ladder[p],
+        .tx_bound_pruning = tx_bound_pruning_ladder[p],
+        .intra_rank_pruning = intra_rank_pruning_ladder[p],
         .intra_angle_delta_level = angle_delta_ladder[p],
         .intra_gradient_pruning = gradient_pruning_ladder[p],
         .intra_luma_exact_count = luma_exact_ladder[p],
@@ -299,6 +341,8 @@ PictureFeatures derive_picture_features(
     features.inter_refinemv_level =
         inter_tools.refinemv ? std::max<uint8_t>(features.inter_refinemv_level, 1) : 0;
     if (!traits.is_intra) {
+        features.partition_shape_pruning = inter_pic_shape_ladder[p];
+        features.partition_flat_exit = inter_pic_flat_exit_ladder[p];
         features.intra_angle_delta_level = inter_pic_angle_delta_ladder[p];
         features.intra_luma_exact_count = inter_pic_luma_exact_ladder[p];
         features.intra_luma_refine_count = inter_pic_luma_refine_ladder[p];
@@ -328,18 +372,7 @@ PictureFeatures derive_picture_features(
         features.partition_child_exit = 0;
     }
     if (!traits.is_reference) {
-        uint8_t const drop = fast_picture_drop_ladder[p];
-        features.rect_partition_level = lowered(features.rect_partition_level, drop, 0);
-        features.intra_angle_delta_level = lowered(features.intra_angle_delta_level, drop, 0);
-        features.tx_partition_level = lowered(features.tx_partition_level, drop, 0);
-        features.tx_type_level = lowered(features.tx_type_level, drop, 0);
-        features.motion_search_level = lowered(features.motion_search_level, drop, 0);
-        // An intra picture keeps its modes (nothing else can code its blocks), and so does an
-        // inter picture whose preset does not reduce them.
-        if (!traits.is_intra && features.intra_mode_reduction != 0) {
-            features.intra_mode_reduction =
-                static_cast<uint8_t>(std::min(features.intra_mode_reduction + drop, 2));
-        }
+        reduce_non_reference_search(features, traits, fast_picture_drop_ladder[p]);
     }
     return features;
 }

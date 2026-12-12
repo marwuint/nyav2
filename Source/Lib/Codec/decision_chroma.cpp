@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Common/search_census.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -482,6 +483,8 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     DecisionNote cfl_note = note(key(DecisionKind::Cfl, block), cfl_asked);
     ChromaShortlist const list =
         chroma_shortlist(block, features, luma, answer, chroma_note, cfl_note);
+    census<"uv_modes">(0, list.modes.size());
+    census<"uv_exact">(0, list.order.size());
     push_checkpoint(block, 1, planes_);
     ChromaChoice best;
     bool first = true;
@@ -536,6 +539,8 @@ SuperblockSearch::ChromaChoice SuperblockSearch::search_chroma(
     }
     take_best(saved);
     pop_checkpoint();
+    census<"uv_win">();
+    census<"uv_first">(0, best.uv == list.modes[list.order.front()]);
     chroma_note.chosen(static_cast<uint8_t>(best.uv));
     if (best.uv == UvPredictionMode::Cfl) {
         cfl_note.chosen(static_cast<uint16_t>(cfl_choice_index(best.cfl)));

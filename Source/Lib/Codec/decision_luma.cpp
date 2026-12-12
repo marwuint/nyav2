@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Common/search_census.hpp"
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
@@ -72,6 +73,7 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
             }
             out.cost += result.cost;
             out.tx.types[index] = result.choice;
+            out.tx.eob_sum = static_cast<uint16_t>(out.tx.eob_sum + result.eob);
             if (place.row_off == 0 && place.col_off == 0) {
                 out.tx.first_coded = result.eob == 0 ? TxType::DctDct : result.choice.type;
             }
@@ -184,6 +186,8 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
             .types = choices,
             .early_exit = answer.early_exit,
             .trellis_count = answer.refine_count,
+            .refine_margin = answer.refine_margin,
+            .ist_min_eob = ist_answer.exact_count,
             .bound = bound,
             .note = noted,
             .ist_note = ist_noted,
@@ -245,7 +249,9 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
     }
     LumaChoice best{.cost = infeasible_cost, .luma = luma};
     bool first = true;
+    census<"tx_search">();
     for (TxPartition const partition : partitions) {
+        census<"tx_part">(to_index(partition));
         if (!first) {
             restore_checkpoint(saved);
         }
@@ -277,6 +283,10 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
             && !outcome.has_coefficients) {
             break;
         }
+    }
+    if (best.cost < infeasible_cost) {
+        census<"tx_part_win">(to_index(best.partition));
+        census<"tx_part_first">(0, best.partition == partitions.front());
     }
     if (logging && best.cost < infeasible_cost) {
         partition_note.chosen(static_cast<uint8_t>(best.partition));
@@ -340,6 +350,19 @@ SuperblockSearch::LumaShortlist SuperblockSearch::luma_shortlist(
         note.prediction_cost(luma_candidate_index(luma), scores[i]);
     }
     shortlist(out.order, scores, exact);
+    if (answer.exact_margin != no_margin) {
+        size_t kept = 1;
+        while (kept < exact
+               && keep_luma_rank(
+                   scores[out.order[kept]],
+                   scores[out.order.front()],
+                   kept,
+                   answer.exact_margin
+               )) {
+            ++kept;
+        }
+        out.order.resize(kept);
+    }
     return out;
 }
 
@@ -408,8 +431,12 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
                         && (list.order.size() > 1 || inter_cost < infeasible_cost);
     if ((refine < list.order.size() || margin) && !list.order.empty()
         && (legal_tx_partitions(block.size) & 1U) != 0) {
+        census<"luma_plain">(0, list.order.size());
         plain_stage(block, features, list, answer, inter_cost, luma_note);
     }
+    census<"luma_blocks">();
+    census<"luma_modes">(0, list.modes.size());
+    census<"luma_refined">(0, list.order.size());
     LumaChoice best;
     bool first = true;
     BestState saved;
@@ -456,6 +483,8 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
         pop_checkpoint();
         return best;
     }
+    census<"luma_win">();
+    census<"luma_first">(0, !list.order.empty() && list.modes[list.order.front()] == best.luma);
     luma_note.chosen(luma_candidate_index(best.luma));
     if (tools_.enable_mrls && is_directional_mode(best.luma.mode)) {
         search_mrl(block, features, bound, best, saved);

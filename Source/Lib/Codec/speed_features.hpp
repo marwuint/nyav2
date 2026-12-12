@@ -155,6 +155,18 @@ struct PictureFeatures {
 
     // Blocks with a side of 128. 1 tries them, 2 forces them wherever legal.
     uint8_t large_blocks = 0;
+    // Try secondary transforms on the winning primary only, above an EOB threshold.
+    uint8_t ist_group_pruning = 0;
+    // Stop on a sparse 16x16 leaf with similar reconstruction errors in all quadrants.
+    uint8_t partition_flat_exit = 0;
+    // Drop references far behind the best pre-search SAD before full motion search.
+    uint8_t ref_sad_pruning = 0;
+    // Limit elongated and competing splits by the direction of the source gradient.
+    uint8_t partition_shape_pruning = 0;
+    // End type search before refinement if even the best rounding is far beyond the bound.
+    uint8_t tx_bound_pruning = 0;
+    // Tighten the SATD shortlist by rank, then the plain-transform shortlist by RD cost.
+    uint8_t intra_rank_pruning = 0;
     // Luma angle deltas: 0 none, 1 +-1 on the directional modes the source gradients favour,
     // 2 every delta of every directional mode.
     uint8_t intra_angle_delta_level = 1;

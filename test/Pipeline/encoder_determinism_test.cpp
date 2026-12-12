@@ -978,6 +978,20 @@ void intra_prediction_is_deterministic() {
     identical_for_every_cpu_level("DIP and multiple reference lines", intra, 2);
 }
 
+void fast_decisions_are_deterministic() {
+    constexpr std::array fast_decisions{
+        "intra_rank_pruning=2",
+        "tx_bound_pruning=2",
+        "partition_shape_pruning=2",
+        "ref_sad_pruning=2",
+        "partition_flat_exit=2",
+        "ist_group_pruning=2",
+    };
+    EncoderConfig fast = with_features(fast_decisions, false);
+    fast.preset = 6;
+    identical_for_every_thread_count("fast decisions", fast, 9);
+}
+
 void inter_prediction_is_deterministic() {
     tip_reaches_the_leaf_pictures();
     identical_for_every_thread_count("inter tools", inter_tools(), 12);
@@ -997,6 +1011,7 @@ int main() {
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
+    fast_decisions_are_deterministic();
     constexpr std::array transform_tools{
         "cctx_level=1",
         "inter_ist_level=1",
