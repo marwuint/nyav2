@@ -246,10 +246,10 @@ struct PictureFeatures {
     // Pairs of the ranked references the inter search tries as compounds (the plain average);
     // 0 turns reference_select off.
     uint8_t inter_compound_count = 2;
-    // Each new vector is searched again against the other list's prediction: 0 none, the pair
-    // taking each reference's NEWMV vector; 1 the best NEW_NEWMV within 10% of the best
-    // candidate; 2 the best two within 25%, plus NEW_NEARMV and NEAR_NEWMV; 3 every such
-    // candidate, NEW_NEWMV twice round.
+    // Joint vector search: 0 none, 1 the best NEW_NEWMV within 10% of the best candidate,
+    // 2 the best two within 25% including NEW_NEARMV and NEAR_NEWMV. Both levels search
+    // only the better list of a competitive pair. Level 3 tries every eligible candidate,
+    // alternating the two new vectors for up to two rounds.
     uint8_t inter_joint_search = 0;
     // Compound weights (cwp_idx, `inter_tool_plan`), tried in the prediction-cost stage on the
     // NEAR_NEARMV candidates nearest the best: 0 none; 1 the best pair, the weights in the

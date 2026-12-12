@@ -1230,10 +1230,12 @@ InterToolPlan inter_tool_plan(PictureFeatures const& speed) {
     case 1:
         plan.joint_candidates = 1;
         plan.joint_margin = 10;
+        plan.joint_best_list = true;
         break;
     case 2:
         plan.joint_candidates = 2;
         plan.joint_margin = 25;
+        plan.joint_best_list = true;
         plan.joint_near = true;
         break;
     default:

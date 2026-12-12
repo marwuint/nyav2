@@ -158,6 +158,37 @@ namespace {
     return sum;
 }
 
+[[nodiscard]] std::optional<size_t> joint_list(
+    ConstPlaneView source,
+    ConstInterPredView first,
+    ConstInterPredView second,
+    BitDepth depth
+) {
+    int const shift = inter_rounding(depth, true).post_round;
+    int difference = 0;
+    int error0 = 0;
+    int error1 = 0;
+    // Sample one position per 4x4 unit in the list predictions' precision.
+    for (int y = 0; y < source.height; y += 4) {
+        for (size_t x = 0; std::cmp_less(x, source.width); x += 4) {
+            int const sample = int{source.row(y)[x]} << shift;
+            int const a = first.row(y)[x];
+            int const b = second.row(y)[x];
+            difference += std::abs(a - b);
+            error0 += std::abs(a - sample);
+            error1 += std::abs(b - sample);
+        }
+    }
+    int const count = ((source.width + 3) / 4) * ((source.height + 3) / 4);
+    // Skip predictions less than one 8-bit level apart on average, or
+    // lists whose errors differ by more than 20% of the smaller error.
+    if (difference < (count << (shift + bit_count(depth) - 8))
+        || 5 * std::max(error0, error1) > 6 * std::min(error0, error1)) {
+        return std::nullopt;
+    }
+    return error0 <= error1 ? 0 : 1;
+}
+
 } // namespace
 
 MvPredBlock SuperblockSearch::prediction_block(
@@ -1393,6 +1424,11 @@ bool SuperblockSearch::refine_joint_candidates(
 ) {
     auto& candidates = buffers_.inter_candidates;
     RdCost const best = candidates.front().score;
+    PlaneRect const area =
+        plane_area({.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size}, 0);
+    ConstPlaneView const source = std::as_const(picture_.source)
+                                      .coded_plane(0)
+                                      .subview(area.x, area.y, area.width, area.height);
     JointSearch search;
     bool moved = false;
     uint8_t searched = 0;
@@ -1410,6 +1446,22 @@ bool SuperblockSearch::refine_joint_candidates(
             continue;
         }
         ++searched;
+        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
+        std::array<Mv, 2> const& stack = prediction.stack.candidates[choice.drl[0]].mv;
+        InterCandidate joint = candidate;
+        size_t list = choice.mode == PredictionMode::NewNearMv ? 0 : 1;
+        if (plan.joint_best_list) {
+            auto const first =
+                luma_list_prediction(block, choice.refs[0], choice.mv[0], block_filter(false), 0);
+            auto const second =
+                luma_list_prediction(block, choice.refs[1], choice.mv[1], block_filter(false), 1);
+            auto const better = joint_list(source, first, second, sequence_.bit_depth);
+            if (!better || (one && *better != list)) {
+                census<"joint_skipped">();
+                continue;
+            }
+            list = *better;
+        }
 #ifdef NYAV2_SEARCH_CENSUS
         CompoundSearch const key{
             .rect = {.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size},
@@ -1423,23 +1475,19 @@ bool SuperblockSearch::refine_joint_candidates(
             joint_searches_.push_back(key);
         }
 #endif
-        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
-        std::array<Mv, 2> const& stack = prediction.stack.candidates[choice.drl[0]].mv;
-        InterCandidate joint = candidate;
-        if (both) {
+        if (both && !plan.joint_best_list) {
             for (uint8_t round = 0; round < plan.joint_rounds; ++round) {
                 MvPair const before = joint.choice.mv;
-                for (size_t list = 0; list < 2; ++list) {
-                    joint.choice.mv[list] =
-                        search_joint_mv(block, search, joint.choice, list, stack[list]);
+                for (size_t side = 0; side < 2; ++side) {
+                    joint.choice.mv[side] =
+                        search_joint_mv(block, search, joint.choice, side, stack[side]);
                 }
                 if (joint.choice.mv == before) {
                     break;
                 }
             }
         } else {
-            size_t const list = choice.mode == PredictionMode::NewNearMv ? 0 : 1;
-            Mv const pred = list == 0 ? stack[0] : prediction.list_mvs[1][choice.drl[1]];
+            Mv const pred = both || list == 0 ? stack[list] : prediction.list_mvs[1][choice.drl[1]];
             joint.choice.mv[list] = search_joint_mv(block, search, choice, list, pred);
         }
         joint.choice = codable_choice(joint.choice, prediction, block.size);

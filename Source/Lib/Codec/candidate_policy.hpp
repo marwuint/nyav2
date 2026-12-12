@@ -562,10 +562,13 @@ struct InterToolPlan {
     // again, each against the other's prediction (0: every pair keeps each reference's own
     // NEWMV vector); the times each vector is searched; and whether NEW_NEARMV and NEAR_NEWMV
     // count as well, the new vector searched against the near vector's prediction.
+    // With joint_best_list only the better list of a competitive pair is searched,
+    // and only if its vector is new.
     uint8_t joint_candidates = 0;
     uint8_t joint_margin = no_margin;
     uint8_t joint_rounds = 1;
     bool joint_near = false;
+    bool joint_best_list = false;
     // Compound weights: the NEAR_NEARMV candidates, cheapest first and within `cwp_margin`
     // percent of the cheapest candidate, whose other weights are tried (0: none), and
     // whether all four are, or three in the fast order (`add_weighted_candidates`).

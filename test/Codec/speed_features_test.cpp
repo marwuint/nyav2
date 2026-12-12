@@ -251,6 +251,7 @@ void joint_search_levels_name_a_plan() {
         CHECK(plan.joint_margin == expected[level].margin);
         CHECK(plan.joint_rounds == expected[level].rounds);
         CHECK(plan.joint_near == expected[level].near);
+        CHECK(plan.joint_best_list == (level == 1 || level == 2));
     }
     // Intra pictures search no vectors.
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
