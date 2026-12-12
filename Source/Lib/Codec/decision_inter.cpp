@@ -820,24 +820,41 @@ int64_t SuperblockSearch::inter_luma_satd(PartitionBlock const& block) const {
     return block_satd(source, prediction, *sequence_.kernels);
 }
 
-int64_t SuperblockSearch::code_inter_skip(PartitionBlock const& block) {
-    int const planes = block.tree_type == TreeType::Luma ? 1 : planes_;
+int64_t SuperblockSearch::inter_skip_sse(PartitionBlock const& block, int begin, int end) const {
     int64_t sse = 0;
-    BlockRect const rect{.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size};
-    for (int plane = 0; plane < planes; ++plane) {
-        auto const p = static_cast<size_t>(plane);
-        PlaneRect const area = plane_area(rect, plane);
+    for (int plane = begin; plane < end; ++plane) {
         ConstPlaneView const prediction = inter_prediction(block, plane);
-        PlaneView const recon = picture_.reconstruction->coded_plane(plane);
-        for (int y = 0; y < area.height; ++y) {
-            std::ranges::copy(prediction.row(y), recon.row(area.y + y).begin() + area.x);
-        }
         sse += sequence_.kernels->sse(
             prediction,
             std::as_const(picture_.source)
                 .coded_plane(plane)
-                .subview(area.x, area.y, area.width, area.height)
+                .subview(
+                    (block.mi_col * 4) >> ss_x(plane),
+                    (block.mi_row * 4) >> ss_y(plane),
+                    prediction.width,
+                    prediction.height
+                )
         );
+    }
+    return sse;
+}
+
+int64_t SuperblockSearch::code_inter_skip(PartitionBlock const& block) {
+    write_inter_skip(block);
+    return inter_skip_sse(block, 0, block.tree_type == TreeType::Luma ? 1 : planes_);
+}
+
+void SuperblockSearch::write_inter_skip(PartitionBlock const& block) {
+    int const planes = block.tree_type == TreeType::Luma ? 1 : planes_;
+    for (int plane = 0; plane < planes; ++plane) {
+        auto const p = static_cast<size_t>(plane);
+        ConstPlaneView const prediction = inter_prediction(block, plane);
+        PlaneView const recon = picture_.reconstruction->coded_plane(plane);
+        int const x = (block.mi_col * 4) >> ss_x(plane);
+        int const y = (block.mi_row * 4) >> ss_y(plane);
+        for (int r = 0; r < prediction.height; ++r) {
+            std::ranges::copy(prediction.row(r), recon.row(y + r).begin() + x);
+        }
         // reset_block_context: the coefficient contexts over the block's columns and rows.
         auto const sx = static_cast<unsigned>(ss_x(plane));
         auto const sy = static_cast<unsigned>(ss_y(plane));
@@ -871,7 +888,6 @@ int64_t SuperblockSearch::code_inter_skip(PartitionBlock const& block) {
             }
         );
     }
-    return sse;
 }
 
 SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
@@ -1946,6 +1962,41 @@ void SuperblockSearch::rank_inter_candidates(
     }
 }
 
+SuperblockSearch::InterOutcome SuperblockSearch::try_inter_candidate(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    InterCandidate const& candidate,
+    RdCost limit,
+    LeafDecision& leaf
+) {
+    // Price skip without touching the picture. It wins ties, so its cost
+    // bounds the residual trial. Only the better form finishes the block.
+    ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
+    predict_inter_block(block, candidate.choice, planes_);
+    Rate const rate =
+        inter_mode_info_rate(inter_block_syntax(block, candidate.choice, true, prediction));
+    int64_t const luma = inter_skip_sse(block, 0, 1);
+    RdCost const skip = cost(rate, luma) < limit
+                            ? cost(rate, luma + inter_skip_sse(block, 1, planes_))
+                            : infeasible_cost;
+
+    if (!candidate.choice.skip_mode) {
+        InterOutcome const coded =
+            code_inter(block, features, prediction, leaf, std::min(limit, skip), false);
+        if (coded.cost < infeasible_cost) {
+            return coded;
+        }
+    }
+    if (skip >= limit) {
+        return {};
+    }
+    // Skip replaces any partial residual, including its coefficient contexts.
+    leaf = {.is_inter = true, .skip = true, .inter = candidate.choice};
+    write_inter_skip(block);
+    finish_block(block, leaf);
+    return {.cost = skip};
+}
+
 void SuperblockSearch::search_inter(
     PartitionBlock const& block,
     BlockFeatures const& features,
@@ -2039,30 +2090,22 @@ void SuperblockSearch::search_inter(
     prediction_stage_ = 1;
 #endif
 
-    // The exact stage: each candidate skipped, then with its residual coded (skip mode only
-    // skipped).
     for (InterCandidate const& candidate : buffers_.inter_candidates) {
         census<"inter_exact">();
-        ReferencePrediction const& prediction = buffers_.inter_predictions[candidate.prediction];
-        predict_inter_block(block, candidate.choice, planes_);
-        bool stop = false;
-        for (bool const skip : {true, false}) {
-            if (!skip && candidate.choice.skip_mode) {
-                break;
-            }
+        if (&candidate != &buffers_.inter_candidates.front()) {
             restore_checkpoint(saved);
-            LeafDecision leaf{.is_inter = true, .skip = skip, .inter = candidate.choice};
-            RdCost const limit = std::min(bound, best);
-            InterOutcome const coded = code_inter(block, features, prediction, leaf, limit, false);
-            if (coded.cost < limit) {
-                best = coded.cost;
-                out = {.leaf = leaf, .has_coefficients = coded.has_coefficients};
-                keep_best(saved, block, 0, planes_);
-            }
-            stop = !skip && coded.cost < infeasible_cost && !coded.has_coefficients
-                   && answer.early_exit == EarlyExit::OnZeroResidual;
         }
-        if (stop) {
+        LeafDecision leaf{.is_inter = true, .inter = candidate.choice};
+        InterOutcome const coded =
+            try_inter_candidate(block, features, candidate, std::min(bound, best), leaf);
+        if (coded.cost >= infeasible_cost) {
+            continue;
+        }
+        best = coded.cost;
+        out = {.leaf = leaf, .has_coefficients = coded.has_coefficients};
+        keep_best(saved, block, 0, planes_);
+        if (!out.leaf.skip && !coded.has_coefficients
+            && answer.early_exit == EarlyExit::OnZeroResidual) {
             break;
         }
     }

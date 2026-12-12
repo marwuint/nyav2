@@ -1626,6 +1626,9 @@ class SuperblockSearch {
     // SATD of the luma prediction against the source, over the block's part of the picture.
     [[nodiscard]] int64_t inter_luma_satd(PartitionBlock const& block) const;
 
+    [[nodiscard]] int64_t inter_skip_sse(PartitionBlock const& block, int begin, int end) const;
+    void write_inter_skip(PartitionBlock const& block);
+
     // Codes the predicted block as skipped: writes the prediction as the reconstruction and
     // clears the coefficient contexts (reset_block_context). Returns the SSE of every plane.
     int64_t code_inter_skip(PartitionBlock const& block);
@@ -1634,6 +1637,14 @@ class SuperblockSearch {
         RdCost cost = infeasible_cost;
         bool has_coefficients = false;
     };
+
+    InterOutcome try_inter_candidate(
+        PartitionBlock const& block,
+        BlockFeatures const& features,
+        InterCandidate const& candidate,
+        RdCost limit,
+        LeafDecision& leaf
+    );
 
     // Codes the residual of the predicted block: luma with the policy's transform partitions
     // and types (or, when `fixed`, `leaf`'s), then chroma. Returns the cost with `mode_rate`,
