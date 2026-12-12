@@ -378,16 +378,26 @@ void SuperblockSearch::store_context() {
 }
 
 void SuperblockSearch::compute_sums() {
+    // Search excludes shared chroma, so every boundary lies on a 4x4 chroma
+    // unit. Accumulate the corresponding luma samples in one kernel call.
+    int const dx = 1 << partition_picture_.ss_x;
+    int const dy = 1 << partition_picture_.ss_y;
+    int const rows = std::min(sb_mi(), sequence_.mi_rows - root_.mi_row);
+    int const cols = std::min(sb_mi(), sequence_.mi_cols - root_.mi_col);
     ConstPlaneView const luma = std::as_const(picture_.source).coded_plane(0);
-    for (int r = 0; r < sb_mi(); ++r) {
-        for (int c = 0; c < sb_mi(); ++c) {
-            int const mi_row = root_.mi_row + r;
-            int const mi_col = root_.mi_col + c;
-            SampleSums& sums =
-                buffers_.sums[(static_cast<size_t>(r) * max_sb_mi) + static_cast<size_t>(c)];
-            sums = mi_row < sequence_.mi_rows && mi_col < sequence_.mi_cols
-                       ? sequence_.kernels->sample_sums(luma, mi_col * 4, mi_row * 4, 4, 4)
-                       : SampleSums{};
+    for (int r = 0; r < rows; r += dy) {
+        SampleSums row;
+        size_t cell = (static_cast<size_t>((r / dy) + 1) * grid_stride) + 1;
+        for (int c = 0; c < cols; c += dx, ++cell) {
+            row += sequence_.kernels->sample_sums(
+                luma,
+                (root_.mi_col + c) * 4,
+                (root_.mi_row + r) * 4,
+                std::min(dx, cols - c) * 4,
+                std::min(dy, rows - r) * 4
+            );
+            buffers_.sums[cell] = buffers_.sums[cell - grid_stride];
+            buffers_.sums[cell] += row;
         }
     }
 }
@@ -395,17 +405,28 @@ void SuperblockSearch::compute_sums() {
 SourceStatistics SuperblockSearch::statistics(PartitionBlock const& block) const {
     int const row_end = std::min(block.mi_row + block_height_mi(block.size), sequence_.mi_rows);
     int const col_end = std::min(block.mi_col + block_width_mi(block.size), sequence_.mi_cols);
-    SampleSums sums;
-    int count = 0;
-    for (int r = block.mi_row; r < row_end; ++r) {
-        for (int c = block.mi_col; c < col_end; ++c) {
-            sums += buffers_.sums
-                        [(static_cast<size_t>(r - root_.mi_row) * max_sb_mi)
-                         + static_cast<size_t>(c - root_.mi_col)];
-            count += 16;
+    auto const corner = [&](int row, int col) -> SampleSums const& {
+        int const sx = partition_picture_.ss_x;
+        int const sy = partition_picture_.ss_y;
+        NY_ASSERT(row == sequence_.mi_rows || (row & sy) == 0);
+        NY_ASSERT(col == sequence_.mi_cols || (col & sx) == 0);
+        auto const r = static_cast<size_t>((row - root_.mi_row + sy) >> sy);
+        auto const c = static_cast<size_t>((col - root_.mi_col + sx) >> sx);
+        return buffers_.sums[(r * grid_stride) + c];
+    };
+    SampleSums sums = corner(row_end, col_end);
+    sums += corner(block.mi_row, block.mi_col);
+    for (SampleSums const* edge :
+         {&corner(row_end, block.mi_col), &corner(block.mi_row, col_end)}) {
+        sums.sum -= edge->sum;
+        sums.sum_squares -= edge->sum_squares;
+        sums.gradient_x -= edge->gradient_x;
+        sums.gradient_y -= edge->gradient_y;
+        for (size_t i = 0; i < gradient_bins; ++i) {
+            sums.gradient_histogram[i] -= edge->gradient_histogram[i];
         }
     }
-    return source_statistics(sums, std::max(count, 1));
+    return source_statistics(sums, (row_end - block.mi_row) * (col_end - block.mi_col) * 16);
 }
 
 BlockSize SuperblockSearch::neighbour_size(BlockSize size) {

@@ -5,6 +5,7 @@
 #include "Codec/picture_control.hpp"
 #include "Codec/reference_manager.hpp"
 #include "Codec/tile_writer.hpp"
+#include "Intra/sample_sums.hpp"
 #include "Pipeline/encoder.hpp"
 #include "check.hpp"
 
@@ -319,6 +320,20 @@ class ProbePolicy final : public CandidatePolicy {
     }
 
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override {
+        // At the bottom right the block view has the same gradient boundary
+        // as the whole picture. Check the four-corner sums against a direct scan.
+        auto const& block = features.block;
+        auto const source = block.source[0];
+        if ((block.rect.mi_col * 4) + source.width == block.picture->mi_cols * 4
+            && (block.rect.mi_row * 4) + source.height == block.picture->mi_rows * 4) {
+            auto const sums = nyav2::sample_sums(source, 0, 0, source.width, source.height);
+            auto const expected = nyav2::source_statistics(sums, source.width * source.height);
+            CHECK(block.luma.mean == expected.mean);
+            CHECK(block.luma.variance == expected.variance);
+            CHECK(block.luma.gradient_x == expected.gradient_x);
+            CHECK(block.luma.gradient_y == expected.gradient_y);
+            CHECK(block.luma.gradient_histogram == expected.gradient_histogram);
+        }
         LumaModeCandidates out;
         if (in_probe(features.block.rect)) {
             std::ranges::copy(luma_, std::back_inserter(out.items));

@@ -488,7 +488,7 @@ struct ModeDecisionScratch::Buffers {
         , frozen(std::make_unique<FrameContext>())
         , cache_slot(side * decision::max_sb_mi * block_size_count)
         , cache_stamp(cache_slot.size())
-        , sums(side * decision::max_sb_mi)
+        , sums((side + 1) * decision::grid_stride)
         , type_coeffs(tx_type_count * decision::max_coded_coeffs)
         , rdoq(std::make_unique<RdoqWorkspace>())
         , inter(std::make_unique_for_overwrite<InterWorkspace>())
@@ -549,7 +549,7 @@ struct ModeDecisionScratch::Buffers {
     std::vector<uint32_t> cache_stamp;
     uint32_t stamp = 0;
     std::vector<CacheNode> nodes;
-    // Per 4x4 luma unit of the superblock.
+    // Luma summed-area table with an empty first row and column.
     std::vector<SampleSums> sums;
 
     // The chroma from luma state of the block whose chroma is being coded, which every alpha
@@ -848,7 +848,6 @@ class SuperblockSearch {
 
     void store_context();
 
-    // Per 4x4 luma unit of the superblock inside the picture.
     void compute_sums();
 
     [[nodiscard]] SourceStatistics statistics(PartitionBlock const& block) const;
