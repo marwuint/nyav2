@@ -515,6 +515,21 @@ struct ModeDecisionScratch::Buffers {
     };
 
     CflBlock cfl;
+
+    // Each candidate shares the two predictions and primary transforms. Its inverse
+    // rotation needs both dequantized blocks before either plane can be reconstructed.
+    struct ChromaPlane {
+        std::array<Sample, decision::max_tx_samples> prediction;
+        std::array<Coeff, decision::max_coded_coeffs> primary;
+        std::array<Coeff, decision::max_coded_coeffs> rotated;
+        std::array<Coeff, decision::max_coded_coeffs> dequant;
+        std::array<Coeff, decision::max_coded_coeffs> levels;
+        std::array<Sample, decision::max_tx_samples> reconstruction;
+        std::array<Coeff, decision::max_coded_coeffs> best_levels;
+        std::array<Sample, decision::max_tx_samples> best_reconstruction;
+    };
+
+    std::array<ChromaPlane, 2> chroma_pair{};
     // One transform block's work.
     std::array<Sample, decision::max_tx_samples> prediction{};
     ColorMap color_map;
@@ -1276,8 +1291,25 @@ class SuperblockSearch {
         uint8_t trellis = 0;
     };
 
-    // Codes U then V of the block with `uv`, searching the quantizer of each transform block or
-    // with the `fixed` ones. Returns their cost, infeasible from `bound` on.
+    // Where cross-chroma transforms are allowed, search colocated U and V pairs.
+    struct ChromaPair;
+
+    struct ChromaPrediction {
+        LumaMode luma;
+        UvPredictionMode uv = UvPredictionMode::Dc;
+        CflChoice cfl;
+        TxType primary = TxType::DctDct;
+    };
+
+    ChromaOutcome code_chroma_pairs(
+        PartitionBlock const& block,
+        ChromaPrediction const& prediction,
+        CctxContext const& context,
+        RdCost bound
+    );
+
+    // Codes the chroma of the block with `uv`. Without cross-chroma transforms the
+    // quantizers can be fixed on replay. Returns the cost, infeasible from `bound` on.
     ChromaOutcome code_chroma_blocks(
         PartitionBlock const& block,
         LumaMode luma,
