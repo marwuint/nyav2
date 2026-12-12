@@ -30,6 +30,17 @@ Rate SymbolCounter::partition(FrameContext& fc, PartitionSyntax const& syntax) {
     return since_reset();
 }
 
+Rate SymbolCounter::region(FrameContext& fc, BlockSize size, bool intra) {
+    if (!exact_) {
+        CostCounter counter(Adaptation::Committed);
+        write_region_type(counter, fc, size, intra);
+        return counter.rate();
+    }
+    reset();
+    write_region_type(encoder_, fc, size, intra);
+    return since_reset();
+}
+
 Rate SymbolCounter::intra_mode_info(FrameContext& fc, IntraBlockSyntax const& syntax) {
     if (!exact_) {
         CostCounter counter(Adaptation::Committed);
@@ -174,6 +185,13 @@ Rate ExactRateModel::partition(PartitionSyntax const& syntax) {
     NY_ASSERT(source_ != nullptr);
     Rate const rate = counter_.partition(*scratch_, syntax);
     restore_partition(*scratch_, *source_);
+    return rate;
+}
+
+Rate ExactRateModel::region(BlockSize size, bool intra) {
+    NY_ASSERT(source_ != nullptr);
+    Rate const rate = counter_.region(*scratch_, size, intra);
+    scratch_->region_type_cdf = source_->region_type_cdf;
     return rate;
 }
 

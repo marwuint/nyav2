@@ -77,6 +77,12 @@ constexpr std::array int_options{
         .help = "superblock size: 64, 128 or 256, 0 for the preset's choice",
     },
     IntOption{
+        .name = "--sdp",
+        .field = &EncoderConfig::sdp,
+        .help = "separate chroma tree: 0 off, 1 intra frames, 2 also intra regions of inter "
+                "frames, 3 force eligible regions",
+    },
+    IntOption{
         .name = "--tile-columns",
         .field = &EncoderConfig::tile_columns,
         .help = "tile columns",

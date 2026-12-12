@@ -88,7 +88,14 @@ CodingState::CodingState(SequenceControl const& sequence, Picture cdef_frame)
         if (sequence.format != ChromaFormat::Yuv400) {
             int const shift = subsampling_x(sequence.format) + subsampling_y(sequence.format);
             samples += 2 * ((units * 16) >> static_cast<unsigned>(shift));
-            tx_blocks += 2 * (units >> static_cast<unsigned>(shift));
+            size_t const chroma_units = units >> static_cast<unsigned>(shift);
+            tx_blocks += 2 * chroma_units;
+            if (sequence.sdp != 0) {
+                // Both trees start from a layout with at least one 4x4
+                // chroma unit per leaf. Either tree has fewer than twice
+                // that many nodes, including the branches at frame edges.
+                superblock.sdp_nodes.reserve(4 * chroma_units);
+            }
         }
         superblock.partitions.reserve(2 * units);
         superblock.eobs.reserve(tx_blocks);
@@ -104,6 +111,7 @@ void CodingState::recycle() {
     mode_info.reset();
     for (SuperblockState& superblock : superblocks) {
         superblock.partitions.clear();
+        superblock.sdp_nodes.clear();
         superblock.eobs.clear();
         superblock.coefficients.clear();
         superblock.tx_types.clear();

@@ -196,6 +196,22 @@ def cases() -> list[Case]:
     sb256 = ["--sb-size", "256", "--preset", "12"]
     matrix.append(Case((384, 264), 10, 125, [*sb256, "--tile-columns", "2", "--tile-rows", "2", *ALL_FILTERS], frames=5))
     matrix.append(Case((520, 272), 8, 165, [*sb256, "--speed-feature", "large_blocks=1"], frames=5))
+    # Levels 2 and 3 write the same sequence flags. Their streams must
+    # differ when level 3 forces an intra region in an inter picture.
+    for depth in (8, 10):
+        for level in (1, 2, 3):
+            options = ["--sdp", str(level), "--sb-size", "64" if level == 1 else "128",
+                       "--cfl", "1", "--mhccp", "1", "--preset", "10"]
+            matrix.append(Case((176, 144), depth, 125, [*options, *ALL_FILTERS], frames=4,
+                               clip=TEXTURE[0], origin=TEXTURE[1], chroma_from_luma="curve",
+                               differs_from=len(matrix) - 1 if level == 3 else None))
+    # The shared search and the separate chroma tree can ask for different
+    # chroma modes and CfL choices on the same rectangle.
+    record = len(matrix)
+    sdp = [*sb256, "--sdp", "3", "--cfl", "1", "--mhccp", "1"]
+    matrix.append(Case((384, 256), 10, 145, [*sdp, "--decision-map-out", "{map_out}"], frames=3, clip=TEXTURE[0]))
+    matrix.append(Case((384, 256), 10, 145, [*sdp, "--decision-map-in", "{map_in}", "--map-fallback", "full"],
+                       frames=3, clip=TEXTURE[0], map_from=record, same_stream_as=record))
     return matrix
 
 

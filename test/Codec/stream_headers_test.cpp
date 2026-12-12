@@ -86,10 +86,30 @@ void signals_the_configured_superblock_size() {
     CHECK(!SequenceControl::create(config).has_value());
 }
 
+void signals_separate_chroma_trees() {
+    EncoderConfig config = two_tile_columns();
+    for (int level = 0; level <= 3; ++level) {
+        config.sdp = level;
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        if (sequence) {
+            auto const header = nyav2::make_sequence_header(*sequence);
+            CHECK(header.partition.enable_sdp == (level != 0));
+            CHECK(header.partition.enable_extended_sdp == (level >= 2));
+        }
+    }
+    config.sdp = 4;
+    CHECK(!SequenceControl::create(config).has_value());
+    config.sdp = 1;
+    config.format = nyav2::ChromaFormat::Yuv400;
+    CHECK(!SequenceControl::create(config).has_value());
+}
+
 } // namespace
 
 int main() {
     frames_each_tile_but_the_last_with_its_size();
     signals_the_configured_superblock_size();
+    signals_separate_chroma_trees();
     return check_result();
 }

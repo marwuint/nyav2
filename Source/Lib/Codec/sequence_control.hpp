@@ -233,6 +233,8 @@ struct EncoderConfig {
     int thread_count = 0;
     // 64, 128 or 256. 0: the preset decides.
     int superblock_size = 0;
+    // 0 off, 1 SDP, 2 extended SDP, 3 force eligible intra regions for testing.
+    int sdp = 0;
     int tile_columns = 1;
     int tile_rows = 1;
     // Highest instruction set the kernels may use: a level it includes. None: any the CPU runs.
@@ -257,6 +259,7 @@ enum class ConfigError : uint8_t {
     RateControl,
     ThreadCount,
     SuperblockSize,
+    Sdp,
     TileCount,
     LoopFilter,
     Decisions,
@@ -344,6 +347,7 @@ class SequenceControl {
     LoopFilterConfig filters{};
 
     // The partition types the sequence header turns on.
+    int sdp = 0;
     bool ext_partitions = false;
     bool uneven_4way_partitions = false;
     // The intra tools the sequence header turns on.

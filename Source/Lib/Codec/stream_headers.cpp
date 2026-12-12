@@ -74,8 +74,8 @@ SequenceHeader make_sequence_header(SequenceControl const& sequence) {
     header.max_frame_height = static_cast<uint32_t>(sequence.height);
     header.partition = {
         .sb_size = superblock_size_of(sequence.sequence_superblock_size),
-        .enable_sdp = false,
-        .enable_extended_sdp = false,
+        .enable_sdp = sequence.sdp != 0,
+        .enable_extended_sdp = sequence.sdp >= 2,
         .enable_ext_partitions = sequence.ext_partitions,
         .enable_uneven_4way_partitions = sequence.uneven_4way_partitions,
         .max_pb_aspect_ratio = MaxPbAspectRatio::Eight,

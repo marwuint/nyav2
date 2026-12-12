@@ -66,6 +66,7 @@ inline constexpr size_t decision_kind_count = 12;
 //   tx partition: the IntraJointMode of the luma mode it is asked for, with its mrl_index << 6
 //   (`inter_joint_sub` for an inter block);
 //   tx type and ist: that joint mode | tx partition << 8 | transform block index << 12;
+//   chroma mode and CfL: 1 for the separate chroma tree, 0 for the shared search;
 //   motion centre: the reference's position.
 struct DecisionKey {
     DecisionKind kind = DecisionKind::Superblock;

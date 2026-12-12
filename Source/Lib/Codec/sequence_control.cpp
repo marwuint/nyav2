@@ -135,6 +135,10 @@ constexpr int picture_border = 288;
     if (config.bit_depth != BitDepth::Eight && config.bit_depth != BitDepth::Ten) {
         return std::unexpected(ConfigError::BitDepth);
     }
+    if (config.sdp < 0 || config.sdp > 3
+        || (config.sdp != 0 && config.format == ChromaFormat::Yuv400)) {
+        return std::unexpected(ConfigError::Sdp);
+    }
     if (config.frame_rate_num == 0 || config.frame_rate_den == 0) {
         return std::unexpected(ConfigError::FrameRate);
     }
@@ -251,6 +255,8 @@ std::string_view config_error_message(ConfigError error) {
                "which is at most 10000 ms";
     case ConfigError::ThreadCount:
         return "thread count must be between 1 and 256, or 0 for one per hardware thread";
+    case ConfigError::Sdp:
+        return "sdp requires chroma and a level from 0 to 3";
     case ConfigError::SuperblockSize:
         return "superblock size must be 64, 128 or 256, or 0 for the preset's choice";
     case ConfigError::TileCount:
@@ -284,6 +290,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.frame_rate_den = config.frame_rate_den;
     seq.border = picture_border;
     seq.filters = config.filters;
+    seq.sdp = config.sdp;
     seq.ext_partitions = features.ext_partitions;
     seq.uneven_4way_partitions = features.ext_partitions && features.uneven_4way_partitions;
     seq.intra_tools = resolved_intra_tools(config, features.intra_tools);

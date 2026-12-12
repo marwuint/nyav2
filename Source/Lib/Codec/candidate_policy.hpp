@@ -276,6 +276,7 @@ struct BlockFeatures {
     int above_joint_mode = 0;
     BlockSize left_size = BlockSize::Invalid;
     BlockSize above_size = BlockSize::Invalid;
+    bool separate_chroma = false;
     // The source samples of the block: luma, then U and V unless the picture is monochrome.
     std::array<ConstPlaneView, 3> source{};
 };

@@ -181,8 +181,9 @@ void SuperblockSearch::run() {
     superblock_.coefficients.clear();
     superblock_.tx_types.clear();
     superblock_.inter_modes.clear();
-    RdCost const applied = apply(root_);
-    NY_ASSERT(applied == cost);
+    bool const sdp = sequence_.sdp != 0 && (inter_ == nullptr || sequence_.sdp >= 2);
+    RdCost const applied = sdp ? apply_sdp(root_, inter_ != nullptr) : apply(root_);
+    NY_ASSERT(sdp || applied == cost);
     superblock_.cost = applied;
     superblock_.estimated_rate = estimated_;
     superblock_.committed_rate = committed_;
@@ -262,7 +263,10 @@ void SuperblockSearch::load_grid_cell(int mi_row, int mi_col) {
         // An inter block reads as DC_PRED to the intra mode contexts (AVM: it stores DC_PRED
         // as its intra mode).
         auto const mode = static_cast<PredictionMode>(info->mode);
-        auto const uv = static_cast<UvPredictionMode>(info->uv_mode);
+        auto const* chroma = sequence_.sdp == 0
+                                 ? nullptr
+                                 : coding_.mode_info.find(PlaneGroup::Chroma, mi_row, mi_col);
+        auto const uv = static_cast<UvPredictionMode>((chroma != nullptr ? chroma : info)->uv_mode);
         context_.joint[cell] = static_cast<uint8_t>(luma_joint_mode(mode, info->angle_delta));
         flags |= flag_if(is_smooth(mode), CellFlag::YSmooth)
                  | flag_if(is_smooth(uv), CellFlag::UvSmooth)
@@ -374,6 +378,7 @@ BlockFeatures SuperblockSearch::block_features(PartitionBlock const& block) cons
             neighbour_size(context_.left_sizes[static_cast<size_t>(block.mi_row - root_.mi_row)]),
         .above_size =
             neighbour_size(context_.above_sizes[static_cast<size_t>(block.mi_col - root_.mi_col)]),
+        .separate_chroma = block.tree_type == TreeType::Chroma,
     };
     for (int plane = 0; plane < planes_; ++plane) {
         ConstPlaneView const source = std::as_const(picture_.source).coded_plane(plane);
@@ -402,7 +407,7 @@ DecisionKey SuperblockSearch::key(DecisionKind kind, PartitionBlock const& block
         .size = block.size,
         .mi_row = mi16(block.mi_row),
         .mi_col = mi16(block.mi_col),
-        .sub = sub,
+        .sub = block.tree_type == TreeType::Chroma ? uint16_t{1} : sub,
     };
 }
 
@@ -675,6 +680,10 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
 }
 
 Rate SuperblockSearch::mode_info_estimate(IntraBlockSyntax const& syntax) {
+    if (syntax.tree != TreeType::Shared) {
+        return inter_ == nullptr ? rates_.intra_mode_info(syntax)
+                                 : rates_.inter_frame_mode_info(inter_frame_syntax(syntax));
+    }
     uint64_t const key =
         (uint64_t{1} << 40U) | (static_cast<uint64_t>(to_index(syntax.size)) << 32U)
         | (static_cast<uint64_t>(syntax.is_chroma_ref) << 31U)
@@ -773,6 +782,8 @@ IntraBlockSyntax SuperblockSearch::mode_syntax(
 ) const {
     IntraBlockSyntax syntax;
     syntax.tools = tools_;
+    syntax.tree = block.tree_type;
+    syntax.intra_region = inter_ != nullptr && block.tree_type != TreeType::Shared;
     syntax.size = block.size;
     syntax.mi_row = block.mi_row;
     syntax.mi_col = block.mi_col;

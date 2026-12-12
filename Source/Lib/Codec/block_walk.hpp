@@ -19,8 +19,8 @@
 // (EncDec) and the tile writer (EntropyCoding) both walk a superblock with these functions,
 // so the decisions one stage records are the ones the other replays.
 //
-// Semi-decoupled partitioning is off in every sequence the encoder writes, so one shared
-// partition tree carries luma and chroma.
+// The shared tree uses walk_partition. For SDP the search saves the interleaved
+// nodes of both trees in their coding order.
 
 namespace nyav2 {
 
@@ -81,8 +81,8 @@ struct TileMiBounds {
 }
 
 // The root of the partition tree of superblock (sb_row, sb_col) in a frame that is intra
-// (FrameIsIntra) or not. Extended SDP is off, so every block of an inter frame lies in
-// MIXED_REGION, where no partition makes 4x4 parts.
+// (FrameIsIntra) or not. An inter picture starts in MIXED_REGION, which
+// excludes partitions with 4x4 parts.
 [[nodiscard]] inline PartitionBlock superblock_root(
     SequenceControl const& sequence,
     bool frame_is_intra,

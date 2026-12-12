@@ -186,6 +186,16 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
     if (inferred != PartitionType::Invalid) {
         allowed = {};
         allowed.insert(inferred);
+    } else if (
+        sequence_.sdp != 0 && inter_ == nullptr && partition_picture_.ss_y == 0
+        && block_width(block.size) <= 64 && block_height(block.size) <= 64
+        && !is_coded_block(partition_picture_, block)
+    ) {
+        // At a partial 4:2:2 or 4:4:4 edge a chroma merge may cross the
+        // frame, and the chroma tree cannot follow luma down to four.
+        // Halve the longer side until the remainder fits in both trees.
+        allowed = {};
+        allowed.insert(choose_intra_partition(partition_picture_, block));
     }
     PartitionSet legal;
     for (size_t p = 0; p < partition_type_count; ++p) {

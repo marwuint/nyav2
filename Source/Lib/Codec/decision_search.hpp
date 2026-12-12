@@ -1352,6 +1352,15 @@ class SuperblockSearch {
         bool has_coefficients = true;
     };
 
+    // AV2 spec 5.20.3.1. The committed luma layout seeds a chroma tree.
+    RdCost apply_sdp(PartitionBlock block, bool extended);
+    RdCost sdp_chroma(PartitionBlock block);
+    RdCost chroma_tree(PartitionBlock const& block, bool replay);
+    void finish_chroma(PartitionBlock const& block, ChromaChoice const& choice);
+    [[nodiscard]] bool follows_luma(PartitionBlock const& block) const;
+    [[nodiscard]] bool intra_subtree(PartitionBlock const& block) const;
+    RdCost sdp_luma(PartitionBlock const& block, LeafDecision leaf);
+
     RdCost search_large(PartitionBlock const& block, RdCost bound, LeafOutcome& out);
     RdCost code_large(PartitionBlock const& block, LeafOutcome& out);
 

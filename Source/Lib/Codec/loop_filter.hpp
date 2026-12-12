@@ -102,6 +102,7 @@ struct LoopFilterState {
 
     void recycle();
 
+    bool intra_sdp = false;
     LoopFilterTiles tiles;
     LoopFilterFacts facts;
     LoopFilterParams params;

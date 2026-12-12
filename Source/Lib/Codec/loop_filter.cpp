@@ -311,9 +311,9 @@ void save_gdf_rows(
     });
     // The frame codes no chroma AC delta and the sequence no base delta.
     params.chroma_ac_delta = {0, 0};
-    // allow_df_sub_pu is 0 in intra frames; enable_sdp is off.
+    // No prediction subblocks. A separate chroma tree has no skip flags.
     params.sub_pu_edges = false;
-    params.intra_sdp = false;
+    params.intra_sdp = state.intra_sdp;
     params.tiles_independent = sequence.filters.independent_tiles;
     params.tile_col_starts = state.tiles.mi_col_starts16;
     params.tile_row_starts = state.tiles.mi_row_starts16;
@@ -485,6 +485,7 @@ void choose_loop_filters(SequenceControl const& sequence, PictureControl& pictur
     LoopFilterState& state = picture.coding->filters;
     LoopFilterParams& params = state.params;
     LoopFilterConfig const& config = sequence.filters;
+    state.intra_sdp = sequence.sdp != 0 && picture.is_intra();
     params.reset();
     int const planes = plane_count(sequence.format);
     int const width = coded_width(sequence);
