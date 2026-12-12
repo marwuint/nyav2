@@ -249,10 +249,13 @@ tools/bench.py run --name svtav1-p6 --qps 23 31 39 47 \
 | `psnr_y`, `ssim_y_db` | yes | ffmpeg |
 | `ssimulacra2` | yes | Vship (Vulkan) |
 | `butteraugli_3norm` | no | Vship (Vulkan) |
-| `xpsnr` | yes | ffmpeg `xpsnr` |
+| `xpsnr` | yes | ffmpeg `xpsnr` with reconstruction activity at 25 fps |
+| `xpsnr_source` | yes | ffmpeg `xpsnr` with source activity at the source frame rate (opt-in) |
 | `vmaf` | yes | libvmaf `vmaf` |
 | `vmaf_neg` | yes | libvmaf `vmaf`, model `vmaf_v0.6.1neg`, in the same run as `vmaf` |
 | `cvvdp` | yes | Vship (Vulkan), JOD |
+
+FFmpeg's XPSNR filter measures spatial and temporal activity on its first input. The original `xpsnr` axis keeps the reconstruction first for comparisons with saved rows. For weights shared across encoders, use `--metrics xpsnr_source` with `bench.py rescore` or include it in the metrics of a new batch. It puts the source first and sets both inputs to the source rate (25 fps if missing). The filter switches to a second-order temporal difference at 32 fps. Both axes pool each plane before combining them as (4 Y + U + V) / 6 in dB.
 
 CVVDP (ColorVideoVDP) is temporal: one Vship handler sees the pictures in order and returns the score of the sequence so far, so the clip value is the last one, not a mean (Vship's `doc/CVVDP.md`). It uses the `standard_fhd` display (24-inch 1920x1080, 200 cd/m^2, 250 lux, 0.6 m), Vship's default, with no resize to the display, and the frame rate of the source Y4M. It has no CPU fallback. `tools/bench.py rescore` adds `cvvdp` and `vmaf_neg` to the points of a finished batch without encoding again.
 

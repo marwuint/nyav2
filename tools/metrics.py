@@ -14,6 +14,7 @@ Metrics (the key is the name in a bench result):
     ssimulacra2        higher is better, mean of the per-frame scores
     butteraugli_3norm  lower is better, mean of the per-frame 3-norms (`butteraugli_max` too)
     xpsnr              higher is better, (4 Y + U + V) / 6 dB of the pooled XPSNR planes
+    xpsnr_source       same pooling, with source activity at the source frame rate
     vmaf               higher is better, mean of the per-frame scores (model vmaf_v0.6.1)
     vmaf_neg           higher is better, mean of the per-frame scores (model vmaf_v0.6.1neg, the
                        "no enhancement gain" model); `vmaf` and `vmaf_neg` share one `vmaf` run
@@ -70,6 +71,7 @@ AXES = {
     "ssimulacra2": ("ssimulacra2", True),
     "butteraugli_3norm": ("butteraugli", False),
     "xpsnr": ("xpsnr", True),
+    "xpsnr_source": ("xpsnr_source", True),
 }
 
 # Backend to use for a metric when `--backend` does not say. Speed comes first: Vship on the GPU
@@ -260,8 +262,11 @@ class XpsnrFfmpeg(Backend):
         start = time.monotonic()
         with tempfile.TemporaryDirectory() as work:
             stats = Path(work) / "xpsnr.log"
-            graph = f"{aligned('0:v', frames)}[d];{aligned('1:v', frames)}[r];[d][r]xpsnr=f={stats}"
-            run_ffmpeg(["-r", "25", "-i", str(decoded), "-r", "25", "-i", str(source)]
+            # vf_xpsnr computes activity from its first input ("main"). Keep historical
+            # reconstruction weights and the 25 Hz time base on their original axis.
+            first, second, rate = self.inputs(source, decoded)
+            graph = f"{aligned('0:v', frames)}[a];{aligned('1:v', frames)}[b];[a][b]xpsnr=f={stats}"
+            run_ffmpeg(["-r", rate, "-i", str(first), "-r", rate, "-i", str(second)]
                        + ["-filter_complex", graph, "-f", "null", "-"])
             log = stats.read_text()
         rows = re.findall(
@@ -275,10 +280,21 @@ class XpsnrFfmpeg(Backend):
         planes = {p: [float(row[i]) for row in rows] for i, p in enumerate("yuv")}
         # The filter weights a picture's error by its own activity, so the clip value is its
         # average line, not a mean of the per-frame decibels.
-        clip = {f"xpsnr_{p}": float(average[i + 1]) for i, p in enumerate("yuv")}
-        clip["xpsnr"] = (4 * clip["xpsnr_y"] + clip["xpsnr_u"] + clip["xpsnr_v"]) / 6
-        frames_by_plane = {f"xpsnr_{p}": v for p, v in planes.items()}
+        y, u, v = map(float, average.groups())
+        clip = {f"{self.metric}_{p}": value for p, value in zip("yuv", (y, u, v))}
+        clip[self.metric] = (4 * y + u + v) / 6
+        frames_by_plane = {f"{self.metric}_{p}": v for p, v in planes.items()}
         return Result(frames_by_plane, time.monotonic() - start, pooled=clip)
+
+    def inputs(self, source: Path, decoded: Path) -> tuple[Path, Path, str]:
+        return decoded, source, "25"
+
+
+class XpsnrSourceFfmpeg(XpsnrFfmpeg):
+    metric = "xpsnr_source"
+
+    def inputs(self, source: Path, decoded: Path) -> tuple[Path, Path, str]:
+        return source, decoded, str(read_y4m(source).fps or 25)
 
 
 class VmafCli(Backend):
@@ -908,11 +924,13 @@ BACKENDS: list[Backend] = [
     ButteraugliLibjxl(),
     ButteraugliVship(),
     XpsnrFfmpeg(),
+    XpsnrSourceFfmpeg(),
     VmafCli(),
     VmafNegCli(),
     CvvdpVship(),
 ]
-METRICS = ("ssimulacra2", "butteraugli", "xpsnr", "vmaf", "vmaf_neg", "cvvdp")
+DEFAULT_METRICS = ("ssimulacra2", "butteraugli", "xpsnr", "vmaf", "vmaf_neg", "cvvdp")
+METRICS = (*DEFAULT_METRICS, "xpsnr_source")
 
 
 def pick(metric: str, preferred: dict[str, str]) -> tuple[Backend | None, list[str]]:
