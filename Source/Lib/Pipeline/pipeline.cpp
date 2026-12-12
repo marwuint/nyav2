@@ -264,7 +264,7 @@ void Pipeline::start_job(size_t stage, PicturePtr picture) {
     }
 }
 
-void Pipeline::submit_unit(Job const& job, int unit) {
+void Pipeline::submit_unit(Job const& job, int unit, bool continuation) {
     tasks_.submit(
         {.stage = static_cast<int32_t>(job.stage), .order = priority_order(*job.picture)},
         {
@@ -276,7 +276,8 @@ void Pipeline::submit_unit(Job const& job, int unit) {
             .target = this,
             .a = job.picture->slot,
             .b = unit,
-        }
+        },
+        continuation
     );
 }
 
@@ -302,7 +303,9 @@ void Pipeline::run_unit(Job& job, int unit) {
 void Pipeline::release_unit(Job& job, int unit) {
     for_each_dependent(job.shape, unit, [&](int dependent) {
         if (job.pending[static_cast<size_t>(dependent)].fetch_sub(1) == 1) {
-            submit_unit(job, dependent);
+            // The dependent still counts against the job, so we are
+            // returning to the queue unless another worker takes it.
+            submit_unit(job, dependent, true);
         }
     });
 }

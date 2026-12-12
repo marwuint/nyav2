@@ -75,7 +75,7 @@ class Pipeline {
     void schedule_locked(size_t stage);
     void drain(size_t stage);
     void start_job(size_t stage, PicturePtr picture);
-    void submit_unit(Job const& job, int unit);
+    void submit_unit(Job const& job, int unit, bool continuation = false);
     void run_unit(Job& job, int unit);
     void release_unit(Job& job, int unit);
     void complete_job(Job& job);

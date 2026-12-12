@@ -44,7 +44,11 @@ class TaskPool {
     // destroying anything a running task may use. Calling it twice is harmless.
     void shutdown();
 
-    void submit(TaskPriority priority, Task task) NY_PRE(task.run != nullptr);
+    // A worker returning to the queue can cover one continuation itself. Wake a
+    // sleeper only for additional work. A continuation still competes by priority.
+    void submit(TaskPriority priority, Task task, bool continuation = false) NY_PRE(
+        task.run != nullptr
+    );
 
     [[nodiscard]] int thread_count() const {
         return static_cast<int>(workers_.size());

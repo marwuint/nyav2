@@ -47,15 +47,19 @@ bool TaskPool::runs_after(Entry const& a, Entry const& b) {
     return a.sequence > b.sequence;
 }
 
-void TaskPool::submit(TaskPriority priority, Task task) {
+void TaskPool::submit(TaskPriority priority, Task task, bool continuation) {
+    bool wake = false;
     NY_TRACE("submit");
     {
         std::scoped_lock const lock(mutex_);
         NY_TRACE("enqueue");
+        wake = !continuation || !heap_.empty();
         heap_.push_back({.priority = priority, .sequence = next_sequence_++, .task = task});
         std::ranges::push_heap(heap_, runs_after);
     }
-    ready_.notify_one();
+    if (wake) {
+        ready_.notify_one();
+    }
     NY_TRACE("submitted");
 }
 
