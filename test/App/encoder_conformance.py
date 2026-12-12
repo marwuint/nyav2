@@ -793,12 +793,20 @@ def check(args: argparse.Namespace) -> int:
     dav2d_path = args.dav2d or Path(args.avm_dir).parent / "dav2d/build/tools/dav2d"
     dav2d = conformance.find_tool("dav2d", str(dav2d_path), Path(args.avm_dir))
     every_case = cases()
+    indices = selected(every_case, args.cases)
+    if not indices:
+        raise conformance.HarnessError("no matching cases")
+    # Include the cases a replay or comparison depends on, but avoid reading unrelated clips.
+    needed: dict[str, int] = {}
+    for index in indices:
+        case = every_case[index]
+        needed[case.clip] = max(needed.get(case.clip, 0), case.frames)
     clips = {}
-    for name in sorted({case.clip for case in every_case}):
+    for name, count in sorted(needed.items()):
         clip = conformance.sources_dir(args.sources) / name
         if not clip.is_file():
             raise conformance.Skip(f"clip {clip} is missing; set NYAV2_TEST_SOURCES or pass --sources")
-        clips[name] = conformance.read_y4m_frames(clip, max(case.frames for case in every_case if case.clip == name))
+        clips[name] = conformance.read_y4m_frames(clip, count)
 
     status = conformance.PASS
     with tempfile.TemporaryDirectory(prefix="encoder-conformance-") as name:
@@ -812,7 +820,7 @@ def check(args: argparse.Namespace) -> int:
         # starts cases in order, so the earlier one is already running.
         futures: dict[int, Future] = {}
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for index in selected(every_case, args.cases):
+            for index in indices:
                 futures[index] = pool.submit(run_case, index, every_case[index], setup, futures)
             for future in futures.values():
                 outcome = future.result()
