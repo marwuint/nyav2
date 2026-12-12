@@ -6,10 +6,23 @@
 #include <cstdlib>
 #include <limits>
 #include <optional>
+#include <utility>
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
 // operation is well defined.
 // NOLINTBEGIN(bugprone-signed-bitwise)
+
+void nyav2::ModeDecisionScratch::Buffers::sort_inter_candidates() {
+    // Equal scores keep the previous pass's order without a stable sort's
+    // temporary allocation. Joint refinement can change that order.
+    static_assert(decltype(inter_candidates)::capacity() <= std::numeric_limits<uint16_t>::max());
+    for (size_t i = 0; i < inter_candidates.size(); ++i) {
+        inter_candidates[i].order = static_cast<uint16_t>(i);
+    }
+    std::ranges::sort(inter_candidates, {}, [](InterCandidate const& c) {
+        return std::pair{c.score, c.order};
+    });
+}
 
 namespace nyav2::decision {
 
@@ -889,13 +902,13 @@ void SuperblockSearch::estimate_motion() {
         motion_estimation_plan(picture_.features, picture_.source_pyramid.levels());
     // The nearest references first.
     MvPredFrame const& frame = inter_->prediction;
+    auto const distance = [&](int ref) {
+        return std::abs(frame.frame_distance[static_cast<size_t>(ref)]);
+    };
     std::inplace_vector<int, refs_per_frame> order;
     for (int ref = 0; ref < inter_->tools.num_total_refs; ++ref) {
-        order.push_back(ref);
+        order.insert(std::ranges::upper_bound(order, distance(ref), {}, distance), ref);
     }
-    std::ranges::stable_sort(order, {}, [&](int ref) {
-        return std::abs(frame.frame_distance[static_cast<size_t>(ref)]);
-    });
     std::inplace_vector<MotionReference, refs_per_frame> references;
     for (int const ref : order) {
         if (std::cmp_greater_equal(references.size(), plan.references)) {
@@ -1134,7 +1147,7 @@ void SuperblockSearch::add_inter_candidate(
 ) {
     InterChoice const codable =
         codable_choice(choice, buffers_.inter_predictions[prediction], size);
-    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    auto& candidates = buffers_.inter_candidates;
     bool const known = std::ranges::any_of(candidates, [&](InterCandidate const& c) {
         return c.choice == codable;
     });
@@ -1317,7 +1330,7 @@ bool SuperblockSearch::refine_joint_candidates(
     PartitionBlock const& block,
     InterToolPlan const& plan
 ) {
-    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    auto& candidates = buffers_.inter_candidates;
     RdCost const best = candidates.front().score;
     bool moved = false;
     uint8_t searched = 0;
@@ -1379,7 +1392,7 @@ void SuperblockSearch::add_weighted_candidates(
     PartitionBlock const& block,
     InterToolPlan const& plan
 ) {
-    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    auto& candidates = buffers_.inter_candidates;
     size_t const plain = candidates.size();
     RdCost const best = candidates.front().score;
     uint8_t pairs = 0;
@@ -1421,7 +1434,7 @@ void SuperblockSearch::add_wedge_candidates(
     size_t const count,
     InterToolPlan const& plan
 ) {
-    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    auto& candidates = buffers_.inter_candidates;
     int const width = block_width(block.size);
     int const height = block_height(block.size);
     PlaneRect const area =
@@ -1543,7 +1556,7 @@ void SuperblockSearch::add_refined_candidates(
     size_t const count,
     InterToolPlan const& plan
 ) {
-    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    auto& candidates = buffers_.inter_candidates;
     RdCost const best = candidates.front().score;
     uint8_t tried = 0;
     for (size_t i = 0; i < count && tried < plan.refine_candidates; ++i) {
@@ -1572,7 +1585,7 @@ void SuperblockSearch::rank_inter_candidates(
     uint8_t margin,
     InterToolPlan const& plan
 ) {
-    std::vector<InterCandidate>& candidates = buffers_.inter_candidates;
+    auto& candidates = buffers_.inter_candidates;
     bool const bawp = inter_->tools.allow_bawp
                       && std::min(block_width(block.size), block_height(block.size)) >= 8;
     bool const warp = inter_->tools.allow_warpmv_mode && warp_search_size(block.size);
@@ -1599,9 +1612,9 @@ void SuperblockSearch::rank_inter_candidates(
     for (InterCandidate& candidate : candidates) {
         candidate.score = inter_prediction_cost(block, candidate);
     }
-    std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+    buffers_.sort_inter_candidates();
     if (joint && refine_joint_candidates(block, plan)) {
-        std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+        buffers_.sort_inter_candidates();
     }
     if ((blends || differences || precision || weights || wedges || warp || bawp || refines)
         && !candidates.empty()) {
@@ -1630,7 +1643,7 @@ void SuperblockSearch::rank_inter_candidates(
         if (refines) {
             add_refined_candidates(block, plain, plan);
         }
-        std::ranges::stable_sort(candidates, {}, &InterCandidate::score);
+        buffers_.sort_inter_candidates();
     }
     size_t kept = 0;
     take_ranked(

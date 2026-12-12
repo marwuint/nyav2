@@ -115,6 +115,21 @@ constexpr std::array chroma_order{
     return ((unsigned{mask} >> bit) & 1U) != 0;
 }
 
+// At most 21 entries, with ties in policy order. Insertion sort needs no
+// temporary allocation on the block search path.
+template<typename List, typename Less>
+void rank_small_list(List& items, Less less) {
+    for (size_t i = 1; i < items.size(); ++i) {
+        auto const item = items[i];
+        size_t j = i;
+        while (j > 0 && less(item, items[j - 1])) {
+            items[j] = items[j - 1];
+            --j;
+        }
+        items[j] = item;
+    }
+}
+
 // Directional modes ordered by how much of the block's gradient energy lies along their
 // direction, strongest first, with the score of each (the bin and half of each neighbour bin).
 struct DirectionScores {
@@ -135,7 +150,7 @@ struct DirectionScores {
         ranked[i] = {score, i};
     }
     // Stable on ties: the fixed order of `directional`.
-    std::ranges::stable_sort(ranked, [](auto const& a, auto const& b) {
+    rank_small_list(ranked, [](auto const& a, auto const& b) {
         return a.first > b.first;
     });
     for (size_t i = 0; i < ranked.size(); ++i) {
@@ -1071,7 +1086,7 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     // Nearest first; motion estimation's match ranks the references it searched ahead of the
     // others.
     std::inplace_vector<InterReference, refs_per_frame> ranked = features.references;
-    std::ranges::stable_sort(ranked, [](InterReference const& a, InterReference const& b) {
+    rank_small_list(ranked, [](InterReference const& a, InterReference const& b) {
         if (a.searched != b.searched) {
             return a.searched;
         }
@@ -1237,7 +1252,7 @@ CompoundCandidates PresetPolicy::compound_references(CompoundFeatures const& fea
             });
         }
     }
-    std::ranges::stable_sort(ranked, [](Ranked const& a, Ranked const& b) {
+    rank_small_list(ranked, [](Ranked const& a, Ranked const& b) {
         if (a.same_side != b.same_side) {
             return !a.same_side;
         }

@@ -42,6 +42,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdlib>
+#include <inplace_vector>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -267,6 +268,7 @@ struct ModeDecisionScratch::Buffers {
         size_t prediction = 0;
         RdCost score = 0;
         InterTool tool = InterTool::Plain;
+        uint16_t order = 0; // tie break, refreshed before each ranking pass
     };
 
     // One luma list prediction of the block being searched: reference, vector and filter.
@@ -514,7 +516,6 @@ struct ModeDecisionScratch::Buffers {
         joint_target.resize(list_slot_samples);
         wedge_mask.resize(list_slot_samples);
         wedge_prefix.resize(size_t{64} * 65);
-        inter_candidates.reserve(512);
     }
 
     [[nodiscard]] RateModel& rates(RateModelKind kind) {
@@ -670,7 +671,11 @@ struct ModeDecisionScratch::Buffers {
     // The inter search of one block: what each reference and pair it tries reads of motion
     // vector prediction (`SuperblockSearch::prediction_slots` of them), and its candidates.
     std::vector<ReferencePrediction> inter_predictions;
-    std::vector<InterCandidate> inter_candidates;
+    // Per pair at most 11 plain modes, four wedges per mode, four weights
+    // per NEAR_NEAR and six refinements. Even counting all 21 pairs takes
+    // 1617 entries. Singles, skip, TIP and the remaining tools take under 200.
+    std::inplace_vector<InterCandidate, 2048> inter_candidates;
+    void sort_inter_candidates();
     // The luma list predictions (Preds[ list ], before the two are combined) of the block being
     // searched, by reference, vector and filter: the compound candidates of a block share
     // them (NEW_NEWMV, NEW_NEARMV and NEAR_NEWMV of a pair, every pair with the reference, and
