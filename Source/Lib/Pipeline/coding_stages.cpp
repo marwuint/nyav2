@@ -1,3 +1,4 @@
+#include "Codec/adaptive_quantization.hpp"
 #include "Codec/decision_log.hpp"
 #include "Codec/delta_q.hpp"
 #include "Codec/inter_frame.hpp"
@@ -5,6 +6,7 @@
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
 #include "Codec/reference_manager.hpp"
+#include "Codec/segmentation.hpp"
 #include "Codec/stream_headers.hpp"
 #include "Codec/temporal_filter.hpp"
 #include "Codec/tile_writer.hpp"
@@ -105,6 +107,7 @@ class RateControl final : public ParallelStage {
             }
         }
         tpl_superblock_priors(sequence_, picture, picture.superblock_priors);
+        adaptive_quantization(sequence_, picture);
         for (SuperblockCell const& cell : picture.superblock_priors) {
             picture.digest = digest_mix(
                 picture.digest,
@@ -209,6 +212,7 @@ class EncDec final : public ParallelStage {
 
     // CurrentQIndex as the decoder derives it, which the deblocking filter reads.
     void finish(PictureControl& picture) const override {
+        choose_aq_segments(sequence_, picture);
         settle_delta_q(sequence_, picture);
     }
 

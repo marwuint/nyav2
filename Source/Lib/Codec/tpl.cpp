@@ -1,5 +1,6 @@
 #include "Codec/tpl.hpp"
 
+#include "Codec/adaptive_quantization.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
@@ -228,7 +229,8 @@ void spread(
 void propagate_tpl(
     std::span<TplWindowPicture const> const window,
     std::vector<int64_t>& workspace,
-    std::vector<int64_t>& inherited
+    std::vector<int64_t>& inherited,
+    bool damp
 ) {
     TplStats const& layout = *window[0].stats;
     size_t const count = layout.blocks.size();
@@ -268,7 +270,8 @@ void propagate_tpl(
                 // The share of the block that inter prediction removes, in 1/65536.
                 int64_t const share =
                     (int64_t{block.intra_cost - block.inter_cost} * 65536) / block.intra_cost;
-                int64_t const flow = ((int64_t{block.intra_cost} + own[index]) * share) >> 16;
+                int64_t const indirect = damp ? own[index] / 2 : own[index];
+                int64_t const flow = ((int64_t{block.intra_cost} + indirect) * share) >> 16;
                 if (flow == 0) {
                     continue;
                 }
@@ -310,14 +313,22 @@ int tpl_picture_offset(int const retained, int const leaf_qindex, BitDepth const
 
 void tpl_superblock_priors(
     SequenceControl const& sequence,
-    PictureControl const& picture,
+    PictureControl& picture,
     std::vector<SuperblockCell>& priors
 ) {
     priors.clear();
-    TplStats const& stats = picture.tpl;
-    std::optional<int> const picture_retained = tpl_retained_q16(stats);
-    if (!picture_retained || !sequence.lookahead_tools.tpl_superblocks
-        || picture.temporal_layer != 0) {
+    TplStats& stats = picture.tpl;
+    bool const bounded = sequence.lookahead_tools.tpl_bounded;
+    auto const& inherited = bounded ? stats.damped : stats.inherited;
+    if (picture.temporal_layer != 0 || inherited.empty()
+        || !(bounded || sequence.lookahead_tools.tpl_superblocks)
+        || (bounded && !sequence.lookahead_tools.delta_q)) {
+        return;
+    }
+    // A common scale cancels when centring the bounded offsets. Use the same
+    // picture anchor as ordinary TPL to preserve the step-to-qindex conversion.
+    auto const picture_retained = tpl_retained_q16(stats);
+    if (!picture_retained) {
         return;
     }
     priors.resize(static_cast<size_t>(sequence.superblock_count()));
@@ -328,6 +339,8 @@ void tpl_superblock_priors(
         for (int sb_col = 0; sb_col < sequence.sb_cols; ++sb_col) {
             int64_t intra = 0;
             int64_t dependent = 0;
+            int error = 0;
+            int blocks = 0;
             int const row_end = std::min((sb_row + 1) * sb_blocks, stats.rows);
             int const col_end = std::min((sb_col + 1) * sb_blocks, stats.cols);
             for (int row = sb_row * sb_blocks; row < row_end; ++row) {
@@ -336,7 +349,11 @@ void tpl_superblock_priors(
                         (static_cast<size_t>(row) * static_cast<size_t>(stats.cols))
                         + static_cast<size_t>(col);
                     intra += stats.blocks[index].intra_cost;
-                    dependent += stats.blocks[index].intra_cost + stats.inherited[index];
+                    dependent += stats.blocks[index].intra_cost + inherited[index];
+                    if (bounded) {
+                        error += stats.filter_error[index];
+                        ++blocks;
+                    }
                 }
             }
             // r_sb / r in 1/65536, within 1/16 and 16.
@@ -345,19 +362,33 @@ void tpl_superblock_priors(
                 65536 / 16,
                 int64_t{65536} * 16
             );
-            SuperblockCell& cell =
-                priors[static_cast<size_t>(sequence.superblock_index(sb_row, sb_col))];
+            auto const sb = static_cast<size_t>(sequence.superblock_index(sb_row, sb_col));
+            SuperblockCell& cell = priors[sb];
+            if (bounded) {
+                // In 8-bit MSE units, close to the filter's two rejection thresholds.
+                // A missing match gives no confidence in the motion credit.
+                int const mse = error / blocks;
+                uint8_t const outer = mse < 75 ? 4 : 0;
+                stats.sb_limits[sb] = mse < 30 ? 8 : outer;
+            }
             if (delta_q) {
                 // The fourth root of the ratio, in 1/256.
                 int64_t const scale = floor_sqrt(floor_sqrt(ratio) << 8);
                 int const target = qindex_of_step(step * scale, picture.qindex, sequence.bit_depth);
-                cell.qindex_offset = rounded_delta_q(target - picture.qindex);
+                int const offset = target - picture.qindex;
+                cell.qindex_offset = bounded ? static_cast<int8_t>(std::clamp(offset, -32, 32))
+                                             : rounded_delta_q(offset);
             } else {
                 // libaom keeps the scaled lambda within half and one and a half times its own.
                 cell.lambda_scale_q4 =
                     static_cast<uint8_t>(std::clamp<int64_t>((ratio * 16) >> 16, 8, 24));
             }
         }
+    }
+    if (bounded) {
+        int const headroom =
+            std::min(picture.qindex - 1, max_qindex(sequence.bit_depth) - picture.qindex);
+        balance_offsets(priors, headroom, stats.sb_limits);
     }
 }
 
@@ -375,6 +406,11 @@ TplStats tpl_layout(SequenceControl const& sequence) {
     if (tpl_enabled(sequence)) {
         stats.blocks.resize(tpl_block_count(sequence));
         stats.inherited.reserve(stats.blocks.size());
+        if (sequence.lookahead_tools.tpl_bounded) {
+            stats.damped.reserve(stats.blocks.size());
+            stats.filter_error.resize(stats.blocks.size(), 255);
+            stats.sb_limits.resize(static_cast<size_t>(sequence.superblock_count()));
+        }
     }
     return stats;
 }

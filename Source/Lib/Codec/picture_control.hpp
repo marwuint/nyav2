@@ -37,6 +37,12 @@
 
 namespace nyav2 {
 
+// The segment at one 4x4 position, and its temporal prediction context.
+struct SegmentCell {
+    uint8_t id = 0;
+    bool predicted = false;
+};
+
 // A coded picture as other pictures see it: an entry of the decoded picture buffer, with what
 // the reference frame update process (AV2 spec 7.23) saves besides the header values.
 //
@@ -144,6 +150,8 @@ class ReferenceEntry {
     std::array<std::optional<WienerNsFrameFilters>, 3> saved_wiener;
 
     int64_t display_order = -1;
+    // SavedSegmentIds, published with the reconstruction. Empty without segment AQ.
+    std::vector<SegmentCell> segments;
 
   private:
     std::atomic<bool> reconstruction_ready_ = false;
@@ -397,6 +405,9 @@ struct PictureControl {
     // Delta q (Codec/delta_q.hpp): delta_q_res when the frame codes superblock quantizers, and
     // what each superblock is coded with, its quantizer index the frame's without delta q.
     std::optional<uint8_t> delta_q_res;
+    std::optional<SegmentationParams> segmentation;
+    // The primary reference used to compute the map's prediction flags.
+    uint8_t segment_primary = primary_ref_none;
     std::vector<SuperblockQuantizer> superblock_quantizers;
     // The frame values of an inter picture; nullopt for an intra one.
     std::optional<InterFrame> inter;
