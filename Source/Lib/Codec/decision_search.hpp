@@ -1990,6 +1990,7 @@ class SuperblockSearch {
     // motion vector prediction reads it.
     InterFrame const* inter_ = nullptr;
     MvRefGrid motion_grid_;
+    std::optional<MvSpatialScan> mv_scan_;
     std::span<uint8_t const> reference_sides_;
     // Both banks follow the decode order. When neither is in use, the stacks
     // read a shared empty state and there is nothing to checkpoint.

@@ -144,6 +144,7 @@ MvRefBlock const& neighbour(MvRefGrid const& grid, int const row, int const col)
 }
 
 using MvPair = std::array<Mv, 2>;
+using SpatialPoint = MvSpatialScan::Point;
 
 // The state of one find_mv_stack call: the spec's stacks and counters.
 class StackBuilder {
@@ -153,7 +154,8 @@ class StackBuilder {
         MvPredFrame const& frame,
         MvRefGrid const& grid,
         MotionField const& field,
-        MvBanks const& banks
+        MvBanks const& banks,
+        MvStack& out
     )
         : block_(block)
         , frame_(frame)
@@ -173,46 +175,45 @@ class StackBuilder {
               .bw4 = block_width_mi(block.size),
               .mi_rows = frame.mi_rows,
               .mi_cols = frame.mi_cols,
-          } {}
+          }
+        , out_(out) {}
 
-    MvStack run();
+    void run();
 
   private:
     [[nodiscard]] bool is_inside(int row, int col) const;
     [[nodiscard]] MvRefBlock const* decoded(int row, int col) const;
     [[nodiscard]] MvPair const& sub_mvs(int row, int col) const;
-    [[nodiscard]] Mv get_mv(int row, int col, int ref_list, int cand_list) const;
-    [[nodiscard]] MvPair get_tip_cand(int row, int col) const;
+    [[nodiscard]] Mv get_mv(SpatialPoint const& point, int ref_list, int cand_list) const;
+    [[nodiscard]] MvPair get_tip_cand(SpatialPoint const& point) const;
     [[nodiscard]] Mv motion_field_mv(RefFrame dst, int y8, int x8) const;
     [[nodiscard]] TrajSample const& traj(RefFrame ref) const;
     [[nodiscard]] int max_ref_mv_count() const;
 
     void generate_points_from_corners(int iter);
     void warp_corner(int delta_row, int delta_col, int adjust_col);
-    void scan_col(int delta_col);
-    void scan_point_if_valid(int delta_row, int delta_col);
-    void scan_point(int delta_row, int delta_col);
+    void gather(MvSpatialScan& scan) const;
+    void scan_points(std::span<SpatialPoint const> points);
     void temporal_scan();
     void temporal_sample(int delta_row, int delta_col);
     void add_warp_mv(MvRefBlock const& cand);
-    void add_ref_mv(int row, int col, int weight);
+    void add_ref_mv(SpatialPoint const& point);
     void insert_warp_candidate(WarpModel const& params, WarpSource source);
-    void search_stack(int row, int col, int weight, int cand_list);
-    void compound_search_stack(int row, int col, int weight);
-    void compound_add_derived(int row, int col);
+    void search_stack(SpatialPoint const& point, int cand_list);
+    void compound_search_stack(SpatialPoint const& point);
+    void compound_add_derived(SpatialPoint const& point);
     [[nodiscard]] bool comp_mv_in_stack(Mv list0, Mv list1);
     void push_derived(MvPair const& mvs, MvSource source);
-    void derive_from_tip(int row, int col, int weight);
-    void single_add_derived(int row, int col, int cand_list);
-    void derive_single_from_tip(int row, int col, int weight, int cand_list);
-    void tip_add_derived(int row, int col);
+    void derive_from_tip(SpatialPoint const& point);
+    void single_add_derived(SpatialPoint const& point, int cand_list);
+    void derive_single_from_tip(SpatialPoint const& point, int cand_list);
+    void tip_add_derived(SpatialPoint const& point);
     void sort(int end);
     void extra_search();
     void insert_mvp_candidate(int y_cand, int x_cand);
     void fill_from_bank();
     void check_rmb_cand(MvPair const& cand, uint8_t cwp_idx);
     void fill_from_derived();
-    void clamp_stack();
 
     [[nodiscard]] MvCandidate& top() {
         return out_.candidates[at_index(out_.count)];
@@ -231,7 +232,7 @@ class StackBuilder {
     bool is_sb_border_;
     MvClamp clamp_;
 
-    MvStack out_{};
+    MvStack& out_;
     std::array<int, max_ref_mv_stack_size> weight_{}; // WeightStack
     int prune_count_ = 0; // PruneCount
     std::array<MvPair, max_dr_stack_size> derived_{}; // DerivedStackMv
@@ -271,13 +272,8 @@ int StackBuilder::max_ref_mv_count() const {
 }
 
 // The get_mv function of spec 7.12.2.14.
-Mv StackBuilder::get_mv(
-    int const row,
-    int const col,
-    int const ref_list,
-    int const cand_list
-) const {
-    MvRefBlock const& cand = neighbour(grid_, row, col);
+Mv StackBuilder::get_mv(SpatialPoint const& point, int const ref_list, int const cand_list) const {
+    MvRefBlock const& cand = *point.block;
     RefFrame const cand_ref = cand.ref_frame[at_index(cand_list)];
     bool const large = std::min(block_width(cand.size), block_height(cand.size)) >= 8;
     if (ref_list >= 0
@@ -286,15 +282,15 @@ Mv StackBuilder::get_mv(
         && large) {
         return out_.global_mvs[at_index(ref_list)];
     }
-    return sub_mvs(row, col)[at_index(cand_list)];
+    return (*point.sub_mv)[at_index(cand_list)];
 }
 
 // The get_tip_cand function of spec 7.13.3.
-MvPair StackBuilder::get_tip_cand(int const row, int const col) const {
-    MvRefBlock const& cand = neighbour(grid_, row, col);
+MvPair StackBuilder::get_tip_cand(SpatialPoint const& point) const {
+    MvRefBlock const& cand = *point.block;
     int const shift = cand.tip_16x16 ? 2 : 1;
-    int const cand_row = cand.mi_row + (((row - cand.mi_row) >> shift) << shift);
-    int const cand_col = cand.mi_col + (((col - cand.mi_col) >> shift) << shift);
+    int const cand_row = cand.mi_row + (((point.row - cand.mi_row) >> shift) << shift);
+    int const cand_col = cand.mi_col + (((point.col - cand.mi_col) >> shift) << shift);
     int const ref_x8 = std::clamp(cand_col >> 1, 0, (frame_.mi_cols >> 1) - 1);
     int const ref_y8 = std::clamp(cand_row >> 1, 0, (frame_.mi_rows >> 1) - 1);
     MvPair mvs{};
@@ -417,53 +413,77 @@ void StackBuilder::warp_corner(int const delta_row, int delta_col, int const adj
     }
 }
 
-// AV2 spec 7.12.2.5, scan col process.
-void StackBuilder::scan_col(int delta_col) {
-    if (bw4_ == 1) {
-        delta_col += block_.mi_col & 1;
+// AV2 spec 7.12.2.5 and 7.12.2.6. Keep repeated positions in scan order:
+// a second visit can increase a candidate's weight.
+void StackBuilder::gather(MvSpatialScan& scan) const {
+    auto const scan_point = [&](int delta_row, int delta_col) {
+        int const row = block_.mi_row + delta_row;
+        int col = block_.mi_col + delta_col;
+        if (delta_row < 0 && is_sb_border_) {
+            col = (col >> 1) << 1;
+            delta_col = col - block_.mi_col;
+        }
+        if (!is_inside(row, col)) {
+            return;
+        }
+        MvRefBlock const* const cand = decoded(row, col);
+        if (cand == nullptr || !cand->is_inter) {
+            return;
+        }
+        int const weight = (delta_row == -1 && delta_col == -1) || delta_col < -1 ? 0 : 1;
+        scan.points.push_back({
+            .block = cand,
+            .sub_mv = &sub_mvs(row, col),
+            .row = row,
+            .col = col,
+            .weight = weight,
+        });
+    };
+    int const sb_border = is_sb_border_ ? 1 : 0;
+    scan_point(bh4_ - 1, -1);
+    scan_point(-1, std::max(0, bw4_ - 1 - sb_border));
+    if (bh4_ >= 2) {
+        scan_point(0, -1);
     }
-    scan_point_if_valid(bh4_ - 1, delta_col);
+    if (bw4_ >= (is_sb_border_ ? 4 : 2)) {
+        scan_point(-1, 0);
+    }
+    if (bh4_ <= 16) {
+        scan_point(bh4_, -1);
+    }
+    if (bw4_ <= 16) {
+        scan_point(-1, is_sb_border_ ? std::max(2, bw4_) : bw4_);
+    }
+    scan.before_temporal = scan.points.size();
+    scan_point(-1, -1 - sb_border);
+    scan.before_column = scan.points.size();
+    auto const scan_col = [&](int delta_row) {
+        int const delta_col = -3 + (bw4_ == 1 ? block_.mi_col & 1 : 0);
+        int const row = block_.mi_row + delta_row;
+        int const col = block_.mi_col + delta_col;
+        if (!is_inside(row, col)) {
+            return;
+        }
+        MvRefBlock const* cand = decoded(row, col);
+        MvRefBlock const* other = decoded(row, block_.mi_col - 1);
+        if (cand != nullptr && other != nullptr && cand->mi_col == other->mi_col) {
+            return;
+        }
+        scan_point(delta_row, delta_col);
+    };
+    scan_col(bh4_ - 1);
     if (bh4_ > 1) {
-        scan_point_if_valid(0, delta_col);
+        scan_col(0);
     }
 }
 
-void StackBuilder::scan_point_if_valid(int const delta_row, int const delta_col) {
-    int const mv_row = block_.mi_row + delta_row;
-    int const mv_col = block_.mi_col + delta_col;
-    if (!is_inside(mv_row, mv_col)) {
-        return;
+void StackBuilder::scan_points(std::span<SpatialPoint const> const points) {
+    for (SpatialPoint const& point : points) {
+        add_warp_mv(*point.block);
+        if (out_.count < max_ref_mv_stack_size) {
+            add_ref_mv(point);
+        }
     }
-    // Both positions lie left of the block in its rows, so both are decoded when inside.
-    MvRefBlock const* cand = decoded(mv_row, mv_col);
-    MvRefBlock const* other = decoded(mv_row, block_.mi_col - 1);
-    if (cand != nullptr && other != nullptr && cand->mi_col == other->mi_col) {
-        return;
-    }
-    scan_point(delta_row, delta_col);
-}
-
-// AV2 spec 7.12.2.6, scan point process.
-void StackBuilder::scan_point(int const delta_row, int delta_col) {
-    int const mv_row = block_.mi_row + delta_row;
-    int mv_col = block_.mi_col + delta_col;
-    if (delta_row < 0 && is_sb_border_) {
-        mv_col = (mv_col >> 1) << 1;
-        delta_col = mv_col - block_.mi_col;
-    }
-    int const weight = (delta_row == -1 && delta_col == -1) || delta_col < -1 ? 0 : 1;
-    if (!is_inside(mv_row, mv_col)) {
-        return;
-    }
-    MvRefBlock const* cand = decoded(mv_row, mv_col);
-    if (cand == nullptr) {
-        return;
-    }
-    add_warp_mv(*cand);
-    if (out_.count >= max_ref_mv_stack_size) {
-        return;
-    }
-    add_ref_mv(mv_row, mv_col, weight);
 }
 
 // AV2 spec 7.12.2.7, temporal scan process.
@@ -552,25 +572,22 @@ void StackBuilder::temporal_sample(int const delta_row, int const delta_col) {
 
 // AV2 spec 7.12.2.9, add warp motion vector process.
 void StackBuilder::add_warp_mv(MvRefBlock const& cand) {
-    if (cand.is_inter && block_.derive_wrl && cand.is_warp && cand.ref_frame[0] == ref0_) {
+    if (block_.derive_wrl && cand.is_warp && cand.ref_frame[0] == ref0_) {
         insert_warp_candidate(cand.warp, WarpSource::Neighbour);
     }
 }
 
 // AV2 spec 7.12.2.10, add reference motion vector process.
-void StackBuilder::add_ref_mv(int const row, int const col, int const weight) {
-    MvRefBlock const& cand = neighbour(grid_, row, col);
-    if (!cand.is_inter) {
-        return;
-    }
+void StackBuilder::add_ref_mv(SpatialPoint const& point) {
+    MvRefBlock const& cand = *point.block;
     if (is_compound_) {
         if (cand.ref_frame[0] == RefFrame::Tip && ref0_ == frame_.closest_past
             && ref1_ == frame_.closest_future) {
-            derive_from_tip(row, col, weight);
+            derive_from_tip(point);
         } else if (cand.ref_frame[0] == ref0_ && cand.ref_frame[1] == ref1_) {
-            compound_search_stack(row, col, weight);
+            compound_search_stack(point);
         } else {
-            compound_add_derived(row, col);
+            compound_add_derived(point);
         }
         return;
     }
@@ -579,19 +596,19 @@ void StackBuilder::add_ref_mv(int const row, int const col, int const weight) {
         RefFrame const cand_ref = cand.ref_frame[at_index(cand_list)];
         bool const derivable = cand.ref_frame[0] == RefFrame::Tip || is_inter_ref_frame(cand_ref);
         if (cand_ref == ref0_) {
-            search_stack(row, col, weight, cand_list);
+            search_stack(point, cand_list);
         } else if (
             cand.ref_frame[0] == RefFrame::Tip
             && ref0_ == (cand_list != 0 ? frame_.closest_future : frame_.closest_past)
         ) {
-            derive_single_from_tip(row, col, weight, cand_list);
+            derive_single_from_tip(point, cand_list);
         } else if (
             cand_list == 0 && ref0_ == RefFrame::Tip && frame_.closest_past == cand.ref_frame[0]
             && frame_.closest_future == cand.ref_frame[1]
         ) {
-            tip_add_derived(row, col);
+            tip_add_derived(point);
         } else if (!block_.use_intrabc && derivable && ref0_ != RefFrame::Tip) {
-            single_add_derived(row, col, cand_list);
+            single_add_derived(point, cand_list);
         }
     }
 }
@@ -607,36 +624,31 @@ void StackBuilder::insert_warp_candidate(WarpModel const& params, WarpSource con
 }
 
 // AV2 spec 7.12.2.12, search stack process.
-void StackBuilder::search_stack(
-    int const row,
-    int const col,
-    int const weight,
-    int const cand_list
-) {
-    Mv const cand = get_mv(row, col, 0, cand_list);
+void StackBuilder::search_stack(SpatialPoint const& point, int const cand_list) {
+    Mv const cand = get_mv(point, 0, cand_list);
     if (prune_count_ < max_pr_num) {
         for (int idx = 0; idx < out_.count; ++idx) {
             ++prune_count_;
             if (cand == out_.candidates[at_index(idx)].mv[0]) {
-                weight_[at_index(idx)] += weight;
+                weight_[at_index(idx)] += point.weight;
                 return;
             }
         }
     }
     if (out_.count < max_ref_mv_stack_size) {
         top().mv[0] = cand;
-        top().row_offset = row - block_.mi_row;
-        top().col_offset = col - block_.mi_col;
+        top().row_offset = point.row - block_.mi_row;
+        top().col_offset = point.col - block_.mi_col;
         top().source = MvSource::Spatial;
-        weight_[at_index(out_.count)] = weight;
+        weight_[at_index(out_.count)] = point.weight;
         ++out_.count;
     }
 }
 
 // AV2 spec 7.12.2.13, compound search stack process.
-void StackBuilder::compound_search_stack(int const row, int const col, int const weight) {
-    MvRefBlock const& cand = neighbour(grid_, row, col);
-    MvPair cand_mvs = sub_mvs(row, col);
+void StackBuilder::compound_search_stack(SpatialPoint const& point) {
+    MvRefBlock const& cand = *point.block;
+    MvPair cand_mvs = *point.sub_mv;
     bool const large = std::min(block_width(cand.size), block_height(cand.size)) >= 8;
     if (large && cand.mode == PredictionMode::GlobalGlobalMv) {
         for (size_t list = 0; list < 2; ++list) {
@@ -650,7 +662,7 @@ void StackBuilder::compound_search_stack(int const row, int const col, int const
         for (int idx = 0; idx < out_.count; ++idx) {
             ++prune_count_;
             if (cand_mvs == out_.candidates[at_index(idx)].mv) {
-                weight_[at_index(idx)] += weight;
+                weight_[at_index(idx)] += point.weight;
                 return;
             }
         }
@@ -658,10 +670,10 @@ void StackBuilder::compound_search_stack(int const row, int const col, int const
     if (out_.count < max_ref_mv_stack_size) {
         top().mv = cand_mvs;
         top().cwp_idx = cand.cwp_idx;
-        top().row_offset = row - block_.mi_row;
-        top().col_offset = col - block_.mi_col;
+        top().row_offset = point.row - block_.mi_row;
+        top().col_offset = point.col - block_.mi_col;
         top().source = MvSource::Spatial;
-        weight_[at_index(out_.count)] = weight;
+        weight_[at_index(out_.count)] = point.weight;
         ++out_.count;
     }
 }
@@ -686,15 +698,15 @@ void StackBuilder::push_derived(MvPair const& mvs, MvSource const source) {
 }
 
 // AV2 spec 7.12.2.14, compound add derived process.
-void StackBuilder::compound_add_derived(int const row, int const col) {
-    MvRefBlock const& cand = neighbour(grid_, row, col);
+void StackBuilder::compound_add_derived(SpatialPoint const& point) {
+    MvRefBlock const& cand = *point.block;
     if (frame_.enable_mv_traj && frame_.use_ref_frame_mvs && ref0_ != ref1_) {
         for (int list = 0; list < 2; ++list) {
             RefFrame const cand_ref = cand.ref_frame[at_index(list)];
             if (!is_inter_ref_frame(cand_ref) || cand_ref == RefFrame::Tip) {
                 continue;
             }
-            Mv const cand_mv = get_mv(row, col, -1, list);
+            Mv const cand_mv = get_mv(point, -1, list);
             TrajSample const& traj_cand = traj(cand_ref);
             TrajSample const& traj_ref0 = traj(ref0_);
             TrajSample const& traj_ref1 = traj(ref1_);
@@ -725,7 +737,7 @@ void StackBuilder::compound_add_derived(int const row, int const col) {
     RefFrame const ref_a = block_.ref_frame[at_index(cand_ref_idx0)];
     RefFrame const ref_b = block_.ref_frame[at_index(cand_ref_idx1)];
     int const cand_list = cand.ref_frame[0] == ref_a ? 0 : 1;
-    Mv const cand_mv = get_mv(row, col, cand_ref_idx0, cand_list);
+    Mv const cand_mv = get_mv(point, cand_ref_idx0, cand_list);
     for (int i = 0; i < single_count_ && derived_count_ < max_dr_stack_size; ++i) {
         if (single_ref_[at_index(i)] == ref_b) {
             Mv const l0 = cand_ref_idx0 == 0 ? cand_mv : single_mv_[at_index(i)];
@@ -752,13 +764,13 @@ void StackBuilder::compound_add_derived(int const row, int const col) {
 }
 
 // AV2 spec 7.12.2.15, derive ref mv candidate from tip mode process.
-void StackBuilder::derive_from_tip(int const row, int const col, int const weight) {
-    MvPair const cand = get_tip_cand(row, col);
+void StackBuilder::derive_from_tip(SpatialPoint const& point) {
+    MvPair const cand = get_tip_cand(point);
     if (prune_count_ < max_pr_num) {
         for (int idx = 0; idx < out_.count; ++idx) {
             ++prune_count_;
             if (cand == out_.candidates[at_index(idx)].mv) {
-                weight_[at_index(idx)] += weight;
+                weight_[at_index(idx)] += point.weight;
                 return;
             }
         }
@@ -767,21 +779,21 @@ void StackBuilder::derive_from_tip(int const row, int const col, int const weigh
         top().mv = cand;
         top().cwp_idx = cwp_equal;
         top().source = MvSource::TipNeighbour;
-        weight_[at_index(out_.count)] = weight;
+        weight_[at_index(out_.count)] = point.weight;
         ++out_.count;
     }
 }
 
 // AV2 spec 7.12.2.16, single add derived process.
-void StackBuilder::single_add_derived(int const row, int const col, int const cand_list) {
-    MvRefBlock const& cand = neighbour(grid_, row, col);
+void StackBuilder::single_add_derived(SpatialPoint const& point, int const cand_list) {
+    MvRefBlock const& cand = *point.block;
     Mv cand_mv;
     RefFrame cand_ref = RefFrame::None;
     if (cand.ref_frame[0] == RefFrame::Tip) {
-        cand_mv = get_tip_cand(row, col)[at_index(cand_list)];
+        cand_mv = get_tip_cand(point)[at_index(cand_list)];
         cand_ref = cand_list != 0 ? frame_.closest_future : frame_.closest_past;
     } else {
-        cand_mv = get_mv(row, col, -1, cand_list);
+        cand_mv = get_mv(point, -1, cand_list);
         cand_ref = cand.ref_frame[at_index(cand_list)];
     }
     int const cur_dist = frame_.frame_distance[ref_index(ref0_)];
@@ -822,18 +834,13 @@ void StackBuilder::single_add_derived(int const row, int const col, int const ca
 }
 
 // AV2 spec 7.12.2.17, derive single ref mv candidate from TIP mode process.
-void StackBuilder::derive_single_from_tip(
-    int const row,
-    int const col,
-    int const weight,
-    int const cand_list
-) {
-    Mv const cand = get_tip_cand(row, col)[at_index(cand_list)];
+void StackBuilder::derive_single_from_tip(SpatialPoint const& point, int const cand_list) {
+    Mv const cand = get_tip_cand(point)[at_index(cand_list)];
     if (prune_count_ < max_pr_num) {
         for (int idx = 0; idx < out_.count; ++idx) {
             ++prune_count_;
             if (cand == out_.candidates[at_index(idx)].mv[0]) {
-                weight_[at_index(idx)] += weight;
+                weight_[at_index(idx)] += point.weight;
                 return;
             }
         }
@@ -841,14 +848,14 @@ void StackBuilder::derive_single_from_tip(
     if (out_.count < max_ref_mv_stack_size) {
         top().mv[0] = cand;
         top().source = MvSource::TipNeighbour;
-        weight_[at_index(out_.count)] = weight;
+        weight_[at_index(out_.count)] = point.weight;
         ++out_.count;
     }
 }
 
 // AV2 spec 7.12.2.18, TIP add derived process.
-void StackBuilder::tip_add_derived(int const row, int const col) {
-    MvPair const& mvs = sub_mvs(row, col);
+void StackBuilder::tip_add_derived(SpatialPoint const& point) {
+    MvPair const& mvs = *point.sub_mv;
     Mv const linear{.row = mvs[0].row - mvs[1].row, .col = mvs[0].col - mvs[1].col};
     TipOffsets const offsets = tip_offsets(frame_);
     Mv const proj = get_mv_projection(linear, offsets.past, offsets.ref);
@@ -1088,22 +1095,8 @@ void StackBuilder::fill_from_derived() {
     }
 }
 
-// AV2 spec 7.12.2.23, clamping process.
-void StackBuilder::clamp_stack() {
-    if (block_.use_intrabc) {
-        return;
-    }
-    int const lists = is_compound_ ? 2 : 1;
-    for (int list = 0; list < lists; ++list) {
-        for (int idx = 0; idx < out_.count; ++idx) {
-            Mv& mv = out_.candidates[at_index(idx)].mv[at_index(list)];
-            mv = clamp_(mv);
-        }
-    }
-}
-
 // AV2 spec 7.12.2, find MV stack process, from "The following ordered steps apply".
-MvStack StackBuilder::run() {
+void StackBuilder::run() {
     bool const use_temporal = frame_.use_ref_frame_mvs && !block_.use_intrabc
                               && ref0_ != RefFrame::Tip && (block_.skip_mode || ref0_ != ref1_);
     bool const use_temporal_first =
@@ -1116,7 +1109,7 @@ MvStack StackBuilder::run() {
     for (int list = 0; list < (is_compound_ ? 2 : 1); ++list) {
         // AV2 spec 7.12.2.1, setup global MV process.
         RefFrame const ref = block_.ref_frame[at_index(list)];
-        if (is_frame_ref(ref)) {
+        if (is_frame_ref(ref) && frame_.gm_type[ref_index(ref)] != WarpModelType::Identity) {
             out_.global_mvs[at_index(list)] = global_warp_mv(
                 frame_.gm_params[ref_index(ref)],
                 frame_.frame_mv_precision,
@@ -1134,27 +1127,19 @@ MvStack StackBuilder::run() {
     if (use_temporal && use_temporal_first) {
         temporal_scan();
     }
-    int const sb_border = is_sb_border_ ? 1 : 0;
-    scan_point(bh4_ - 1, -1);
-    scan_point(-1, std::max(0, bw4_ - 1 - sb_border));
-    if (bh4_ >= 2) {
-        scan_point(0, -1);
+    std::optional<MvSpatialScan> local;
+    auto& scan = grid_.scan != nullptr ? *grid_.scan : local;
+    if (!scan) {
+        gather(scan.emplace());
     }
-    if (bw4_ >= (is_sb_border_ ? 4 : 2)) {
-        scan_point(-1, 0);
-    }
-    if (bh4_ <= 16) {
-        scan_point(bh4_, -1);
-    }
-    if (bw4_ <= 16) {
-        scan_point(-1, is_sb_border_ ? std::max(2, bw4_) : bw4_);
-    }
+    std::span<SpatialPoint const> const points = scan->points;
+    scan_points(points.first(scan->before_temporal));
     if (use_temporal && !use_temporal_first) {
         temporal_scan();
     }
-    scan_point(-1, -1 - sb_border);
+    scan_points(points.subspan(scan->before_temporal, scan->before_column - scan->before_temporal));
     int const num_nearest = out_.count;
-    scan_col(-3);
+    scan_points(points.subspan(scan->before_column));
     bool const use_sort = frame_.drl_reorder == DrlReorder::Always
                           || (frame_.drl_reorder == DrlReorder::Constrained && !use_temporal_first
                               && num_nearest >= 4);
@@ -1170,9 +1155,9 @@ MvStack StackBuilder::run() {
     if (!is_compound_) {
         fill_from_derived();
     }
+    // extra_search clamps the stack before mixing. Global vectors are
+    // already clamped, and mixing only copies clamped components (7.12.2.23).
     extra_search();
-    clamp_stack();
-    return out_;
 }
 
 // AV2 spec 7.12.3.2, add sample process.
@@ -1438,7 +1423,9 @@ MvStack find_mv_stack(
     MotionField const& field,
     MvBanks const& banks
 ) {
-    return StackBuilder(block, frame, grid, field, banks).run();
+    MvStack out(block.derive_wrl);
+    StackBuilder(block, frame, grid, field, banks, out).run();
+    return out;
 }
 
 WarpSamples find_warp_samples(

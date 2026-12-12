@@ -121,6 +121,7 @@ SuperblockSearch::SuperblockSearch(
     if (picture.inter) {
         inter_ = &*picture.inter;
         motion_grid_ = coding_.mode_info.mv_ref_grid();
+        motion_grid_.scan = &mv_scan_;
         if (!coding_.decisions.banks.empty()) {
             banks_ = &coding_.decisions.banks[row_slot(sb_row_)];
         }
@@ -803,6 +804,7 @@ Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
     // Every leaf trial or replay starts with its partition. Even a cached leaf
     // can see different neighbours when reached through another partition.
     inter_context_.reset();
+    mv_scan_.reset();
     Rate const estimate = rates_.partition(syntax);
     if (final_) {
         account(estimate, buffers_.counter.partition(running(), syntax), [&] {

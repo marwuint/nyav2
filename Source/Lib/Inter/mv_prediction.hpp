@@ -13,6 +13,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <inplace_vector>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -94,6 +96,22 @@ struct MvRefUnit {
     std::array<Mv, 2> sub_mv{};
 };
 
+// The spatial scan of one block (7.12.2). All its references visit the same
+// positions, with a possible temporal scan and the nearest count between groups.
+struct MvSpatialScan {
+    struct Point {
+        MvRefBlock const* block;
+        std::array<Mv, 2> const* sub_mv;
+        int row;
+        int col;
+        int weight;
+    };
+
+    std::inplace_vector<Point, 9> points;
+    size_t before_temporal = 0;
+    size_t before_column = 0;
+};
+
 // The mode info of the current frame as the process sees it: `units` holds `mi_rows` rows of
 // `stride` units, and a unit's `block` indexes `blocks`.
 struct MvRefGrid {
@@ -102,6 +120,10 @@ struct MvRefGrid {
     int stride = 0;
     int mi_rows = 0;
     int mi_cols = 0;
+
+    // Optional scratch for all stacks of one block. Reset before changing the
+    // block, its tile, or any of its decoded neighbours.
+    std::optional<MvSpatialScan>* scan = nullptr;
 
     [[nodiscard]] MvRefUnit const& unit(int const row, int const col) const {
         return units
@@ -346,11 +368,18 @@ struct MvCandidate {
 
 // The outputs of find_mv_stack. Entries at and past `count` keep their initial value.
 struct MvStack {
+    MvStack() = default;
+
+    explicit MvStack(bool derive_wrl)
+        : warp_params(derive_wrl ? size_t{max_warp_ref_candidates} : 0U)
+        , warp_sources(warp_params.size()) {}
+
     std::array<MvCandidate, max_ref_mv_stack_size> candidates{}; // RefStack*
     int count = 0; // NumMvFound
     std::array<Mv, 2> global_mvs{}; // GlobalMvs
-    std::array<WarpModel, max_warp_ref_candidates> warp_params{}; // WarpParamStack
-    std::array<WarpSource, max_warp_ref_candidates> warp_sources{};
+    // WarpParamStack has no entries unless DeriveWrl is set.
+    std::inplace_vector<WarpModel, max_warp_ref_candidates> warp_params;
+    std::inplace_vector<WarpSource, max_warp_ref_candidates> warp_sources;
     int warp_count = 0; // NumWarpFound
 };
 

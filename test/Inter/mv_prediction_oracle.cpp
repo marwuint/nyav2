@@ -1110,8 +1110,10 @@ void Scene::test_block(MiTile const& tile, int const row, int const col, BlockSi
             warp_counts.data()
         );
 
-        MvRefGrid const view = grid();
+        std::optional<MvSpatialScan> scan;
+        MvRefGrid view = grid();
         if (second_drl) {
+            view.scan = &scan;
             for (size_t list = 0; list < 2; ++list) {
                 MvPredBlock single = block;
                 single.ref_frame = {block.ref_frame[list], RefFrame::None};
