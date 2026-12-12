@@ -105,6 +105,48 @@ void scan_window(SearchWindow const& window, FullpelBounds const& bounds, Visit 
     }
 }
 
+// Retained centres often differ by just one sample. Visit the gaps in earlier
+// windows in raster order so that ties still go to the first occurrence.
+class WindowScan {
+  public:
+    template<typename Visit>
+    void scan(ClippedWindow const window, Visit visit) {
+        if (window.left > window.right || window.top > window.bottom) {
+            return;
+        }
+        for (int32_t row = window.top; row <= window.bottom; ++row) {
+            int32_t col = window.left;
+            while (col <= window.right) {
+                int32_t next = window.right + 1;
+                int32_t first = col;
+                for (ClippedWindow const& prior : visited_) {
+                    if (row < prior.top || row > prior.bottom) {
+                        continue;
+                    }
+                    if (prior.left <= col) {
+                        first = std::max(first, prior.right + 1);
+                    } else {
+                        next = std::min(next, prior.left);
+                    }
+                }
+                if (first == col) {
+                    visit(row, col, next);
+                    col = next;
+                } else {
+                    col = first;
+                }
+            }
+        }
+        // Extra seeds can only cause a repeat.
+        if (visited_.size() < decltype(visited_)::capacity()) {
+            visited_.push_back(window);
+        }
+    }
+
+  private:
+    std::inplace_vector<ClippedWindow, max_hierarchical_keep> visited_;
+};
+
 struct FullpelEvaluator {
     SearchBlock block;
     SearchPlane ref;
@@ -349,17 +391,15 @@ GridMatches multi_size_search(
             );
         }
     };
+    WindowScan scan;
     for (SearchWindow const& window : plan.windows) {
-        ClippedWindow const clipped = clip_window(window, bounds);
-        for (int32_t row = clipped.top; row <= clipped.bottom; ++row) {
-            for (int32_t col = clipped.left; col <= clipped.right;) {
-                int const remain = static_cast<int>(clipped.right - col) + 1;
-                int const n =
-                    remain < sad_grid_row_max_positions ? remain : sad_grid_row_max_positions;
+        scan.scan(clip_window(window, bounds), [&](int32_t row, int32_t col, int32_t end) {
+            while (col < end) {
+                int const n = std::min(end - col, sad_grid_row_max_positions);
                 score_run(row, col, n);
                 col += n;
             }
-        }
+        });
     }
     if (!any) {
         FullpelMv const centre = clamp_to(bounds, plan.windows.front().centre);
@@ -533,15 +573,18 @@ HierarchicalMatches hierarchical_search(
         };
         SearchRadius const radius = plan.radii[static_cast<size_t>(coarsest - level)];
         KeptMatches kept(plan.keep);
+        WindowScan scan;
         auto const search_around = [&](FullpelMv const centre) {
-            bool any = false;
-            scan_window({.centre = centre, .radius = radius}, bounds, [&](FullpelMv const mv) {
-                kept.offer(evaluate(mv));
-                any = true;
-            });
-            if (!any) {
+            ClippedWindow const window = clip_window({.centre = centre, .radius = radius}, bounds);
+            if (window.left > window.right || window.top > window.bottom) {
                 kept.offer(evaluate(clamp_to(bounds, centre)));
+                return;
             }
+            scan.scan(window, [&](int32_t row, int32_t col, int32_t end) {
+                for (; col < end; ++col) {
+                    kept.offer(evaluate({.row = row, .col = col}));
+                }
+            });
         };
         if (level == coarsest) {
             for (FullpelMv const seed : plan.seeds) {

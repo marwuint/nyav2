@@ -372,6 +372,9 @@ void multi_size_equals_window_search(std::mt19937& rng) {
                 ConstPlaneView const source = cur.coded_plane(0).subview(x, 24, aw, ah);
                 std::array const windows{
                     SearchWindow{.centre = {.row = 1, .col = -2}, .radius = {.x = 5, .y = 3}},
+                    SearchWindow{.centre = {.row = 1, .col = 7}, .radius = {.x = 2, .y = 3}},
+                    SearchWindow{.centre = {}, .radius = {.x = 10, .y = 4}},
+                    SearchWindow{.centre = {}, .radius = {.x = 3, .y = 2}},
                     SearchWindow{.centre = {.row = -30, .col = 40}, .radius = {.x = 2, .y = 2}},
                 };
                 nyav2::FullpelPlan const plan{.windows = windows, .rows = rows};

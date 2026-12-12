@@ -230,8 +230,7 @@ struct SearchWindow {
     SearchRadius radius;
 };
 
-// What an exhaustive search evaluates: every vector of every window, in order. A vector that
-// two windows share is evaluated twice and can only win once.
+// Every vector of every window, in order. Only the first occurrence can win a tie.
 struct FullpelPlan {
     std::span<SearchWindow const> windows;
     SadRows rows = SadRows::All;
