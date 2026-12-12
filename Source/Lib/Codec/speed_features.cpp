@@ -74,11 +74,11 @@ constexpr Ladder<uint8_t> inter_compound_ladder{     10,  10,   8,   6,   4,   3
 constexpr Ladder<uint8_t> inter_skip_mode_ladder{      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_ref_frame_mvs_ladder{  1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   3,   3,   3,   2,   2,   2,   2,   2,   2};
-// The filter searches, measured on four 1080p clips: deblocking level 4 costs 6% of preset 12's
-// instructions and pays from preset 11 down, where the encoder is three times slower. CDEF
-// levels past 2 gained nothing at presets 8 and 6.
-constexpr Ladder<uint8_t> deblock_ladder{              4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   2,   2};
-constexpr Ladder<uint8_t> cdef_ladder{                 2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   1,   1};
+// The filter searches, measured on four 1080p clips at presets 12, 8 and 6 (ticket 97). The
+// deblocking search gains PSNR and loses a little SSIMULACRA2 and XPSNR at each of them, so it
+// stays off. CDEF level 1 gains at each; higher levels gained nothing that is confirmed.
+constexpr Ladder<uint8_t> deblock_ladder{              0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> cdef_ladder{                 1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> ccso_ladder{                 3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0};
 constexpr Ladder<uint8_t> restoration_ladder{          3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1,   0,   0,   0};
 constexpr Ladder<uint8_t> gdf_ladder{                  2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   0,   0,   0,   0};
