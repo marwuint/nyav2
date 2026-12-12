@@ -537,15 +537,9 @@ def speed_features() -> int:
     # budgets, thresholds or controlled by separate tool switches.
     public = set(re.findall(r'\.name\s*=\s*"(\w+)",\s*\.field\s*=\s*&PictureFeatures::\1\b', source))
     internal = set("""
-        ext_partition_level rect_partition_level partition_early_exit partition_exit_cost
-        partition_child_exit partition_depth_prediction partition_depth_window partition_none_skip
-        partition_rect_motion intra_angle_delta_level intra_gradient_pruning intra_luma_exact_count
-        intra_luma_refine_count intra_chroma_level intra_chroma_exact_count intra_cfl_level
-        intra_cfl_exact_count intra_mhccp_level intra_ist_level intra_after_inter intra_mode_reduction
-        intra_refine_margin inter_exact_margin tx_partition_level tx_type_early_exit
-        tx_type_trellis_count quantizer_level motion_search_level motion_search_radius
-        inter_reference_count inter_predictor_count inter_exact_count inter_compound_count
-        inter_skip_mode inter_ref_frame_mvs inter_mv_precision
+        ext_partition_level partition_early_exit partition_exit_cost intra_chroma_level
+        intra_cfl_level intra_mhccp_level intra_ist_level tx_type_early_exit
+        quantizer_level inter_skip_mode inter_ref_frame_mvs inter_mv_precision
     """.split())
     # Exclude assignments, comments, tests and the code deriving the levels.
     access = re.compile(r"(?:\.|->)(\w+)\b(?!\s*=(?!=))")

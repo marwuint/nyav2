@@ -359,7 +359,7 @@ struct FeatureOverride {
 };
 
 // The most overrides a configuration carries.
-inline constexpr size_t max_feature_overrides = 16;
+inline constexpr size_t max_feature_overrides = 32;
 
 struct FeatureOption {
     std::string_view name;

@@ -183,6 +183,86 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "single_tx_trellis", .field = &PictureFeatures::single_tx_trellis, .maximum = 1},
     {.name = "inter_tx_refinement", .field = &PictureFeatures::inter_tx_refinement, .maximum = 1},
     {.name = "temporal_aq", .field = &PictureFeatures::temporal_aq, .maximum = 1},
+    {.name = "rect_partition_level", .field = &PictureFeatures::rect_partition_level, .maximum = 4},
+    {
+        .name = "partition_rect_motion",
+        .field = &PictureFeatures::partition_rect_motion,
+        .maximum = 3,
+    },
+    {.name = "partition_child_exit", .field = &PictureFeatures::partition_child_exit, .maximum = 3},
+    {
+        .name = "partition_depth_prediction",
+        .field = &PictureFeatures::partition_depth_prediction,
+        .maximum = 3,
+    },
+    {
+        .name = "partition_depth_window",
+        .field = &PictureFeatures::partition_depth_window,
+        .maximum = 4,
+    },
+    {.name = "partition_none_skip", .field = &PictureFeatures::partition_none_skip, .maximum = 3},
+    {
+        .name = "intra_angle_delta_level",
+        .field = &PictureFeatures::intra_angle_delta_level,
+        .maximum = 2,
+    },
+    {
+        .name = "intra_gradient_pruning",
+        .field = &PictureFeatures::intra_gradient_pruning,
+        .maximum = 3,
+    },
+    {
+        .name = "intra_luma_exact_count",
+        .field = &PictureFeatures::intra_luma_exact_count,
+        .maximum = 255,
+    },
+    {
+        .name = "intra_luma_refine_count",
+        .field = &PictureFeatures::intra_luma_refine_count,
+        .maximum = 255,
+    },
+    {
+        .name = "intra_chroma_exact_count",
+        .field = &PictureFeatures::intra_chroma_exact_count,
+        .maximum = 255,
+    },
+    {
+        .name = "intra_cfl_exact_count",
+        .field = &PictureFeatures::intra_cfl_exact_count,
+        .maximum = 255,
+    },
+    {.name = "intra_after_inter", .field = &PictureFeatures::intra_after_inter, .maximum = 3},
+    {.name = "intra_mode_reduction", .field = &PictureFeatures::intra_mode_reduction, .maximum = 2},
+    {.name = "intra_refine_margin", .field = &PictureFeatures::intra_refine_margin, .maximum = 255},
+    {.name = "inter_exact_margin", .field = &PictureFeatures::inter_exact_margin, .maximum = 255},
+    {.name = "tx_partition_level", .field = &PictureFeatures::tx_partition_level, .maximum = 3},
+    {
+        .name = "tx_type_trellis_count",
+        .field = &PictureFeatures::tx_type_trellis_count,
+        .maximum = 255,
+    },
+    {.name = "motion_search_level", .field = &PictureFeatures::motion_search_level, .maximum = 4},
+    {
+        .name = "motion_search_radius",
+        .field = &PictureFeatures::motion_search_radius,
+        .maximum = 24,
+    },
+    {
+        .name = "inter_reference_count",
+        .field = &PictureFeatures::inter_reference_count,
+        .maximum = 7,
+    },
+    {
+        .name = "inter_predictor_count",
+        .field = &PictureFeatures::inter_predictor_count,
+        .maximum = 4,
+    },
+    {.name = "inter_exact_count", .field = &PictureFeatures::inter_exact_count, .maximum = 255},
+    {
+        .name = "inter_compound_count",
+        .field = &PictureFeatures::inter_compound_count,
+        .maximum = 10,
+    },
 });
 
 void reduce_non_reference_search(PictureFeatures& features, PictureTraits traits, uint8_t drop) {
