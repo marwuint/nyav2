@@ -978,11 +978,22 @@ void intra_prediction_is_deterministic() {
     identical_for_every_cpu_level("DIP and multiple reference lines", intra, 2);
 }
 
+void inter_prediction_is_deterministic() {
+    tip_reaches_the_leaf_pictures();
+    identical_for_every_thread_count("inter tools", inter_tools(), 12);
+    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
+    identical_for_every_thread_count(
+        "derived tools and frame choices",
+        derived_tools_and_frame_choices(),
+        20
+    );
+}
+
 } // namespace
 
 int main() {
-    tip_reaches_the_leaf_pictures();
     intra_prediction_is_deterministic();
+    inter_prediction_is_deterministic();
     identical_for_every_thread_count("hierarchical, 4 layers", hierarchical(), 37);
     identical_for_every_thread_count("tiles and key pictures", tiled_with_key_pictures(), 45);
     identical_for_every_thread_count("low delay 4:4:4", low_delay(), 15);
@@ -1008,11 +1019,6 @@ int main() {
     dual.sdp = 3;
     identical_for_every_thread_count("separate chroma trees", dual, 9);
     identical_for_every_thread_count("decision models", decision_models(false), 20);
-    identical_for_every_thread_count(
-        "derived tools and frame choices",
-        derived_tools_and_frame_choices(),
-        20
-    );
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
@@ -1034,8 +1040,6 @@ int main() {
         with_features(std::array{"gdf_level=2"}, false),
         9
     );
-    identical_for_every_thread_count("inter tools", inter_tools(), 12);
-    identical_for_every_cpu_level("inter tools", inter_tools(), 12);
     identical_for_every_thread_count("every in-loop filter", every_filter(), 12);
     // The filter searches: their statistics passes run rows of a picture at the same time, and
     // an inter picture starts from the offsets of a reference.
