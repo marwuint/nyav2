@@ -1258,7 +1258,50 @@ void check_tcq_start() {
     );
     CHECK(pruned.samples.empty());
     CHECK(out.result.eob == 0);
+    CHECK(out.result.choice == RdoqChoice::Search);
     static_cast<void>(check_result(k, out));
+
+    auto const given = [&](RdoqKnown const& known) {
+        std::ranges::fill(out.q, 7);
+        std::ranges::fill(out.dq, 7);
+        return tcq_block_quantize(
+            k.block(),
+            *work,
+            {.qcoeff = out.q, .dqcoeff = out.dq},
+            nullptr,
+            known,
+            TcqStart::HalfStep
+        );
+    };
+    Outputs const rounded = run_rounding(k);
+    RdoqResult const tie = given({.rounding = rounded.result.cost, .levels = {}});
+    CHECK(tie.choice == RdoqChoice::Search);
+    CHECK(tie.distortion == out.result.distortion);
+    CHECK(tie.distortion > 0);
+    CHECK(tie.rate.total() == out.result.rate.total());
+    CHECK(out.q == rounded.q);
+    CHECK(out.dq == rounded.dq);
+    RdoqResult const reused = given({
+        .rounding = rounded.result.cost,
+        .levels = rounded.q,
+        .zero_distortion = rounded.result.zero_distortion,
+    });
+    CHECK(reused.choice == RdoqChoice::Rounding);
+    CHECK(reused.cost == tie.cost);
+
+    // A lower rounding threshold can produce a level even with an empty scan.
+    k.uniform_rounding = 255;
+    Outputs const high = run_rounding(k);
+    CHECK(high.result.eob > 0);
+    RdoqResult const unrounded = given({
+        .rounding = high.result.cost,
+        .levels = high.q,
+        .zero_distortion = high.result.zero_distortion,
+    });
+    CHECK(unrounded.choice == RdoqChoice::Search);
+    CHECK(unrounded.cost == tie.cost);
+    CHECK(out.q == rounded.q);
+    CHECK(out.dq == rounded.dq);
 }
 
 void check_log() {

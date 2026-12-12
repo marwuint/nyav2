@@ -515,29 +515,51 @@ struct Evaluated {
 // Bit 1 of the TCQ state at each raster position below the end of block.
 using Quantizers = std::array<uint8_t, rdoq_max_coeffs>;
 
+// A 2D scan visits the anti-diagonals in order. All non-zero positions are
+// in the rows through the last diagonal, including a partially coded one.
+[[nodiscard]] size_t active_prefix(CoeffRateContext const& ctx, int eob) {
+    if (eob == 0) {
+        return 0;
+    }
+    if (ctx.cls != TxClass::Class2d) {
+        return as_index(ctx.seg_eob);
+    }
+    int const last = ctx.scan.scan[as_index(eob - 1)];
+    int const row = last >> ctx.bwl;
+    int const rows = row + (last - (row << ctx.bwl)) + 1;
+    return as_index(std::min(rows, ctx.height) << ctx.bwl);
+}
+
 void dequantize_levels(
     RdoqBlock const& block,
     std::span<Coeff const> levels,
     std::span<Coeff> dqcoeff,
-    std::span<uint8_t const> quantizer
+    std::span<uint8_t const> quantizer,
+    int eob
 ) {
-    std::span<Coeff const> indices = levels;
+    size_t const n = active_prefix(*block.rate, eob);
+    std::ranges::fill(dqcoeff.subspan(n), 0);
+    if (n == 0) {
+        return;
+    }
+    std::span<Coeff const> indices = levels.first(n);
     // Filled below for the block's positions.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
     [[gnu::uninitialized]] std::array<Coeff, rdoq_max_coeffs> tcq_indices;
     // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     if (block.rate->use_tcq) {
-        std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(levels.size());
-        block.kernels->tcq_indices(levels, quantizer, signed_indices);
+        std::span<Coeff> const signed_indices = std::span{tcq_indices}.first(n);
+        block.kernels->tcq_indices(indices, quantizer.first(n), signed_indices);
         indices = signed_indices;
     }
     block.kernels->dequantize_block(
         indices,
         block.quant.quantizer.dequant,
-        block.quant.matrices.inverse,
+        block.quant.matrices.inverse.empty() ? std::span<QmVal const>{}
+                                             : block.quant.matrices.inverse.first(n),
         block.quant.log_scale + static_cast<int>(block.rate->use_tcq),
         block.depth,
-        dqcoeff
+        dqcoeff.first(n)
     );
 }
 
@@ -553,12 +575,18 @@ Evaluated evaluate(
     Evaluated e;
     e.eob = eob;
     NY_ASSERT(eob == end_of_block(levels, ctx.scan.scan));
-    dequantize_levels(block, levels, dqcoeff, quantizer);
+    dequantize_levels(block, levels, dqcoeff, quantizer, eob);
     // Errors scaled by 2^log_scale, squared.
     int const scale = 2 * block.quant.log_scale;
     CoeffError const sums =
         block.kernels->coeff_error(block.coeff.first(levels.size()), dqcoeff.first(levels.size()));
     e.zero_distortion = sums.energy << scale;
+    if (eob == 0) {
+        e.distortion = e.zero_distortion;
+        e.rate.all_zero = {.value = ctx.all_zero[1]};
+        e.cost = rd_cost(block.rdmult, e.rate.total(), e.distortion);
+        return e;
+    }
     if (!codable_levels(block, levels, e.eob)) {
         return e;
     }
@@ -625,20 +653,12 @@ int plain_rounding(
         if (eob == 0) {
             return 0;
         }
-        // Both quantizers' levels: the state only picks one. Of the rows the block reaches:
-        // the scan of the 2D class walks the anti-diagonals in turn, so a block that ends on
-        // anti-diagonal d lies in the first d + 1 rows.
+        // Both quantizers' levels: the state only picks one.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
         [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level0;
         [[gnu::uninitialized]] std::array<int32_t, rdoq_max_coeffs> level1;
         // NOLINTEND(cppcoreguidelines-pro-type-member-init)
-        size_t n = block.coeff.size();
-        if (ctx.cls == TxClass::Class2d) {
-            int const last_pos = scan[as_index(eob - 1)];
-            int const row = last_pos >> ctx.bwl;
-            int const diagonals = row + (last_pos - (row << ctx.bwl)) + 1;
-            n = std::min(n, as_index(diagonals) << as_index(ctx.bwl));
-        }
+        size_t const n = active_prefix(ctx, eob);
         RoundingOffsets rounding = block.rounding;
         if (!uniform) {
             rounding.per_position = rounding.per_position.first(n);
@@ -1005,6 +1025,25 @@ struct HidingStatus {
         end = 2;
     }
     return end;
+}
+
+// If even the first non-zero rounded level needs at least the search threshold,
+// an empty scan and rounding give the same result. Preserve the search tie unless
+// the caller has the rounded levels too.
+[[nodiscard]] bool empty_rounding(RdoqBlock const& block, int64_t const threshold) {
+    int const spacing = block.rate->use_tcq ? 2 : 1;
+    return block.rounding.per_position.empty()
+           && threshold <= spacing * (lattice_unit - block.rounding.uniform);
+}
+
+RdoqResult empty_search(RdoqBlock const& block, QuantOutput const& out, RdoqKnown const& known) {
+    if (known.rounding && !known.levels.empty()) {
+        RdoqResult result;
+        result.cost = *known.rounding;
+        return result;
+    }
+    std::ranges::fill(out.qcoeff, 0);
+    return to_result(evaluate(block, out.qcoeff, out.dqcoeff, {}, 0), RdoqChoice::Search);
 }
 
 // The levels a path may end the block with at scan index `c`: the non-zero candidates, and
@@ -1465,7 +1504,7 @@ int rdoq_dequantize(
             state = tcq_next_state(state, levels[pos]);
         }
     }
-    dequantize_levels(block, levels, dqcoeff, std::span{quantizer}.first(levels.size()));
+    dequantize_levels(block, levels, dqcoeff, std::span{quantizer}.first(levels.size()), eob);
     return eob;
 }
 
@@ -1483,6 +1522,9 @@ RdoqResult rdoq_quantize(
 ) {
     Facts const facts = workspace_facts(block, false, work, known.facts);
     int const end = search_end(block, facts, lattice_unit / 4);
+    if (end == 0 && empty_rounding(block, lattice_unit / 4)) {
+        return empty_search(block, out, known);
+    }
     // The search clears its levels buffer when it ends, before the log reuses it.
     RdoqResult const result = [&] {
         Greedy search(block, facts, options, work, out);
@@ -1601,9 +1643,12 @@ RdoqResult tcq_quantize(
 ) {
     CoeffRateContext const& ctx = *block.rate;
     std::span<int16_t const> const scan = ctx.scan.scan;
-    std::ranges::fill(out.qcoeff, 0);
     Facts const facts = workspace_facts(block, true, work, known.facts);
     int const end = search_end(block, facts, lattice_unit / 2);
+    if (end == 0 && empty_rounding(block, lattice_unit / 2)) {
+        return empty_search(block, out, known);
+    }
+    std::ranges::fill(out.qcoeff, 0);
     std::span<TcqCoefficient> const coeffs = std::span{work.tcq_coeffs}.first(as_index(end));
     fill_tcq_coefficients(
         block,
@@ -1672,6 +1717,9 @@ RdoqResult tcq_block_quantize(
     Facts const facts = workspace_facts(block, true, work, known.facts);
     int64_t const threshold = start == TcqStart::HalfStep ? lattice_unit : lattice_unit / 2;
     int const end = search_end(block, facts, threshold);
+    if (end == 0 && empty_rounding(block, threshold)) {
+        return empty_search(block, out, known);
+    }
     TcqBlockArgs const args{
         .rate = &ctx,
         .coeff = block.coeff,
