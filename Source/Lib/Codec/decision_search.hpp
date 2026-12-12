@@ -303,6 +303,9 @@ struct ModeDecisionScratch::Buffers {
         bool is_inter = false;
         bool skip = false; // skip_flag
         InterChoice inter{};
+        // A cached skip can reuse its samples and distortion after settling the motion.
+        int32_t skip_offset = -1;
+        int64_t skip_sse = 0;
     };
 
     // A rectangle's best subtree: its partition, and its decisions when that is PARTITION_NONE.
@@ -551,6 +554,7 @@ struct ModeDecisionScratch::Buffers {
     std::vector<uint32_t> cache_stamp;
     uint32_t stamp = 0;
     std::vector<CacheNode> nodes;
+    CopyStack<Sample> skip_samples;
     // Luma summed-area table with an empty first row and column.
     std::vector<SampleSums> sums;
 
@@ -1638,7 +1642,7 @@ class SuperblockSearch {
     [[nodiscard]] int64_t inter_luma_satd(PartitionBlock const& block) const;
 
     [[nodiscard]] int64_t inter_skip_sse(PartitionBlock const& block, int begin, int end) const;
-    void write_inter_skip(PartitionBlock const& block);
+    void write_inter_skip(PartitionBlock const& block, std::span<Sample const> saved = {});
 
     // Codes the predicted block as skipped: writes the prediction as the reconstruction and
     // clears the coefficient contexts (reset_block_context). Returns the SSE of every plane.

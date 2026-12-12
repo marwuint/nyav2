@@ -483,7 +483,6 @@ RdCost SuperblockSearch::apply(PartitionBlock const& block) {
     CacheNode const* const node = cached(block);
     NY_ASSERT(node != nullptr && node->partition != PartitionType::Invalid);
     PartitionType const partition = node->partition;
-    LeafDecision const leaf = node->leaf;
     if (final_) {
         superblock_.partitions.push_back(partition);
 #ifdef NYAV2_SEARCH_CENSUS
@@ -503,10 +502,10 @@ RdCost SuperblockSearch::apply(PartitionBlock const& block) {
     RdCost total = cost(partition_rate(partition_syntax(block, partition)), 0);
     if (partition == PartitionType::None) {
         if (large_block(block.size)) {
-            LeafOutcome out{.leaf = leaf};
+            LeafOutcome out{.leaf = node->leaf};
             return total + code_large(block, out);
         }
-        return total + code_block(block, leaf);
+        return total + code_block(block, node->leaf);
     }
     size_t const parts = partition_children(partition, block.size).size();
     for (size_t i = 0; i < parts; ++i) {

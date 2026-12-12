@@ -147,6 +147,7 @@ void SuperblockSearch::run() {
         }
     }
     buffers_.nodes.clear();
+    buffers_.skip_samples.resize_down(0);
     buffers_.saved.clear();
     buffers_.best.clear();
 
@@ -772,6 +773,28 @@ void SuperblockSearch::cache(PartitionBlock const& block, CacheNode const& node)
     buffers_.cache_stamp[cell] = buffers_.stamp;
     buffers_.cache_slot[cell] = static_cast<uint32_t>(buffers_.nodes.size());
     buffers_.nodes.push_back(node);
+    // Only children leave their winning reconstruction in the picture. Exclude
+    // predictions that read current neighbours or produce a refined motion field.
+    LeafDecision& leaf = buffers_.nodes.back().leaf;
+    if (node.partition != PartitionType::None || !leaf.skip || inter_ == nullptr
+        || tools_.allow_intrabc || block.size == root_.size || large_block(block.size)
+        || leaf.inter.intra || leaf.inter.bawp != BawpChoice::Off
+        || leaf.inter.refinemv == RefineMv::On || leaf.inter.refs[0] == tip_frame) {
+        return;
+    }
+    auto& samples = buffers_.skip_samples;
+    // Bound per-worker scratch even when many overlapping rectangles win with skip.
+    constexpr size_t capacity = size_t{1} << 18U;
+    if (samples.size() + (3 * area(block_width(block.size), block_height(block.size))) > capacity) {
+        return;
+    }
+    leaf.skip_offset = static_cast<int32_t>(samples.size());
+    BlockRect const rect{.mi_row = block.mi_row, .mi_col = block.mi_col, .size = block.size};
+    for (int plane = 0; plane < planes_; ++plane) {
+        for_each_sample_row(rect, plane, [&](std::span<Sample> row) {
+            std::ranges::copy(row, samples.push(row.size()).begin());
+        });
+    }
 }
 
 Rate SuperblockSearch::partition_rate(PartitionSyntax const& syntax) {
@@ -1042,6 +1065,9 @@ RdCost SuperblockSearch::code_block(PartitionBlock const& block, LeafDecision co
     // choice: neighbours read the first two, so a stale copy desynchronises the decoder.
     LeafDecision leaf = decided;
     ReferencePrediction const prediction = settle_inter(block, leaf.inter);
+    if (leaf.skip_offset >= 0 && leaf.inter != decided.inter) {
+        leaf.skip_offset = -1;
+    }
     place_block(block, leaf);
     return code_inter_block(block, leaf, prediction);
 }

@@ -886,11 +886,19 @@ int64_t SuperblockSearch::code_inter_skip(PartitionBlock const& block) {
     return inter_skip_sse(block, 0, block.tree_type == TreeType::Luma ? 1 : planes_);
 }
 
-void SuperblockSearch::write_inter_skip(PartitionBlock const& block) {
+void SuperblockSearch::write_inter_skip(
+    PartitionBlock const& block,
+    std::span<Sample const> saved
+) {
     int const planes = block.tree_type == TreeType::Luma ? 1 : planes_;
     for (int plane = 0; plane < planes; ++plane) {
         auto const p = static_cast<size_t>(plane);
-        ConstPlaneView const prediction = inter_prediction(block, plane);
+        ConstPlaneView prediction = inter_prediction(block, plane);
+        if (!saved.empty()) {
+            prediction.data = saved.data();
+            prediction.stride = prediction.width;
+            saved = saved.subspan(area(prediction.width, prediction.height));
+        }
         PlaneView const recon = picture_.reconstruction->coded_plane(plane);
         int const x = (block.mi_col * 4) >> ss_x(plane);
         int const y = (block.mi_row * 4) >> ss_y(plane);
@@ -1012,7 +1020,15 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter(
     InterOutcome out;
     if (leaf.skip) {
         leaf.tx_partition = TxPartition::None;
-        out = {.cost = cost(mode_rate, code_inter_skip(block)), .has_coefficients = false};
+        if (leaf.skip_offset >= 0) {
+            write_inter_skip(
+                block,
+                buffers_.skip_samples.from(static_cast<size_t>(leaf.skip_offset))
+            );
+            out.cost = cost(mode_rate, leaf.skip_sse);
+        } else {
+            out.cost = cost(mode_rate, code_inter_skip(block));
+        }
     } else {
         out = code_inter_residual(block, features, mode_rate, bound, leaf, pass);
     }
@@ -2026,15 +2042,16 @@ SuperblockSearch::InterOutcome SuperblockSearch::try_inter_candidate(
                        && choice.refs[0] != tip_frame;
     predict_inter_block(block, choice, defer ? 1 : planes_);
     Rate const rate = inter_mode_info_rate(inter_block_syntax(block, choice, true, prediction));
-    int64_t const luma = inter_skip_sse(block, 0, 1);
+    int64_t sse = inter_skip_sse(block, 0, 1);
     RdCost skip = infeasible_cost;
     InterPass pass = defer ? InterPass::TrialLumaOnly : InterPass::Trial;
-    if (cost(rate, luma) < limit) {
+    if (cost(rate, sse) < limit) {
         if (defer) {
             predict_inter_planes(block, choice, 1, planes_);
             pass = InterPass::Trial;
         }
-        skip = cost(rate, luma + inter_skip_sse(block, 1, planes_));
+        sse += inter_skip_sse(block, 1, planes_);
+        skip = cost(rate, sse);
     }
     if (!candidate.choice.skip_mode) {
         InterOutcome const coded =
@@ -2047,7 +2064,7 @@ SuperblockSearch::InterOutcome SuperblockSearch::try_inter_candidate(
         return {};
     }
     // Skip replaces any partial residual, including its coefficient contexts.
-    leaf = {.is_inter = true, .skip = true, .inter = candidate.choice};
+    leaf = {.is_inter = true, .skip = true, .inter = candidate.choice, .skip_sse = sse};
     write_inter_skip(block);
     finish_block(block, leaf);
     return {.cost = skip};
@@ -2196,9 +2213,11 @@ RdCost SuperblockSearch::code_inter_block(
     LeafDecision& leaf,
     ReferencePrediction const& prediction
 ) {
-    // The list cache holds another block's predictions.
-    buffers_.list_keys.clear();
-    predict_inter_block(block, leaf.inter, planes_);
+    if (leaf.skip_offset < 0) {
+        // The list cache holds another block's predictions.
+        buffers_.list_keys.clear();
+        predict_inter_block(block, leaf.inter, planes_);
+    }
     if (final_ && leaf.inter.refinemv == RefineMv::On) {
         // RefineMvs, for the motion field the picture saves (7.22).
         int const rows =
