@@ -431,7 +431,14 @@ class Refiner {
             start.y -= margin << scale_subpel_bits;
             Source const src = restrict_to(block_.references[list], start, areas, list);
             PlaneView const out(buffers[list].data(), src_w, src_w, src_h);
-            predict_inter(src.view, src.position, InterpFilter::Bilinear, out, block_.depth);
+            predict_inter(
+                src.view,
+                src.position,
+                InterpFilter::Bilinear,
+                out,
+                block_.depth,
+                block_.kernels.convolve
+            );
             sources[list] = out;
         }
         auto const sad = [&](int dx, int dy) {
@@ -549,7 +556,8 @@ class Refiner {
                         src.position,
                         InterpFilter::Bilinear,
                         out,
-                        block_.depth
+                        block_.depth,
+                        block_.kernels.convolve
                     );
                     preds[list] = out;
                 }
@@ -603,7 +611,8 @@ class Refiner {
                 src.position,
                 InterpFilter::EightTapSharp,
                 preds_[list].subview(j, i, w, h),
-                block_.depth
+                block_.depth,
+                block_.kernels.convolve
             );
         }
     }

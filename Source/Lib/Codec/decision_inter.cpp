@@ -737,7 +737,7 @@ void SuperblockSearch::predict_refined_block(
             // is_switchable_refinemv: only a block that could have coded 0 must move.
             .keep_centre = choice.mode == PredictionMode::NearNearMv,
             .depth = sequence_.bit_depth,
-            .kernels = refinement_kernels(*sequence_.kernels),
+            .kernels = refinement_kernels(*sequence_.kernels, buffers_.inter.get()),
             .memo = buffers_.refinement_memo.get(),
         };
         std::array<InterPredView, 2> const lists{

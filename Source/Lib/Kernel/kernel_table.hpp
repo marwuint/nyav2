@@ -360,11 +360,15 @@ struct KernelTable {
 }
 
 // The refinement kernels of `table`, for `RefinedCompoundBlock`.
-[[nodiscard]] inline RefinementKernels refinement_kernels(KernelTable const& table) {
+[[nodiscard]] inline RefinementKernels refinement_kernels(
+    KernelTable const& table,
+    InterWorkspace* workspace = nullptr
+) {
     return {
         .opfl_difference = table.opfl_difference,
         .opfl_gradients = table.opfl_gradients,
         .refinemv_sad = table.refinemv_sad,
+        .convolve = convolve_kernels(table, workspace),
     };
 }
 

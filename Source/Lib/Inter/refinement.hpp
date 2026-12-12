@@ -210,6 +210,7 @@ struct RefinementKernels {
     OpflDifferenceFn opfl_difference = nyav2::opfl_difference;
     OpflGradientsFn opfl_gradients = nyav2::opfl_gradients;
     RefinemvSadFn refinemv_sad = nyav2::refinemv_sad;
+    ConvolveKernels convolve{};
 };
 
 // The vectors the refinement leaves for each 4x4 luma unit of the block, counted from the
