@@ -178,6 +178,7 @@ void PictureControl::recycle() {
     reconstruction.reset();
     quantizer = {};
     lambda = {};
+    rdmult = 0;
     decision_map = nullptr;
     delta_q_res.reset();
     superblock_quantizers.clear();
