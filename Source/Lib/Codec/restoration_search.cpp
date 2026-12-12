@@ -28,19 +28,27 @@ using Groups = std::array<WienerStats, wiener_ns_classes>;
     return i * (i + 1) / 2;
 }
 
-// AV2 spec 7.20.3. The two symmetric taps of a pair share a coefficient.
-// The luma contributions to chroma have one coefficient each.
-void features_at(
-    Features& features,
-    ConstPlaneView plane,
-    int x,
-    int y,
-    std::span<NonsepTap const> shape
-) {
-    Sample const* const center = plane.data + (y * plane.stride) + x;
-    for (auto const& tap : shape) {
-        features[static_cast<size_t>(tap.pos)] +=
-            center[(tap.row * plane.stride) + tap.col] - *center;
+// Spec 7.20.3. Adjacent taps on the filtered plane form a symmetric
+// pair. Each tap on the luma input to a chroma filter has its own weight.
+using TapOffsets = std::array<ptrdiff_t, fit_taps>;
+
+[[nodiscard]] TapOffsets tap_offsets(LrRegion const& region) {
+    auto const config = wienerns_filter_config(region.plane != 0);
+    TapOffsets offsets{};
+    for (size_t i = 0; i < config.taps.size(); i += 2) {
+        auto const& tap = config.taps[i];
+        offsets[static_cast<size_t>(tap.pos)] = (tap.row * region.source.stride) + tap.col;
+    }
+    for (auto const& tap : config.taps2) {
+        offsets[static_cast<size_t>(tap.pos)] = (tap.row * region.luma.stride) + tap.col;
+    }
+    return offsets;
+}
+
+template<size_t Pairs>
+void paired_features(Features& features, Sample const* center, TapOffsets const& offsets) {
+    for (size_t i = 0; i < Pairs; ++i) {
+        features[i] = center[offsets[i]] + center[-offsets[i]] - (2 * *center);
     }
 }
 
@@ -113,7 +121,8 @@ void measure_region(
     LrFrameParams const& params
 ) {
     bool const chroma = region.plane != 0;
-    auto const config = wienerns_filter_config(chroma);
+    auto const offsets = tap_offsets(region);
+    auto const type = params.planes[static_cast<size_t>(region.plane)].frame_type;
     auto const count = static_cast<size_t>(wiener_ns_coeff_count(chroma));
     int const set = pc_wiener_filter_set_index(params.base_q_idx);
     auto const mapping = pc_wiener_sub_classifier(static_cast<int>(plane.classes), set);
@@ -129,21 +138,31 @@ void measure_region(
         for (int x = 0; x < input.width; ++x) {
             int const center = rec[static_cast<size_t>(x)];
             int const diff = src[static_cast<size_t>(region.x) + static_cast<size_t>(x)] - center;
-            Features f{};
-            features_at(f, input, x, y, config.taps);
+            [[gnu::uninitialized]] Features f;
             size_t group = 0;
             if (chroma) {
-                features_at(f, region.luma, x, y, config.taps2);
+                constexpr size_t pairs = wienerns_taps_uv_count / 2;
+                paired_features<pairs>(f, rec.data() + x, offsets);
+                auto const* const luma = region.luma.data + (y * region.luma.stride) + x;
+                for (size_t i = pairs; i < fit_taps; ++i) {
+                    f[i] = luma[offsets[i]] - *luma;
+                }
             } else {
+                paired_features<wiener_ns_luma_coeffs>(f, rec.data() + x, offsets);
                 auto const cls = region.classes.row(y / 4)[static_cast<size_t>(x / 4)];
                 group = mapping[cls];
-                pc += pc_error(
-                    bank.subspan(size_t{selector[cls]} * 13, 13),
-                    f,
-                    center,
-                    diff,
-                    max_sample(params.depth)
-                );
+                if (type != RestorationType::WienerNonsep) {
+                    pc += pc_error(
+                        bank.subspan(size_t{selector[cls]} * 13, 13),
+                        f,
+                        center,
+                        diff,
+                        max_sample(params.depth)
+                    );
+                }
+                if (type == RestorationType::PcWiener) {
+                    continue;
+                }
             }
             observations[group].add(stats[group], f, count, diff);
         }
