@@ -1,5 +1,3 @@
-# Oracle tests call AVM's leaf functions and tear its decoder down by hand; what AVM allocates
-# through its own allocator and this teardown misses is not ours.
 leak:avm_memalign
 leak:avm_malloc
 leak:avm_calloc
