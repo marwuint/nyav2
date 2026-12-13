@@ -407,6 +407,8 @@ struct PartitionNoneResult {
     bool has_coefficients = false;
     // Sum of luma EOBs, an upper bound on the number of nonzero coefficients.
     int eob_sum = 0;
+    // The chosen inter motion projects into blocks of at least this size.
+    bool projected_whole = false;
     // Luma reconstruction SSE in each 8x8 quadrant, on request only.
     std::optional<std::function_ref<std::array<int64_t, 4>()>> quadrant_errors = std::nullopt;
 };

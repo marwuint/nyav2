@@ -22,6 +22,16 @@ struct TplStats;
 // of one reference. Zero is also the ordinary search's first seed.
 [[nodiscard]] FullpelMv translation_seed(std::span<TplBlock const> blocks, int ref);
 
+// Each quadrant centre, translated by the winning MV in eighths of a sample,
+// must land in a reference block at least as large in both dimensions.
+[[nodiscard]] bool projected_partition_support(
+    std::span<uint8_t const> sides,
+    int width,
+    int height,
+    SearchRect block,
+    Mv mv
+);
+
 // Two-bit saturating skip counters per 16x16 cell, published with the
 // reconstructed reference. All positions are in luma samples, MVs in eighths.
 class SkipHistory {

@@ -12,6 +12,7 @@ namespace {
 using nyav2::BitDepth;
 using nyav2::FullpelMv;
 using nyav2::Mv;
+using nyav2::projected_partition_support;
 using nyav2::SkipHistory;
 using nyav2::TplBlock;
 using nyav2::translation_seed;
@@ -60,6 +61,32 @@ void translations_need_agreement() {
         block.mv = {.col = 4};
     }
     CHECK(translation_seed(blocks, 1) == FullpelMv{});
+}
+
+void partition_history_tracks_the_chosen_vector() {
+    // Five columns of 16x16 entries, including the partial right edge.
+    std::array<uint8_t, 20> sides{};
+    sides.fill(64);
+    nyav2::SearchRect const block{.x = 16, .y = 0, .width = 32, .height = 32};
+    auto const supported = [&](Mv mv) {
+        return projected_partition_support(sides, 72, 64, block, mv);
+    };
+    CHECK(supported({}));
+    CHECK(supported({.col = -128}));
+    CHECK(!supported({.col = -129}));
+    CHECK(!supported({.row = -1}));
+    CHECK(supported({.col = 192}));
+    CHECK(!supported({.col = 193}));
+    CHECK(!projected_partition_support({}, 72, 64, block, {}));
+    CHECK(!projected_partition_support(sides, 72, 64, {.width = 32, .height = 16}, {}));
+    // The bottom right quadrant centre crosses from column 2 to 3 at +8 pixels.
+    sides[8] = 16;
+    CHECK(supported({.col = 63}));
+    CHECK(!supported({.col = 64}));
+    sides[8] = 32;
+    CHECK(supported({.col = 64}));
+    CHECK(!projected_partition_support(sides, 72, 64, {.width = 64, .height = 64}, {}));
+    CHECK(projected_partition_support(sides, 72, 64, {.width = 16, .height = 16}, {}));
 }
 
 SkipHistory step(SkipHistory const& previous, bool skip, Mv mv = {}) {
@@ -228,6 +255,7 @@ void only_the_best_reference_can_narrow_search() {
 int main() {
     lookahead_finds_coherent_boundaries();
     translations_need_agreement();
+    partition_history_tracks_the_chosen_vector();
     confidence_follows_the_reference();
     stale_or_incomplete_matches_fall_back();
     only_the_best_reference_can_narrow_search();

@@ -152,7 +152,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "ref_sad_pruning", .field = &PictureFeatures::ref_sad_pruning, .maximum = 2},
     {.name = "partition_evidence", .field = &PictureFeatures::partition_evidence, .maximum = 2},
     {.name = "temporal_reuse", .field = &PictureFeatures::temporal_reuse, .maximum = 2},
-    {.name = "partition_refinement", .field = &PictureFeatures::partition_refinement, .maximum = 3},
+    {.name = "partition_refinement", .field = &PictureFeatures::partition_refinement, .maximum = 4},
     {.name = "partition_flat_exit", .field = &PictureFeatures::partition_flat_exit, .maximum = 2},
     {.name = "ist_group_pruning", .field = &PictureFeatures::ist_group_pruning, .maximum = 2},
     {.name = "large_blocks", .field = &PictureFeatures::large_blocks, .maximum = 2},

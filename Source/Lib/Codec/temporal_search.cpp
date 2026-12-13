@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 namespace nyav2 {
 
@@ -63,6 +64,37 @@ FullpelMv translation_seed(std::span<TplBlock const> blocks, int ref) {
         return {};
     }
     return {.row = candidate.row, .col = candidate.col};
+}
+
+bool projected_partition_support(
+    std::span<uint8_t const> sides,
+    int width,
+    int height,
+    SearchRect block,
+    Mv mv
+) {
+    int const side = block.width;
+    if (sides.empty() || side != block.height || (side != 16 && side != 32 && side != 64)) {
+        return false;
+    }
+    int const left = (block.x * 8) + mv.col;
+    int const top = (block.y * 8) + mv.row;
+    if (left < 0 || top < 0 || left + (side * 8) > width * 8 || top + (side * 8) > height * 8) {
+        return false;
+    }
+    // partition_sides has one entry per 16x16, including partial edge cells.
+    auto const stride = (static_cast<size_t>(width) + 15) / 16;
+    for (int const dy : {2, 6}) {
+        int const row = (top + (dy * side)) / 128;
+        for (int const dx : {2, 6}) {
+            int const col = (left + (dx * side)) / 128;
+            auto const slot = (static_cast<size_t>(row) * stride) + static_cast<size_t>(col);
+            if (slot >= sides.size() || std::cmp_less(sides[slot], side)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 void SkipHistory::reset(int width, int height) {

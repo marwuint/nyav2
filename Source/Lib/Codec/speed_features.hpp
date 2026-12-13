@@ -128,6 +128,8 @@ struct PictureFeatures {
     uint8_t partition_depth_window = 0;
     // 1 to 3 narrow inter square depths by motion error reduction, vector
     // disagreement and nearby block sizes. High whole-block cost reopens the split.
+    // 4 also stops on cheap, sparse intra blocks and uses motion-projected
+    // partition sizes to limit subdivision of textured 16 and 32 inter squares.
     uint8_t partition_refinement = 0;
     // PARTITION_NONE skipped for a square of 32x32 or more whose left and above neighbours are
     // much smaller (avm-enc's adaptive partition search order, SVT-AV1's s_depth): 0 off; 1

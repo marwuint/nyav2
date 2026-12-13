@@ -409,6 +409,91 @@ void motion_bounds_leave_an_escape() {
     CHECK(!stop(1));
 }
 
+void projected_blocks_need_current_evidence() {
+    DecisionPicture picture{.speed = quadtree(), .inter_picture = true};
+    Area motion = uniform_area();
+    PartitionFeatures features{
+        .block = {.picture = &picture, .rect = quadrant, .luma = {}},
+        .legal = square_legal(),
+        .rdmult = rdmult,
+        .motion = motion,
+        .temporal_layer = 3,
+        .sad_lambda_q8 = nyav2::satd_multiplier_q8(rdmult),
+    };
+    PresetPolicy const policy;
+    auto const stop = [&](int bits, bool support = true, int eob = 1) {
+        return policy.stop_after_none(
+            features,
+            {
+                .cost = bits * rdmult,
+                .has_coefficients = true,
+                .eob_sum = eob,
+                .projected_whole = support,
+            }
+        );
+    };
+    picture.speed.partition_refinement = 3;
+    features.block.luma.gradient_x = 16384;
+    features.block.luma.gradient_y = 16384;
+    CHECK(!stop(512));
+    picture.speed.partition_refinement = 4;
+    CHECK(!stop(512, false));
+    CHECK(stop(2048));
+    CHECK(!stop(2049));
+    CHECK(!stop(512, true, 129));
+    features.block.luma.gradient_x = 4096;
+    CHECK(!stop(512));
+    features.block.luma.gradient_y = 4096;
+    CHECK(!stop(512));
+    features.block.luma.gradient_x = 16384;
+    features.block.luma.gradient_y = 16384;
+    // Same total SAD, but one quadrant is markedly harder than another.
+    motion[motion_square_slot(16, 0, 0)].sad += 513;
+    motion[motion_square_slot(16, 0, 16)].sad -= 513;
+    CHECK(!stop(512));
+    motion = uniform_area();
+    motion[motion_square_slot(32, 0, 0)].sad *= 2;
+    CHECK(!stop(512));
+    motion = uniform_area();
+    motion[motion_square_slot(16, 16, 0)].sad = nyav2::no_motion_sad;
+    CHECK(!stop(512));
+    motion = uniform_area();
+    features.block.rect = whole;
+    CHECK(!stop(256));
+    features.block.rect = small;
+    CHECK(stop(512));
+    CHECK(!stop(513));
+    features.motion = {};
+    CHECK(!stop(1));
+}
+
+void sparse_intra_still_has_to_be_cheap() {
+    DecisionPicture picture{.speed = quadtree()};
+    PartitionFeatures features{
+        .block = {.picture = &picture, .rect = small, .luma = {}},
+        .legal = square_legal(),
+        .rdmult = rdmult,
+        .motion = {},
+    };
+    auto const stop = [&](int bits, int eob) {
+        return PresetPolicy{}.stop_after_none(
+            features,
+            {.cost = bits * rdmult, .has_coefficients = true, .eob_sum = eob}
+        );
+    };
+    picture.speed.partition_refinement = 3;
+    CHECK(!stop(64, 16));
+    picture.speed.partition_refinement = 4;
+    CHECK(stop(64, 16));
+    CHECK(!stop(65, 16));
+    CHECK(!stop(64, 17));
+    features.block.rect = quadrant;
+    CHECK(stop(96, 64));
+    CHECK(!stop(97, 1));
+    picture.inter_picture = true;
+    CHECK(!stop(96, 64));
+}
+
 // The zero-residual exit asks for a cheaper PARTITION_NONE, and the child exit for a closer
 // race, as the levels rise; at level 0 both keep the plain search.
 void the_exits_tighten_with_the_level() {
@@ -459,6 +544,8 @@ int main() {
     measured_halves_can_overrule_vector_agreement();
     none_is_skipped_next_to_small_neighbours();
     motion_bounds_leave_an_escape();
+    projected_blocks_need_current_evidence();
+    sparse_intra_still_has_to_be_cheap();
     the_exits_tighten_with_the_level();
     return check_result();
 }

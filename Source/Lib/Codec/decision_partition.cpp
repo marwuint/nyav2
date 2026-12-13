@@ -1,4 +1,5 @@
 #include "Codec/decision_search.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Common/search_census.hpp"
 
 #include <cstdlib>
@@ -521,6 +522,31 @@ bool SuperblockSearch::stop_after_none(
         .has_coefficients = leaf.has_coefficients,
         .eob_sum = leaf.leaf.luma_tx.eob_sum,
     };
+    auto const& choice = leaf.leaf.inter;
+    int const side = block_width(block.size);
+    if (picture_.features.partition_refinement >= 4 && leaf.leaf.is_inter && !picture_.scene_cut
+        && !picture_.screen_content && !features.motion.empty()
+        && (block.size == BlockSize::Block16x16 || block.size == BlockSize::Block32x32)
+        && choice.motion == MotionMode::Simple && !choice.intra) {
+        SearchRect const
+            rect{.x = block.mi_col * 4, .y = block.mi_row * 4, .width = side, .height = side};
+        auto const supports = [&](size_t list) {
+            auto const ref = choice.refs[list];
+            if (ref < 0 || std::cmp_greater_equal(ref, picture_.references.size())) {
+                return false;
+            }
+            auto const& entry = picture_.references[static_cast<size_t>(ref)];
+            return entry
+                   && projected_partition_support(
+                       entry->partition_sides,
+                       sequence_.width,
+                       sequence_.height,
+                       rect,
+                       choice.mv[list]
+                   );
+        };
+        none.projected_whole = supports(0) && (choice.refs[1] == no_ref_frame || supports(1));
+    }
     if (block.size == BlockSize::Block16x16 && block.mi_row + 4 <= sequence_.mi_rows
         && block.mi_col + 4 <= sequence_.mi_cols) {
         none.quadrant_errors.emplace(errors);

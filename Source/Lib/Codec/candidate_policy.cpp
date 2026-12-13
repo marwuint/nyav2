@@ -557,7 +557,10 @@ struct DepthBounds {
     RdCost stop_below = 0;
 };
 
-[[nodiscard]] DepthBounds depth_bounds(PartitionFeatures const& features) {
+[[nodiscard]] DepthBounds depth_bounds(
+    PartitionFeatures const& features,
+    PartitionNoneResult const* none = nullptr
+) {
     auto const& block = features.block;
     int const side = block_width(block.rect.size);
     int const level = std::min<int>(block.picture->speed.partition_refinement, 3);
@@ -577,6 +580,8 @@ struct DepthBounds {
     int64_t gain = parent.sad;
     int const half = side / 2;
     int different = 0;
+    uint32_t smallest = no_motion_sad;
+    uint32_t largest = 0;
     for (int i = 0; i < 4; ++i) {
         auto const& child =
             features.motion[motion_square_slot(half, x + ((i % 2) * half), y + ((i / 2) * half))];
@@ -584,6 +589,8 @@ struct DepthBounds {
             return {};
         }
         gain -= child.sad;
+        smallest = std::min(smallest, child.sad);
+        largest = std::max(largest, child.sad);
         if (child.ref != parent.ref || std::abs(child.row - parent.row) > 1
             || std::abs(child.col - parent.col) > 1) {
             ++different;
@@ -604,6 +611,20 @@ struct DepthBounds {
     if (side >= 32 && votes >= (side == 32 ? 7 : 6) - level
         && gain * 256 >= scale * ((side == 64 ? 6 : 8) - level)) {
         return {.skip_none = true};
+    }
+    // In busy texture, independent motion often just fits noise. Require
+    // consistent quadrant errors and little gain over one vector. Smooth
+    // regions and directional edges keep the ordinary depth test.
+    int const samples = side * side;
+    if (block.picture->speed.partition_refinement >= 4 && none != nullptr && none->projected_whole
+        && none->eob_sum <= samples / 8 && gain >= 0 && gain * 5 <= parent.sad
+        && int64_t{largest - smallest} * 6 <= parent.sad) {
+        auto const gx = block.luma.gradient_x;
+        auto const gy = block.luma.gradient_y;
+        if (std::max(gx, gy) <= 3 * std::min(gx, gy)
+            && (gx + gy) * 256 >= static_cast<uint64_t>(scale * side)) {
+            return {.stop_below = features.rdmult * samples * 2};
+        }
     }
     constexpr std::array<int, 4> gain_limit{0, 1, 2, 4};
     if (side == 64 || neighbours >= (level == 3 ? 2 : 1)
@@ -998,12 +1019,24 @@ bool PresetPolicy::stop_after_none(
     DecisionPicture const& picture = *features.block.picture;
     int const level = picture.speed.partition_none_stop;
     BlockSize const size = features.block.rect.size;
+    // An intra picture has no motion prior. Only stop for sparse residuals
+    // whose total cost is small both per sample and for the entire block.
+    if (!picture.inter_picture && picture.speed.partition_refinement >= 4 && features.rdmult > 0) {
+        int const width = block_width(size);
+        int const height = block_height(size);
+        int const samples = width * height;
+        if (std::min(width, height) >= 8 && std::max(width, height) <= 64
+            && none.eob_sum <= samples / 16
+            && none.cost <= features.rdmult * std::min(96, samples / 4)) {
+            return true;
+        }
+    }
     if (size == BlockSize::Block16x16 && flat_reconstruction(picture, none)) {
         return true;
     }
     if (picture.speed.partition_refinement != 0
         && (size == BlockSize::Block16x16 || size == BlockSize::Block32x32)) {
-        auto const bounds = depth_bounds(features);
+        auto const bounds = depth_bounds(features, &none);
         if (bounds.stop_below > 0 && none.cost <= bounds.stop_below) {
             return true;
         }
