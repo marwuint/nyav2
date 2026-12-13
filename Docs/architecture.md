@@ -190,6 +190,34 @@ At presets 12 and 13 on inter pictures, `partition_child_exit` stops a split whe
 
 On inter pictures, `partition_refinement` compares the motion error of each aligned 32×32 or 64×64 square with the sum for its four quadrants. A large drop at the current lambda can rule out coding the square whole when the motion vectors, temporal layer and nearby block sizes support a split. The nearest coded reference supplies the shorter side of the block at each 16×16 origin, saved with the reconstruction. A 16×16 or 32×32 square with little support for a split can end the search only after its whole-block cost passes a second test. A higher cost keeps the binary splits that reach its quadrants.
 
+### Shared search measurements
+
+Subpixel search shares each horizontally filtered strip among the candidates in its column. With zero horizontal phase the first pass reduces to an exact scale. The vertical pass rounds and clips the predicted samples and accumulates SAD for motion search or SSE for temporal filtering directly. This saves a prediction buffer and preserves the candidate costs and tie order.
+
+The following search experiments can change coding decisions. All require explicit `--speed-feature` overrides.
+
+`partition_refinement=4` extends the level 3 depth rules. Use `--speed-feature partition_refinement@inter=4` or `--speed-feature partition_refinement@intra=4` to try each rule independently.
+
+On inter pictures the encoder projects the four quadrant centres of a 16×16 or 32×32 square through the best whole-block prediction. Each reference used by the prediction must have blocks at least as large at all four points. Screen content, cuts, missing references, non-translational motion and out-of-frame projections leave the level 3 rules in effect. The reference map is read-only and the search needs no extra motion trials.
+
+Projection alone cannot stop a split. The encoder also checks the existing source gradients, the gain from four independent motion matches, the spread of their errors, the luma EOB sum and the actual cost of coding the whole block. This targets busy texture where several motions fit similarly well. On intra pictures, level 4 can stop after a block with sides from 8 through 64 if its luma EOB sum is at most one sixteenth of its area and its total cost at the current lambda is at most a quarter bit per luma sample and 96 bits overall. The recorded partition answer includes these early stops for replay.
+
+`partition_evidence` measures the horizontal and vertical halves of aligned 32×32 and 64×64 squares during full-resolution motion estimation. For each tested vector it sums the 8×8 SADs **before** choosing the best vector for each half. The two halves can then choose different references. A rectangle gets its own match for reference ranking and motion search. The partition policy compares the winning direction with the whole square, the other direction and four independent quadrants. It requires a gain above the lambda threshold, at least half the four-way gain and a lead of at least a quarter of its own gain.
+
+Level 1 measures every eligible area and can admit a direction the vector-agreement rule would drop. Level 2 uses adjacent pairs of well-predicted 16×16 lookahead blocks to select superblocks with a motion boundary when lookahead is available. It can drop the competing direction when both are legal candidates. A tie or missing match leaves the direction to the existing rules.
+
+`temporal_reuse` follows the reference chosen by each coded block. A complete 16×16 cell covered by one single-reference inter block inherits a counter from its motion-projected centre. Skip increments it and a residual decrements it, saturating at 3 and 0. Other cells start at zero. Each reference publishes its own counters with its reconstruction. Key pictures and detected cuts clear the history. No search trial updates it.
+
+Level 1 uses the screen scroll estimate or a verified majority of reliable lookahead vectors as an extra translation seed. An aligned 16×16, 32×32 or 64×64 square can narrow inter search to its top reference and at most two residual trials when the current mean absolute luma error is at most one 8-bit level and every projected cell has a counter of at least two. A zero-error integer match can supply NEWMV directly. The encoder still builds and prices the current prediction, including chroma.
+
+Level 2 also tests the translation (zero for a stationary area) before hierarchical search on complete 64×64 areas with strong history. The one motion grid supplies all block sizes only if **every** 8×8 cell passes the error limit against the decoded reference. A failing cell reopens the ordinary search for that area and reference.
+
+With `--global-motion 1`, both levels of `temporal_reuse` also use the lookahead vectors to fit AV2 rotation/zoom and affine models. Frame setup needs the model before superblock mode decision, so only the earlier source analysis can provide vectors for this picture's header. The fitter matches references by display order, takes the most useful complete 16×16 match in each cell of a 12×8 grid, and refines each displacement in a 3×3 neighbourhood against the decoded reference. A parabolic estimate supplies the fractional offset.
+
+The existing robust fit, shear check and parameter quantization apply. A lookahead proposal needs at least eight inliers across three picture quadrants. Its sampled distortion and header cost must beat identity by 5%. At level 1 it competes with the existing corner fit. At level 2 it can replace the corner search if at least 24 observations and half the selected observations agree. Missing or weak evidence falls back to the corner search. The selected model projects a separate starting vector at the centre of each motion search area, including partial areas at picture edges. Pure translations keep using ordinary motion vectors.
+
+Two exact computations are shared at all presets. Lookahead evaluates DC, vertical and horizontal SATD from one Hadamard transform per 8×8 tile by changing only the affected row or column. When quantization already measured the energy of the same transform, a later candidate recomputes error over the active rows and adds the remaining energy for the zero reconstruction outside those rows.
+
 ### Two reproducibility classes
 
 `Reproducibility` is `Reproducible` when the answers are a function of the inputs on every machine, and `NonReproducible` otherwise. The three built-in policies are reproducible. Integer `Nn` models are reproducible. Float and external models are not. The app prints the class of the run. Determinism tests and `encoder_conformance` run reproducible policies only. A file of decision maps is reproducible: the stream follows from the file and the pictures.
