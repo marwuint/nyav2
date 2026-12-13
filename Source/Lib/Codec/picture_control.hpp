@@ -10,6 +10,7 @@
 #include "Codec/mode_info.hpp"
 #include "Codec/palette.hpp"
 #include "Codec/prediction_structure.hpp"
+#include "Codec/search_labels.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
 #include "Codec/temporal_filter.hpp"
@@ -429,6 +430,8 @@ struct PictureControl {
     // and the policy's answers. Packetization hands them to the sink.
     std::vector<std::vector<DecisionRecord>> decision_log;
     std::vector<std::vector<DecisionEntry>> recorded_answers;
+    // Training rows per superblock, when the configuration samples any.
+    std::vector<LabelRows> search_labels;
     // What mode decision and the tile writer measured of each superblock, kept from the coding
     // state when a sink takes the decisions.
     std::vector<SuperblockRates> superblock_rates;

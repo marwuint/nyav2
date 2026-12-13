@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <inplace_vector>
@@ -1952,6 +1953,10 @@ class SuperblockSearch {
     struct PartitionBounds {
         RdCost bound = infeasible_cost;
         RdCost child_exit = infeasible_cost;
+        // For training rows, which search without a bound: the time spent on the blocks a
+        // search bounded by `timed_bound` would have reached is added to `timed`.
+        RdCost timed_bound = infeasible_cost;
+        std::chrono::nanoseconds* timed = nullptr;
     };
 
     // One partition of a block, from the block's checkpoint. Returns its cost, infeasible from
@@ -1980,9 +1985,22 @@ class SuperblockSearch {
         LeafOutcome const& leaf,
         RdCost total
     ) const;
+    // Whether the picture's partition decisions read `PartitionFeatures::source` and a
+    // `PartitionProgress`: the partition model is on, or the superblock writes training rows.
+    [[nodiscard]] bool tracks_partitions() const;
+    [[nodiscard]] PartitionSource partition_source(PartitionBlock const& block) const;
+    // Luma reconstruction SSE of the block's quadrants, clipped to the picture.
+    [[nodiscard]] std::array<int64_t, 4> quadrant_errors(PartitionBlock const& block) const;
+    // How many blocks of `partition` of `block` the search left split again.
+    [[nodiscard]] int split_children(PartitionBlock const& block, PartitionType partition) const;
     // Leaves a child coded with its best partition. At the root, restores the initial
     // state for the final coding pass.
     RdCost search(PartitionBlock const& block, int depth, int rect_depth);
+    struct PartitionTrial;
+    // Tries one partition in the search of `trial`'s block. True ends the block's search.
+    // `watch` is what the partition model and its training row are told.
+    template<typename Watch>
+    bool try_candidate(PartitionTrial& trial, Watch& watch, PartitionType partition);
 
     SequenceControl const& sequence_;
     PictureControl& picture_;
@@ -2049,6 +2067,8 @@ class SuperblockSearch {
     std::array<PartitionSet, block_size_count> interior_partitions_{};
     std::vector<DecisionRecord>* log_ = nullptr;
     std::vector<DecisionEntry>* answers_ = nullptr;
+    // Where a sampled superblock writes its training rows; null otherwise.
+    LabelRows* labels_ = nullptr;
 #ifdef NYAV2_SEARCH_CENSUS
     struct CompoundSearch {
         BlockRect rect;

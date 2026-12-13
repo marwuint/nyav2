@@ -65,6 +65,14 @@ void decide_superblock(
     int sb_index
 );
 
+// Whether the search of superblock `sb_index` writes training rows (`label_per_mille`).
+[[nodiscard]] bool label_sampled(
+    DecisionConfig const& config,
+    bool intra_picture,
+    int64_t display_order,
+    int sb_index
+);
+
 // Keeps what mode decision and the tile writer measured of each superblock for
 // `collect_decisions`, when the configuration has a sink. Call it while the picture has its
 // coding state.

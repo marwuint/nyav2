@@ -151,6 +151,9 @@ struct PictureFeatures {
     // when the partition model (avm-enc partition MLP) scores NONE ahead of every other
     // partition by `level - 1` eighths of a logit, with separate intra and inter ladders.
     uint8_t partition_none_stop = 0;
+    // The partition model's threshold (Codec/learned_partition.hpp): 0 does not ask it, and a
+    // higher level leaves out partitions that are more likely to win.
+    uint8_t partition_model = 0;
 
     // Blocks with a side of 128: 1 tries them, 2 forces them wherever legal.
     uint8_t large_blocks = 0;

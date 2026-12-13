@@ -28,6 +28,8 @@ struct EncodeOptions {
     std::string decision_map_output;
     // Tab-separated text. Empty: do not write it.
     std::string decision_log_path;
+    // Prefix of the training row files, one per kind: <prefix>.<kind>.bin.
+    std::string search_labels_prefix;
     // Pass statistics (Codec/first_pass.hpp). Empty: do not write them.
     std::string stats_path;
     // A previous encode's --stats for two-pass VBR.

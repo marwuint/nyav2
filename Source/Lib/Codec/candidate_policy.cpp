@@ -3,6 +3,7 @@
 #include "Codec/block_walk.hpp"
 #include "Codec/cctx.hpp"
 #include "Codec/learned_models.hpp"
+#include "Codec/learned_partition.hpp"
 #include "Intra/intra_block.hpp"
 
 #include <algorithm>
@@ -1064,6 +1065,41 @@ bool PresetPolicy::stop_after_none(
     );
     int64_t const lead = int64_t{scores[0]} - std::max({scores[1], scores[2], scores[3]});
     return lead > 0 && lead * 8 > int64_t{level - 1} * learned_score_one;
+}
+
+bool PresetPolicy::try_partition(
+    PartitionFeatures const& features,
+    PartitionProgress const& progress,
+    PartitionType next
+) const {
+    DecisionPicture const& picture = *features.block.picture;
+    size_t const level = picture.speed.partition_model;
+    if (level == 0 || picture.learned.models == nullptr || partition_model_slot(next) < 0) {
+        return true;
+    }
+    std::array<int32_t, partition_model_inputs> inputs{};
+    std::span const all{inputs};
+    if (progress.static_inputs.size() == partition_static_inputs) {
+        std::ranges::copy(progress.static_inputs, inputs.begin());
+    } else {
+        partition_static_features(features, all.first<partition_static_inputs>());
+    }
+    partition_progress_features(
+        features.block.rect.size,
+        features.rdmult,
+        progress,
+        next,
+        all.last<partition_progress_inputs>()
+    );
+    std::array<int32_t, 1> score{};
+    picture.learned.models->run(
+        picture.inter_picture ? SearchModel::PartitionInter : SearchModel::PartitionIntra,
+        picture.learned.kernels,
+        inputs,
+        *picture.learned.scratch,
+        score
+    );
+    return score[0] >= partition_model_threshold(level);
 }
 
 LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) const {

@@ -105,6 +105,7 @@ SuperblockSearch::SuperblockSearch(
                 .scratch = &buffers.learned,
             },
         .inter_picture = !picture.is_intra(),
+        .screen_content = picture.screen_content,
         .qindex = quantizer_.qindex,
         .bit_depth = sequence.bit_depth,
         .format = sequence.format,
@@ -132,6 +133,15 @@ SuperblockSearch::SuperblockSearch(
     }
     if (!picture.recorded_answers.empty()) {
         answers_ = &picture.recorded_answers[index];
+    }
+    if (!picture.search_labels.empty()
+        && label_sampled(
+            sequence.decisions,
+            picture.is_intra(),
+            picture.display_order,
+            sb_index_
+        )) {
+        labels_ = &picture.search_labels[index];
     }
 }
 

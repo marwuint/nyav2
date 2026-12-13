@@ -43,6 +43,8 @@ constexpr Ladder<uint8_t> tx_bound_pruning_ladder{     0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> intra_rank_pruning_ladder{   0,   0,   0,   0,   0,   0,   2,   0,   0,   2,   2,   0,   0,   0};
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_model_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_partition_model_ladder{0, 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   4,   4,   3,   3,   2,   2,   1};
@@ -175,6 +177,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "ist_group_pruning", .field = &PictureFeatures::ist_group_pruning, .maximum = 2},
     {.name = "large_blocks", .field = &PictureFeatures::large_blocks, .maximum = 2},
     {.name = "partition_none_stop", .field = &PictureFeatures::partition_none_stop, .maximum = 255},
+    {.name = "partition_model", .field = &PictureFeatures::partition_model, .maximum = 16},
     {.name = "primary_ref_search", .field = &PictureFeatures::primary_ref_search, .maximum = 3},
     {.name = "subpel_search_level", .field = &PictureFeatures::subpel_search_level, .maximum = 3},
     {.name = "cctx_level", .field = &PictureFeatures::cctx_level, .maximum = 2},
@@ -324,6 +327,7 @@ void set_inter_picture_levels(PictureFeatures& features, PictureTraits traits, s
     features.single_new_mv = single_new_mv_ladder[p];
     features.intra_inter_pruning = intra_inter_pruning_ladder[p];
     features.partition_none_stop = inter_pic_none_stop_ladder[p];
+    features.partition_model = inter_pic_partition_model_ladder[p];
     features.inter_tx_refinement = inter_tx_refinement_ladder[p];
 }
 
@@ -435,6 +439,7 @@ PictureFeatures derive_picture_features(
         .partition_evidence = partition_evidence_ladder[p],
         .temporal_reuse = temporal_reuse_ladder[p],
         .partition_none_stop = none_stop_ladder[p],
+        .partition_model = partition_model_ladder[p],
         .large_blocks = large_blocks_ladder[p],
         .ist_group_pruning = ist_group_pruning_ladder[p],
         .partition_flat_exit = partition_flat_exit_ladder[p],

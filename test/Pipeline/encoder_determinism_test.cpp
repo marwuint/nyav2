@@ -377,6 +377,8 @@ void the_decision_models_reach_the_search() {
              Case{.feature = "tx_type_net_intra=1", .coarse = false},
              Case{.feature = "partition_none_stop@intra=1", .coarse = true},
              Case{.feature = "partition_none_stop@inter=1", .coarse = true},
+             Case{.feature = "partition_model@intra=16", .coarse = false},
+             Case{.feature = "partition_model@inter=16", .coarse = true},
          }) {
         // A later override replaces an earlier one, so the case turns one rule back on.
         constexpr std::array<char const*, 4> off{
@@ -1040,6 +1042,9 @@ int main() {
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
+    constexpr std::array partition_model{"partition_model=12"};
+    identical_for_every_thread_count("partition model", with_features(partition_model, false), 20);
+    identical_for_every_cpu_level("partition model", with_features(partition_model, false), 20);
     the_decision_models_reach_the_search();
     the_lambda_factors_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);

@@ -162,6 +162,13 @@ struct DecisionConfig {
     // the seed, the picture's display order and the superblock's index. 0 to 1000.
     int full_search_per_mille = 0;
     uint64_t full_search_seed = 0;
+    // Superblocks per thousand whose search also writes training rows for the decision models
+    // (Codec/search_labels.hpp), picked like the full-search sample. Their partitions are each
+    // searched to the end, which costs time and can change the stream.
+    int label_per_mille = 0;
+    // The same for intra pictures, which are few: -1 takes `label_per_mille`.
+    int label_intra_per_mille = -1;
+    uint64_t label_seed = 0;
     // What to collect for `sink`, which the caller owns: the decision log, and the policy's
     // answers as a decision map.
     bool log = false;

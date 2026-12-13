@@ -232,6 +232,9 @@ void PictureControl::recycle() {
     for (std::vector<DecisionEntry>& entries : recorded_answers) {
         entries.clear();
     }
+    for (LabelRows& rows : search_labels) {
+        rows.clear();
+    }
     superblock_rates.clear();
     decided_blocks.clear();
     temporal_unit.clear();
