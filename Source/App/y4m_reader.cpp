@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -201,23 +202,39 @@ template<typename T>
     BitDepth depth
 ) {
     size_t const bytes_per_sample = depth == BitDepth::Eight ? 1U : 2U;
-    std::vector<uint8_t> bytes(static_cast<size_t>(plane.width) * bytes_per_sample);
+    // Two-byte samples are little-endian in the file: on such a machine they are read in place.
+    bool const in_place =
+        bytes_per_sample == sizeof(Sample) && std::endian::native == std::endian::little;
+    std::vector<uint8_t> bytes(in_place ? 0 : static_cast<size_t>(plane.width) * bytes_per_sample);
+    auto const limit = static_cast<unsigned>(max_sample(depth));
     for (int row = 0; row < plane.height; ++row) {
-        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        if (in.gcount() != static_cast<std::streamsize>(bytes.size())) {
+        auto const samples = plane.row(row);
+        auto const size = static_cast<std::streamsize>(samples.size() * bytes_per_sample);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the stream reads bytes.
+        in.read(
+            reinterpret_cast<char*>(in_place ? static_cast<void*>(samples.data()) : bytes.data()),
+            size
+        );
+        if (in.gcount() != size) {
             return std::unexpected{std::string{"truncated frame payload"}};
         }
-        auto const samples = plane.row(row);
-        for (size_t x = 0; x < samples.size(); ++x) {
-            uint8_t const* const src = bytes.data() + (x * bytes_per_sample);
-            auto value = static_cast<unsigned>(src[0]);
-            if (bytes_per_sample == 2) {
-                value |= static_cast<unsigned>(src[1]) << 8U;
+        if (!in_place) {
+            for (size_t x = 0; x < samples.size(); ++x) {
+                uint8_t const* const src = bytes.data() + (x * bytes_per_sample);
+                auto value = static_cast<unsigned>(src[0]);
+                if (bytes_per_sample == 2) {
+                    value |= static_cast<unsigned>(src[1]) << 8U;
+                }
+                samples[x] = static_cast<Sample>(value);
             }
-            if (value > static_cast<unsigned>(max_sample(depth))) {
-                return std::unexpected{std::format("sample value {} exceeds bit depth", value)};
-            }
-            samples[x] = static_cast<Sample>(value);
+        }
+        // One comparison a row: the largest sample decides.
+        unsigned largest = 0;
+        for (Sample const sample : samples) {
+            largest = std::max<unsigned>(largest, sample);
+        }
+        if (largest > limit) {
+            return std::unexpected{std::format("sample value {} exceeds bit depth", largest)};
         }
     }
     return {};
