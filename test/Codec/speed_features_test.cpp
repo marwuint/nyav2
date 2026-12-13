@@ -132,6 +132,9 @@ void model_rules_spare_the_slow_presets() {
             if (preset < 4 || !traits.is_intra) {
                 CHECK(set.partition_none_stop == 0);
             }
+            // The partition model is fitted to the partition rules of presets 6 to 8.
+            bool const fitted = preset >= 6 && preset <= 8;
+            CHECK(set.partition_model == (!fitted ? 0 : traits.is_intra ? 3 : 5));
         }
     }
 }

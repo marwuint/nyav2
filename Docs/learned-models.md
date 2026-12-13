@@ -16,6 +16,8 @@ There is one model for intra pictures and one for inter pictures. Each has 56 in
 
 The model prunes after the preset's rules. A partition that a preset rule removed is never tried, and the preset's exits after NONE still apply.
 
+The ladder turns the model on at presets 6 to 8: level 3 on intra pictures and level 5 on inter pictures. The labels come from preset 8, whose partition rules presets 6 and 7 share. Presets 9 and up use other rules (one binary split per square on intra pictures, among others), and the model fitted to preset 8 loses more there than it saves. Those presets need labels of their own.
+
 ## Pipeline
 
 Training needs NumPy and PyTorch. The training clips and the label files stay outside git.
