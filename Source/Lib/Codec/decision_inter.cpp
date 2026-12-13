@@ -1076,6 +1076,10 @@ void SuperblockSearch::estimate_motion() {
     MotionEstimationPlan plan =
         motion_estimation_plan(picture_.features, picture_.source_pyramid.levels());
     PlaneRect const rect = sequence_.superblock_rect(0, sb_row_, sb_col_);
+    int const evidence = picture_.features.partition_evidence;
+    plan.rectangles =
+        evidence != 0 && picture_.features.rect_partition_level != 0
+        && (evidence == 1 || !picture_.tpl.analysed || has_motion_boundary(picture_.tpl, rect));
     plan.depth = sequence_.bit_depth;
     // The nearest references first.
     MvPredFrame const& frame = inter_->prediction;
@@ -1360,13 +1364,17 @@ std::optional<MotionEstimate> SuperblockSearch::motion_estimate(
     PartitionBlock const& block,
     int ref
 ) const {
-    return buffers_.motion.find(
-        ref,
-        block.mi_col * 4,
-        block.mi_row * 4,
-        block_width(block.size),
-        block_height(block.size)
-    );
+    int const x = block.mi_col * 4;
+    int const y = block.mi_row * 4;
+    int const w = block_width(block.size);
+    int const h = block_height(block.size);
+    auto estimate = buffers_.motion.find(ref, x, y, w, h);
+    if (estimate && w != h && buffers_.motion.has_rectangles()) {
+        if (auto const match = buffers_.motion.find_rectangle(ref, x, y, w, h)) {
+            estimate->match = *match;
+        }
+    }
+    return estimate;
 }
 
 void SuperblockSearch::add_inter_candidate(
@@ -1409,7 +1417,13 @@ Mv SuperblockSearch::add_reference_candidates(
     if (!inter_->tools.global_motion[slot] || warp_search_size(block.size)) {
         add_inter_candidate(block.size, {.refs = single, .mode = PredictionMode::GlobalMv}, slot);
     }
-    if (std::optional<MotionEstimate> const estimate = motion_estimate(block, ref)) {
+    if (auto const estimate = buffers_.motion.find(
+            ref,
+            block.mi_col * 4,
+            block.mi_row * 4,
+            block_width(block.size),
+            block_height(block.size)
+        )) {
         for (FullpelMatch const& match : estimate->area) {
             motion.area.push_back(to_mv(match.mv));
         }

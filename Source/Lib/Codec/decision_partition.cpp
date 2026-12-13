@@ -352,6 +352,43 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) {
     return legal;
 }
 
+namespace {
+
+[[nodiscard]] SplitMotion measure_splits(
+    SuperblockMotion const& motion,
+    int refs,
+    int x,
+    int y,
+    int side
+) {
+    auto const halves = [&](int width, int height) {
+        uint32_t total = 0;
+        for (int i = 0; i < 2; ++i) {
+            uint32_t best = no_motion_sad;
+            for (int ref = 0; ref < refs; ++ref) {
+                auto const match = motion.find_rectangle(
+                    ref,
+                    x + (i * (side - width)),
+                    y + (i * (side - height)),
+                    width,
+                    height
+                );
+                if (match && match->cost < best) {
+                    best = static_cast<uint32_t>(match->cost);
+                }
+            }
+            if (best == no_motion_sad) {
+                return no_motion_sad;
+            }
+            total += best;
+        }
+        return total;
+    };
+    return {.horizontal = halves(side, side / 2), .vertical = halves(side / 2, side)};
+}
+
+} // namespace
+
 void SuperblockSearch::gather_area_motion() {
     has_area_motion_ = picture_.features.motion_search_level != 0;
     if (!has_area_motion_) {
@@ -391,26 +428,23 @@ void SuperblockSearch::gather_area_motion() {
                             };
                         }
                     }
-                    squares[motion_square_slot(side, x, y)] = best;
+                    size_t const slot = motion_square_slot(side, x, y);
+                    squares[slot] = best;
+                    if (side >= 32 && buffers_.motion.has_rectangles()) {
+                        buffers_.split_motion[static_cast<size_t>(area)][slot] =
+                            best.sad == no_motion_sad ? SplitMotion{}
+                                                      : measure_splits(
+                                                            buffers_.motion,
+                                                            inter_->tools.num_total_refs,
+                                                            x0 + x,
+                                                            y0 + y,
+                                                            side
+                                                        );
+                    }
                 }
             }
         }
     }
-}
-
-std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const& block) const {
-    if (!has_area_motion_ || block_width(block.size) > motion_area_side
-        || block_height(block.size) > motion_area_side) {
-        return {};
-    }
-    constexpr int area_mi = motion_area_side / 4;
-    int const areas_per_row = std::max(1, sb_mi() / area_mi);
-    int const area = (((block.mi_row - root_.mi_row) / area_mi) * areas_per_row)
-                     + ((block.mi_col - root_.mi_col) / area_mi);
-    return std::span<SquareMotion const>{buffers_.area_motion}.subspan(
-        static_cast<size_t>(area) * motion_square_count,
-        motion_square_count
-    );
 }
 
 PartitionFeatures SuperblockSearch::partition_features(
@@ -419,6 +453,30 @@ PartitionFeatures SuperblockSearch::partition_features(
     int depth,
     int rect_depth
 ) const {
+    std::span<SquareMotion const> motion;
+    SplitMotion splits;
+    int const w = block_width(block.size);
+    int const h = block_height(block.size);
+    int const side = std::max(w, h);
+    if (has_area_motion_ && side <= motion_area_side) {
+        constexpr int area_mi = motion_area_side / 4;
+        int const areas_per_row = std::max(1, sb_mi() / area_mi);
+        int const index = (((block.mi_row - root_.mi_row) / area_mi) * areas_per_row)
+                          + ((block.mi_col - root_.mi_col) / area_mi);
+        auto const area = static_cast<size_t>(index);
+        motion = std::span{buffers_.area_motion}.subspan(
+            area * motion_square_count,
+            motion_square_count
+        );
+        if (buffers_.motion.has_rectangles() && (side == 64 || side == 32)
+            && (w == h || std::min(w, h) == side / 2)) {
+            int const x = (block.mi_col * 4) % motion_area_side;
+            int const y = (block.mi_row * 4) % motion_area_side;
+            if (x % w == 0 && y % h == 0) {
+                splits = buffers_.split_motion[area][motion_square_slot(side, x, y)];
+            }
+        }
+    }
     int colocated = 0;
     if (!reference_sides_.empty()) {
         auto const stride = static_cast<size_t>((sequence_.mi_cols + 3) / 4);
@@ -432,10 +490,11 @@ PartitionFeatures SuperblockSearch::partition_features(
         .depth = depth,
         .rect_depth = rect_depth,
         .rdmult = rdmult_,
-        .motion = area_motion(block),
+        .motion = motion,
         .colocated_side = colocated,
         .temporal_layer = picture_.temporal_layer,
         .sad_lambda_q8 = satd_multiplier_,
+        .splits = splits,
     };
 }
 

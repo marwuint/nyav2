@@ -369,6 +369,13 @@ struct SquareMotion {
     return first + static_cast<size_t>(((y / side) * per_row) + (x / side));
 }
 
+// Sum of the two independently matched halves in each direction. Within a
+// half the 8x8 SADs must all come from the same reference and vector.
+struct SplitMotion {
+    uint32_t horizontal = no_motion_sad;
+    uint32_t vertical = no_motion_sad;
+};
+
 struct PartitionFeatures {
     BlockFeatures block;
     // The partitions the search can code here: allowed by the syntax, each leaf a block the
@@ -389,6 +396,8 @@ struct PartitionFeatures {
     int colocated_side = 0;
     int temporal_layer = 0;
     int64_t sad_lambda_q8 = 0;
+    // For an aligned 32 or 64 square or either of its halves.
+    SplitMotion splits{};
 };
 
 // PARTITION_NONE of a block as the search coded it.

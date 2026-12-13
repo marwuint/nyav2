@@ -395,6 +395,42 @@ void skip_none_next_to_small_blocks(PartitionFeatures const& features, Partition
     });
 }
 
+// Compare one vector, two vectors and four independently chosen vectors on
+// exactly the same samples. Require the better pair to recover at least half
+// the four-way gain and lead its alternative by a quarter of its own gain.
+[[nodiscard]] PartitionType measured_direction(PartitionFeatures const& features) {
+    auto const [horizontal, vertical] = features.splits;
+    if (horizontal == no_motion_sad || vertical == no_motion_sad || horizontal == vertical) {
+        return PartitionType::Invalid;
+    }
+    BlockRect const& rect = features.block.rect;
+    int const side = std::max(block_width(rect.size), block_height(rect.size));
+    if ((side != 32 && side != 64) || features.sad_lambda_q8 <= 0) {
+        return PartitionType::Invalid;
+    }
+    int const x = ((rect.mi_col * 4) % 64) / side * side;
+    int const y = ((rect.mi_row * 4) % 64) / side * side;
+    int64_t const whole = features.motion[motion_square_slot(side, x, y)].sad;
+    int64_t const best = std::min(horizontal, vertical);
+    int64_t const gain = whole - best;
+    int64_t const margin = std::max(horizontal, vertical) - best;
+    // Use the same SAD scale as the square-depth decision below.
+    if (whole == int64_t{no_motion_sad} || gain * 256 < features.sad_lambda_q8 * side * 2
+        || margin * 4 < gain) {
+        return PartitionType::Invalid;
+    }
+    int64_t children = 0;
+    int const half = side / 2;
+    for (int i = 0; i < 4; ++i) {
+        auto const slot = motion_square_slot(half, x + ((i % 2) * half), y + ((i / 2) * half));
+        children += features.motion[slot].sad;
+    }
+    if (children > best || 2 * gain < whole - children) {
+        return PartitionType::Invalid;
+    }
+    return horizontal < vertical ? PartitionType::Horz : PartitionType::Vert;
+}
+
 // Rectangles only where the motion points at them (`partition_rect_motion`): a rectangle coded
 // whole where it is promising, a split into rectangles where one of them is, and a square keeps
 // one way to its quadrants (HORZ, or VERT where HORZ is not a candidate).
@@ -404,21 +440,25 @@ void keep_rectangles_the_motion_points_at(
 ) {
     using enum PartitionType;
     int const level = features.block.picture->speed.partition_rect_motion;
-    if (level == 0 || features.motion.size() != motion_square_count) {
+    int const evidence = features.block.picture->speed.partition_evidence;
+    if ((level == 0 && evidence < 2) || features.motion.size() != motion_square_count) {
         return;
     }
+    PartitionType const direction = evidence != 0 ? measured_direction(features) : Invalid;
     int const tolerance = 3 - std::min(level, 3);
     BlockRect const& rect = features.block.rect;
     int const width = block_width(rect.size);
     int const height = block_height(rect.size);
     bool const square = width == height;
     auto const leads = [&](PartitionType p) {
-        return leads_to_rectangle(features.motion, rect, p, tolerance);
+        return level == 0 || leads_to_rectangle(features.motion, rect, p, tolerance);
     };
     bool const has_horz = std::ranges::find(out.items, Horz) != out.items.end();
     bool const has_vert = std::ranges::find(out.items, Vert) != out.items.end();
-    bool const vert_kept = has_vert && (!has_horz || leads(Vert));
-    bool const horz_kept = leads(Horz) || !vert_kept;
+    bool const choose = evidence >= 2 && direction != Invalid && has_horz && has_vert;
+    bool const usual_vert = has_vert && (!has_horz || leads(Vert));
+    bool const vert_kept = direction == Vert || (!choose && usual_vert);
+    bool const horz_kept = direction == Horz || (!choose && (leads(Horz) || !usual_vert));
     // The split of a rectangle's long side, which leads back towards squares.
     bool const wide = width > height;
     PartitionCandidates gated = out;
@@ -426,7 +466,8 @@ void keep_rectangles_the_motion_points_at(
     for (PartitionType const p : out.items) {
         bool keep = true;
         if (p == None) {
-            keep = square || promising_rectangle(features.motion, rect, tolerance);
+            keep = square || level == 0 || direction == (wide ? Horz : Vert)
+                   || promising_rectangle(features.motion, rect, tolerance);
         } else if (square && (p == Horz || p == Vert)) {
             keep = p == Horz ? horz_kept : vert_kept;
         } else if (!square && (p == (wide ? Horz : Vert))) {

@@ -138,6 +138,10 @@ struct PictureFeatures {
     // square do not, try a rectangular split only for such a rectangle, and split a square only
     // toward one (HORZ when none does).
     uint8_t partition_rect_motion = 0;
+    // Use the measured matches of halves of 32 and 64 squares. 1 admits a split
+    // with a clear advantage. 2 focuses on boundaries seen in lookahead and
+    // drops the competing direction on strong evidence.
+    uint8_t partition_evidence = 0;
     // 1 seeds translations and narrows inter search for close matches with a history
     // of skip. 2 also tests a single displacement before hierarchical motion search.
     uint8_t temporal_reuse = 0;

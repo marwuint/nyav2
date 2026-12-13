@@ -691,6 +691,8 @@ struct ModeDecisionScratch::Buffers {
     // Per 64x64 area of the superblock in raster order, motion estimation's best match for each
     // aligned square in it (`motion_square_slot`).
     std::vector<SquareMotion> area_motion;
+    // The first five square slots of each area (one 64x64 and four 32x32).
+    std::array<std::array<SplitMotion, 5>, max_motion_areas> split_motion{};
     // What the policy's decision models work in (`DecisionPicture::learned`).
     LearnedScratch learned;
     // The inter search of one block: what each reference and pair it tries reads of motion
@@ -1965,9 +1967,6 @@ class SuperblockSearch {
 
     // Fills `buffers_.area_motion` from motion estimation's result for the superblock.
     void gather_area_motion();
-
-    // The squares of the 64x64 area holding `block` (`PartitionFeatures::motion`).
-    [[nodiscard]] std::span<SquareMotion const> area_motion(PartitionBlock const& block) const;
 
     [[nodiscard]] PartitionFeatures partition_features(
         PartitionBlock const& block,
