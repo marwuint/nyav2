@@ -141,7 +141,7 @@ void pool_sizes_cover_the_structure() {
 
 void random_access_tpl_covers_both_sides_of_the_anchor() {
     EncoderConfig config = valid();
-    for (int const preset : {6, 7, 8, 9}) {
+    for (int const preset : {6, 7, 8}) {
         config.preset = preset;
         auto const sequence = SequenceControl::create(config);
         CHECK(sequence.has_value());

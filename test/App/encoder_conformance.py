@@ -1119,7 +1119,8 @@ def inter_tool_cases(first: int) -> list[Case]:
     # Keep CDEF and the key partition search fixed so the projected references match
     # the repeated picture closely enough to select header-only TIP output.
     repeated = [*middle, "--tip", "1", "--speed-feature", "cdef_level=0",
-                "--speed-feature", "partition_shape_pruning@intra=0"]
+                "--speed-feature", "partition_shape_pruning@intra=0",
+                "--speed-feature", "intra_luma_refine_count@intra=1"]
     return [
         Case(size, 10, 145, ra, frames=9, clip=clip, origin=origin),
         Case(size, 10, 145, ld, frames=7, clip=clip, origin=origin),

@@ -486,6 +486,11 @@ void a_divided_picture_takes_wedges() {
         config.decisions.feature_overrides.push_back(
             {.field = &nyav2::PictureFeatures::inter_wedge_level, .level = 3}
         );
+        // The gain depends on the key picture: with two refined luma modes there, the wedge
+        // picture costs more than the one without wedges.
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::intra_luma_refine_count, .level = 1}
+        );
         std::vector<PictureDecisions> const pictures =
             encode(config, 3, [](int frame, int plane, int x, int y) {
                 // The line runs from 5/8 of the top edge to 3/8 of the bottom edge.

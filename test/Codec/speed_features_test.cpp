@@ -30,7 +30,7 @@ PictureFeatures features(int preset, PictureTraits traits) {
 
 void inter_prediction_cost_and_margin() {
     for (int preset = nyav2::min_preset; preset <= nyav2::max_preset; ++preset) {
-        bool const calibrated = preset == 8 || preset == 9;
+        bool const calibrated = preset >= 6;
         for (PictureTraits const traits : {base, leaf}) {
             PictureFeatures const f = features(preset, traits);
             CHECK(nyav2::inter_rank_rate_scale(f.inter_rank_level, 8, 8) == (calibrated ? 8 : 4));
@@ -38,7 +38,7 @@ void inter_prediction_cost_and_margin() {
             CHECK(nyav2::inter_rank_rate_scale(f.inter_rank_level, 8, 4) == (calibrated ? 2 : 4));
             CHECK(nyav2::inter_survivor_margin(f, 30, false) == (calibrated ? 8 : 30));
             CHECK(nyav2::inter_survivor_margin(f, 30, true) == 30);
-            CHECK(f.inter_tx_refinement == (preset >= 6 && preset <= 9));
+            CHECK(f.inter_tx_refinement == (preset >= 6));
             CHECK(nyav2::inter_survivor_margin(f, 5, false) == 5);
             CHECK(nyav2::inter_survivor_margin(f, nyav2::no_margin, false) == nyav2::no_margin);
         }
@@ -141,9 +141,8 @@ void sequence_features_are_valid() {
         nyav2::SequenceFeatures const features = nyav2::derive_sequence_features(Preset{preset});
         CHECK(features.hierarchical_levels >= 1);
         CHECK(features.hierarchical_levels <= 6);
-        bool const compound_search = preset >= 6 && preset <= 9;
-        bool const refine = compound_search && preset != 8;
-        int const joint = preset == 7 ? 1 : 2;
+        bool const compound_search = preset >= 6 && preset <= 8;
+        bool const refine = preset == 6;
         CHECK(features.inter_tools == nyav2::InterToolSet{.refinemv = refine});
         CHECK(!features.derived_tools.ref_mv_bank);
         CHECK(features.derived_tools.chroma_tx_types == (preset == 6));
@@ -154,25 +153,26 @@ void sequence_features_are_valid() {
                 features.intra_tools,
                 features.inter_tools
             );
-            bool const search = compound_search && !traits.is_intra;
-            CHECK(picture.inter_joint_search == (search ? joint : 0));
+            bool const search = preset >= 6 && !traits.is_intra;
+            bool const joint = compound_search && !traits.is_intra;
+            CHECK(picture.inter_joint_search == (joint ? 2 : 0));
             CHECK(picture.single_new_mv == search);
-            if (preset == 8 || preset == 9) {
+            if (preset >= 6) {
                 CHECK(picture.subpel_search_level == 3);
             }
             CHECK(picture.intra_inter_pruning == (search ? 2 : 0));
             CHECK(picture.inter_refinemv_level == (refine && !traits.is_intra ? 2 : 0));
             CHECK(picture.inter_frame_filter == 0);
             CHECK(picture.primary_ref_search == 0);
-            CHECK(picture.screen_scroll == (preset < 12 ? 1 : 0));
+            CHECK(picture.screen_scroll == (preset < 13 ? 1 : 0));
             int const tcq_start = preset < 6 ? 0 : 1;
-            CHECK(picture.tcq_start_pruning == (preset == 8 ? 2 : tcq_start));
-            CHECK(picture.single_tx_trellis == (preset == 8 || preset == 9 ? 1 : 0));
+            CHECK(picture.tcq_start_pruning == (preset > 6 ? 2 : tcq_start));
+            CHECK(picture.single_tx_trellis == (preset > 6 ? 1 : 0));
         }
         bool const valid_size = features.superblock_size == 64 || features.superblock_size == 128
                                 || features.superblock_size == 256;
         CHECK(valid_size);
-        CHECK(features.screen_fsc == (preset < 10));
+        CHECK(features.screen_fsc);
     }
     CHECK(!nyav2::is_valid(Preset{-1}));
     CHECK(!nyav2::is_valid(Preset{14}));
@@ -183,8 +183,8 @@ void traits_change_the_levels() {
         PictureFeatures const intra = features(preset, key);
         PictureFeatures const reference = features(preset, base);
         PictureFeatures const fast = features(preset, leaf);
-        bool const calibrated = preset >= 6 && preset <= 9;
-        CHECK(intra.restoration_level == (preset >= 7 && preset <= 9 ? 1 : 0));
+        bool const calibrated = preset >= 6;
+        CHECK(intra.restoration_level == (preset == 7 || preset == 8 ? 1 : 0));
         CHECK(reference.restoration_level == intra.restoration_level);
         CHECK(
             features(preset, {.is_intra = false, .temporal_layer = 1}).restoration_level
@@ -197,11 +197,11 @@ void traits_change_the_levels() {
         CHECK(fast.intra_rank_level == reference.intra_rank_level);
         CHECK(intra.motion_search_level == 0);
         CHECK(reference.motion_search_level >= 1);
-        CHECK(reference.motion_window_reduction == (preset >= 6 && preset <= 9));
+        CHECK(reference.motion_window_reduction == (preset >= 6));
         CHECK(fast.motion_window_reduction == reference.motion_window_reduction);
         if (preset >= 6 && preset <= 9) {
-            CHECK(intra.intra_luma_refine_count == (preset < 8 ? 2 : 1));
-            CHECK(reference.motion_search_radius == (preset < 8 ? 8 : 4));
+            CHECK(intra.intra_luma_refine_count == (preset < 9 ? 2 : 1));
+            CHECK(reference.motion_search_radius == 4);
             CHECK(fast.motion_search_radius == reference.motion_search_radius);
             CHECK(reference.inter_reference_count == (preset == 9 ? 2 : 3));
             CHECK(
@@ -234,7 +234,7 @@ void intra_rules_of_inter_pictures() {
                 CHECK(f.inter_exact_margin == nyav2::no_margin);
             }
             if (!off) {
-                CHECK(f.intra_after_inter == (preset < 6 ? 1 : preset < 8 ? 2 : 3));
+                CHECK(f.intra_after_inter == (preset < 6 ? 1 : preset < 7 ? 2 : 3));
             }
             CHECK(f.intra_mode_reduction <= 2);
         }
@@ -557,9 +557,9 @@ void shape_pruning_preserves_a_split() {
     };
     CHECK(keeps(Vert3));
     for (int p = nyav2::min_preset; p <= nyav2::max_preset; ++p) {
-        CHECK(features(p, key).partition_shape_pruning == (p >= 6 && p <= 9 ? 3 : 0));
+        CHECK(features(p, key).partition_shape_pruning == (p < 6 ? 0 : p < 9 ? 1 : 3));
         for (PictureTraits const traits : {base, leaf}) {
-            CHECK(features(p, traits).partition_shape_pruning == (p >= 6 && p <= 8 ? 1 : 0));
+            CHECK(features(p, traits).partition_shape_pruning == (p >= 6 ? 1 : 0));
         }
     }
     picture.speed.partition_shape_pruning = features(8, base).partition_shape_pruning;
@@ -567,7 +567,7 @@ void shape_pruning_preserves_a_split() {
     CHECK(keeps(Horz));
     CHECK(keeps(Vert));
     CHECK(!keeps(Vert3));
-    picture.speed.partition_shape_pruning = features(8, key).partition_shape_pruning;
+    picture.speed.partition_shape_pruning = features(9, key).partition_shape_pruning;
     CHECK(picture.speed.partition_shape_pruning == 3);
     CHECK(keeps(Horz));
     CHECK(!keeps(Vert));
