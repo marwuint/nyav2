@@ -201,7 +201,7 @@ void traits_change_the_levels() {
         CHECK(fast.motion_window_reduction == reference.motion_window_reduction);
         if (preset >= 6 && preset <= 9) {
             CHECK(intra.intra_luma_refine_count == (preset < 9 ? 2 : 1));
-            CHECK(reference.motion_search_radius == 4);
+            CHECK(reference.motion_search_radius == (preset == 6 ? 8 : 4));
             CHECK(fast.motion_search_radius == reference.motion_search_radius);
             CHECK(reference.inter_reference_count == (preset == 9 ? 2 : 3));
             CHECK(

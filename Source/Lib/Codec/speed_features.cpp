@@ -66,7 +66,7 @@ constexpr Ladder<uint8_t> inter_pic_cfl_exact_ladder{   255, 255,   8,   6,   4,
 constexpr Ladder<uint8_t> intra_after_inter_ladder{       0,   0,   0,   0,   1,   1,   2,   3,   3,   3,   3,   3,   3,   3};
 constexpr Ladder<uint8_t> intra_mode_reduction_ladder{    0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> intra_refine_margin_ladder{   255, 255, 255, 255, 255, 255, 255,  10,  10,  10,  10,  10,  10,  10};
-constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30,  30,  30};
+constexpr Ladder<uint8_t> inter_exact_margin_ladder{    255, 255, 255, 255, 255, 255, 255,  30,  30,  30,  30,  30,  30,  30};
 constexpr Ladder<uint8_t> cctx_level_ladder{           0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_ist_level_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> inter_tx_part_ladder{        1,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0};
@@ -80,7 +80,7 @@ constexpr Ladder<uint8_t> quantizer_ladder{            3,   3,   3,   3,   1,   
 constexpr Ladder<uint8_t> tcq_start_pruning_ladder{    0,   0,   0,   0,   0,   0,   1,   2,   2,   2,   2,   2,   2,   2};
 constexpr Ladder<uint8_t> single_tx_trellis_ladder{    0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> motion_search_ladder{        4,   4,   4,   3,   3,   3,   3,   2,   2,   2,   2,   1,   1,   1};
-constexpr Ladder<uint8_t> motion_radius_ladder{       24,  24,  16,  16,  16,  12,   4,   4,   4,   4,   4,   4,   4,   4};
+constexpr Ladder<uint8_t> motion_radius_ladder{       24,  24,  16,  16,  16,  12,   8,   4,   4,   4,   4,   4,   4,   4};
 constexpr Ladder<uint8_t> subpel_search_ladder{        0,   0,   0,   0,   0,   0,   3,   3,   3,   3,   3,   3,   3,   3};
 constexpr Ladder<uint8_t> inter_refs_ladder{           7,   7,   7,   5,   4,   4,   3,   3,   3,   2,   2,   2,   2,   2};
 constexpr Ladder<uint8_t> inter_predictors_ladder{     4,   4,   4,   3,   3,   3,   2,   2,   2,   2,   2,   1,   1,   1};
