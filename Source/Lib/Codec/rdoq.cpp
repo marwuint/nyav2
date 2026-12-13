@@ -530,7 +530,8 @@ using Quantizers = std::array<uint8_t, rdoq_max_coeffs>;
     return as_index(std::min(rows, ctx.height) << ctx.bwl);
 }
 
-void dequantize_levels(
+// Returns the extent of the reconstruction before the zero-filled tail.
+size_t dequantize_levels(
     RdoqBlock const& block,
     std::span<Coeff const> levels,
     std::span<Coeff> dqcoeff,
@@ -540,7 +541,7 @@ void dequantize_levels(
     size_t const n = active_prefix(*block.rate, eob);
     std::ranges::fill(dqcoeff.subspan(n), 0);
     if (n == 0) {
-        return;
+        return 0;
     }
     std::span<Coeff const> indices = levels.first(n);
     // Filled below for the block's positions.
@@ -561,6 +562,7 @@ void dequantize_levels(
         block.depth,
         dqcoeff.first(n)
     );
+    return n;
 }
 
 // The decoder and the rate estimator use the same quantizer at each position.
@@ -569,18 +571,23 @@ Evaluated evaluate(
     std::span<Coeff const> levels,
     std::span<Coeff> dqcoeff,
     std::span<uint8_t const> quantizer,
-    int const eob
+    int const eob,
+    std::optional<int64_t> const known_zero = std::nullopt
 ) {
     CoeffRateContext const& ctx = *block.rate;
     Evaluated e;
     e.eob = eob;
     NY_ASSERT(eob == end_of_block(levels, ctx.scan.scan));
-    dequantize_levels(block, levels, dqcoeff, quantizer, eob);
-    // Errors scaled by 2^log_scale, squared.
+    size_t const active = dequantize_levels(block, levels, dqcoeff, quantizer, eob);
+    // Outside the active rows the reconstruction is zero. When another candidate
+    // already measured the whole block's energy, only the active rows change it.
+    size_t const count = known_zero ? active : levels.size();
     int const scale = 2 * block.quant.log_scale;
     CoeffError const sums =
-        block.kernels->coeff_error(block.coeff.first(levels.size()), dqcoeff.first(levels.size()));
-    e.zero_distortion = sums.energy << scale;
+        count == 0 ? CoeffError{}
+                   : block.kernels->coeff_error(block.coeff.first(count), dqcoeff.first(count));
+    int64_t const energy = sums.energy << scale;
+    e.zero_distortion = known_zero.value_or(energy);
     if (eob == 0) {
         e.distortion = e.zero_distortion;
         e.rate.all_zero = {.value = ctx.all_zero[1]};
@@ -590,7 +597,7 @@ Evaluated evaluate(
     if (!codable_levels(block, levels, e.eob)) {
         return e;
     }
-    e.distortion = sums.error << scale;
+    e.distortion = (sums.error << scale) + (e.zero_distortion - energy);
     e.rate = coeff_rate(
         ctx,
         with_levels(block, levels),
@@ -738,12 +745,19 @@ RdoqResult pick_best(
     NY_ASSERT(out.qcoeff.size() == n); // the search's `zero_distortion` covers the block
     // If the trellis reproduced the rounding, both its rate and its reconstruction
     // have already been costed. The all-zero block still competes.
-    bool const duplicate =
-        known.rounding && !known.levels.empty() && std::ranges::equal(known.levels, out.qcoeff);
+    bool const have_levels = known.rounding && !known.levels.empty();
+    bool const duplicate = have_levels && std::ranges::equal(known.levels, out.qcoeff);
     Evaluated const search =
         duplicate
             ? Evaluated{.rate = {}, .cost = known.rounding.value_or(no_cost), .zero_distortion = known.zero_distortion}
-            : evaluate(block, out.qcoeff, out.dqcoeff, path.quantizer, path.eob);
+            : evaluate(
+                  block,
+                  out.qcoeff,
+                  out.dqcoeff,
+                  path.quantizer,
+                  path.eob,
+                  have_levels ? std::optional{known.zero_distortion} : std::nullopt
+              );
     NY_ASSERT(search.cost != no_cost);
 
     Evaluated zero;
@@ -770,7 +784,8 @@ RdoqResult pick_best(
                     round_q,
                     round_dq,
                     ctx.use_tcq ? std::span{work.quantizer}.first(n) : std::span<uint8_t>{},
-                    round_eob
+                    round_eob,
+                    search.zero_distortion
                 );
                 rounding.cost < result.cost) {
                 result = to_result(rounding, RdoqChoice::Rounding);

@@ -1071,6 +1071,47 @@ void check_block_search() {
 // ---------------------------------------------------------------------------------------------
 // Determinism, allocation and the log.
 
+// Rounding keeps the last coefficient, but the trellis starts at DC. The uncoded
+// rows still contribute their full energy without a second pass over them.
+void check_reused_energy() {
+    Case k;
+    k.size = TxSize::Tx64x64;
+    k.depth = BitDepth::Ten;
+    k.qindex = 145;
+    k.allow_tcq = true;
+    k.uniform_rounding = 255;
+    k.prepare();
+    k.coeff.front() = static_cast<Coeff>(12 * k.step_at(0));
+    k.coeff.back() = static_cast<Coeff>(k.step_at(k.count() - 1) / 8);
+    Outputs const rounding = run_rounding(k);
+    CHECK(rounding.result.eob == k.count());
+    KernelTable trimmed = kernels();
+    trimmed.coeff_error = [](std::span<Coeff const> coeff, std::span<Coeff const> dq) {
+        CHECK(coeff.size() == 32);
+        return kernels().coeff_error(coeff, dq);
+    };
+    RdoqBlock block = k.block();
+    block.kernels = &trimmed;
+    auto const work = std::make_unique<RdoqWorkspace>();
+    Outputs out;
+    out.q.resize(k.coeff.size());
+    out.dq.resize(k.coeff.size());
+    out.result = tcq_block_quantize(
+        block,
+        *work,
+        {.qcoeff = out.q, .dqcoeff = out.dq},
+        nullptr,
+        {
+            .rounding = rounding.result.cost,
+            .levels = rounding.q,
+            .zero_distortion = rounding.result.zero_distortion,
+        }
+    );
+    CHECK(out.result.eob == 1);
+    CHECK(out.result.zero_distortion == rounding.result.zero_distortion);
+    check_result(k, out);
+}
+
 // A search given the cost `round_levels` returned for the block makes the same choice at the
 // same cost as one that rounds the block itself, with the same levels unless rounding is the
 // choice, which it then reports by its cost alone.
@@ -1117,6 +1158,8 @@ void check_known_rounding() {
                     if (reused.result.choice == RdoqChoice::Rounding) {
                         CHECK(alone.q == rounding.q);
                     } else {
+                        CHECK(reused.result.distortion == alone.result.distortion);
+                        CHECK(reused.result.zero_distortion == alone.result.zero_distortion);
                         CHECK(reused.q == alone.q);
                         CHECK(reused.dq == alone.dq);
                     }
@@ -1450,6 +1493,7 @@ int main() {
     check_properties();
     check_exhaustive();
     check_block_search();
+    check_reused_energy();
     check_known_rounding();
     check_determinism_and_allocation();
     check_tcq_start();
