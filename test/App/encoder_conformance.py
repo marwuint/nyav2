@@ -422,6 +422,9 @@ def cross_tool_cases(first: int) -> list[Case]:
     clip, origin = TEXTURE
     primary = ["--preset", "8", "--hierarchical-levels", "3", "--sb-size", "64", "--aq", "1",
                "--aq-segments", "on", "--speed-feature"]
+    reuse = ["--preset", "8", "--hierarchical-levels", "3", "--global-motion", "1",
+             "--speed-feature", "temporal_reuse@inter=1", "--speed-feature", "temporal_reuse@high=2",
+             "--speed-feature", "partition_evidence=2", "--speed-feature", "partition_refinement@high=4"]
     return [
         Case((176, 144), 10, 145, [*screen, "--palette", "0"], frames=5, screen=True),
         Case((176, 144), 10, 145, [*screen, "--palette", "1"], frames=5, screen=True, smaller_than=first),
@@ -436,6 +439,8 @@ def cross_tool_cases(first: int) -> list[Case]:
         Case((176, 144), 10, 125, [*primary, "primary_ref_search=0"], frames=9, clip=clip, origin=origin),
         Case((176, 144), 10, 125, [*primary, "primary_ref_search=3"], frames=9, clip=clip, origin=origin,
              differs_from=first + 7),
+        # Lower layers publish their history before the higher layers use it.
+        Case((256, 192), 10, 145, reuse, frames=17, clip=clip, origin=origin, pan=(2, 0)),
     ]
 
 

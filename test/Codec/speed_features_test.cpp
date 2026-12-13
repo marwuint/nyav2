@@ -164,6 +164,9 @@ void sequence_features_are_valid() {
             CHECK(picture.inter_refinemv_level == (refine && !traits.is_intra ? 2 : 0));
             CHECK(picture.inter_frame_filter == 0);
             CHECK(picture.primary_ref_search == 0);
+            CHECK(picture.partition_evidence == 0);
+            CHECK(picture.temporal_reuse == 0);
+            CHECK(picture.partition_refinement == (preset >= 6 && preset <= 11 ? 3 : 0));
             CHECK(picture.screen_scroll == (preset < 13 ? 1 : 0));
             int const tcq_start = preset < 6 ? 0 : 1;
             CHECK(picture.tcq_start_pruning == (preset > 6 ? 2 : tcq_start));
@@ -743,6 +746,9 @@ void overrides_replace_levels() {
     std::array const layered{
         checked_value(parse_feature_override("cdef_level@low=4")),
         checked_value(parse_feature_override("cdef_level@high=5")),
+        checked_value(parse_feature_override("temporal_reuse@inter=1")),
+        checked_value(parse_feature_override("temporal_reuse@high=2")),
+        checked_value(parse_feature_override("partition_refinement@high=4")),
     };
     CHECK(layered[0].pictures == FeaturePictures::Low);
     CHECK(layered[1].pictures == FeaturePictures::High);
@@ -751,10 +757,12 @@ void overrides_replace_levels() {
         PictureFeatures set = features(8, traits);
         nyav2::apply_feature_overrides(layered, traits, set);
         CHECK(set.cdef_level == (layer <= 1 ? 4 : 5));
+        CHECK(set.temporal_reuse == (layer <= 1 ? 1 : 2));
+        CHECK(set.partition_refinement == (layer <= 1 ? 3 : 4));
     }
     PictureFeatures intra = features(8, key);
     nyav2::apply_feature_overrides(layered, key, intra);
-    CHECK(intra.cdef_level == features(8, key).cdef_level);
+    CHECK(intra == features(8, key));
 }
 
 // The exact stage takes the cheapest candidates within the count and the margin, and of each
