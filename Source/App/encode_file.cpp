@@ -1595,7 +1595,9 @@ std::string usage() {
     return text;
 }
 
-std::expected<EncodeOptions, std::string> parse_options(std::span<char const* const> arguments) {
+std::expected<EncodeOptions, std::string> parse_encoder_options(
+    std::span<char const* const> arguments
+) {
     EncodeOptions options;
     for (size_t i = 0; i < arguments.size(); ++i) {
         std::string_view const name = arguments[i];
@@ -1704,14 +1706,19 @@ std::expected<EncodeOptions, std::string> parse_options(std::span<char const* co
             return std::unexpected(std::format("{}: '{}' is not a valid number", name, value));
         }
     }
-    if (options.input_path.empty()) {
-        return std::unexpected("no input file; give one with -i");
-    }
     if (auto const settled = settle_rate_control(options); !settled) {
         return std::unexpected(settled.error());
     }
     if (options.config.decisions.policy == PolicyKind::Map && options.decision_map_input.empty()) {
         return std::unexpected("--policy map needs --decision-map-in");
+    }
+    return options;
+}
+
+std::expected<EncodeOptions, std::string> parse_options(std::span<char const* const> arguments) {
+    auto options = parse_encoder_options(arguments);
+    if (options && options->input_path.empty()) {
+        return std::unexpected("no input file; give one with -i");
     }
     return options;
 }

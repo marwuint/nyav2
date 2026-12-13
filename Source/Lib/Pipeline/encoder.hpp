@@ -48,6 +48,9 @@ class Encoder {
     // stream.
     [[nodiscard]] std::optional<Packet> next_packet();
 
+    // `next_packet` without blocking: empty when no packet is ready yet.
+    [[nodiscard]] std::optional<Packet> try_next_packet();
+
     // Finish order, not display order, and it does not block. Empty when none is ready, unless
     // `create` was asked for them; after `next_packet` returns empty, every one is ready.
     [[nodiscard]] std::optional<ReconstructedPicture> next_reconstruction();

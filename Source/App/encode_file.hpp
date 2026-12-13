@@ -58,6 +58,11 @@ struct EncodeSummary {
     std::span<char const* const> arguments
 );
 
+// `parse_options` without the input file, for the library (Source/API/nyav2.h).
+[[nodiscard]] std::expected<EncodeOptions, std::string> parse_encoder_options(
+    std::span<char const* const> arguments
+);
+
 [[nodiscard]] std::string usage();
 
 // Reads a Y4M file and pushes every picture through the encoder.

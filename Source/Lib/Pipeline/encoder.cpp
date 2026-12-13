@@ -104,6 +104,10 @@ std::optional<Packet> Encoder::next_packet() {
     return packet;
 }
 
+std::optional<Packet> Encoder::try_next_packet() {
+    return output_.try_pop();
+}
+
 std::optional<ReconstructedPicture> Encoder::next_reconstruction() {
     return reconstructions_.try_pop();
 }

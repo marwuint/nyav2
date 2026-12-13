@@ -1,0 +1,4 @@
+{
+  global: nyav2_*;
+  local: *;
+};
