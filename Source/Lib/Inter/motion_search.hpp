@@ -74,11 +74,12 @@ struct MotionSearchKernels {
         InterIntermediateView dst,
         BitDepth depth
     );
-    void (*convolve_vertical)(
+    uint64_t (*convolve_vertical_distortion)(
         ConstInterIntermediateView src,
         SubpelKernel kernel,
-        PlaneView dst,
-        BitDepth depth
+        ConstPlaneView original,
+        BitDepth depth,
+        SubpelMetric metric
     );
 };
 
@@ -90,7 +91,7 @@ inline constexpr MotionSearchKernels scalar_motion_search_kernels{
     .sad_grid_row = sad_grid_row,
     .downsample_2x2 = downsample_2x2,
     .convolve_horizontal = convolve_horizontal,
-    .convolve_vertical = convolve_vertical,
+    .convolve_vertical_distortion = convolve_vertical_distortion,
 };
 
 // A vector in whole samples of the plane it is used on (a level of the hierarchy has its own
@@ -454,11 +455,6 @@ struct PatternPlan {
     MvCostFn mv_cost,
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && pattern_plan_valid(plan));
-
-enum class SubpelMetric : uint8_t {
-    Sad,
-    Sse,
-};
 
 // How a step chooses the vectors around its centre.
 enum class SubpelShape : uint8_t {

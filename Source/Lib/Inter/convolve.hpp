@@ -94,6 +94,20 @@ void convolve_vertical(
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
+enum class SubpelMetric : uint8_t {
+    Sad,
+    Sse,
+};
+
+// SAD or SSE against the clipped single prediction, without storing that prediction.
+[[nodiscard]] uint64_t convolve_vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) NY_PRE(convolve_vertical_args_valid(src, original.width, original.height));
+
 // dst(r, c) = Round2(sum over t of kernel[t] * src(r + t, c), InterRound1), with the rounding
 // of a compound prediction: the spec's Preds[ refList ], in `compound_pred_range(depth)`.
 void convolve_vertical_compound(
@@ -130,6 +144,14 @@ void convolve_vertical(
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
 
+[[nodiscard]] uint64_t convolve_vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) NY_PRE(convolve_vertical_args_valid(src, original.width, original.height));
+
 void convolve_vertical_compound(
     ConstInterIntermediateView src,
     SubpelKernel kernel,
@@ -163,6 +185,14 @@ void convolve_vertical(
     PlaneView dst,
     BitDepth depth
 ) NY_PRE(convolve_vertical_args_valid(src, dst.width, dst.height));
+
+[[nodiscard]] uint64_t convolve_vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) NY_PRE(convolve_vertical_args_valid(src, original.width, original.height));
 
 void convolve_vertical_compound(
     ConstInterIntermediateView src,

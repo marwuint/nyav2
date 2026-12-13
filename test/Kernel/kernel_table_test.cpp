@@ -100,6 +100,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.inverse_transform_2d_add != nullptr);
     CHECK(table.convolve_horizontal != nullptr);
     CHECK(table.convolve_vertical != nullptr);
+    CHECK(table.convolve_vertical_distortion != nullptr);
     CHECK(table.convolve_vertical_compound != nullptr);
     CHECK(table.compound_average != nullptr);
     CHECK(table.blend_compound != nullptr);
@@ -469,6 +470,10 @@ constexpr std::array entries{
     entry<&KernelTable::convolve_vertical>(
         "convolve_vertical",
         nyav2::test::check_convolve_vertical
+    ),
+    entry<&KernelTable::convolve_vertical_distortion>(
+        "convolve_vertical_distortion",
+        nyav2::test::check_convolve_vertical_distortion
     ),
     entry<&KernelTable::convolve_vertical_compound>(
         "convolve_vertical_compound",

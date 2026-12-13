@@ -267,6 +267,13 @@ struct KernelTable {
         PlaneView dst,
         BitDepth depth
     );
+    uint64_t (*convolve_vertical_distortion)(
+        ConstInterIntermediateView src,
+        SubpelKernel kernel,
+        ConstPlaneView original,
+        BitDepth depth,
+        SubpelMetric metric
+    );
     void (*convolve_vertical_compound)(
         ConstInterIntermediateView src,
         SubpelKernel kernel,

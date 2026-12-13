@@ -328,7 +328,7 @@ void convolve_horizontal_taps(
 // Before each pair of output rows, `s` holds interleaved intermediate rows, the first output
 // row in the low halves: columns 0 to 3 in s[0 .. pairs - 1] and 4 to 7 in s[pairs ..].
 // `Store` takes columns 0 to 3 and 4 to 7 of rows i and i + 1.
-template<int Taps, typename Store>
+template<bool Full = false, int Taps, typename Store>
 void vertical_strip(
     ConstInterIntermediateView src,
     Coeffs<Taps> const& coeffs_y,
@@ -338,7 +338,7 @@ void vertical_strip(
     Store const& store
 ) {
     constexpr int pairs = Taps / 2;
-    int const columns = std::min(8, src.width - j);
+    int const columns = Full ? 8 : std::min(8, src.width - j);
     InterIntermediate const* const im_block = src.data + (Coeffs<Taps>::lead * src.stride) + j;
     auto const row = [&](int r) {
         return load_im_row(im_block + (r * src.stride), columns);
@@ -357,7 +357,7 @@ void vertical_strip(
     for (int i = 0; i < h; i += 2) {
         int const top = i + Taps - 2;
         __m128i const r1 = row(top + 1);
-        __m128i const r2 = i + 1 < h ? row(top + 2) : _mm_setzero_si128();
+        __m128i const r2 = Full || i + 1 < h ? row(top + 2) : _mm_setzero_si128();
         __m256i const s6 = yy_set_m128i(r1, last);
         __m256i const s7 = yy_set_m128i(r2, r1);
         last = r2;
@@ -400,6 +400,60 @@ void convolve_vertical_taps(
             }
         });
     }
+}
+
+// The motion search scores whole strips at 8 and 10 bits. Even a 64x64 SSE fits in
+// uint32_t (4096 * 1023 * 1023). At phase zero, the only tap is 128, so the second
+// rounding is Round2(v, 4), exactly mulhrs(v, 1 << 11).
+template<int Taps>
+uint32_t vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) {
+    __m256i const limit = _mm256_set1_epi16(static_cast<int16_t>(max_sample(depth)));
+    __m256i const zero = _mm256_setzero_si256();
+    __m256i total = zero;
+    auto const score = [&](__m256i pred, Sample const* row) {
+        pred = _mm256_min_epi16(_mm256_max_epi16(pred, zero), limit);
+        __m256i const diff = _mm256_sub_epi16(pred, yy_loadu2_128(row + original.stride, row));
+        __m256i const cost = metric == SubpelMetric::Sse
+                                 ? _mm256_madd_epi16(diff, diff)
+                                 : _mm256_madd_epi16(_mm256_abs_epi16(diff), _mm256_set1_epi16(1));
+        total = _mm256_add_epi32(total, cost);
+    };
+    if constexpr (Taps == 1) {
+        for (int i = 0; i < original.height; i += 2) {
+            for (int j = 0; j < original.width; j += 8) {
+                InterIntermediate const* const row = src.data + ((i + 3) * src.stride) + j;
+                __m256i const v = yy_loadu2_128(row + src.stride, row);
+                score(
+                    _mm256_mulhrs_epi16(v, _mm256_set1_epi16(1 << 11)),
+                    original.data + (i * original.stride) + j
+                );
+            }
+        }
+    } else {
+        Coeffs<Taps> const coeffs = prepare_coeffs<Taps>(kernel);
+        Rounding const round_y(inter_rounding(depth, false).round1);
+        for (int j = 0; j < original.width; j += 8) {
+            vertical_strip<true>(
+                src,
+                coeffs,
+                j,
+                original.height,
+                round_y,
+                [&](int i, __m256i a, __m256i b) {
+                    score(_mm256_packs_epi32(a, b), original.data + (i * original.stride) + j);
+                }
+            );
+        }
+    }
+    __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(total), _mm256_extracti128_si256(total, 1));
+    sum = _mm_add_epi32(sum, _mm_srli_si128(sum, 8));
+    return static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_add_epi32(sum, _mm_srli_si128(sum, 4))));
 }
 
 template<int Taps>
@@ -462,6 +516,30 @@ void convolve_vertical(
     default:
         convolve_vertical_taps<4>(src, kernel, dst, depth);
         return;
+    }
+}
+
+uint64_t convolve_vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) {
+    if (depth == BitDepth::Twelve || original.width > 64 || original.height > 64
+        || original.width % 8 != 0 || original.height % 2 != 0) {
+        return nyav2::convolve_vertical_distortion(src, kernel, original, depth, metric);
+    }
+    if (kernel[3] == 128) {
+        return vertical_distortion<1>(src, kernel, original, depth, metric);
+    }
+    switch (get_filter_tap(kernel)) {
+    case 8:
+        return vertical_distortion<8>(src, kernel, original, depth, metric);
+    case 6:
+        return vertical_distortion<6>(src, kernel, original, depth, metric);
+    default:
+        return vertical_distortion<4>(src, kernel, original, depth, metric);
     }
 }
 

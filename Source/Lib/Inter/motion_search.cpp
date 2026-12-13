@@ -727,13 +727,11 @@ constexpr size_t subpel_batch = 16;
 // Vectors remembered at a step. One forgotten is scored again and cannot change the result.
 constexpr size_t subpel_memory = 32;
 
-// Each tile's convolutions write the part of both buffers that is then read, so neither is
-// zeroed.
+// The horizontal pass writes every intermediate sample read by the vertical pass.
 // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 struct SubpelScratch {
     std::array<InterIntermediate, static_cast<size_t>(motion_tile_rows) * motion_tile_side>
         intermediate;
-    std::array<Sample, static_cast<size_t>(motion_tile_side) * motion_tile_side> prediction;
 };
 
 // NOLINTEND(cppcoreguidelines-pro-type-member-init)
@@ -794,6 +792,19 @@ struct SubpelEvaluator {
         return compare(block.source, padded_region(ref, at.x0, at.y0, width, height));
     }
 
+    // At horizontal phase zero the only tap is 128. The first rounding leaves
+    // an exact scale of 16 at 8 and 10 bits, or 4 at 12 bits.
+    void scale_column(ConstPlaneView const src, InterIntermediateView const im) const {
+        int const shift = filter_bits - inter_rounding(depth, false).round0;
+        for (int r = 0; r < im.height; ++r) {
+            Sample const* const in = src.data + (r * src.stride);
+            InterIntermediate* const out = im.data + (r * im.stride);
+            for (int c = 0; c < im.width; ++c) {
+                out[c] = static_cast<InterIntermediate>(in[c] << shift);
+            }
+        }
+    }
+
     // Members lie in one column and start at most `shared_pass_rows` below `top`.
     void column(
         std::span<SubpelPosition const> const positions,
@@ -820,19 +831,22 @@ struct SubpelEvaluator {
                     rows
                 );
                 InterIntermediateView const im(scratch.intermediate.data(), tw, tw, rows);
-                kernels.convolve_horizontal(src, kernel_x, im, depth);
-                PlaneView const pred(scratch.prediction.data(), tw, tw, th);
+                if (first.phase_x == 0) {
+                    scale_column(src.subview(lead, 0, tw, rows), im);
+                } else {
+                    kernels.convolve_horizontal(src, kernel_x, im, depth);
+                }
                 ConstPlaneView const original = block.source.subview(tx, ty, tw, th);
                 for (uint8_t const member : members) {
                     SubpelPosition const& at = positions[member];
-                    kernels.convolve_vertical(
+                    totals[member] += kernels.convolve_vertical_distortion(
                         ConstInterIntermediateView(im)
                             .subview(0, at.y0 - top, tw, th + inter_extra_rows),
                         subpel_kernel(filter, height, at.phase_y),
-                        pred,
-                        depth
+                        original,
+                        depth,
+                        metric
                     );
-                    totals[member] += compare(original, pred);
                 }
             }
         }

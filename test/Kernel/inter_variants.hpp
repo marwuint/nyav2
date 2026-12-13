@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Dsp/distortion.hpp"
 #include "Inter/blend.hpp"
 #include "Inter/convolve.hpp"
 #include "Inter/inter_types.hpp"
@@ -239,6 +240,68 @@ void check_vertical(char const* name, Scalar scalar, Variant variant, std::mt199
 
 inline void check_convolve_vertical(KernelTable const& table, std::mt19937& rng) {
     check_vertical<Sample>("convolve_vertical", convolve_vertical, table.convolve_vertical, rng);
+}
+
+inline void check_convolve_vertical_distortion(KernelTable const& table, std::mt19937& rng) {
+    auto const check = [&](PassCase const& c) {
+        SubpelKernel const kernel = subpel_kernel(c.filter, c.height, c.phase);
+        for (Flush const flush : {Flush::End, Flush::Start}) {
+            Guarded<InterIntermediate> const
+                src(c.width, c.height + inter_extra_rows, c.pad, flush, 0x5A5A);
+            fill(src, c.fill, intermediate_min, intermediate_max, rng);
+            Guarded<Sample> const original(c.width, c.height, 3, flush, 0x5555);
+            fill(original, c.fill == Fill::Max ? Fill::Zero : c.fill, 0, max_sample(c.depth), rng);
+            Guarded<Sample> const pred(c.width, c.height, 0, flush, 0);
+            convolve_vertical(src.cview(), kernel, pred.view(), c.depth);
+            for (SubpelMetric const metric : {SubpelMetric::Sad, SubpelMetric::Sse}) {
+                uint64_t const want =
+                    metric == SubpelMetric::Sad
+                        ? sad(original.cview(), pred.cview())
+                        : static_cast<uint64_t>(sse(original.cview(), pred.cview()));
+                CHECK(
+                    convolve_vertical_distortion(
+                        src.cview(),
+                        kernel,
+                        original.cview(),
+                        c.depth,
+                        metric
+                    )
+                    == want
+                );
+                CHECK(
+                    table.convolve_vertical_distortion(
+                        src.cview(),
+                        kernel,
+                        original.cview(),
+                        c.depth,
+                        metric
+                    )
+                    == want
+                );
+            }
+            CHECK(src.intact() && original.intact());
+        }
+    };
+    for_each_pass_case(true, rng, check);
+    // Whole strips, including the worst-case 64x64 SSE and the one-tap phase.
+    for (BitDepth const depth : every_depth) {
+        for (InterpFilter const filter : every_interp_filter) {
+            for (int phase = 0; phase < subpel_phases; ++phase) {
+                for (int const side : {16, 64}) {
+                    check({
+                        .width = side,
+                        .height = side,
+                        .filter = filter,
+                        .phase = phase,
+                        .depth = depth,
+                        .fill = Fill::Random,
+                        .pad = 1,
+                    });
+                }
+            }
+        }
+        check({.width = 64, .height = 64, .depth = depth, .fill = Fill::Max});
+    }
 }
 
 inline void check_convolve_vertical_compound(KernelTable const& table, std::mt19937& rng) {

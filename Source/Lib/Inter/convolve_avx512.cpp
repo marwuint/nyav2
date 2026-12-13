@@ -184,7 +184,7 @@ void convolve_horizontal_taps(
 // `lo[t]` and `hi[t]` hold rows i + t and i + t + 1 interleaved (columns 0 to 3 and 4 to 7 of
 // every lane), t = 0 to Taps - 2; row i takes pairs t = 0, 2, .... `Store` takes columns 0 to 3
 // and 4 to 7 of row i.
-template<int Taps, typename Store>
+template<bool Full = false, int Taps, typename Store>
 void vertical_strip(
     ConstInterIntermediateView src,
     Coeffs<Taps> const& coeffs_y,
@@ -197,7 +197,7 @@ void vertical_strip(
     InterIntermediate const* const im_block = src.data + (Coeffs<Taps>::lead * src.stride) + j;
     auto const row = [&](int r) {
         InterIntermediate const* const p = im_block + (r * src.stride);
-        return columns == strip ? zz_loadu_512(p) : zz_loadu_mask_16(p, columns);
+        return Full || columns == strip ? zz_loadu_512(p) : zz_loadu_mask_16(p, columns);
     };
     constexpr size_t pairs = Coeffs<Taps>::pairs;
     constexpr size_t windows = Taps - 1;
@@ -257,6 +257,58 @@ void convolve_vertical_taps(
             }
         });
     }
+}
+
+// The motion search scores whole strips at 8 and 10 bits. Even a 64x64 SSE fits in
+// uint32_t (4096 * 1023 * 1023). At phase zero, the only tap is 128, so the second
+// rounding is Round2(v, 4), exactly mulhrs(v, 1 << 11).
+template<int Taps>
+uint32_t vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) {
+    __m512i const limit = _mm512_set1_epi16(static_cast<int16_t>(max_sample(depth)));
+    __m512i const zero = _mm512_setzero_si512();
+    __m512i total = zero;
+    auto const score = [&](__m512i pred, Sample const* row) {
+        pred = _mm512_min_epi16(_mm512_max_epi16(pred, zero), limit);
+        __m512i const diff = _mm512_sub_epi16(pred, zz_loadu_512(row));
+        __m512i const cost = metric == SubpelMetric::Sse
+                                 ? _mm512_madd_epi16(diff, diff)
+                                 : _mm512_madd_epi16(_mm512_abs_epi16(diff), _mm512_set1_epi16(1));
+        total = _mm512_add_epi32(total, cost);
+    };
+    if constexpr (Taps == 1) {
+        for (int i = 0; i < original.height; ++i) {
+            for (int j = 0; j < original.width; j += strip) {
+                InterIntermediate const* const row = src.data + ((i + 3) * src.stride) + j;
+                __m512i const v = zz_loadu_512(row);
+                score(
+                    _mm512_mulhrs_epi16(v, _mm512_set1_epi16(1 << 11)),
+                    original.data + (i * original.stride) + j
+                );
+            }
+        }
+    } else {
+        Coeffs<Taps> const coeffs = prepare_coeffs<Taps>(kernel);
+        Rounding const round_y(inter_rounding(depth, false).round1);
+        for (int j = 0; j < original.width; j += strip) {
+            vertical_strip<true>(
+                src,
+                coeffs,
+                j,
+                original.height,
+                round_y,
+                [&](int i, __m512i a, __m512i b) {
+                    score(_mm512_packs_epi32(a, b), original.data + (i * original.stride) + j);
+                }
+            );
+        }
+    }
+    return static_cast<uint32_t>(_mm512_reduce_add_epi32(total));
 }
 
 template<int Taps>
@@ -343,6 +395,30 @@ void convolve_vertical(
     default:
         convolve_vertical_taps<4>(src, kernel, dst, depth);
         return;
+    }
+}
+
+uint64_t convolve_vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) {
+    if (depth == BitDepth::Twelve || original.width > 64 || original.height > 64
+        || original.width % strip != 0) {
+        return avx2::convolve_vertical_distortion(src, kernel, original, depth, metric);
+    }
+    if (kernel[3] == 128) {
+        return vertical_distortion<1>(src, kernel, original, depth, metric);
+    }
+    switch (get_filter_tap(kernel)) {
+    case 8:
+        return vertical_distortion<8>(src, kernel, original, depth, metric);
+    case 6:
+        return vertical_distortion<6>(src, kernel, original, depth, metric);
+    default:
+        return vertical_distortion<4>(src, kernel, original, depth, metric);
     }
 }
 

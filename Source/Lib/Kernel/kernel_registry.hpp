@@ -72,6 +72,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .inverse_secondary_transform = inverse_secondary_transform,
     .convolve_horizontal = convolve_horizontal,
     .convolve_vertical = convolve_vertical,
+    .convolve_vertical_distortion = convolve_vertical_distortion,
     .convolve_vertical_compound = convolve_vertical_compound,
     .compound_average = compound_average,
     .blend_compound = blend_compound,
