@@ -101,6 +101,7 @@ constexpr Ladder<uint8_t> inter_precision_ladder{      3,   3,   3,   3,   3,   
 constexpr Ladder<uint8_t> inter_rank_ladder{           0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1};
 constexpr Ladder<uint8_t> deblock_ladder{              0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> cdef_ladder{                 1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> cdef_sampling_ladder{        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> ccso_ladder{                 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> restoration_ladder{          0,   0,   0,   0,   0,   0,   0,   1,   1,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gdf_ladder{                  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
@@ -153,6 +154,7 @@ constexpr Ladder<uint8_t> filter_neighbours_ladder{    6,   6,   6,   6,   6,   
 constexpr auto settable = std::to_array<FeatureOption>({
     {.name = "ccso_level", .field = &PictureFeatures::ccso_level, .maximum = 3},
     {.name = "cdef_level", .field = &PictureFeatures::cdef_level, .maximum = 5},
+    {.name = "cdef_sampling", .field = &PictureFeatures::cdef_sampling, .maximum = 1},
     {.name = "deblock_level", .field = &PictureFeatures::deblock_level, .maximum = 4},
     {.name = "gdf_level", .field = &PictureFeatures::gdf_level, .maximum = 2},
     {.name = "restoration_level", .field = &PictureFeatures::restoration_level, .maximum = 3},
@@ -496,6 +498,7 @@ PictureFeatures derive_picture_features(
         .primary_ref_search = primary_ref_search_ladder[p],
         .deblock_level = deblock_ladder[p],
         .cdef_level = cdef_ladder[p],
+        .cdef_sampling = cdef_sampling_ladder[p],
         .ccso_level = ccso_ladder[p],
         .restoration_level = restoration_ladder[p],
         .gdf_level = gdf_ladder[p],

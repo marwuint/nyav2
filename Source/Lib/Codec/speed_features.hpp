@@ -323,6 +323,8 @@ struct PictureFeatures {
     // The search of the CDEF strengths (`preset_cdef_plan`): 0 the configured strengths, 1 to 5
     // a search over more strengths.
     uint8_t cdef_level = 0;
+    // 1 measures one 8x8 block in four in that search, whatever the level's own share.
+    uint8_t cdef_sampling = 0;
     // CCSO search. 1 uses axial edges on references, 2 adds diagonals, 3 all supports.
     uint8_t ccso_level = 0;
     // Wiener search. 1 samples one pixel per 4x4 on references with one class.

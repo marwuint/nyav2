@@ -412,7 +412,9 @@ DeblockingParams choose_deblocking(
     return params;
 }
 
-CdefSearchPlan preset_cdef_plan(FilterSearchFeatures const& features) {
+namespace {
+
+[[nodiscard]] CdefSearchPlan level_cdef_plan(FilterSearchFeatures const& features) {
     CdefSearchPlan plan;
     switch (features.cdef_level) {
     case 0:
@@ -451,6 +453,16 @@ CdefSearchPlan preset_cdef_plan(FilterSearchFeatures const& features) {
         }
         return plan;
     }
+}
+
+} // namespace
+
+CdefSearchPlan preset_cdef_plan(FilterSearchFeatures const& features) {
+    CdefSearchPlan plan = level_cdef_plan(features);
+    if (features.cdef_sampling != 0) {
+        plan.block_step = 4;
+    }
+    return plan;
 }
 
 int cdef_damping_of(int const qindex, BitDepth const depth) {

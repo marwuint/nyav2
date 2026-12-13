@@ -24,6 +24,7 @@ A searched filter has its own stage in front of the filter (`FilterSearchPass`).
 |---|---|
 | `deblock_level` | 0 uses the configured offsets. 1 to 4 search more pictures, rows and offsets (`preset_deblock_plan`). |
 | `cdef_level` | 0 uses the configured strengths. 1 to 5 search more strengths (`preset_cdef_plan`). |
+| `cdef_sampling` | 1 measures one 8×8 block in four in the CDEF search. |
 | `ccso_level` | 1 is axial edges. 2 adds diagonals. 3 is every support. |
 | `restoration_level` | 1 fits a single class from one sample per 4×4. 2 and 3 use all samples with up to four and sixteen classes respectively. |
 | `gdf_level` | 1 is two quantizer classes. 2 is all four. The maximum is 2. |
