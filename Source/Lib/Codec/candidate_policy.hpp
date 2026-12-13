@@ -355,6 +355,13 @@ struct SquareMotion {
     int16_t col = 0;
 };
 
+// Sum of the two independently matched halves in each direction. Within a
+// half the 8x8 SADs must all come from the same reference and vector.
+struct SplitMotion {
+    uint32_t horizontal = no_motion_sad;
+    uint32_t vertical = no_motion_sad;
+};
+
 // The slot of the aligned square of `side` (8 to 64) at (x, y) samples from the area's top-left
 // corner.
 [[nodiscard]] constexpr size_t motion_square_slot(int side, int x, int y) NY_PRE(
@@ -368,13 +375,6 @@ struct SquareMotion {
     int const per_row = 64 / side;
     return first + static_cast<size_t>(((y / side) * per_row) + (x / side));
 }
-
-// Sum of the two independently matched halves in each direction. Within a
-// half the 8x8 SADs must all come from the same reference and vector.
-struct SplitMotion {
-    uint32_t horizontal = no_motion_sad;
-    uint32_t vertical = no_motion_sad;
-};
 
 struct PartitionFeatures {
     BlockFeatures block;
@@ -392,12 +392,12 @@ struct PartitionFeatures {
     // 64x64 area holding the block and for each aligned square in it (`motion_square_slot`).
     // Empty otherwise.
     std::span<SquareMotion const> motion;
+    // For an aligned 32 or 64 square or either of its halves.
+    SplitMotion splits{};
     // Short side at the same origin in the nearest coded reference, or 0 without one.
     int colocated_side = 0;
     int temporal_layer = 0;
     int64_t sad_lambda_q8 = 0;
-    // For an aligned 32 or 64 square or either of its halves.
-    SplitMotion splits{};
 };
 
 // PARTITION_NONE of a block as the search coded it.

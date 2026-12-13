@@ -492,10 +492,10 @@ PartitionFeatures SuperblockSearch::partition_features(
         .rect_depth = rect_depth,
         .rdmult = rdmult_,
         .motion = motion,
+        .splits = splits,
         .colocated_side = colocated,
         .temporal_layer = picture_.temporal_layer,
         .sad_lambda_q8 = satd_multiplier_,
-        .splits = splits,
     };
 }
 
