@@ -20,6 +20,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .hadamard_8x8 = hadamard_8x8,
     .satd = satd,
     .hadamard_satd = hadamard_satd,
+    .min_dc_v_h_satd = min_dc_v_h_satd,
     .compute_residual = compute_residual,
     .compute_residual_sse = compute_residual_sse,
     .residual_abs_sum = residual_abs_sum,

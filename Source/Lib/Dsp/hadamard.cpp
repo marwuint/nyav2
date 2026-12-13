@@ -6,6 +6,7 @@
 
 #include "Common/bit_math.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -151,6 +152,45 @@ int64_t hadamard_satd(ConstResidualView const diff) {
         }
     }
     return total;
+}
+
+uint32_t min_dc_v_h_satd(
+    ConstPlaneView const source,
+    Sample const dc,
+    std::span<Sample const> const above,
+    std::span<Sample const> const left
+) {
+    // The transform of a repeated row or column has just one nonzero row or column,
+    // eight times the edge's 1D transform. Start with the source SATD and accumulate
+    // just the changes on those axes. The best predictor must be the same on every tile.
+    auto const edge = [](Sample const* samples) {
+        std::array<Coeff, 8> values{};
+        std::copy_n(samples, 8, values.begin());
+        return hadamard_8_point(values);
+    };
+    int total = 0;
+    int constant = 0;
+    int vertical = 0;
+    int horizontal = 0;
+    for (int y = 0; y < source.height; y += 8) {
+        auto const column = edge(left.data() + y);
+        for (int x = 0; x < source.width; x += 8) {
+            auto const row = edge(above.data() + x);
+            std::array<Residual, 64> tile{};
+            for (int r = 0; r < 8; ++r) {
+                std::copy_n(source.row(y + r).data() + x, 8, tile.data() + (ptrdiff_t{8} * r));
+            }
+            std::array<Coeff, 64> coeff{};
+            hadamard_8x8({tile.data(), 8, 8, 8}, coeff);
+            total += satd(coeff);
+            constant += std::abs(coeff[0] - (64 * dc)) - coeff[0];
+            for (size_t i = 0; i < 8; ++i) {
+                vertical += std::abs(coeff[i] - (8 * row[i])) - std::abs(coeff[i]);
+                horizontal += std::abs(coeff[8 * i] - (8 * column[i])) - std::abs(coeff[8 * i]);
+            }
+        }
+    }
+    return static_cast<uint32_t>(total + std::min({constant, vertical, horizontal}));
 }
 
 uint32_t avg_4x4(ConstPlaneView const block) {

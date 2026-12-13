@@ -535,4 +535,33 @@ inline void check_hadamard_satd(KernelTable const& table, std::mt19937& rng) {
     }
 }
 
+inline void check_min_dc_v_h_satd(KernelTable const& table, std::mt19937& rng) {
+    for (int const width : {8, 16}) {
+        for (int const height : {8, 16}) {
+            for (BitDepth const depth : sample_depths) {
+                for (Flush const flush : {Flush::End, Flush::Start}) {
+                    for (Fill const how : every_fill) {
+                        Guarded<Sample> const src(width, height, 7, flush, 0x5555);
+                        Guarded<Sample> const top(width, 1, 0, flush, 0x5555);
+                        Guarded<Sample> const side(height, 1, 0, flush, 0x5555);
+                        Sample const limit = max_sample(depth);
+                        fill(src, how, 0, limit, rng);
+                        fill(top, Fill::Random, 0, limit, rng);
+                        fill(side, Fill::Extremes, 0, limit, rng);
+                        auto const above = top.cview().row(0);
+                        auto const left = side.cview().row(0);
+                        Sample const dc = how == Fill::Max ? Sample{0} : limit;
+                        uint32_t const want = min_dc_v_h_satd(src.cview(), dc, above, left);
+                        for (Sample const guard : guard_values<Sample>) {
+                            Guarded<Sample> const in(width, height, 7, flush, guard);
+                            in.copy_from(src);
+                            CHECK(table.min_dc_v_h_satd(in.cview(), dc, above, left) == want);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace nyav2::test

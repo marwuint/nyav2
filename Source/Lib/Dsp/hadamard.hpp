@@ -58,10 +58,36 @@ inline constexpr int max_hadamard_satd_side = 256;
 // searches' SATD of a residual block is, without the coefficients leaving the registers.
 [[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
 
+[[nodiscard]] constexpr bool dc_v_h_satd_args_valid(
+    ConstPlaneView source,
+    std::span<Sample const> above,
+    std::span<Sample const> left
+) {
+    return (source.width == 8 || source.width == 16) && (source.height == 8 || source.height == 16)
+           && above.size() >= static_cast<size_t>(source.width)
+           && left.size() >= static_cast<size_t>(source.height);
+}
+
+// The least whole-block SATD of the constant `dc`, the repeated row `above` and the repeated
+// column `left`. Samples, edges and the DC predictor are at most 12 bits.
+[[nodiscard]] uint32_t min_dc_v_h_satd(
+    ConstPlaneView source,
+    Sample dc,
+    std::span<Sample const> above,
+    std::span<Sample const> left
+) NY_PRE(dc_v_h_satd_args_valid(source, above, left));
+
 // The AVX2 variants (hadamard_avx2.cpp): the same contracts and results.
 namespace avx2 {
 
 [[nodiscard]] int64_t hadamard_satd(ConstResidualView diff) NY_PRE(hadamard_satd_args_valid(diff));
+
+[[nodiscard]] uint32_t min_dc_v_h_satd(
+    ConstPlaneView source,
+    Sample dc,
+    std::span<Sample const> above,
+    std::span<Sample const> left
+) NY_PRE(dc_v_h_satd_args_valid(source, above, left));
 
 void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) NY_PRE(
     hadamard_args_valid(8, diff, coeff.size())

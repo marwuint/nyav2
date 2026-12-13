@@ -3,13 +3,19 @@
 #include "Codec/sequence_control.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/picture.hpp"
+#include "Dsp/hadamard.hpp"
+#include "Dsp/residual.hpp"
+#include "Intra/intra_predictors.hpp"
 #include "Quant/quantizer.hpp"
 #include "check.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <numeric>
+#include <random>
 #include <span>
 #include <utility>
 #include <vector>
@@ -214,6 +220,46 @@ void motion_windows_keep_the_coarsest_range() {
             CHECK(original.radii[1].y == 3);
             CHECK(reduced.radii[1].y == 2);
             CHECK(analysis.radii[1].y == 2);
+        }
+    }
+}
+
+// Compare the shared transform with three predictions and three complete residual transforms.
+// The tiles of a block can favour different predictors, especially on the last row or column.
+void shared_intra_satd_matches_separate_predictions() {
+    std::mt19937 rng(123); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    for (BitDepth const depth : {BitDepth::Eight, BitDepth::Ten, BitDepth::Twelve}) {
+        std::uniform_int_distribution<int> sample(0, max_sample(depth));
+        auto const next = [&] {
+            return static_cast<Sample>(sample(rng));
+        };
+        for (int const width : {8, 16}) {
+            for (int const height : {8, 16}) {
+                std::array<Sample, 16> top{};
+                std::array<Sample, 16> side{};
+                ConstIntraEdge const above(top, 0);
+                ConstIntraEdge const left(side, 0);
+                std::array<Sample, 256> pixels{};
+                std::array<Sample, 256> predicted{};
+                std::array<Residual, 256> diff{};
+                ConstPlaneView const source(pixels.data(), 16, width, height);
+                PlaneView const prediction(predicted.data(), 16, width, height);
+                ResidualView const residual(diff.data(), 16, width, height);
+                for (int i = 0; i < 50; ++i) {
+                    std::ranges::generate(top, next);
+                    std::ranges::generate(side, next);
+                    std::ranges::generate(pixels, next);
+                    auto const cost = [&](IntraPredictFn predict) {
+                        predict(prediction, above, left, depth);
+                        compute_residual(source, prediction, residual);
+                        return hadamard_satd(residual);
+                    };
+                    int64_t const constant = cost(predict_dc);
+                    Sample const dc = predicted.front();
+                    int64_t const expected = std::min({constant, cost(predict_v), cost(predict_h)});
+                    CHECK(std::cmp_equal(min_dc_v_h_satd(source, dc, top, side), expected));
+                }
+            }
         }
     }
 }
@@ -427,6 +473,7 @@ int main() {
     credit_splits_by_area();
     the_picture_step_follows_the_square_root();
     motion_windows_keep_the_coarsest_range();
+    shared_intra_satd_matches_separate_predictions();
     the_analysis_finds_motion_between_sources();
     the_priors_favour_what_is_inherited();
     the_model_allocates_only_when_it_runs();

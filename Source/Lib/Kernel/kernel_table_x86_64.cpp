@@ -20,6 +20,7 @@ constexpr KernelTable avx2_table = [] {
     table.hadamard_8x8 = avx2::hadamard_8x8;
     table.satd = avx2::satd;
     table.hadamard_satd = avx2::hadamard_satd;
+    table.min_dc_v_h_satd = avx2::min_dc_v_h_satd;
     table.compute_residual = avx2::compute_residual;
     table.compute_residual_sse = avx2::compute_residual_sse;
     table.residual_abs_sum = avx2::residual_abs_sum;

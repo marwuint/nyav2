@@ -58,6 +58,12 @@ struct KernelTable {
     int (*satd)(std::span<Coeff const> coeff);
     // The SATD of a block of 8x8 tiles: `hadamard_8x8` and `satd` of each, summed.
     int64_t (*hadamard_satd)(ConstResidualView diff);
+    uint32_t (*min_dc_v_h_satd)(
+        ConstPlaneView source,
+        Sample dc,
+        std::span<Sample const> above,
+        std::span<Sample const> left
+    );
     void (*compute_residual)(
         ConstPlaneView source,
         ConstPlaneView prediction,

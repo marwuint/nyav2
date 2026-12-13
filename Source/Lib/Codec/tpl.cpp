@@ -94,18 +94,24 @@ constexpr size_t block_samples = static_cast<size_t>(tpl_block_side) * tpl_block
                                       )
                                     : ConstIntraEdge();
 
-    static constexpr std::array inside{
-        IntraPredictor::Dc,
-        IntraPredictor::V,
-        IntraPredictor::H,
-        IntraPredictor::Paeth,
-        IntraPredictor::Smooth,
-    };
+    static constexpr std::array inside{IntraPredictor::Paeth, IntraPredictor::Smooth};
     static constexpr std::array top{IntraPredictor::DcTop, IntraPredictor::V};
     static constexpr std::array side{IntraPredictor::DcLeft, IntraPredictor::H};
     static constexpr std::array corner{IntraPredictor::Dc128};
+    ConstPlaneView const source = plane.subview(block.x, block.y, block.width, block.height);
+    std::array<Sample, block_samples> predicted{};
+    PlaneView const prediction(predicted.data(), tpl_block_side, block.width, block.height);
+    uint32_t best = UINT32_MAX;
     std::span<IntraPredictor const> predictors = corner;
     if (has_above && has_left) {
+        // Keep the predictor's reciprocal and rounding for non-square edge blocks.
+        kernels.intra_predictor(IntraPredictor::Dc)(prediction, above, left, depth);
+        best = kernels.min_dc_v_h_satd(
+            source,
+            predicted.front(),
+            above.from_origin(),
+            left.from_origin()
+        );
         predictors = inside;
     } else if (has_above) {
         predictors = top;
@@ -113,10 +119,6 @@ constexpr size_t block_samples = static_cast<size_t>(tpl_block_side) * tpl_block
         predictors = side;
     }
 
-    ConstPlaneView const source = plane.subview(block.x, block.y, block.width, block.height);
-    std::array<Sample, block_samples> predicted{};
-    PlaneView const prediction(predicted.data(), tpl_block_side, block.width, block.height);
-    uint32_t best = UINT32_MAX;
     for (IntraPredictor const predictor : predictors) {
         kernels.intra_predictor(predictor)(prediction, above, left, depth);
         best = std::min(best, block_hadamard_cost(source, prediction, kernels));
