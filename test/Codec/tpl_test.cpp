@@ -1,10 +1,12 @@
 #include "Codec/motion_estimation.hpp"
 #include "Codec/picture_control.hpp"
 #include "Codec/sequence_control.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/picture.hpp"
 #include "Dsp/hadamard.hpp"
 #include "Dsp/residual.hpp"
+#include "Inter/warp.hpp"
 #include "Intra/intra_predictors.hpp"
 #include "Quant/quantizer.hpp"
 #include "check.hpp"
@@ -222,6 +224,145 @@ void motion_windows_keep_the_coarsest_range() {
             CHECK(analysis.radii[1].y == 2);
         }
     }
+}
+
+// Zero and the extra seed tie on one reference. On the other only the seed is exact.
+// The final row and column of motion areas hold only some of the rectangles.
+void motion_rectangles_keep_their_own_matches() {
+    constexpr int stride = 160;
+    constexpr int height = 128;
+    std::vector<Sample> samples(static_cast<size_t>(stride) * height);
+    std::vector<Sample> const zeros(samples.size());
+    for (size_t i = 0; i < samples.size(); ++i) {
+        samples[i] = static_cast<Sample>((i % stride) + (2 * (i / stride)));
+    }
+    ConstPlaneView const texture(samples.data(), stride, stride, height);
+    SearchPlane const source{.padded = texture.subview(5, 0, 144, 120)};
+    SearchPlane const moved{.padded = texture.subview(0, 2, 144, 120)};
+    SearchPlane const flat{.padded = ConstPlaneView(zeros.data(), stride, 144, 120)};
+    constexpr FullpelMv shift{.row = -2, .col = 5};
+    std::array const references{
+        MotionReference{.ref = 3, .plane = moved, .pyramid = {moved}, .seed = shift},
+        MotionReference{.ref = 1, .plane = flat, .pyramid = {flat}, .seed = shift},
+    };
+    constexpr PlaneRect rect{.x = 16, .y = 16, .width = 112, .height = 96};
+    MotionEstimationPlan plan{.radii = {SearchRadius{}}, .window_radius = 0, .references = 2};
+    SuperblockMotion motion;
+    auto const estimate = [&] {
+        motion.estimate(
+            rect,
+            source.padded,
+            std::array{source},
+            references,
+            plan,
+            scalar_motion_search_kernels
+        );
+    };
+    estimate();
+    CHECK(!motion.find_rectangle(1, 16, 16, 64, 32));
+    plan.rectangles = true;
+    estimate();
+    for (int const side : {32, 64}) {
+        for (int const w : {side, side / 2}) {
+            int const h = w == side ? side / 2 : side;
+            for (int y = rect.y; y + h <= rect.y + rect.height; y += h) {
+                for (int x = rect.x; x + w <= rect.x + rect.width; x += w) {
+                    auto const exact = checked_value(motion.find_rectangle(3, x, y, w, h));
+                    CHECK(exact.mv == shift);
+                    CHECK(exact.cost == 0);
+                    auto const tied = checked_value(motion.find_rectangle(1, x, y, w, h));
+                    CHECK(tied.mv == FullpelMv{});
+                    CHECK(
+                        tied.cost
+                        == sad(source.padded.subview(x, y, w, h), flat.padded.subview(x, y, w, h))
+                    );
+                }
+            }
+        }
+    }
+    CHECK(!motion.find_rectangle(0, 16, 16, 64, 32));
+    CHECK(!motion.find_rectangle(1, 24, 16, 64, 32));
+    CHECK(!motion.find_rectangle(1, 16, 16, 32, 32));
+    CHECK(!motion.find_rectangle(1, 80, 16, 64, 32));
+    CHECK(!motion.find_rectangle(1, 16, 80, 32, 64));
+    motion.clear();
+    CHECK(!motion.find_rectangle(1, 16, 16, 64, 32));
+    plan.lookahead = true;
+    estimate();
+    CHECK(!motion.find_rectangle(1, 16, 16, 64, 32));
+}
+
+// With tied SADs and zero radii the kept vectors reveal the distinct seeds in search order.
+void global_motion_follows_the_area_centre() {
+    std::vector<Sample> const samples(size_t{128} * 128);
+    SearchPlane const plane{.padded = ConstPlaneView(samples.data(), 128, 128, 128)};
+    constexpr PlaneRect rect{.x = 16, .y = 16, .width = 88, .height = 88};
+    constexpr FullpelMv scroll{.row = 1, .col = -1};
+    constexpr int one = warpedmodel_one;
+    constexpr WarpModel turn = rot_zoom_model(one / 2, -one / 2, one, one / 16);
+    constexpr WarpModel same = rot_zoom_model(-one, one, one, 0);
+    constexpr WarpModel far = rot_zoom_model(128 * one, -128 * one, one, 0);
+    SkipHistory const empty;
+    SkipHistory first;
+    SkipHistory stable;
+    first.reset(128, 128);
+    stable.reset(128, 128);
+    for (int y = 16; y < 80; y += 16) {
+        for (int x = 16; x < 80; x += 16) {
+            first.update(x, y, empty, {}, true);
+            stable.update(x, y, first, {}, true);
+        }
+    }
+    auto const reference = [&](int ref, WarpModel const* global) {
+        return MotionReference{
+            .ref = ref,
+            .plane = plane,
+            .pyramid = {plane},
+            .seed = scroll,
+            .global = global,
+        };
+    };
+    std::array const references{
+        reference(0, &turn),
+        reference(1, &same),
+        reference(2, nullptr),
+        reference(3, &far),
+        MotionReference{
+            .ref = 4,
+            .plane = plane,
+            .pyramid = {plane},
+            .history = &stable,
+            .global = &turn,
+        },
+    };
+    SuperblockMotion motion;
+    motion.estimate(
+        rect,
+        plane.padded,
+        std::array{plane},
+        references,
+        {.radii = {SearchRadius{}}, .keep = 3, .window_radius = 0},
+        scalar_motion_search_kernels
+    );
+    auto const matches = [&](int ref, int x, int y, auto const& expected) {
+        auto const result = checked_value(motion.find(ref, x, y, 8, 8));
+        return std::ranges::equal(result.area, expected, {}, &FullpelMatch::mv);
+    };
+    // The full and edge areas are centred at 47 and 91. A turn adds (y/16, -x/16)
+    // to the half-sample translation.
+    for (int const y : {16, 80}) {
+        for (int const x : {16, 80}) {
+            FullpelMv const mv{.row = x == 16 ? -3 : -6, .col = y == 16 ? 3 : 6};
+            CHECK(matches(0, x, y, std::array{FullpelMv{}, scroll, mv}));
+            CHECK(matches(1, x, y, std::array{FullpelMv{}, scroll}));
+            CHECK(matches(2, x, y, std::array{FullpelMv{}, scroll}));
+        }
+    }
+    FullpelMv const clipped{.row = -76, .col = 20};
+    CHECK(matches(3, 80, 80, std::array{FullpelMv{}, scroll, clipped}));
+    // A stable complete area verifies zero alone. Partial areas still search the model.
+    CHECK(matches(4, 16, 16, std::array{FullpelMv{}}));
+    CHECK(matches(4, 80, 80, std::array{FullpelMv{}, FullpelMv{.row = -6, .col = 6}}));
 }
 
 // Compare the shared transform with three predictions and three complete residual transforms.
@@ -474,6 +615,8 @@ int main() {
     the_picture_step_follows_the_square_root();
     motion_windows_keep_the_coarsest_range();
     shared_intra_satd_matches_separate_predictions();
+    motion_rectangles_keep_their_own_matches();
+    global_motion_follows_the_area_centre();
     the_analysis_finds_motion_between_sources();
     the_priors_favour_what_is_inherited();
     the_model_allocates_only_when_it_runs();

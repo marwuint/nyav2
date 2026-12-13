@@ -38,6 +38,7 @@ module_tests = [
   'speed_features_test',
   'stream_headers_test',
   'temporal_filter_test',
+  'temporal_search_test',
   'tpl_test',
   'warp_search_test',
 ]
