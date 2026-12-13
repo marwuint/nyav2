@@ -32,6 +32,7 @@ constexpr Ladder<uint8_t> depth_prediction_ladder{     0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> depth_window_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   4,   4};
 constexpr Ladder<uint8_t> none_skip_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   3,   3};
 constexpr Ladder<uint8_t> rect_motion_ladder{          0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1};
+constexpr Ladder<uint8_t> temporal_reuse_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> large_blocks_ladder{         0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> ist_group_pruning_ladder{    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> partition_flat_exit_ladder{  0,   0,   0,   0,   0,   0,   2,   2,   0,   2,   2,   1,   1,   1};
@@ -148,6 +149,7 @@ constexpr auto settable = std::to_array<FeatureOption>({
         .maximum = 3,
     },
     {.name = "ref_sad_pruning", .field = &PictureFeatures::ref_sad_pruning, .maximum = 2},
+    {.name = "temporal_reuse", .field = &PictureFeatures::temporal_reuse, .maximum = 2},
     {.name = "partition_refinement", .field = &PictureFeatures::partition_refinement, .maximum = 3},
     {.name = "partition_flat_exit", .field = &PictureFeatures::partition_flat_exit, .maximum = 2},
     {.name = "ist_group_pruning", .field = &PictureFeatures::ist_group_pruning, .maximum = 2},
@@ -325,6 +327,7 @@ PictureFeatures derive_picture_features(
         .partition_refinement = partition_refinement_ladder[p],
         .partition_none_skip = none_skip_ladder[p],
         .partition_rect_motion = rect_motion_ladder[p],
+        .temporal_reuse = temporal_reuse_ladder[p],
         .partition_none_stop = none_stop_ladder[p],
         .large_blocks = large_blocks_ladder[p],
         .ist_group_pruning = ist_group_pruning_ladder[p],

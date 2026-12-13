@@ -138,6 +138,9 @@ struct PictureFeatures {
     // square do not, try a rectangular split only for such a rectangle, and split a square only
     // toward one (HORZ when none does).
     uint8_t partition_rect_motion = 0;
+    // 1 seeds translations and narrows inter search for close matches with a history
+    // of skip. 2 also tests a single displacement before hierarchical motion search.
+    uint8_t temporal_reuse = 0;
     // 0 off; from 1 end the search after PARTITION_NONE of a block at least 32 wide and high
     // when the partition model (avm-enc partition MLP) scores NONE ahead of every other
     // partition by `level - 1` eighths of a logit, with separate intra and inter ladders.

@@ -13,6 +13,7 @@
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
 #include "Codec/temporal_filter.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -148,6 +149,7 @@ class ReferenceEntry {
     std::vector<SegmentCell> segments;
     // Shorter luma block sides on a 16x16 grid, published with the reconstruction.
     std::vector<uint8_t> partition_sides;
+    SkipHistory skip_history;
 
   private:
     std::atomic<bool> reconstruction_ready_ = false;

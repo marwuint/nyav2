@@ -4,6 +4,7 @@
 #include "Codec/motion_estimation.hpp"
 #include "Codec/scene_detection.hpp"
 #include "Codec/temporal_filter.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
@@ -422,16 +423,24 @@ class MotionEstimation final : public ParallelStage {
 
     void finish(PictureControl& picture) const override {
         picture.scroll.fill({});
-        if (picture.screen_content && picture.features.screen_scroll != 0) {
-            for (SourceReference const& ref : picture.lookahead_sources) {
+        bool const screen = picture.screen_content && picture.features.screen_scroll != 0;
+        bool const reuse = enabled_ && picture.features.temporal_reuse != 0 && !picture.scene_cut;
+        if (screen || reuse) {
+            for (size_t i = 0; i < picture.lookahead_sources.size(); ++i) {
+                auto const& ref = picture.lookahead_sources[i];
                 auto const& order = picture.plan.references;
                 auto const slot = std::ranges::find(order, ref.display_order) - order.begin();
                 NY_ASSERT(
                     std::cmp_less(slot, order.size())
                     && ref.picture->display_order == ref.display_order
                 );
-                picture.scroll[static_cast<size_t>(slot)] =
-                    screen_scroll(picture.source.plane(0), ref.picture->source.plane(0));
+                auto& seed = picture.scroll[static_cast<size_t>(slot)];
+                if (screen) {
+                    seed = screen_scroll(picture.source.plane(0), ref.picture->source.plane(0));
+                }
+                if (reuse && seed == FullpelMv{}) {
+                    seed = translation_seed(picture.tpl.blocks, static_cast<int>(i));
+                }
             }
         }
         picture.tpl.analysed = enabled_;

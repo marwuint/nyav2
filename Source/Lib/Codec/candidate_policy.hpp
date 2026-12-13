@@ -477,6 +477,7 @@ struct InterReference {
     bool searched = false;
     Mv centre{};
     uint32_t sad = 0;
+    bool stable = false;
 };
 
 // The `refine_count` of an inter answer: the vector predictors (DRL entries) of each reference

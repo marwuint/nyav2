@@ -1281,6 +1281,12 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     out.exact_count = speed.inter_exact_count;
     out.refine_count = speed.inter_predictor_count;
     out.exact_margin = speed.inter_exact_margin;
+    // The projected history applies to just this match. The regular inter
+    // search still scores its predictors, skip mode and the residual.
+    if (speed.temporal_reuse != 0 && !out.items.empty() && ranked.front().stable) {
+        out.items.resize(1);
+        out.exact_count = std::min<uint8_t>(out.exact_count, 2);
+    }
     return out;
 }
 

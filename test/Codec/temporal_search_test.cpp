@@ -195,6 +195,34 @@ void one_changed_cell_reopens_the_area() {
     CHECK(checked_value(motion.find(0, 48, 8, 8, 8)).match.cost == 0);
 }
 
+void only_the_best_reference_can_narrow_search() {
+    nyav2::DecisionPicture picture;
+    picture.speed.inter_reference_count = 3;
+    picture.speed.inter_exact_count = 5;
+    picture.speed.inter_predictor_count = 2;
+    nyav2::InterFeatures request;
+    request.block.picture = &picture;
+    request.references = {
+        {.ref = 0, .searched = true, .sad = 24},
+        {.ref = 1, .searched = true, .sad = 16, .stable = true},
+        {.ref = 2},
+    };
+    auto const answer = [&] {
+        return nyav2::PresetPolicy{}.inter_references(request);
+    };
+    CHECK(answer().items.size() == 3);
+    picture.speed.temporal_reuse = 1;
+    auto const limited = answer();
+    CHECK(limited.items.size() == 1);
+    CHECK(limited.items.front() == 1);
+    CHECK(limited.exact_count == 2);
+    CHECK(limited.refine_count == 2);
+    picture.speed.inter_exact_count = 1;
+    CHECK(answer().exact_count == 1);
+    request.references[0].sad = 12;
+    CHECK(answer().items.size() == 3);
+}
+
 } // namespace
 
 int main() {
@@ -202,6 +230,7 @@ int main() {
     translations_need_agreement();
     confidence_follows_the_reference();
     stale_or_incomplete_matches_fall_back();
+    only_the_best_reference_can_narrow_search();
     one_changed_cell_reopens_the_area();
     return check_result();
 }

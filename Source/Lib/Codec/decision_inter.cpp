@@ -1073,8 +1073,10 @@ void SuperblockSearch::estimate_motion() {
         buffers_.motion.clear();
         return;
     }
-    MotionEstimationPlan const plan =
+    MotionEstimationPlan plan =
         motion_estimation_plan(picture_.features, picture_.source_pyramid.levels());
+    PlaneRect const rect = sequence_.superblock_rect(0, sb_row_, sb_col_);
+    plan.depth = sequence_.bit_depth;
     // The nearest references first.
     MvPredFrame const& frame = inter_->prediction;
     auto const distance = [&](int ref) {
@@ -1095,13 +1097,23 @@ void SuperblockSearch::estimate_motion() {
             .ref = ref,
             .plane = plane,
             .pyramid = entry.reconstruction_pyramid().planes(plane),
+            .seed = picture_.features.temporal_reuse != 0
+                        ? picture_.scroll[static_cast<size_t>(ref)]
+                        : FullpelMv{},
+            .history = picture_.features.temporal_reuse >= 2 && !picture_.scene_cut
+                           ? &entry.skip_history
+                           : nullptr,
+            .global = picture_.features.temporal_reuse != 0 && !picture_.scene_cut
+                              && inter_->tools.global_motion[static_cast<size_t>(ref)]
+                          ? &frame.gm_params[static_cast<size_t>(ref)]
+                          : nullptr,
         });
     }
     Picture const& source = picture_.source;
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture_.source_pyramid.planes(search_plane(source, 0));
     buffers_.motion.estimate(
-        sequence_.superblock_rect(0, sb_row_, sb_col_),
+        rect,
         source.coded_plane(0),
         source_planes,
         references,
@@ -1193,7 +1205,8 @@ Mv SuperblockSearch::search_new_mv(
         }
     }
     FullpelMv const scroll = picture_.scroll[static_cast<size_t>(ref)];
-    if (picture_.screen_content && scroll != FullpelMv{}
+    // The sequence header may have disabled screen tools since lookahead.
+    if ((picture_.screen_content || picture_.features.temporal_reuse != 0) && scroll != FullpelMv{}
         && std::ranges::find(starts, scroll) == starts.end()) {
         starts.push_back(scroll);
     }
@@ -1323,6 +1336,20 @@ InterFeatures SuperblockSearch::reference_features(
             reference.sad = static_cast<uint32_t>(
                 std::min<MotionCost>(estimate->match.cost, std::numeric_limits<uint32_t>::max())
             );
+            if (picture_.features.temporal_reuse != 0 && !picture_.scene_cut) {
+                auto const& history = picture_.references[static_cast<size_t>(ref)]->skip_history;
+                reference.stable = history.stable(
+                    {
+                        .x = block.mi_col * 4,
+                        .y = block.mi_row * 4,
+                        .width = block_width(block.size),
+                        .height = block_height(block.size),
+                    },
+                    reference.centre,
+                    reference.sad,
+                    sequence_.bit_depth
+                );
+            }
         }
         out.references.push_back(reference);
     }
@@ -1393,11 +1420,21 @@ Mv SuperblockSearch::add_reference_candidates(
     for (Mv const mv : answered) {
         centres.push_back(fullpel(mv));
     }
+    // A verified, zero-error integer centre already predicts every luma
+    // sample. Keep the normal predictor and coding-rate competition.
+    auto const refine = [&](Mv pred, SubpelMemo* memo) {
+        if (motion.reference.stable && motion.reference.sad == 0
+            && is_precision_compliant(motion.reference.centre, inter_->tools.frame_precision)
+            && std::ranges::find(answered, motion.reference.centre) != answered.end()) {
+            return motion.reference.centre;
+        }
+        return search_new_mv(block, ref, pred, centres, memo);
+    };
     if (picture_.features.single_new_mv != 0 && predictors == 2 && drls == 2
         && centres.size() < max_motion_centres && inter_rates_) {
         auto const& stack = prediction.stack.candidates;
         centres.push_back(fullpel(stack[1].mv[0]));
-        Mv const refined = search_new_mv(block, ref, stack[0].mv[0], centres, nullptr);
+        Mv const refined = refine(stack[0].mv[0], nullptr);
         // Keep one NEWMV slot. The two predictors may code the result at
         // different rates or turn it into a NEARMV already in the list.
         auto const candidate = [&](uint8_t index) {
@@ -1429,7 +1466,7 @@ Mv SuperblockSearch::add_reference_candidates(
     Mv first{};
     for (int drl = 0; drl < drls; ++drl) {
         Mv const pred = prediction.stack.candidates[static_cast<size_t>(drl)].mv[0];
-        Mv const refined = search_new_mv(block, ref, pred, centres, drls > 1 ? &memo : nullptr);
+        Mv const refined = refine(pred, drls > 1 ? &memo : nullptr);
         if (drl == 0) {
             first = refined;
         }
