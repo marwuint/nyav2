@@ -2,6 +2,7 @@
 
 #include "Codec/picture_control.hpp"
 #include "Codec/rd_cost.hpp"
+#include "Codec/tpl.hpp"
 #include "Common/order_hint.hpp"
 #include "Inter/warp.hpp"
 
@@ -132,10 +133,17 @@ int corner(ConstPlaneView src, int x, int y) {
 // Match a small patch by SAD on a two-pixel grid then refine to full
 // and fractional pixels. Repeated textures need not give good matches,
 // since fitting rejects inconsistent vectors.
-std::optional<MotionMatch> match(ConstPlaneView src, ConstPlaneView ref, int x, int y) {
+std::optional<MotionMatch> match(
+    ConstPlaneView src,
+    ConstPlaneView ref,
+    int x,
+    int y,
+    std::optional<TplMv> seed = std::nullopt
+) {
+    constexpr int outside = std::numeric_limits<int>::max() / 4;
     auto const sad = [&](int dx, int dy) {
         if (x + dx < 3 || x + dx >= ref.width - 3 || y + dy < 3 || y + dy >= ref.height - 3) {
-            return std::numeric_limits<int>::max() / 4;
+            return outside;
         }
         int sum = 0;
         for (int j = -3; j <= 3; ++j) {
@@ -147,9 +155,9 @@ std::optional<MotionMatch> match(ConstPlaneView src, ConstPlaneView ref, int x, 
         }
         return sum;
     };
-    int u = 0;
-    int v = 0;
-    int best = sad(0, 0);
+    int u = seed ? seed->col : 0;
+    int v = seed ? seed->row : 0;
+    int best = sad(u, v);
     auto const search = [&](int cx, int cy, int radius, int step) {
         for (int dy = cy - radius; dy <= cy + radius; dy += step) {
             for (int dx = cx - radius; dx <= cx + radius; dx += step) {
@@ -162,15 +170,22 @@ std::optional<MotionMatch> match(ConstPlaneView src, ConstPlaneView ref, int x, 
             }
         }
     };
-    search(0, 0, 24, 2);
-    search(u, v, 2, 1);
+    if (seed) {
+        // Lookahead already located the patch on the source reference.
+        // Adjust locally for reconstruction and fractional displacement.
+        search(u, v, 1, 1);
+    } else {
+        search(0, 0, 24, 2);
+        search(u, v, 2, 1);
+    }
     auto const offset = [&](int neg, int pos) {
-        if (neg < best || pos < best || neg + pos == 2 * best) {
+        if ((seed && (best == 0 || neg == outside || pos == outside)) || neg < best || pos < best
+            || neg + pos == 2 * best) {
             return 0.0;
         }
         return 0.5 * (neg - pos) / (neg + pos - (2 * best));
     };
-    if (std::abs(u) > 24 || std::abs(v) > 24) {
+    if (best == outside || (!seed && (std::abs(u) > 24 || std::abs(v) > 24))) {
         return std::nullopt;
     }
     return MotionMatch{
@@ -210,6 +225,91 @@ Matches find_matches(ConstPlaneView src, ConstPlaneView ref) {
         }
     }
     return out;
+}
+
+// Keep at most one observation in each cell of the corner matcher's grid.
+// A detailed moving object should not outvote the rest of the picture just
+// because it supplies more good matches. Use complete 16x16 blocks only.
+[[nodiscard]] Matches lookahead_matches(
+    TplStats const& stats,
+    int64_t display_order,
+    ConstPlaneView src,
+    ConstPlaneView decoded
+) {
+    auto const found = std::ranges::find(stats.references, display_order);
+    if (!stats.analysed || found == stats.references.end()) {
+        return {};
+    }
+    auto const ref = found - stats.references.begin();
+    std::array<uint32_t, Matches::capacity()> gains{};
+
+    struct LocalMatch {
+        int x = 0;
+        int y = 0;
+        TplMv mv{};
+    };
+
+    std::array<LocalMatch, Matches::capacity()> cells{};
+    for (int row = 0; row < stats.height / tpl_block_side; ++row) {
+        int const y = row * tpl_block_side;
+        int const r = (y + (tpl_block_side / 2)) * match_rows / stats.height;
+        for (int col = 0; col < stats.width / tpl_block_side; ++col) {
+            int const index = (row * stats.cols) + col;
+            TplBlock const& block = stats.blocks[static_cast<size_t>(index)];
+            if (block.reference != ref || block.inter_cost > block.intra_cost / 2) {
+                continue;
+            }
+            int const x = col * tpl_block_side;
+            int const c = (x + (tpl_block_side / 2)) * match_columns / stats.width;
+            int const slot = (r * match_columns) + c;
+            auto const at = static_cast<size_t>(slot);
+            uint32_t const gain = block.intra_cost - block.inter_cost;
+            if (gain > gains[at]) {
+                gains[at] = gain;
+                cells[at] =
+                    {.x = x + (tpl_block_side / 2), .y = y + (tpl_block_side / 2), .mv = block.mv};
+            }
+        }
+    }
+    Matches out;
+    for (size_t i = 0; i < gains.size(); ++i) {
+        if (gains[i] != 0) {
+            auto const& cell = cells[i];
+            if (auto const refined = match(src, decoded, cell.x, cell.y, cell.mv)) {
+                out.push_back(*refined);
+            }
+        }
+    }
+    return out;
+}
+
+// Support for the quantized model, using the same 1.5 pixel radius as RANSAC.
+// A local object or a narrow strip is insufficient evidence to skip matching.
+[[nodiscard]] int distributed_inliers(
+    GlobalMotionModel const& model,
+    std::span<MotionMatch const> matches,
+    int width,
+    int height
+) {
+    auto const& p = model.params;
+    constexpr double unit = 1.0 / warpedmodel_one;
+    Transform const transform{
+        .tx = p[0] * unit,
+        .ty = p[1] * unit,
+        .a = (p[2] * unit) - 1.0,
+        .b = p[3] * unit,
+        .c = p[4] * unit,
+        .d = (p[5] * unit) - 1.0,
+    };
+    int count = 0;
+    std::array<bool, 4> quadrants{};
+    for (auto const& point : matches) {
+        if (transform.residual(point) <= 2.25) {
+            ++count;
+            quadrants[(point.y * 2 >= height ? 2U : 0U) + (point.x * 2 >= width ? 1U : 0U)] = true;
+        }
+    }
+    return std::ranges::count(quadrants, true) >= 3 ? count : 0;
 }
 
 // Evaluate on a regular grid of pixels independent of the selected corners.
@@ -327,12 +427,12 @@ GlobalMotionModel estimate_global_motion(
     ConstPlaneView src,
     ConstPlaneView ref,
     int64_t rdmult,
-    int overhead
+    int overhead,
+    GlobalMotionHints hints
 ) {
     if (src.width < 32 || src.height < 32) {
         return {};
     }
-    auto const matches = find_matches(src, ref);
     auto const cost = [&](GlobalMotionModel const& model, int bits) {
         return rd_cost(
             rdmult,
@@ -341,19 +441,38 @@ GlobalMotionModel estimate_global_motion(
         );
     };
     GlobalMotionModel best;
-    RdCost const identity = cost(best, 0);
-    RdCost limit = identity - (identity / 20);
-    for (auto const type : {GlobalMotionType::RotZoom, GlobalMotionType::Affine}) {
-        auto const model = fit_global_motion(matches, type);
-        if (model.type == GlobalMotionType::Identity) {
-            continue;
+    std::optional<RdCost> limit;
+    bool supported = false;
+    auto const consider = [&](std::span<MotionMatch const> matches, bool local) {
+        for (auto const type : {GlobalMotionType::RotZoom, GlobalMotionType::Affine}) {
+            auto const model = fit_global_motion(matches, type);
+            if (model.type == GlobalMotionType::Identity || model == best) {
+                continue;
+            }
+            int const inliers =
+                local ? distributed_inliers(model, matches, src.width, src.height) : 0;
+            if (local && inliers < 8) {
+                continue;
+            }
+            if (!limit) {
+                RdCost const identity = cost({}, 0);
+                limit = identity - (identity / 20);
+            }
+            // The frame overhead includes is_global for every eligible reference.
+            RdCost const score = cost(model, global_motion_bits(model) - 1 + overhead);
+            if (score < *limit) {
+                best = model;
+                *limit = score;
+                supported = inliers >= 24 && std::cmp_greater_equal(2 * inliers, matches.size());
+            }
         }
-        // The frame overhead includes is_global for every eligible reference.
-        RdCost const score = cost(model, global_motion_bits(model) - 1 + overhead);
-        if (score < limit) {
-            best = model;
-            limit = score;
-        }
+    };
+    auto const* stats = hints.lookahead;
+    if (stats != nullptr && stats->width == src.width && stats->height == src.height) {
+        consider(lookahead_matches(*stats, hints.display_order, src, ref), true);
+    }
+    if (!hints.replace || !supported) {
+        consider(find_matches(src, ref), false);
     }
     return best;
 }
@@ -380,7 +499,14 @@ void choose_global_motion(PictureControl& picture) {
             picture.source.coded_plane(0),
             picture.references[i]->reconstruction().coded_plane(0),
             picture.rdmult,
-            overhead
+            overhead,
+            {
+                .lookahead = picture.features.temporal_reuse != 0 && !picture.scene_cut
+                                 ? &picture.tpl
+                                 : nullptr,
+                .display_order = picture.references[i]->display_order,
+                .replace = picture.features.temporal_reuse >= 2,
+            }
         );
         if (params.models[i].type != GlobalMotionType::Identity) {
             used = true;

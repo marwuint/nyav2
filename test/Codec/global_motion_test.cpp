@@ -1,7 +1,9 @@
 #include "Codec/global_motion.hpp"
 #include "Codec/reference_manager.hpp"
+#include "Codec/tpl.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -101,6 +103,97 @@ void save_mixed_motion() {
     CHECK(saved.at(1, 5).mv[1].col == 8);
 }
 
+// A pan beyond the corner matcher's 24 pixel radius plus zoom or shear.
+// The lookahead reference is second in display-order storage. Outliers
+// represent a moving foreground and can never supply the model by themselves.
+void lookahead_deformation(GlobalMotionType type) {
+    constexpr int width = 256;
+    constexpr int height = 192;
+    constexpr int side = tpl_block_side;
+    std::array<Sample, area(width, height)> src{};
+    std::array<Sample, area(width, height)> ref{};
+    uint32_t random = 17;
+    for (auto& sample : ref) {
+        random = (random * 1664525U) + 1013904223U;
+        sample = static_cast<Sample>(random >> 22U);
+    }
+    bool const shear = type == GlobalMotionType::Affine;
+    TplStats stats;
+    stats.width = width;
+    stats.height = height;
+    stats.cols = width / side;
+    stats.rows = height / side;
+    stats.references = {22, 7};
+    stats.analysed = true;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            int const dx = 32 + ((shear ? y : x) / side);
+            int const dy = shear ? 0 : y / side;
+            int const u = std::min(x + dx, width - 1);
+            int const v = std::min(y + dy, height - 1);
+            src[area(width, y) + static_cast<size_t>(x)] =
+                ref[area(width, v) + static_cast<size_t>(u)];
+            if (x % side == 0 && y % side == 0) {
+                bool const outside = x + dx + side > width || y + dy + side > height;
+                bool const outlier = stats.blocks.size() % 7 == 0;
+                stats.blocks.push_back({
+                    .intra_cost = 300,
+                    .inter_cost = outside ? 300U : 10U,
+                    .mv =
+                        {
+                            .row = static_cast<int16_t>(dy),
+                            .col = static_cast<int16_t>(outlier ? -80 : dx),
+                        },
+                    .reference = 1,
+                });
+            }
+        }
+    }
+    ConstPlaneView const s(src.data(), width, width, height);
+    ConstPlaneView const r(ref.data(), width, width, height);
+    auto const ordinary = estimate_global_motion(s, r, 1024, 3);
+    auto const estimate = [&](int64_t order, bool replace) {
+        return estimate_global_motion(
+            s,
+            r,
+            1024,
+            3,
+            {.lookahead = &stats, .display_order = order, .replace = replace}
+        );
+    };
+    CHECK(estimate(22, true) == ordinary);
+    CHECK(estimate(12, true) == ordinary);
+    auto const model = estimate(7, true);
+    CHECK(model != ordinary);
+    CHECK(model.type == type);
+    CHECK(model.params[0] == 63 * (gm_params_one / 2));
+    CHECK(model.params[2] == gm_params_one + (shear ? 0 : gm_params_one / side));
+    CHECK(model.params[3] == (shear ? gm_params_one / side : 0));
+    CHECK(model.params[5] == model.params[2]);
+    CHECK(estimate(7, false) == model);
+    // The full-resolution reconstruction can veto even a well-supported fit.
+    CHECK(
+        estimate_global_motion(
+            r,
+            r,
+            1024,
+            3,
+            {.lookahead = &stats, .display_order = 7, .replace = true}
+        )
+            .type
+        == GlobalMotionType::Identity
+    );
+    stats.analysed = false;
+    CHECK(estimate(7, true) == ordinary);
+    stats.analysed = true;
+    for (size_t i = 0; i < stats.blocks.size(); ++i) {
+        if (i >= stats.blocks.size() / 2) {
+            stats.blocks[i].reference = 0;
+        }
+    }
+    CHECK(estimate(7, true) == ordinary);
+}
+
 void image_fit() {
     constexpr int width = 192;
     constexpr int height = 128;
@@ -132,6 +225,8 @@ void image_fit() {
 int main() {
     fit_with_outliers(GlobalMotionType::RotZoom);
     fit_with_outliers(GlobalMotionType::Affine);
+    lookahead_deformation(GlobalMotionType::RotZoom);
+    lookahead_deformation(GlobalMotionType::Affine);
     save_mixed_motion();
     image_fit();
     return check_result();
