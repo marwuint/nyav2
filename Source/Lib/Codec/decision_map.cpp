@@ -326,6 +326,20 @@ bool MapPolicy::stop_after_none(
     return fallback_->stop_after_none(features, none);
 }
 
+bool MapPolicy::try_partition(
+    PartitionFeatures const& features,
+    PartitionProgress const& progress,
+    PartitionType next
+) const {
+    // A recorded answer lists what the recorded search tried.
+    DecisionMap const* const map = usable_map(features.block.picture);
+    if (map != nullptr
+        && map->find(block_key(DecisionKind::Partition, features.block.rect)) != nullptr) {
+        return true;
+    }
+    return fallback_->try_partition(features, progress, next);
+}
+
 LumaModeCandidates MapPolicy::luma_modes(LumaModeFeatures const& features) const {
     DecisionMap const* const map = usable_map(features.block.picture);
     if (map == nullptr) {
