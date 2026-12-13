@@ -303,6 +303,11 @@ using GridMatches = std::inplace_vector<FullpelMatch, max_grid_blocks>;
     cols >= 1 && rows >= 1 && cols <= 16 && rows <= 16
 );
 
+// Aligned squares followed by the two orientations of 32x16 and 64x32, each in raster order.
+[[nodiscard]] GridBlocks partition_grid_blocks(int cols, int rows) NY_PRE(
+    cols >= 1 && rows >= 1 && cols <= 8 && rows <= 8
+);
+
 // For each block in `blocks`, the vector of least SAD over the plan, as if `fullpel_search`
 // had run once per block with no rate term. Horizontally adjacent vectors are scored together
 // by `sad_grid_row`; each block still takes the first vector of least SAD. `area.source` is a

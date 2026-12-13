@@ -331,6 +331,10 @@ void square_search_matches_sums(std::mt19937& rng) {
         auto blocks = nyav2::aligned_grid_blocks(8, 8, false);
         auto reversed = blocks;
         std::ranges::reverse(reversed);
+        auto const partitions = nyav2::partition_grid_blocks(8, 8);
+        CHECK(partitions.size() == 85 + 20);
+        auto reversed_partitions = partitions;
+        std::ranges::reverse(reversed_partitions);
         Block source(64, 64);
         Block const flat(128, 128);
         for (int trial = 0; trial < 16; ++trial) {
@@ -361,6 +365,13 @@ void square_search_matches_sums(std::mt19937& rng) {
                     kernels
                 );
                 CHECK(std::ranges::equal(lookahead, std::span(want).subspan(64, 16)));
+                auto expected =
+                    nyav2::multi_size_search(area, candidate, plan, reversed_partitions, kernels);
+                std::ranges::reverse(expected);
+                auto const actual =
+                    nyav2::multi_size_search(area, candidate, plan, partitions, kernels);
+                CHECK(actual == expected);
+                CHECK(std::ranges::equal(std::span(actual).first(want.size()), want));
             }
         }
     }

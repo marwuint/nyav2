@@ -222,26 +222,40 @@ FullpelMatch fullpel_search(
     return best.match;
 }
 
+namespace {
+
+void add_grid_blocks(GridBlocks& blocks, int cols, int rows, int width, int height) {
+    for (int r = 0; r + height <= rows; r += height) {
+        for (int c = 0; c + width <= cols; c += width) {
+            blocks.push_back({
+                .col = static_cast<uint8_t>(c),
+                .row = static_cast<uint8_t>(r),
+                .cols = static_cast<uint8_t>(width),
+                .rows = static_cast<uint8_t>(height),
+            });
+        }
+    }
+}
+
+} // namespace
+
 GridBlocks aligned_grid_blocks(int const cols, int const rows, bool const halves) {
     GridBlocks blocks;
-    auto const add = [&](int size_cols, int size_rows) {
-        for (int r = 0; r + size_rows <= rows; r += size_rows) {
-            for (int c = 0; c + size_cols <= cols; c += size_cols) {
-                blocks.push_back({
-                    .col = static_cast<uint8_t>(c),
-                    .row = static_cast<uint8_t>(r),
-                    .cols = static_cast<uint8_t>(size_cols),
-                    .rows = static_cast<uint8_t>(size_rows),
-                });
-            }
-        }
-    };
     for (int side = 1; side <= 16; side *= 2) {
         if (halves && side >= 2) {
-            add(side, side / 2);
-            add(side / 2, side);
+            add_grid_blocks(blocks, cols, rows, side, side / 2);
+            add_grid_blocks(blocks, cols, rows, side / 2, side);
         }
-        add(side, side);
+        add_grid_blocks(blocks, cols, rows, side, side);
+    }
+    return blocks;
+}
+
+GridBlocks partition_grid_blocks(int const cols, int const rows) {
+    GridBlocks blocks = aligned_grid_blocks(cols, rows, false);
+    for (int const side : {4, 8}) {
+        add_grid_blocks(blocks, cols, rows, side, side / 2);
+        add_grid_blocks(blocks, cols, rows, side / 2, side);
     }
     return blocks;
 }
@@ -252,8 +266,10 @@ namespace {
 // svt_ext_eight_sad_calculation_32x32_64x64_c, in raster order at each size.
 // 4096 differences of 65535 fit uint32_t. Alternate rows share one positive weight, applied
 // only to the winners.
+template<bool rectangles>
 struct SquareSearch {
-    static constexpr size_t count = 64 + 16 + 4 + 1;
+    static constexpr size_t squares = 64 + 16 + 4 + 1;
+    static constexpr size_t count = squares + (rectangles ? 16 + 4 : 0);
     std::array<uint32_t, count> costs{};
     std::array<FullpelMv, count> vectors{};
 
@@ -285,6 +301,18 @@ struct SquareSearch {
     template<size_t Side, size_t Offset = 0>
     void consider(FullpelMv const mv, uint32_t const* grid) {
         update<Side, Offset>(mv, grid);
+        if constexpr (rectangles && (Side == 4 || Side == 2)) {
+            // Pair adjacent children at this vector before taking minima. The first
+            // half holds wide blocks and the second tall ones, as in partition_grid_blocks.
+            constexpr size_t pairs = Side * Side / 2;
+            std::array<uint32_t, 2 * pairs> halves{};
+            for (size_t i = 0; i < pairs; ++i) {
+                size_t const top = ((i / Side) * 2 * Side) + (i % Side);
+                halves[i] = grid[2 * i] + grid[(2 * i) + 1];
+                halves[pairs + i] = grid[top] + grid[top + Side];
+            }
+            update<Side, squares + (Side == 4 ? 0 : 16)>(mv, halves.data());
+        }
         if constexpr (Side > 1) {
             auto const parent = parent_sads<Side>(grid);
             consider<Side / 2, Offset + (Side * Side)>(mv, parent.data());
@@ -326,9 +354,8 @@ struct GridSums {
     }
 };
 
-} // namespace
-
-GridMatches multi_size_search(
+template<bool rectangles>
+GridMatches search_grid(
     SearchBlock const area,
     SearchPlane const ref,
     FullpelPlan const& plan,
@@ -359,21 +386,21 @@ GridMatches multi_size_search(
     GridSums sums;
     static GridBlocks const aligned = aligned_grid_blocks(8, 8, false);
     bool const full = cols == 8 && rows == 8;
-    bool const squares = full && std::ranges::equal(blocks, aligned);
+    bool const squares = rectangles || (full && std::ranges::equal(blocks, aligned));
     bool const only_16 = full && std::ranges::equal(blocks, std::span(aligned).subspan(64, 16));
-    SquareSearch search{};
+    SquareSearch<rectangles> search{};
     search.costs.fill(UINT32_MAX);
     bool any = false;
     int const cell_count = cols * rows;
     auto const consider = [&](FullpelMv const mv, std::span<uint32_t const> grid) {
         any = true;
         if (squares) {
-            search.consider<8>(mv, grid.data());
+            search.template consider<8>(mv, grid.data());
             return;
         }
         if (only_16) {
-            auto const parent = SquareSearch::parent_sads<8>(grid.data());
-            search.update<4>(mv, parent.data());
+            auto const parent = SquareSearch<false>::parent_sads<8>(grid.data());
+            search.template update<4>(mv, parent.data());
             return;
         }
         sums.build(grid, cols, rows);
@@ -432,6 +459,25 @@ GridMatches multi_size_search(
         }
     }
     return best;
+}
+
+} // namespace
+
+GridMatches multi_size_search(
+    SearchBlock const area,
+    SearchPlane const ref,
+    FullpelPlan const& plan,
+    std::span<GridBlock const> const blocks,
+    MotionSearchKernels const& kernels
+) {
+    if (blocks.size() == SquareSearch<true>::count && area.source.width == 64
+        && area.source.height == 64) {
+        static GridBlocks const partition = partition_grid_blocks(8, 8);
+        if (std::ranges::equal(blocks, partition)) {
+            return search_grid<true>(area, ref, plan, blocks, kernels);
+        }
+    }
+    return search_grid<false>(area, ref, plan, blocks, kernels);
 }
 
 MotionPyramid MotionPyramid::create(
