@@ -260,6 +260,8 @@ Without hardening, GCC 17 reports `-Wnull-dereference` and `-Warray-bounds` on t
 
 `tools/bench.py` is the runner. It wraps each encode in `perf stat -e instructions:u,cycles:u`. Instructions repeat for a deterministic encoder. Cycles are the number to compare across encoders. CPU time moves with the clock, and the clock moves with the load, so time ratios come from one batch. `tools/cores.py` claims one physical core, both SMT threads, with a lock under `$XDG_RUNTIME_DIR/nyav2-cores-<uid>`. `--cpu auto` leaves the last three cores free. `AV2_BENCH_CORES` changes how many cores a batch may claim.
 
+`tools/stage_profile.py` splits an encode's instructions by stage, for this encoder and for SVT-AV1 run with `--lp 1`: `record` samples with call chains (AMD IBS where the machine has it, since plain instruction sampling charges a stalled caller), `compare` prints two recordings side by side scaled to their `perf stat` totals, and `calls` counts calls of named functions exactly with hardware breakpoints. Record one encode at a time, from a release build with frame pointers (`tools/builds.py setup release DIR --option=-Dcpp_args=-fno-omit-frame-pointer --option=-Ddebug=true`). The stage rules are regular expressions over function names in the script; a stack none of them matches is reported as "Everything else".
+
 Reference encoders, from a checkout next to this one:
 
 ```sh
