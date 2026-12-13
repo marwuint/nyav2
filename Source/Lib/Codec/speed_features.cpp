@@ -44,8 +44,8 @@ constexpr Ladder<uint8_t> intra_rank_pruning_ladder{   0,   0,   0,   0,   0,   
 constexpr Ladder<uint8_t> none_stop_ladder{            0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   1};
 constexpr Ladder<uint8_t> inter_pic_none_stop_ladder{  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
 // The model is fitted to the partition rules of preset 8, which presets 6 and 7 share.
-constexpr Ladder<uint8_t> partition_model_ladder{      0,   0,   0,   0,   0,   0,   3,   3,   3,   0,   0,   0,   0,   0};
-constexpr Ladder<uint8_t> inter_pic_partition_model_ladder{0, 0,   0,   0,   0,   0,   5,   5,   5,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> partition_model_ladder{      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+constexpr Ladder<uint8_t> inter_pic_partition_model_ladder{0, 0,   0,   0,   0,   0,   3,   3,   3,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> angle_delta_ladder{          2,   2,   2,   2,   2,   1,   1,   1,   1,   0,   0,   0,   0,   0};
 constexpr Ladder<uint8_t> gradient_pruning_ladder{     0,   0,   0,   1,   1,   1,   1,   2,   2,   2,   2,   3,   3,   3};
 constexpr Ladder<uint8_t> luma_exact_ladder{         255, 255,  16,  12,  10,   8,   6,   4,   4,   3,   3,   2,   2,   1};

@@ -134,7 +134,7 @@ void model_rules_spare_the_slow_presets() {
             }
             // The partition model is fitted to the partition rules of presets 6 to 8.
             bool const fitted = preset >= 6 && preset <= 8;
-            CHECK(set.partition_model == (!fitted ? 0 : traits.is_intra ? 3 : 5));
+            CHECK(set.partition_model == (fitted && !traits.is_intra ? 3 : 0));
         }
     }
 }

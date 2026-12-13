@@ -491,6 +491,11 @@ void a_divided_picture_takes_wedges() {
         config.decisions.feature_overrides.push_back(
             {.field = &nyav2::PictureFeatures::intra_luma_refine_count, .level = 1}
         );
+        // And on the partitions tried: with the partition model on the inter pictures, the
+        // wedge picture also costs more.
+        config.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::partition_model, .level = 0}
+        );
         std::vector<PictureDecisions> const pictures =
             encode(config, 3, [](int frame, int plane, int x, int y) {
                 // The line runs from 5/8 of the top edge to 3/8 of the bottom edge.

@@ -16,7 +16,7 @@ There is one model for intra pictures and one for inter pictures. Each has 56 in
 
 The model prunes after the preset's rules. A partition that a preset rule removed is never tried, and the preset's exits after NONE still apply.
 
-The ladder turns the model on at presets 6 to 8: level 3 on intra pictures and level 5 on inter pictures. The labels come from preset 8, whose partition rules presets 6 and 7 share. Presets 9 and up use other rules (one binary split per square on intra pictures, among others), and the model fitted to preset 8 loses more there than it saves. Those presets need labels of their own.
+The ladder turns the model on at presets 6 to 8, at level 3 on inter pictures only. Higher levels and the intra model save more on most clips, but a held-out animation clip with a fast pan loses more than 1.5% in SSIMULACRA2 with them: its key pictures hold most of its bits, and its inter pictures predict poorly from references coded with larger blocks. Use `--speed-feature partition_model@inter=5` and `--speed-feature partition_model@intra=3` to try the faster setting. The labels come from preset 8, whose partition rules presets 6 and 7 share. Presets 9 and up use other rules (one binary split per square on intra pictures, among others), and the model fitted to preset 8 loses more there than it saves. Those presets need labels of their own.
 
 ## Pipeline
 
