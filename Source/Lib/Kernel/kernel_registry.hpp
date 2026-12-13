@@ -26,6 +26,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .residual_abs_sum = residual_abs_sum,
     .downsample_2x2 = downsample_2x2,
     .sad_row_16 = sad_row_16,
+    .cell_bounds = cell_bounds,
     .sad_grid = sad_grid,
     .sad_grid_row = sad_grid_row,
     .dequantize_block = dequantize_block,

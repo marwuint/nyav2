@@ -517,6 +517,64 @@ void hierarchical_matches_window(std::mt19937& rng) {
     }
 }
 
+// The coarsest level's bound only skips vectors that cannot be kept: with the cell sums taken
+// away every vector is scored, and the matches and their order are the same. Noise leaves the
+// bound little to skip, a smooth picture nearly everything, and seeds near the edge clip the
+// windows.
+void bound_changes_no_match(std::mt19937& rng) {
+    for (Texture const texture : {Texture::Smooth, Texture::Noise}) {
+        for (BitDepth const depth : depths) {
+            Picture const ref = make_picture(320, 256, depth, texture, rng);
+            Picture const cur = moved_picture(ref, {.row = 9, .col = -14});
+            nyav2::MotionPyramid ref_pyramid =
+                nyav2::MotionPyramid::create(320, 256, 3, test_border);
+            nyav2::MotionPyramid cur_pyramid =
+                nyav2::MotionPyramid::create(320, 256, 3, test_border);
+            ref_pyramid.build(ref.coded_plane(0), kernels);
+            cur_pyramid.build(cur.coded_plane(0), kernels);
+            auto const cur_planes = cur_pyramid.planes(nyav2::search_plane(cur, 0));
+            auto const bounded = ref_pyramid.planes(nyav2::search_plane(ref, 0));
+            CHECK(bounded.back().cell_sums != nullptr);
+            auto plain = bounded;
+            plain.back().cell_sums = nullptr;
+            std::array const seeds{
+                FullpelMv{},
+                FullpelMv{.row = 30, .col = -60},
+                FullpelMv{.row = -300, .col = 400},
+            };
+            std::array const radii{
+                SearchRadius{.x = 19, .y = 13},
+                SearchRadius{.x = 2, .y = 2},
+                SearchRadius{.x = 1, .y = 1},
+            };
+            for (int keep = 1; keep <= nyav2::max_hierarchical_keep; ++keep) {
+                for (int y = 0; y + 64 <= 256; y += 64) {
+                    for (int x = 0; x + 64 <= 320; x += 64) {
+                        for (size_t count = 1; count <= seeds.size(); ++count) {
+                            nyav2::HierarchicalPlan const plan{
+                                .seeds = std::span{seeds}.first(count),
+                                .radii = radii,
+                                .keep = keep,
+                            };
+                            nyav2::SearchRect const area{.x = x, .y = y, .width = 64, .height = 64};
+                            auto const want =
+                                nyav2::hierarchical_search(area, cur_planes, plain, plan, kernels);
+                            auto const got = nyav2::hierarchical_search(
+                                area,
+                                cur_planes,
+                                bounded,
+                                plan,
+                                kernels
+                            );
+                            CHECK(std::ranges::equal(want, got));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // A seed is scaled to the nearest sample of a coarse level: a seed at the planted vector, with
 // no search above level 0, lands within one sample of it when the vector is not 2 mod 4
 // (here -21 = 4 * -5 - 1 and 37 = 4 * 9 + 1; flooring would land 3 samples off in rows).
@@ -1361,6 +1419,7 @@ int main() {
     hierarchical_finds_planted(rng);
     hierarchical_seed_is_rounded(rng);
     hierarchical_matches_window(rng);
+    bound_changes_no_match(rng);
     pattern_finds_planted(rng);
     pattern_never_worse_than_starts(rng);
     subpel_finds_planted(rng);

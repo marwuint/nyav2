@@ -26,6 +26,7 @@ constexpr KernelTable avx2_table = [] {
     table.residual_abs_sum = avx2::residual_abs_sum;
     table.downsample_2x2 = avx2::downsample_2x2;
     table.sad_row_16 = avx2::sad_row_16;
+    table.cell_bounds = avx2::cell_bounds;
     table.sad_grid = avx2::sad_grid;
     table.sad_grid_row = avx2::sad_grid_row;
     table.dequantize_block = avx2::dequantize_block;

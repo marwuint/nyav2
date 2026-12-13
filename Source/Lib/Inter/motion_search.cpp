@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -173,6 +174,34 @@ MotionCost no_rate(Mv /*mv*/) {
 }
 
 } // namespace
+
+uint32_t cell_bounds(
+    ConstPlaneView const sums,
+    std::span<uint16_t const, 16> const source,
+    uint32_t const limit,
+    std::span<uint16_t, 16> const bounds
+) {
+    std::array<uint32_t, 16> total{};
+    for (int cell = 0; cell < bound_cells * bound_cells; ++cell) {
+        Sample const* const row = sums.subview(
+                                          (cell % bound_cells) * cell_sum_side,
+                                          (cell / bound_cells) * cell_sum_side,
+                                          16,
+                                          1
+        )
+                                      .data;
+        int32_t const own = source[static_cast<size_t>(cell)];
+        for (size_t p = 0; p < total.size(); ++p) {
+            total[p] += static_cast<uint32_t>(std::abs(int32_t{row[p]} - own));
+        }
+    }
+    uint32_t below = 0;
+    for (size_t p = 0; p < total.size(); ++p) {
+        bounds[p] = static_cast<uint16_t>(std::min<uint32_t>(total[p], 0xffff));
+        below |= static_cast<uint32_t>(bounds[p] < limit) << p;
+    }
+    return below;
+}
 
 void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads) {
     for (int p = 0; p < 16; ++p) {
@@ -502,6 +531,17 @@ MotionPyramid MotionPyramid::create(
             std::abort();
         }
         data.pages = std::move(*pages);
+        if (level == levels - 1) {
+            std::optional<ZeroedPages> sums = ZeroedPages::allocate(
+                (static_cast<size_t>(data.stride())
+                 * static_cast<size_t>(data.height + (2 * data.border)) * sizeof(uint16_t))
+                + (16 * sizeof(uint16_t))
+            );
+            if (!sums) {
+                std::abort();
+            }
+            data.sums = std::move(*sums);
+        }
     }
     return pyramid;
 }
@@ -526,6 +566,24 @@ void extend_plane(PlaneView const padded, int const border) {
     }
 }
 
+// The sum of the 4x4 samples at every position of `padded` that has them all, at its stride.
+// Sixteen samples of twelve bits fit sixteen bits.
+void sum_cells(ConstPlaneView const padded, uint16_t* const sums) {
+    constexpr int side = cell_sum_side;
+    int const width = padded.width - side + 1;
+    for (int y = 0; y + side <= padded.height; ++y) {
+        uint16_t* const out = sums + (y * padded.stride);
+        std::fill_n(out, width, uint16_t{0});
+        for (int dy = 0; dy < side; ++dy) {
+            Sample const* const row = padded.data + ((y + dy) * padded.stride);
+            for (int x = 0; x < width; ++x) {
+                out[x] =
+                    static_cast<uint16_t>(out[x] + row[x] + row[x + 1] + row[x + 2] + row[x + 3]);
+            }
+        }
+    }
+}
+
 } // namespace
 
 void MotionPyramid::build(ConstPlaneView const luma, MotionSearchKernels const& kernels) {
@@ -541,6 +599,9 @@ void MotionPyramid::build(ConstPlaneView const luma, MotionSearchKernels const& 
         PlaneView const coded = padded.subview(data.border, data.border, data.width, data.height);
         kernels.downsample_2x2(above, coded);
         extend_plane(padded, data.border);
+        if (data.sums.data() != nullptr) {
+            sum_cells(padded, data.cell_sums());
+        }
         above = coded;
     }
 }
@@ -560,6 +621,7 @@ std::inplace_vector<SearchPlane, max_pyramid_levels> MotionPyramid::planes(
             ),
             .border_x = data.border,
             .border_y = data.border,
+            .cell_sums = data.cell_sums(),
         });
     }
     return out;
@@ -597,10 +659,163 @@ class KeptMatches {
         return matches_;
     }
 
+    // An offer of this cost or more changes nothing.
+    [[nodiscard]] MotionCost limit() const {
+        return matches_.size() == keep_ ? matches_.back().cost : ~MotionCost{0};
+    }
+
   private:
     size_t keep_;
     HierarchicalMatches matches_;
 };
+
+// A lower bound of the SAD of a 16x16 block from sums of its sixteen 4x4 cells. Over one cell
+// the sum of |a - b| is at least |sum a - sum b| (the triangle inequality), and the SAD is the
+// sum over the cells. A vector whose bound reaches the cost of the last kept vector has a SAD
+// that reaches it too, and `KeptMatches::offer` would have refused it.
+struct CellBound {
+    static constexpr int span = 16;
+
+    std::array<uint16_t, static_cast<size_t>(bound_cells) * bound_cells> source{};
+    // The reference's sums, and the block's position in them for the zero vector.
+    ConstPlaneView sums;
+    int x = 0;
+    int y = 0;
+    // A SAD of this much or more cannot be kept: enough vectors of the scan are known to cost
+    // less.
+    MotionCost known = ~MotionCost{0};
+
+    CellBound(SearchBlock const& block, SearchPlane const& ref)
+        : sums(ref.cell_sums, ref.padded.stride, ref.padded.width + span, ref.padded.height)
+        , x(block.x + ref.border_x)
+        , y(block.y + ref.border_y) {
+        for (int cy = 0; cy < bound_cells; ++cy) {
+            for (int cx = 0; cx < bound_cells; ++cx) {
+                uint32_t sum = 0;
+                for (int dy = 0; dy < cell_sum_side; ++dy) {
+                    std::span<Sample const> const row = block.source.row((cy * cell_sum_side) + dy);
+                    for (int dx = 0; dx < cell_sum_side; ++dx) {
+                        int const column = (cx * cell_sum_side) + dx;
+                        sum += row[static_cast<size_t>(column)];
+                    }
+                }
+                int const cell = (cy * bound_cells) + cx;
+                source[static_cast<size_t>(cell)] = static_cast<uint16_t>(sum);
+            }
+        }
+    }
+
+    // The bounds of the first `count` of the sixteen vectors of one row from (`row`, `col`),
+    // and a bit for each that is below `limit`. Those past the end of a row of the plane are
+    // read from the next row, and mean nothing.
+    [[nodiscard]] uint32_t measure(
+        MotionSearchKernels const& kernels,
+        int32_t const row,
+        int32_t const col,
+        int const count,
+        MotionCost const limit,
+        std::span<uint16_t, span> const bounds
+    ) const {
+        constexpr int reach = (bound_cells - 1) * cell_sum_side;
+        uint32_t const below = kernels.cell_bounds(
+            sums.subview(x + col, y + row, span + reach, reach + 1),
+            source,
+            static_cast<uint32_t>(std::min<MotionCost>(limit, 0x10000)),
+            bounds
+        );
+        return below & ((1U << static_cast<unsigned>(count)) - 1U);
+    }
+};
+
+[[nodiscard]] bool has_cell_bound(SearchBlock const& block, SearchPlane const& ref, SadRows rows) {
+    return ref.cell_sums != nullptr && rows == SadRows::All && block.source.width == 16
+           && block.source.height == 16;
+}
+
+// The vectors of one row whose bound allows them a place among the kept, scored one at a time
+// where they are few.
+void score_bounded_row(
+    FullpelEvaluator const& evaluate,
+    CellBound const& bound,
+    KeptMatches& kept,
+    int32_t const row,
+    int32_t col,
+    int32_t const end
+) {
+    constexpr int span = CellBound::span;
+    // Above this many, one kernel call for all sixteen costs less than a SAD each.
+    constexpr int single_limit = 8;
+    SearchBlock const& block = evaluate.block;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<uint16_t, span> bounds;
+    for (; col < end; col += span) {
+        int const n = std::min(end - col, span);
+        uint32_t open = bound.measure(
+            evaluate.kernels,
+            row,
+            col,
+            n,
+            std::min(bound.known, kept.limit()),
+            bounds
+        );
+        if (n == span && std::popcount(open) > single_limit) {
+            ConstPlaneView const ref =
+                padded_region(evaluate.ref, block.x + col, block.y + row, 31, span);
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+            [[gnu::uninitialized]] std::array<uint32_t, span> sads;
+            evaluate.kernels.sad_row_16(block.source, ref, sads);
+            for (int p = 0; p < span; ++p) {
+                kept.offer({
+                    .mv = {.row = row, .col = col + p},
+                    .cost = sads[static_cast<size_t>(p)],
+                });
+            }
+            continue;
+        }
+        for (; open != 0; open &= open - 1) {
+            int const p = std::countr_zero(open);
+            if (bounds[static_cast<size_t>(p)] < kept.limit()) {
+                kept.offer(evaluate({.row = row, .col = col + p}));
+            }
+        }
+    }
+}
+
+// The cost enough vectors of `window` are known to stay under: the SADs of the `keep` vectors
+// of least bound. Every vector of the window is scored or was scored for an earlier window, so
+// a SAD above the largest of these is not among the `keep` least.
+[[nodiscard]] MotionCost probe_window(
+    FullpelEvaluator const& evaluate,
+    CellBound const& bound,
+    ClippedWindow const window,
+    int const keep
+) {
+    constexpr int span = CellBound::span;
+    KeptMatches likely(keep);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<uint16_t, span> bounds;
+    for (int32_t row = window.top; row <= window.bottom; ++row) {
+        for (int32_t col = window.left; col <= window.right; col += span) {
+            int const n = std::min(window.right + 1 - col, span);
+            uint32_t low = bound.measure(evaluate.kernels, row, col, n, likely.limit(), bounds);
+            for (; low != 0; low &= low - 1) {
+                int const p = std::countr_zero(low);
+                likely.offer({
+                    .mv = {.row = row, .col = col + p},
+                    .cost = bounds[static_cast<size_t>(p)],
+                });
+            }
+        }
+    }
+    if (std::cmp_less(likely.matches().size(), keep)) {
+        return ~MotionCost{0};
+    }
+    MotionCost worst = 0;
+    for (FullpelMatch const& probe : likely.matches()) {
+        worst = std::max(worst, evaluate(probe.mv).cost);
+    }
+    return worst + 1;
+}
 
 // Score adjacent positions together as in svt_sad_loop_kernel. Each grid
 // covers the whole block, so its cell sum is the hierarchical SAD.
@@ -695,14 +910,27 @@ HierarchicalMatches hierarchical_search(
         SearchRadius const radius = plan.radii[static_cast<size_t>(coarsest - level)];
         KeptMatches kept(plan.keep);
         WindowScan scan;
+        // The widest windows are the coarsest level's.
+        std::optional<CellBound> bound;
+        if (level == coarsest && has_cell_bound(block, ref, plan.rows)) {
+            bound.emplace(block, ref);
+        }
         auto const search_around = [&](FullpelMv const centre) {
             ClippedWindow const window = clip_window({.centre = centre, .radius = radius}, bounds);
             if (window.left > window.right || window.top > window.bottom) {
                 kept.offer(evaluate(clamp_to(bounds, centre)));
                 return;
             }
+            if (bound) {
+                bound->known =
+                    std::min(bound->known, probe_window(evaluate, *bound, window, plan.keep));
+            }
             scan.scan(window, [&](int32_t row, int32_t col, int32_t end) {
-                score_row(evaluate, kept, row, col, end);
+                if (bound) {
+                    score_bounded_row(evaluate, *bound, kept, row, col, end);
+                } else {
+                    score_row(evaluate, kept, row, col, end);
+                }
             });
         };
         if (level == coarsest) {
