@@ -74,14 +74,22 @@ The training clips are from BVI-AOM, UVG and the Xiph collection. BVI-AOM is lic
 
 ### Measurements
 
-Eight clips of 48 pictures at QPs 105, 125, 145 and 165 with one thread, against the same preset with no partition model (`--speed-feature partition_model=0`). The instructions are the encoder's. A negative BD-rate means fewer bits at equal quality. The intervals are 90% bootstrap intervals over the clips.
+Eight clips of 48 pictures at QPs 105, 125, 145 and 165 with one thread, against the same preset before the nets: the integer model at level 3 on inter pictures at presets 6 to 8, and no partition model from preset 9 on. The instructions are the encoder's. A negative BD-rate means fewer bits at equal quality. The intervals are 90% bootstrap intervals over the clips.
 
 | Preset | Instructions | SSIMULACRA2 BD-rate | PSNR-Y BD-rate |
 |---|---|---|---|
-| 6 | −44.08% | +0.10% [−0.98, +1.23] | +0.54% |
-| 8 | −24.33% [−29.44, −16.45] | −3.29% [−4.55, −2.03] | −2.40% |
+| 6 | −35.28% [−40.74, −23.60] | −0.29% [−1.38, +0.85] | +0.17% [−0.28, +0.60] |
+| 7 | −32.41% [−37.91, −22.02] | −1.03% [−2.00, +0.09] | +0.02% [−0.53, +0.54] |
+| 8 | −19.36% [−22.77, −14.41] | −3.67% [−5.09, −2.26] | −2.63% [−3.65, −1.62] |
+| 9 | −13.23% [−19.30, −5.58] | −3.88% [−7.09, −1.09] | −3.06% [−4.38, −1.68] |
+| 10 | −12.57% [−17.79, −5.71] | −3.93% [−6.53, −1.47] | −1.94% [−2.65, −1.13] |
+| 11 | −19.06% [−26.73, −7.64] | +1.75% [−1.56, +5.10] | +7.07% [+1.75, +12.80] |
+| 12 | −18.93% [−26.44, −8.15] | +2.49% [+0.39, +4.94] | +7.28% [+1.94, +12.79] |
+| 13 | −17.90% [−25.19, −6.92] | −0.46% [−4.39, +3.50] | +2.77% [−2.27, +7.69] |
 
-Presets 7 and 9 to 13 use the same nets and levels and were not measured when this was written. The labels come from preset 8, and presets 9 and up have other partition rules, so expect less there.
+Presets 6 to 10 are faster at equal or better quality. Presets 11 to 13 are faster too, but presets 11 and 12 lose about 7% in PSNR-Y, and preset 12 loses 2.5% in SSIMULACRA2. The labels come from preset 8, and these levels were chosen at presets 6 and 8.
+
+Against the same preset with no partition model (`--speed-feature partition_model=0`), preset 6 takes 45.04% fewer instructions at +0.10% [−0.98, +1.23] in SSIMULACRA2, and preset 8 takes 25.31% fewer at −3.29% [−4.55, −2.03].
 
 ## Pipeline
 
