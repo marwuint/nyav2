@@ -303,7 +303,8 @@ struct CdefSearchInput {
     // The candidates of luma and of chroma. Entry 0 of each is {0, 0}, no filtering.
     std::span<CdefStrengthPair const> luma;
     std::span<CdefStrengthPair const> chroma;
-    // 1 measures every 8x8 block, 2 the blocks of a checkerboard, for half the work.
+    // One 8x8 block in this many is measured: 1 every block, 2 a checkerboard, 4 every fourth
+    // block of a row, shifted by two from row to row.
     int block_step = 1;
 };
 
@@ -336,7 +337,7 @@ struct CdefSearchInput {
             && (input.chroma.empty() || input.chroma.front() != CdefStrengthPair{}))) {
         return false;
     }
-    if (input.block_step != 1 && input.block_step != 2) {
+    if (input.block_step != 1 && input.block_step != 2 && input.block_step != 4) {
         return false;
     }
     if (input.mi.size() != static_cast<size_t>(p.mi_rows) * static_cast<size_t>(p.mi_cols)

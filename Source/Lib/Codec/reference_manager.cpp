@@ -374,13 +374,34 @@ void save_motion_field(SequenceControl const& sequence, PictureControl const& pi
     SavedMotionField& field = picture.reference->motion_field();
     auto& sides = picture.reference->partition_sides;
     sides.clear();
-    if (picture.plan.is_reference && picture.features.partition_refinement != 0) {
+    // The sides are read by the refinement rule and by a joint partition net, whatever the
+    // level of the rule.
+    bool const sides_read =
+        picture.features.partition_refinement != 0 || sequence.asks_partition_net();
+    bool const save_sides = picture.plan.is_reference && sides_read;
+    bool const save_history = picture.plan.is_reference && picture.features.temporal_reuse != 0
+                              && !picture.is_intra() && !picture.scene_cut;
+    auto& history = picture.reference->skip_history;
+    history.reset(save_history ? sequence.width : 0, save_history ? sequence.height : 0);
+    if (save_sides || save_history) {
         for (int y = 0; y < sequence.mi_rows; y += 4) {
             for (int x = 0; x < sequence.mi_cols; x += 4) {
                 auto const* info = picture.coding->mode_info.find(PlaneGroup::Luma, y, x);
                 NY_ASSERT(info != nullptr);
-                int const side = std::min(block_width(info->size), block_height(info->size));
-                sides.push_back(static_cast<uint8_t>(side));
+                int const w = block_width(info->size);
+                int const h = block_height(info->size);
+                if (save_sides) {
+                    sides.push_back(static_cast<uint8_t>(std::min(w, h)));
+                }
+                int const ref{info->ref_frame[0]};
+                if (save_history && info->is_inter && ref >= 0
+                    && std::cmp_less(ref, picture.references.size())
+                    && info->ref_frame[1] == no_ref_frame && (info->mi_col * 4) + w >= (x + 4) * 4
+                    && (info->mi_row * 4) + h >= (y + 4) * 4) {
+                    auto const& previous =
+                        picture.references[static_cast<size_t>(ref)]->skip_history;
+                    history.update(x * 4, y * 4, previous, info->mv[0], info->skip);
+                }
             }
         }
     }

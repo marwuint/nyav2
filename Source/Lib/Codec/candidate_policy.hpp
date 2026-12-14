@@ -46,6 +46,8 @@ struct FilterLevels {
 struct DecisionMap;
 class LearnedModels;
 struct LearnedScratch;
+class PartitionNets;
+struct PartitionNetScratch;
 
 // The `exact_count` that lets every candidate reach the exact stage.
 inline constexpr uint8_t all_candidates = 255;
@@ -278,7 +280,15 @@ struct LearnedRuntime {
     LearnedModels const* models = nullptr;
     NnKernels kernels = nn_kernels_scalar;
     LearnedScratch* scratch = nullptr;
+    // The joint partition nets (Codec/partition_net.hpp) and the asking thread's buffers for
+    // them.
+    PartitionNets const* nets = nullptr;
+    PartitionNetScratch* net_scratch = nullptr;
 };
+
+// How many inputs of the picture a joint partition net has beside the inputs of the integer
+// model (Codec/partition_net.hpp).
+inline constexpr size_t partition_net_picture_inputs = 18;
 
 // What every decision of one picture shares.
 struct DecisionPicture {
@@ -289,11 +299,14 @@ struct DecisionPicture {
     // feature at level 0 does.
     LearnedRuntime learned{};
     bool inter_picture = false;
+    bool screen_content = false;
     int qindex = 0;
     BitDepth bit_depth = BitDepth::Eight;
     ChromaFormat format = ChromaFormat::Yuv420;
     int mi_rows = 0;
     int mi_cols = 0;
+    // The picture's inputs of a joint partition net, zero where none is asked.
+    std::array<int32_t, partition_net_picture_inputs> net_picture{};
 };
 
 // The bin of the edge orientation a directional mode predicts along.
@@ -355,6 +368,13 @@ struct SquareMotion {
     int16_t col = 0;
 };
 
+// Sum of the two independently matched halves in each direction. Within a
+// half the 8x8 SADs must all come from the same reference and vector.
+struct SplitMotion {
+    uint32_t horizontal = no_motion_sad;
+    uint32_t vertical = no_motion_sad;
+};
+
 // The slot of the aligned square of `side` (8 to 64) at (x, y) samples from the area's top-left
 // corner.
 [[nodiscard]] constexpr size_t motion_square_slot(int side, int x, int y) NY_PRE(
@@ -368,6 +388,16 @@ struct SquareMotion {
     int const per_row = 64 / side;
     return first + static_cast<size_t>(((y / side) * per_row) + (x / side));
 }
+
+// Source statistics of a block that the partition model reads besides `BlockFeatures::luma`.
+struct PartitionSource {
+    // Luma variance per sample of the block's quadrants in raster order; the block's own where
+    // the statistics grid cannot resolve a quadrant.
+    std::array<uint32_t, 4> quadrant_variance{};
+    // Luma samples of the block inside the picture.
+    int samples = 0;
+    bool screen_content = false;
+};
 
 struct PartitionFeatures {
     BlockFeatures block;
@@ -385,10 +415,38 @@ struct PartitionFeatures {
     // 64x64 area holding the block and for each aligned square in it (`motion_square_slot`).
     // Empty otherwise.
     std::span<SquareMotion const> motion;
+    // For an aligned 32 or 64 square or either of its halves.
+    SplitMotion splits{};
     // Short side at the same origin in the nearest coded reference, or 0 without one.
     int colocated_side = 0;
     int temporal_layer = 0;
     int64_t sad_lambda_q8 = 0;
+    // Filled where the picture asks the partition model or records its training rows.
+    PartitionSource source{};
+};
+
+// What the search of a block knows before it tries its next partition.
+struct PartitionProgress {
+    // PARTITION_NONE, when it was tried and can be coded (`none_cost` below `infeasible_cost`).
+    RdCost none_cost = infeasible_cost;
+    bool none_has_coefficients = false;
+    bool none_skip = false;
+    bool none_inter = false;
+    int none_eob_sum = 0;
+    // Luma reconstruction SSE of PARTITION_NONE in the block's four quadrants.
+    std::array<int64_t, 4> none_sse{};
+    // The partitions of several blocks tried so far, and the best partition so far with its
+    // cost: `Invalid` and `infeasible_cost` before any can be coded.
+    int splits_tried = 0;
+    PartitionType best = PartitionType::Invalid;
+    RdCost best_cost = infeasible_cost;
+    // Of the best partition's blocks, how many are split again.
+    int best_children_split = 0;
+    // The partitions the search tries at the block unless the policy leaves them out.
+    PartitionSet proposed{};
+    // The partition model's inputs that stay the same for the block
+    // (`partition_static_features`), where the search has computed them.
+    std::span<int32_t const> static_inputs;
 };
 
 // PARTITION_NONE of a block as the search coded it.
@@ -398,6 +456,8 @@ struct PartitionNoneResult {
     bool has_coefficients = false;
     // Sum of luma EOBs, an upper bound on the number of nonzero coefficients.
     int eob_sum = 0;
+    // The chosen inter motion projects into blocks of at least this size.
+    bool projected_whole = false;
     // Luma reconstruction SSE in each 8x8 quadrant, on request only.
     std::optional<std::function_ref<std::array<int64_t, 4>()>> quadrant_errors = std::nullopt;
 };
@@ -477,6 +537,7 @@ struct InterReference {
     bool searched = false;
     Mv centre{};
     uint32_t sad = 0;
+    bool stable = false;
 };
 
 // The `refine_count` of an inter answer: the vector predictors (DRL entries) of each reference
@@ -686,6 +747,17 @@ class CandidatePolicy {
         PartitionFeatures const& features,
         PartitionNoneResult const& none
     ) const = 0;
+
+    // Asked before each partition of `partitions`' answer, with the same features: false leaves
+    // `next` out. The search still tries it when nothing else can be coded.
+    [[nodiscard]] virtual bool try_partition(
+        PartitionFeatures const& /*features*/,
+        PartitionProgress const& /*progress*/,
+        PartitionType /*next*/
+    ) const {
+        return true;
+    }
+
     [[nodiscard]] virtual LumaModeCandidates luma_modes(LumaModeFeatures const& features) const = 0;
     [[nodiscard]] virtual ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features
@@ -770,6 +842,11 @@ class PresetPolicy final : public CandidatePolicy {
     [[nodiscard]] bool stop_after_none(
         PartitionFeatures const& features,
         PartitionNoneResult const& none
+    ) const override;
+    [[nodiscard]] bool try_partition(
+        PartitionFeatures const& features,
+        PartitionProgress const& progress,
+        PartitionType next
     ) const override;
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
     [[nodiscard]] ChromaModeCandidates chroma_modes(

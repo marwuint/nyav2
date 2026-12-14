@@ -124,6 +124,8 @@ struct RdoqResult {
     CoeffRate rate;
     // sum(((coeff - dqcoeff) << log_scale)^2).
     int64_t distortion = 0;
+    // The same distortion with all levels zero, for comparison with a later search.
+    int64_t zero_distortion = 0;
     // rd_cost(rdmult, rate.total(), distortion).
     int64_t cost = 0;
     RdoqChoice choice = RdoqChoice::Rounding;
@@ -237,6 +239,10 @@ struct RdoqKnown {
     // evaluate it again.
     std::optional<int64_t> rounding;
     RdoqFacts facts = RdoqFacts::Compute;
+    // With the rounded levels and their zero distortion, a search reaching those same
+    // levels may return Rounding on the tie. The levels must be separate from the output.
+    std::span<Coeff const> levels;
+    int64_t zero_distortion = 0;
 };
 
 // Reverse scan, without TCQ. Contexts are exact for levels already chosen, not for those still

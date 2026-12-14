@@ -25,6 +25,8 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -202,6 +204,65 @@ void nn_conv_row(
     for (; x < outputs; ++x) {
         out[x] += dot(in + (x * step), taps.data(), taps.size());
     }
+}
+
+// The sums of the scalar kernel in four registers: register r holds sums 8r to 8r + 7. After the
+// steps of 32 values, register r takes values 8r to 8r + 7 of what is left, under a mask that
+// ends with the row.
+float nn_dot_f32(std::span<float const> a, std::span<float const> b) {
+    alignas(32) static constexpr std::array<int32_t, 16> ends{
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    };
+    float const* const pa = a.data();
+    float const* const pb = b.data();
+    size_t const n = a.size();
+    size_t i = 0;
+    __m256 s0 = _mm256_setzero_ps();
+    __m256 s1 = _mm256_setzero_ps();
+    __m256 s2 = _mm256_setzero_ps();
+    __m256 s3 = _mm256_setzero_ps();
+    for (; i + 32 <= n; i += 32) {
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(pa + i), _mm256_loadu_ps(pb + i), s0);
+        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(pa + i + 8), _mm256_loadu_ps(pb + i + 8), s1);
+        s2 = _mm256_fmadd_ps(_mm256_loadu_ps(pa + i + 16), _mm256_loadu_ps(pb + i + 16), s2);
+        s3 = _mm256_fmadd_ps(_mm256_loadu_ps(pa + i + 24), _mm256_loadu_ps(pb + i + 24), s3);
+    }
+    auto const rest = [&](size_t block, __m256 sum) {
+        size_t const from = std::min(i + (8 * block), n);
+        size_t const count = std::min<size_t>(n - from, 8);
+        __m256i const mask = yy_loadu_256(ends.data() + (8 - count));
+        return _mm256_fmadd_ps(
+            _mm256_maskload_ps(pa + from, mask),
+            _mm256_maskload_ps(pb + from, mask),
+            sum
+        );
+    };
+    if (i < n) {
+        s0 = rest(0, s0);
+        s1 = rest(1, s1);
+        s2 = rest(2, s2);
+        s3 = rest(3, s3);
+    }
+    __m256 const sum = _mm256_add_ps(_mm256_add_ps(s0, s2), _mm256_add_ps(s1, s3));
+    __m128 lanes = _mm_add_ps(_mm256_castps256_ps128(sum), _mm256_extractf128_ps(sum, 1));
+    lanes = _mm_add_ps(lanes, _mm_movehl_ps(lanes, lanes));
+    lanes = _mm_add_ss(lanes, _mm_shuffle_ps(lanes, lanes, 1));
+    return _mm_cvtss_f32(lanes);
 }
 
 } // namespace nyav2::avx2

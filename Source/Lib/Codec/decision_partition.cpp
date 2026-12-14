@@ -1,6 +1,8 @@
 #include "Codec/decision_search.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Common/search_census.hpp"
 
+#include <chrono>
 #include <cstdlib>
 
 // Shifts here work on non-negative block coordinates, subsampling and costs, where the signed
@@ -177,6 +179,173 @@ void log_partitions(
     return answer;
 }
 
+// The training row of one block (Codec/search_labels.hpp).
+struct PartitionLabel {
+    struct Node {
+        int64_t display_order = 0;
+        bool inter_picture = false;
+        bool decides = false;
+        int qindex = 0;
+        int depth = 0;
+    };
+
+    std::array<int64_t, partition_model_types.size()> costs{-1, -1, -1, -1};
+    // What each partition's search took after the ones before it, whose blocks it finds
+    // searched, and how much of that a search bounded by the best of those would have spent.
+    std::array<int64_t, partition_model_types.size()> nanoseconds{};
+    std::array<int64_t, partition_model_types.size()> bounded_nanoseconds{};
+    std::array<int32_t, partition_progress_inputs> last_inputs{};
+    int last_slot = -1;
+    bool preset_stops = false;
+
+    void add(
+        PartitionType partition,
+        RdCost total,
+        std::chrono::nanoseconds taken,
+        std::chrono::nanoseconds bounded
+    ) {
+        int const slot = partition_model_slot(partition);
+        if (slot < 0) {
+            return;
+        }
+        auto const at = static_cast<size_t>(slot);
+        costs[at] = total < infeasible_cost ? total : -2;
+        nanoseconds[at] = taken.count();
+        bounded_nanoseconds[at] =
+            partition == PartitionType::None ? taken.count() : bounded.count();
+    }
+
+    void before_last(
+        BlockSize size,
+        int64_t rdmult,
+        PartitionProgress const& progress,
+        PartitionType last
+    ) {
+        last_slot = partition_model_slot(last);
+        if (last_slot >= 0) {
+            partition_progress_features(size, rdmult, progress, last, last_inputs);
+        }
+    }
+
+    void write(
+        std::vector<int64_t>& rows,
+        Node const& node,
+        PartitionFeatures const& features,
+        PartitionProgress const& progress
+    ) const {
+        BlockRect const& rect = features.block.rect;
+        rows.append_range(
+            std::array<int64_t, partition_label_meta>{
+                node.display_order,
+                int64_t{rect.mi_col} * 4,
+                int64_t{rect.mi_row} * 4,
+                block_width(rect.size),
+                block_height(rect.size),
+                (node.inter_picture ? 1 : 0) + (node.decides ? 2 : 0) + (preset_stops ? 4 : 0),
+                features.temporal_layer,
+                node.qindex,
+                features.rdmult,
+                node.depth,
+                features.rect_depth,
+            }
+        );
+        std::array<int32_t, partition_static_inputs> inputs{};
+        partition_static_features(features, inputs);
+        rows.append_range(inputs);
+        bool const has_none = progress.none_cost < infeasible_cost;
+        rows.append_range(
+            std::array<int64_t, partition_label_none>{
+                has_none && progress.none_has_coefficients ? 1 : 0,
+                has_none ? progress.none_eob_sum : 0,
+                has_none && progress.none_skip ? 1 : 0,
+                has_none && progress.none_inter ? 1 : 0,
+                progress.none_sse[0],
+                progress.none_sse[1],
+                progress.none_sse[2],
+                progress.none_sse[3],
+            }
+        );
+        rows.append_range(costs);
+        rows.append_range(nanoseconds);
+        rows.append_range(bounded_nanoseconds);
+        rows.append_range(last_inputs);
+        rows.push_back(last_slot);
+    }
+};
+
+// What the search of one block tells the partition model, and its training row.
+struct PartitionWatch {
+    bool asks;
+    bool labelling;
+    PartitionProgress progress{};
+    std::array<int32_t, partition_static_inputs> static_inputs{};
+    PartitionLabel label{};
+    std::chrono::steady_clock::time_point started;
+    std::chrono::nanoseconds bounded{};
+
+    PartitionWatch(bool asks_model, bool writes_row)
+        : asks(asks_model)
+        , labelling(writes_row) {}
+
+    // What stays the same while the block's partitions are tried, for a model that is asked.
+    void prepare(PartitionFeatures const& features, auto const& candidates) {
+        if (!asks) {
+            return;
+        }
+        partition_static_features(features, static_inputs);
+        progress.static_inputs = static_inputs;
+        for (PartitionType const partition : candidates) {
+            progress.proposed.insert(partition);
+        }
+    }
+
+    void start() {
+        bounded = {};
+        if (labelling) {
+            started = std::chrono::steady_clock::now();
+        }
+    }
+
+    // After `partition` cost `total`: `errors` gives the quadrant errors of a coded
+    // PARTITION_NONE, and `split_again` how many blocks of a new best are split again.
+    void tried(
+        PartitionType partition,
+        RdCost total,
+        auto const& leaf,
+        bool improved,
+        auto const& errors,
+        auto const& split_again
+    ) {
+        if (labelling) {
+            label.add(partition, total, std::chrono::steady_clock::now() - started, bounded);
+        }
+        if (!asks && !labelling) {
+            return;
+        }
+        if (partition != PartitionType::None) {
+            ++progress.splits_tried;
+        } else if (total < infeasible_cost) {
+            progress.none_cost = total;
+            progress.none_has_coefficients = leaf.has_coefficients;
+            progress.none_skip = leaf.leaf.skip;
+            progress.none_inter = leaf.leaf.is_inter;
+            progress.none_eob_sum = leaf.leaf.luma_tx.eob_sum;
+            progress.none_sse = errors();
+        }
+        if (improved) {
+            progress.best = partition;
+            progress.best_cost = total;
+            progress.best_children_split = partition == PartitionType::None ? 0 : split_again();
+        }
+    }
+};
+
+// `answer` with the partitions the search tried, in its order.
+PartitionCandidates only_tried(PartitionCandidates answer, std::span<PartitionType const> tried) {
+    answer.items.assign(tried.begin(), tried.end());
+    return answer;
+}
+
 } // namespace
 
 RdCost SuperblockSearch::search_leaf(PartitionBlock const& block, RdCost bound, LeafOutcome& out) {
@@ -300,7 +469,15 @@ PartitionBlock SuperblockSearch::child(
     return out;
 }
 
-PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) const {
+PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) {
+    // All blocks searched here carry their own chroma and share the root's
+    // tree and region. Away from the picture edge only the size matters.
+    auto& interior = interior_partitions_[to_index(block.size)];
+    bool const coded = is_coded_block(partition_picture_, block);
+    if (coded && interior.size() != 0) {
+        return interior;
+    }
+
     PartitionSet allowed = partition_allowed(partition_picture_, block);
     PartitionType const inferred = inferred_partition(partition_picture_, block);
     if (inferred != PartitionType::Invalid) {
@@ -308,8 +485,7 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
         allowed.insert(inferred);
     } else if (
         sequence_.sdp != 0 && inter_ == nullptr && partition_picture_.ss_y == 0
-        && block_width(block.size) <= 64 && block_height(block.size) <= 64
-        && !is_coded_block(partition_picture_, block)
+        && block_width(block.size) <= 64 && block_height(block.size) <= 64 && !coded
     ) {
         // At a partial 4:2:2 or 4:4:4 edge a chroma merge may cross the
         // frame, and the chroma tree cannot follow luma down to four.
@@ -324,8 +500,7 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
             continue;
         }
         if (partition == PartitionType::None) {
-            if (is_coded_block(partition_picture_, block)
-                && (!large_block(block.size) || allow_large_blocks(picture_.features))) {
+            if (coded && (!large_block(block.size) || allow_large_blocks(picture_.features))) {
                 legal.insert(partition);
             }
             continue;
@@ -340,15 +515,55 @@ PartitionSet SuperblockSearch::legal_partitions(PartitionBlock const& block) con
             legal.insert(partition);
         }
     }
+    if (coded) {
+        interior = legal;
+    }
     return legal;
 }
+
+namespace {
+
+[[nodiscard]] SplitMotion measure_splits(
+    SuperblockMotion const& motion,
+    int refs,
+    int x,
+    int y,
+    int side
+) {
+    auto const halves = [&](int width, int height) {
+        uint32_t total = 0;
+        for (int i = 0; i < 2; ++i) {
+            uint32_t best = no_motion_sad;
+            for (int ref = 0; ref < refs; ++ref) {
+                auto const match = motion.find_rectangle(
+                    ref,
+                    x + (i * (side - width)),
+                    y + (i * (side - height)),
+                    width,
+                    height
+                );
+                if (match && match->cost < best) {
+                    best = static_cast<uint32_t>(match->cost);
+                }
+            }
+            if (best == no_motion_sad) {
+                return no_motion_sad;
+            }
+            total += best;
+        }
+        return total;
+    };
+    return {.horizontal = halves(side, side / 2), .vertical = halves(side / 2, side)};
+}
+
+} // namespace
 
 void SuperblockSearch::gather_area_motion() {
     has_area_motion_ = picture_.features.motion_search_level != 0;
     if (!has_area_motion_) {
         return;
     }
-    if (picture_.features.partition_refinement != 0) {
+    if (picture_.features.partition_refinement != 0 || tracks_partitions()) {
         if (auto const* nearest = nearest_reference(picture_)) {
             reference_sides_ = nearest->partition_sides;
         }
@@ -382,26 +597,23 @@ void SuperblockSearch::gather_area_motion() {
                             };
                         }
                     }
-                    squares[motion_square_slot(side, x, y)] = best;
+                    size_t const slot = motion_square_slot(side, x, y);
+                    squares[slot] = best;
+                    if (side >= 32 && buffers_.motion.has_rectangles()) {
+                        buffers_.split_motion[static_cast<size_t>(area)][slot] =
+                            best.sad == no_motion_sad ? SplitMotion{}
+                                                      : measure_splits(
+                                                            buffers_.motion,
+                                                            inter_->tools.num_total_refs,
+                                                            x0 + x,
+                                                            y0 + y,
+                                                            side
+                                                        );
+                    }
                 }
             }
         }
     }
-}
-
-std::span<SquareMotion const> SuperblockSearch::area_motion(PartitionBlock const& block) const {
-    if (!has_area_motion_ || block_width(block.size) > motion_area_side
-        || block_height(block.size) > motion_area_side) {
-        return {};
-    }
-    constexpr int area_mi = motion_area_side / 4;
-    int const areas_per_row = std::max(1, sb_mi() / area_mi);
-    int const area = (((block.mi_row - root_.mi_row) / area_mi) * areas_per_row)
-                     + ((block.mi_col - root_.mi_col) / area_mi);
-    return std::span<SquareMotion const>{buffers_.area_motion}.subspan(
-        static_cast<size_t>(area) * motion_square_count,
-        motion_square_count
-    );
 }
 
 PartitionFeatures SuperblockSearch::partition_features(
@@ -410,6 +622,30 @@ PartitionFeatures SuperblockSearch::partition_features(
     int depth,
     int rect_depth
 ) const {
+    std::span<SquareMotion const> motion;
+    SplitMotion splits;
+    int const w = block_width(block.size);
+    int const h = block_height(block.size);
+    int const side = std::max(w, h);
+    if (has_area_motion_ && side <= motion_area_side) {
+        constexpr int area_mi = motion_area_side / 4;
+        int const areas_per_row = std::max(1, sb_mi() / area_mi);
+        int const index = (((block.mi_row - root_.mi_row) / area_mi) * areas_per_row)
+                          + ((block.mi_col - root_.mi_col) / area_mi);
+        auto const area = static_cast<size_t>(index);
+        motion = std::span{buffers_.area_motion}.subspan(
+            area * motion_square_count,
+            motion_square_count
+        );
+        if (buffers_.motion.has_rectangles() && (side == 64 || side == 32)
+            && (w == h || std::min(w, h) == side / 2)) {
+            int const x = (block.mi_col * 4) % motion_area_side;
+            int const y = (block.mi_row * 4) % motion_area_side;
+            if (x % w == 0 && y % h == 0) {
+                splits = buffers_.split_motion[area][motion_square_slot(side, x, y)];
+            }
+        }
+    }
     int colocated = 0;
     if (!reference_sides_.empty()) {
         auto const stride = static_cast<size_t>((sequence_.mi_cols + 3) / 4);
@@ -423,11 +659,83 @@ PartitionFeatures SuperblockSearch::partition_features(
         .depth = depth,
         .rect_depth = rect_depth,
         .rdmult = rdmult_,
-        .motion = area_motion(block),
+        .motion = motion,
+        .splits = splits,
         .colocated_side = colocated,
         .temporal_layer = picture_.temporal_layer,
         .sad_lambda_q8 = satd_multiplier_,
+        .source = tracks_partitions() ? partition_source(block) : PartitionSource{},
     };
+}
+
+bool SuperblockSearch::tracks_partitions() const {
+    return labels_ != nullptr || picture_.features.partition_model != 0;
+}
+
+PartitionSource SuperblockSearch::partition_source(PartitionBlock const& block) const {
+    int const rows = std::min(block_height_mi(block.size), sequence_.mi_rows - block.mi_row);
+    int const cols = std::min(block_width_mi(block.size), sequence_.mi_cols - block.mi_col);
+    PartitionSource out{
+        .samples = rows * cols * 16,
+        .screen_content = picture_.screen_content,
+    };
+    uint32_t const whole = statistics(block).variance;
+    out.quadrant_variance.fill(whole);
+    // The sums resolve whole chroma units.
+    int const half_rows = block_height_mi(block.size) / 2;
+    int const half_cols = block_width_mi(block.size) / 2;
+    if (half_rows < 1 || half_cols < 1 || (half_rows & partition_picture_.ss_y) != 0
+        || (half_cols & partition_picture_.ss_x) != 0) {
+        return out;
+    }
+    BlockSize const half = subsize(PartitionType::Horz, block.size);
+    BlockSize const quarter =
+        is_valid(half) ? subsize(PartitionType::Vert, half) : BlockSize::Invalid;
+    if (!is_valid(quarter)) {
+        return out;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        PartitionBlock part = block;
+        part.size = quarter;
+        part.mi_row = block.mi_row + (static_cast<int>(i / 2) * half_rows);
+        part.mi_col = block.mi_col + (static_cast<int>(i % 2) * half_cols);
+        if (inside(part)) {
+            out.quadrant_variance[i] = statistics(part).variance;
+        }
+    }
+    return out;
+}
+
+std::array<int64_t, 4> SuperblockSearch::quadrant_errors(PartitionBlock const& block) const {
+    std::array<int64_t, 4> out{};
+    auto const src = std::as_const(picture_.source).coded_plane(0);
+    auto const recon = std::as_const(*picture_.reconstruction).coded_plane(0);
+    int const half_w = block_width(block.size) / 2;
+    int const half_h = block_height(block.size) / 2;
+    for (size_t i = 0; i < out.size(); ++i) {
+        int const x = (block.mi_col * 4) + (static_cast<int>(i % 2) * half_w);
+        int const y = (block.mi_row * 4) + (static_cast<int>(i / 2) * half_h);
+        int const w = std::min(half_w, src.width - x);
+        int const h = std::min(half_h, src.height - y);
+        if (w > 0 && h > 0) {
+            out[i] = sequence_.kernels->sse(src.subview(x, y, w, h), recon.subview(x, y, w, h));
+        }
+    }
+    return out;
+}
+
+int SuperblockSearch::split_children(PartitionBlock const& block, PartitionType partition) const {
+    int split = 0;
+    size_t const parts = partition_children(partition, block.size).size();
+    for (size_t i = 0; i < parts; ++i) {
+        PartitionBlock const part = child(block, partition, i);
+        if (!inside(part)) {
+            continue;
+        }
+        CacheNode const* const node = cached(part);
+        split += node != nullptr && node->partition != PartitionType::None ? 1 : 0;
+    }
+    return split;
 }
 
 bool SuperblockSearch::stop_after_none(
@@ -453,6 +761,31 @@ bool SuperblockSearch::stop_after_none(
         .has_coefficients = leaf.has_coefficients,
         .eob_sum = leaf.leaf.luma_tx.eob_sum,
     };
+    auto const& choice = leaf.leaf.inter;
+    int const side = block_width(block.size);
+    if (picture_.features.partition_refinement >= 4 && leaf.leaf.is_inter && !picture_.scene_cut
+        && !picture_.screen_content && !features.motion.empty()
+        && (block.size == BlockSize::Block16x16 || block.size == BlockSize::Block32x32)
+        && choice.motion == MotionMode::Simple && !choice.intra) {
+        SearchRect const
+            rect{.x = block.mi_col * 4, .y = block.mi_row * 4, .width = side, .height = side};
+        auto const supports = [&](size_t list) {
+            auto const ref = choice.refs[list];
+            if (ref < 0 || std::cmp_greater_equal(ref, picture_.references.size())) {
+                return false;
+            }
+            auto const& entry = picture_.references[static_cast<size_t>(ref)];
+            return entry
+                   && projected_partition_support(
+                       entry->partition_sides,
+                       sequence_.width,
+                       sequence_.height,
+                       rect,
+                       choice.mv[list]
+                   );
+        };
+        none.projected_whole = supports(0) && (choice.refs[1] == no_ref_frame || supports(1));
+    }
     if (block.size == BlockSize::Block16x16 && block.mi_row + 4 <= sequence_.mi_rows
         && block.mi_col + 4 <= sequence_.mi_cols) {
         none.quadrant_errors.emplace(errors);
@@ -527,7 +860,13 @@ RdCost SuperblockSearch::try_partition(
     size_t const parts = partition_children(partition, block.size).size();
     for (size_t i = 0; i < parts; ++i) {
         PartitionBlock const part_block = child(block, partition, i);
+        bool const timed = bounds.timed != nullptr && total < bounds.timed_bound;
+        auto const started =
+            timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         RdCost const part = search(part_block, depth + 1, child_rect_depth);
+        if (timed) {
+            *bounds.timed += std::chrono::steady_clock::now() - started;
+        }
         if (part >= infeasible_cost) {
             return infeasible_cost;
         }
@@ -541,6 +880,91 @@ RdCost SuperblockSearch::try_partition(
         }
     }
     return total;
+}
+
+// The search of one block's partitions: what it was asked and what it has found.
+struct SuperblockSearch::PartitionTrial {
+    PartitionBlock const& block;
+    int depth;
+    int rect_depth;
+    PartitionFeatures const& features;
+    PartitionCandidates const& answer;
+    bool decides;
+    // Null where the decision is not logged.
+    DecisionNote* note;
+    RdCost exit_cost;
+    CacheNode best{};
+    RdCost best_cost = infeasible_cost;
+    bool first = true;
+    BestState saved{};
+    bool stopped = false;
+    std::inplace_vector<PartitionType, partition_candidate_capacity> tried;
+#ifdef NYAV2_SEARCH_CENSUS
+    DepthTrial census{};
+#endif
+};
+
+template<typename Watch>
+bool SuperblockSearch::try_candidate(PartitionTrial& trial, Watch& watch, PartitionType partition) {
+    PartitionBlock const& block = trial.block;
+    if (!trial.first) {
+        restore_checkpoint(trial.saved);
+    }
+    trial.first = false;
+    LeafOutcome leaf;
+    census<"part_try">(to_index(block.size));
+    census<"part_type">(to_index(partition));
+    trial.tried.push_back(partition);
+    // A training row needs what each partition costs, not only whether it wins.
+    watch.start();
+    RdCost const best_cost = trial.best_cost;
+    PartitionBounds const bounds{
+        .bound = watch.labelling ? infeasible_cost : best_cost,
+        .child_exit = watch.labelling ? infeasible_cost
+                                      : child_exit_cost(best_cost, trial.answer.refine_count),
+        .timed_bound = best_cost,
+        .timed = watch.labelling ? &watch.bounded : nullptr,
+    };
+    RdCost const total =
+        try_partition(block, partition, trial.depth, trial.rect_depth, bounds, leaf);
+#ifdef NYAV2_SEARCH_CENSUS
+    trial.census.add(partition, total, leaf.leaf.luma_tx.eob_sum);
+#endif
+    if (trial.note != nullptr) {
+        trial.note->cost(static_cast<uint8_t>(partition), total);
+    }
+    bool const improved = total < best_cost;
+    if (improved) {
+        trial.best_cost = total;
+        trial.best = {.partition = partition, .leaf = leaf.leaf};
+        if (trial.depth != 0) {
+            keep_best(trial.saved, block, 0, planes_);
+        }
+    }
+    watch.tried(
+        partition,
+        total,
+        leaf,
+        improved,
+        [&] {
+            return quadrant_errors(block);
+        },
+        [&] {
+            return split_children(block, partition);
+        }
+    );
+    if (partition != PartitionType::None || total >= infeasible_cost) {
+        return false;
+    }
+    bool const exits = !leaf.has_coefficients && total <= trial.exit_cost;
+    bool const stops =
+        !exits && trial.decides && stop_after_none(block, trial.features, leaf, total);
+    if (watch.labelling) {
+        watch.label.preset_stops = exits || stops;
+        return false;
+    }
+    trial.stopped = stops;
+    return exits || stops;
 }
 
 RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect_depth) {
@@ -562,10 +986,13 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     PartitionCandidates answer;
     DecisionKey const partition_key = key(DecisionKind::Partition, block);
     bool const decides = legal.size() > 1;
+    bool const labelling = labels_ != nullptr;
     size_t answer_slot = 0;
     PartitionFeatures features;
-    if (decides) {
+    if (decides || labelling) {
         features = partition_features(block, legal, depth, rect_depth);
+    }
+    if (decides) {
         answer = policy_.partitions(features);
         answer_slot = answers_ != nullptr ? answers_->size() : 0;
         record(partition_key, to_answer(answer));
@@ -576,89 +1003,85 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
     if (logging) {
         log_partitions(partition_note, features, candidates, answer);
     }
-
-    push_checkpoint(block, 0, planes_);
-    CacheNode best;
-    RdCost best_cost = infeasible_cost;
-    bool first = true;
-    BestState saved;
-    bool stopped = false;
-    RdCost const exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_);
-#ifdef NYAV2_SEARCH_CENSUS
-    DepthTrial trial;
-#endif
-    auto const evaluate = [&](PartitionType partition) {
-        if (!first) {
-            restore_checkpoint(saved);
-        }
-        first = false;
-        LeafOutcome leaf;
-        census<"part_try">(to_index(block.size));
-        census<"part_type">(to_index(partition));
-        RdCost const total = try_partition(
-            block,
-            partition,
-            depth,
-            rect_depth,
-            {.bound = best_cost, .child_exit = child_exit_cost(best_cost, answer.refine_count)},
-            leaf
-        );
-#ifdef NYAV2_SEARCH_CENSUS
-        trial.add(partition, total, leaf.leaf.luma_tx.eob_sum);
-#endif
-        if (logging) {
-            partition_note.cost(static_cast<uint8_t>(partition), total);
-        }
-        if (total < best_cost) {
-            best_cost = total;
-            best = {.partition = partition, .leaf = leaf.leaf};
-            if (depth != 0) {
-                keep_best(saved, block, 0, planes_);
-            }
-        }
-        if (partition != PartitionType::None || total >= infeasible_cost) {
-            return false;
-        }
-        if (!leaf.has_coefficients && total <= exit_cost) {
-            return true;
-        }
-        stopped = decides && stop_after_none(block, features, leaf, total);
-        return stopped;
+    PartitionTrial trial{
+        .block = block,
+        .depth = depth,
+        .rect_depth = rect_depth,
+        .features = features,
+        .answer = answer,
+        .decides = decides,
+        .note = logging ? &partition_note : nullptr,
+        .exit_cost = zero_residual_exit_cost(answer, block.size, rdmult_),
+        .tried = {},
     };
+    // The policy is asked before each partition and told what the earlier ones cost.
+    PartitionWatch watch{
+        decides && !labelling && picture_.features.partition_model != 0 && candidates.size() > 1,
+        labelling,
+    };
+    watch.prepare(features, candidates);
+    push_checkpoint(block, 0, planes_);
+    std::inplace_vector<PartitionType, partition_candidate_capacity> passed;
     for (PartitionType const partition : candidates) {
-        if (evaluate(partition)) {
+        if (labelling && partition == candidates.back()) {
+            watch.label.before_last(block.size, rdmult_, watch.progress, partition);
+        }
+        if (watch.asks && !policy_.try_partition(features, watch.progress, partition)) {
+            passed.push_back(partition);
+            continue;
+        }
+        if (try_candidate(trial, watch, partition)) {
             break;
         }
     }
-    if (best_cost >= infeasible_cost) {
+    for (size_t i = 0; i < passed.size() && trial.best_cost >= infeasible_cost; ++i) {
+        static_cast<void>(try_candidate(trial, watch, passed[i]));
+    }
+    if (trial.best_cost >= infeasible_cost) {
         // Nothing the policy proposed can be coded here: the fixed rule always can.
         PartitionType const fallback = choose_intra_partition(partition_picture_, block);
         if (legal.contains(fallback)
             && std::ranges::find(candidates, fallback) == candidates.end()) {
-            static_cast<void>(evaluate(fallback));
+            static_cast<void>(try_candidate(trial, watch, fallback));
         }
     }
-    if (stopped && answers_ != nullptr) {
-        (*answers_)[answer_slot].answer = to_answer(ended_at_none(answer));
+    if (answers_ != nullptr && decides && (!passed.empty() || trial.stopped)) {
+        (*answers_)[answer_slot].answer =
+            to_answer(passed.empty() ? ended_at_none(answer) : only_tried(answer, trial.tried));
     }
+    if (labelling) {
+        watch.label.write(
+            labels_->of(LabelKind::Partition),
+            {
+                .display_order = picture_.display_order,
+                .inter_picture = inter_ != nullptr,
+                .decides = decides,
+                .qindex = quantizer_.qindex,
+                .depth = depth,
+            },
+            features,
+            watch.progress
+        );
+    }
+    RdCost const best_cost = trial.best_cost;
     if (logging && best_cost < infeasible_cost) {
-        partition_note.chosen(static_cast<uint8_t>(best.partition));
+        partition_note.chosen(static_cast<uint8_t>(trial.best.partition));
     }
-    if (saved.kept()) {
-        take_best(saved);
+    if (trial.saved.kept()) {
+        take_best(trial.saved);
     } else {
         restore_checkpoint();
     }
     pop_checkpoint();
     if (best_cost < infeasible_cost) {
         census<"part_keep">(to_index(block.size));
-        census<"part_winner">(to_index(best.partition));
-        census<"part_first">(to_index(block.size), best.partition == candidates.front());
+        census<"part_winner">(to_index(trial.best.partition));
+        census<"part_first">(to_index(block.size), trial.best.partition == candidates.front());
     }
 #ifdef NYAV2_SEARCH_CENSUS
-    trial.write(picture_.display_order, block, features, best_cost, best.partition);
+    trial.census.write(picture_.display_order, block, features, best_cost, trial.best.partition);
 #endif
-    cache(block, best);
+    cache(block, trial.best);
     return best_cost;
 }
 

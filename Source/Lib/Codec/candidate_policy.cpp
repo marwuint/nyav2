@@ -3,6 +3,8 @@
 #include "Codec/block_walk.hpp"
 #include "Codec/cctx.hpp"
 #include "Codec/learned_models.hpp"
+#include "Codec/learned_partition.hpp"
+#include "Codec/partition_net.hpp"
 #include "Intra/intra_block.hpp"
 
 #include <algorithm>
@@ -395,6 +397,64 @@ void skip_none_next_to_small_blocks(PartitionFeatures const& features, Partition
     });
 }
 
+// Compare one vector, two vectors and four independently chosen vectors on
+// exactly the same samples. Require the better pair to recover at least half
+// the four-way gain and lead its alternative by a quarter of its own gain.
+[[nodiscard]] PartitionType measured_direction(PartitionFeatures const& features) {
+    auto const [horizontal, vertical] = features.splits;
+    if (horizontal == no_motion_sad || vertical == no_motion_sad || horizontal == vertical) {
+        return PartitionType::Invalid;
+    }
+    BlockRect const& rect = features.block.rect;
+    int const side = std::max(block_width(rect.size), block_height(rect.size));
+    if ((side != 32 && side != 64) || features.sad_lambda_q8 <= 0) {
+        return PartitionType::Invalid;
+    }
+    int const x = ((rect.mi_col * 4) % 64) / side * side;
+    int const y = ((rect.mi_row * 4) % 64) / side * side;
+    int64_t const whole = features.motion[motion_square_slot(side, x, y)].sad;
+    int64_t const best = std::min(horizontal, vertical);
+    int64_t const gain = whole - best;
+    int64_t const margin = std::max(horizontal, vertical) - best;
+    // Use the same SAD scale as the square-depth decision below.
+    if (whole == int64_t{no_motion_sad} || gain * 256 < features.sad_lambda_q8 * side * 2
+        || margin * 4 < gain) {
+        return PartitionType::Invalid;
+    }
+    int64_t children = 0;
+    int const half = side / 2;
+    for (int i = 0; i < 4; ++i) {
+        auto const slot = motion_square_slot(half, x + ((i % 2) * half), y + ((i / 2) * half));
+        children += features.motion[slot].sad;
+    }
+    if (children > best || 2 * gain < whole - children) {
+        return PartitionType::Invalid;
+    }
+    return horizontal < vertical ? PartitionType::Horz : PartitionType::Vert;
+}
+
+// The joint partition net asked on this picture (`partition_net`), or null: the partition model
+// is off, the integer model answers, or it is an inter picture of screen content, which the
+// nets were not fitted on.
+[[nodiscard]] Model const* joint_net_asked(DecisionPicture const& picture) {
+    bool const asked = picture.speed.partition_model != 0 && picture.speed.partition_net != 0
+                       && picture.learned.nets != nullptr
+                       && !(picture.inter_picture && picture.screen_content);
+    return asked ? &picture.learned.nets->net(picture.inter_picture) : nullptr;
+}
+
+// Whether the net takes the place of the preset's stop after a PARTITION_NONE without
+// coefficients and of its choice of rectangles by motion.
+[[nodiscard]] bool net_replaces_rules(DecisionPicture const& picture) {
+    return picture.speed.partition_net >= 2 && joint_net_asked(picture) != nullptr;
+}
+
+// Whether it also takes the place of the preset's choice of shapes by the luma gradient
+// (`partition_shape_pruning`) and of its depth bounds (`partition_refinement` up to 3).
+[[nodiscard]] bool net_replaces_shapes(DecisionPicture const& picture) {
+    return picture.speed.partition_net >= 3 && joint_net_asked(picture) != nullptr;
+}
+
 // Rectangles only where the motion points at them (`partition_rect_motion`): a rectangle coded
 // whole where it is promising, a split into rectangles where one of them is, and a square keeps
 // one way to its quadrants (HORZ, or VERT where HORZ is not a candidate).
@@ -403,22 +463,27 @@ void keep_rectangles_the_motion_points_at(
     PartitionCandidates& out
 ) {
     using enum PartitionType;
-    int const level = features.block.picture->speed.partition_rect_motion;
-    if (level == 0 || features.motion.size() != motion_square_count) {
+    DecisionPicture const& picture = *features.block.picture;
+    int const level = net_replaces_rules(picture) ? 0 : picture.speed.partition_rect_motion;
+    int const evidence = features.block.picture->speed.partition_evidence;
+    if ((level == 0 && evidence < 2) || features.motion.size() != motion_square_count) {
         return;
     }
+    PartitionType const direction = evidence != 0 ? measured_direction(features) : Invalid;
     int const tolerance = 3 - std::min(level, 3);
     BlockRect const& rect = features.block.rect;
     int const width = block_width(rect.size);
     int const height = block_height(rect.size);
     bool const square = width == height;
     auto const leads = [&](PartitionType p) {
-        return leads_to_rectangle(features.motion, rect, p, tolerance);
+        return level == 0 || leads_to_rectangle(features.motion, rect, p, tolerance);
     };
     bool const has_horz = std::ranges::find(out.items, Horz) != out.items.end();
     bool const has_vert = std::ranges::find(out.items, Vert) != out.items.end();
-    bool const vert_kept = has_vert && (!has_horz || leads(Vert));
-    bool const horz_kept = leads(Horz) || !vert_kept;
+    bool const choose = evidence >= 2 && direction != Invalid && has_horz && has_vert;
+    bool const usual_vert = has_vert && (!has_horz || leads(Vert));
+    bool const vert_kept = direction == Vert || (!choose && usual_vert);
+    bool const horz_kept = direction == Horz || (!choose && (leads(Horz) || !usual_vert));
     // The split of a rectangle's long side, which leads back towards squares.
     bool const wide = width > height;
     PartitionCandidates gated = out;
@@ -426,7 +491,8 @@ void keep_rectangles_the_motion_points_at(
     for (PartitionType const p : out.items) {
         bool keep = true;
         if (p == None) {
-            keep = square || promising_rectangle(features.motion, rect, tolerance);
+            keep = square || level == 0 || direction == (wide ? Horz : Vert)
+                   || promising_rectangle(features.motion, rect, tolerance);
         } else if (square && (p == Horz || p == Vert)) {
             keep = p == Horz ? horz_kept : vert_kept;
         } else if (!square && (p == (wide ? Horz : Vert))) {
@@ -446,7 +512,8 @@ void keep_rectangles_the_motion_points_at(
 // A rectangle always keeps the binary split back towards squares.
 void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidates& out) {
     using enum PartitionType;
-    int const level = features.block.picture->speed.partition_shape_pruning;
+    DecisionPicture const& picture = *features.block.picture;
+    int const level = net_replaces_shapes(picture) ? 0 : picture.speed.partition_shape_pruning;
     if (level == 0 || out.items.size() < 2) {
         return;
     }
@@ -458,6 +525,8 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
     bool const vertical = stats.gradient_x > stats.gradient_y;
     bool const strong = std::max(stats.gradient_x, stats.gradient_y)
                         > 2 * std::min(stats.gradient_x, stats.gradient_y);
+    bool const prune_rectangles = level == 2;
+    bool const single_direction = prune_rectangles || (level == 3 && width < 128);
     PartitionType const preferred = vertical ? Vert : Horz;
     PartitionType const towards_square = width > height ? Vert : Horz;
     bool const has_path = std::ranges::contains(out.items, square ? preferred : towards_square);
@@ -469,14 +538,14 @@ void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidat
             return false;
         }
         if (p == None) {
-            return !square && level >= 2 && (!strong || (width < height) != vertical);
+            return !square && prune_rectangles && (!strong || (width < height) != vertical);
         }
         if (square && (p == Vert || p == Horz)) {
-            return (level >= 2 || strong) && p != preferred;
+            return (single_direction || strong) && p != preferred;
         }
         // Extended shapes and splits that make a rectangle thinner.
         bool const splits_vertically = p == Vert || p == Vert3 || p == Vert4A || p == Vert4B;
-        return level >= 2 || !strong || splits_vertically != vertical;
+        return prune_rectangles || !strong || splits_vertically != vertical;
     });
 }
 
@@ -514,10 +583,15 @@ struct DepthBounds {
     RdCost stop_below = 0;
 };
 
-[[nodiscard]] DepthBounds depth_bounds(PartitionFeatures const& features) {
+[[nodiscard]] DepthBounds depth_bounds(
+    PartitionFeatures const& features,
+    PartitionNoneResult const* none = nullptr
+) {
     auto const& block = features.block;
     int const side = block_width(block.rect.size);
-    int const level = std::min<int>(block.picture->speed.partition_refinement, 3);
+    int const level = net_replaces_shapes(*block.picture)
+                          ? 0
+                          : std::min<int>(block.picture->speed.partition_refinement, 3);
     if (level == 0 || features.motion.size() != motion_square_count || side < 16 || side > 64
         || side != block_height(block.rect.size) || features.sad_lambda_q8 <= 0) {
         return {};
@@ -534,6 +608,8 @@ struct DepthBounds {
     int64_t gain = parent.sad;
     int const half = side / 2;
     int different = 0;
+    uint32_t smallest = no_motion_sad;
+    uint32_t largest = 0;
     for (int i = 0; i < 4; ++i) {
         auto const& child =
             features.motion[motion_square_slot(half, x + ((i % 2) * half), y + ((i / 2) * half))];
@@ -541,6 +617,8 @@ struct DepthBounds {
             return {};
         }
         gain -= child.sad;
+        smallest = std::min(smallest, child.sad);
+        largest = std::max(largest, child.sad);
         if (child.ref != parent.ref || std::abs(child.row - parent.row) > 1
             || std::abs(child.col - parent.col) > 1) {
             ++different;
@@ -561,6 +639,20 @@ struct DepthBounds {
     if (side >= 32 && votes >= (side == 32 ? 7 : 6) - level
         && gain * 256 >= scale * ((side == 64 ? 6 : 8) - level)) {
         return {.skip_none = true};
+    }
+    // In busy texture, independent motion often just fits noise. Require
+    // consistent quadrant errors and little gain over one vector. Smooth
+    // regions and directional edges keep the ordinary depth test.
+    int const samples = side * side;
+    if (block.picture->speed.partition_refinement >= 4 && none != nullptr && none->projected_whole
+        && none->eob_sum <= samples / 8 && gain >= 0 && gain * 5 <= parent.sad
+        && int64_t{largest - smallest} * 6 <= parent.sad) {
+        auto const gx = block.luma.gradient_x;
+        auto const gy = block.luma.gradient_y;
+        if (std::max(gx, gy) <= 3 * std::min(gx, gy)
+            && (gx + gy) * 256 >= static_cast<uint64_t>(scale * side)) {
+            return {.stop_below = features.rdmult * samples * 2};
+        }
     }
     constexpr std::array<int, 4> gain_limit{0, 1, 2, 4};
     if (side == 64 || neighbours >= (level == 3 ? 2 : 1)
@@ -926,7 +1018,7 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
         }
         out.items.push_back(p);
     }
-    if (speed.partition_early_exit != 0) {
+    if (speed.partition_early_exit != 0 && !net_replaces_rules(*features.block.picture)) {
         out.early_exit = EarlyExit::OnZeroResidual;
         constexpr std::array<uint8_t, 4> exit_costs{all_candidates, 254, 128, 64};
         // The large leaf tests predicted motion only. A less accurate skip
@@ -955,12 +1047,24 @@ bool PresetPolicy::stop_after_none(
     DecisionPicture const& picture = *features.block.picture;
     int const level = picture.speed.partition_none_stop;
     BlockSize const size = features.block.rect.size;
+    // An intra picture has no motion prior. Only stop for sparse residuals
+    // whose total cost is small both per sample and for the entire block.
+    if (!picture.inter_picture && picture.speed.partition_refinement >= 4 && features.rdmult > 0) {
+        int const width = block_width(size);
+        int const height = block_height(size);
+        int const samples = width * height;
+        if (std::min(width, height) >= 8 && std::max(width, height) <= 64
+            && none.eob_sum <= samples / 16
+            && none.cost <= features.rdmult * std::min(96, samples / 4)) {
+            return true;
+        }
+    }
     if (size == BlockSize::Block16x16 && flat_reconstruction(picture, none)) {
         return true;
     }
     if (picture.speed.partition_refinement != 0
         && (size == BlockSize::Block16x16 || size == BlockSize::Block32x32)) {
-        auto const bounds = depth_bounds(features);
+        auto const bounds = depth_bounds(features, &none);
         if (bounds.stop_below > 0 && none.cost <= bounds.stop_below) {
             return true;
         }
@@ -988,6 +1092,103 @@ bool PresetPolicy::stop_after_none(
     );
     int64_t const lead = int64_t{scores[0]} - std::max({scores[1], scores[2], scores[3]});
     return lead > 0 && lead * 8 > int64_t{level - 1} * learned_score_one;
+}
+
+namespace {
+
+// The joint net's answer for `next`. `inputs` holds the block's static inputs; the progress
+// inputs are written here, because the net knows two states of a block only: nothing
+// searched, where it is asked as for PARTITION_NONE, and PARTITION_NONE coded, where it is
+// asked as for PARTITION_SPLIT, the partition that follows.
+bool joint_net_tries(
+    Model const& net,
+    PartitionFeatures const& features,
+    PartitionProgress const& progress,
+    PartitionType next,
+    std::span<int32_t, partition_model_inputs> inputs
+) {
+    DecisionPicture const& picture = *features.block.picture;
+    bool const coded = progress.none_cost < infeasible_cost;
+    PartitionProgress stage;
+    if (coded) {
+        stage.none_cost = progress.none_cost;
+        stage.none_has_coefficients = progress.none_has_coefficients;
+        stage.none_skip = progress.none_skip;
+        stage.none_inter = progress.none_inter;
+        stage.none_eob_sum = progress.none_eob_sum;
+        stage.none_sse = progress.none_sse;
+    }
+    partition_progress_features(
+        features.block.rect.size,
+        features.rdmult,
+        stage,
+        coded ? PartitionType::Split : PartitionType::None,
+        inputs.last<partition_progress_inputs>()
+    );
+    std::array const logits = partition_net_logits(
+        net,
+        picture.learned.kernels,
+        inputs,
+        {.picture = picture.net_picture, .scratch = *picture.learned.net_scratch},
+        features.depth
+    );
+    // PARTITION_NONE coded stays in the set as "stop here"; one that was left out or cannot
+    // be coded is no longer a choice.
+    std::array<bool, partition_net_outputs> proposed{};
+    for (size_t slot = 0; slot < proposed.size(); ++slot) {
+        PartitionType const type = partition_model_types[slot];
+        proposed[slot] = progress.proposed.contains(type)
+                         && (type != PartitionType::None || coded || next == type);
+    }
+    size_t const level = picture.speed.partition_model;
+    float const mass = coded ? partition_net_mass(level) : partition_net_first_mass(level);
+    return partition_net_tries(
+        logits,
+        proposed,
+        mass,
+        static_cast<size_t>(partition_model_slot(next))
+    );
+}
+
+} // namespace
+
+bool PresetPolicy::try_partition(
+    PartitionFeatures const& features,
+    PartitionProgress const& progress,
+    PartitionType next
+) const {
+    DecisionPicture const& picture = *features.block.picture;
+    size_t const level = picture.speed.partition_model;
+    if (level == 0 || picture.learned.models == nullptr || partition_model_slot(next) < 0) {
+        return true;
+    }
+    std::array<int32_t, partition_model_inputs> inputs{};
+    std::span const all{inputs};
+    if (progress.static_inputs.size() == partition_static_inputs) {
+        std::ranges::copy(progress.static_inputs, inputs.begin());
+    } else {
+        partition_static_features(features, all.first<partition_static_inputs>());
+    }
+    if (picture.speed.partition_net != 0) {
+        Model const* const net = joint_net_asked(picture);
+        return net == nullptr || joint_net_tries(*net, features, progress, next, all);
+    }
+    partition_progress_features(
+        features.block.rect.size,
+        features.rdmult,
+        progress,
+        next,
+        all.last<partition_progress_inputs>()
+    );
+    std::array<int32_t, 1> score{};
+    picture.learned.models->run(
+        picture.inter_picture ? SearchModel::PartitionInter : SearchModel::PartitionIntra,
+        picture.learned.kernels,
+        inputs,
+        *picture.learned.scratch,
+        score
+    );
+    return score[0] >= partition_model_threshold(level);
 }
 
 LumaModeCandidates PresetPolicy::luma_modes(LumaModeFeatures const& features) const {
@@ -1279,6 +1480,12 @@ InterReferenceCandidates PresetPolicy::inter_references(InterFeatures const& fea
     out.exact_count = speed.inter_exact_count;
     out.refine_count = speed.inter_predictor_count;
     out.exact_margin = speed.inter_exact_margin;
+    // The projected history applies to just this match. The regular inter
+    // search still scores its predictors, skip mode and the residual.
+    if (speed.temporal_reuse != 0 && !out.items.empty() && ranked.front().stable) {
+        out.items.resize(1);
+        out.exact_count = std::min<uint8_t>(out.exact_count, 2);
+    }
     return out;
 }
 

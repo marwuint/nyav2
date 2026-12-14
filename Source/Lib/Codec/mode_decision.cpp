@@ -84,6 +84,8 @@ void prepare_mode_decision(
     bool const collect = config.sink != nullptr;
     picture.decision_log.resize(collect && config.log ? superblocks : 0);
     picture.recorded_answers.resize(collect && config.record ? superblocks : 0);
+    bool const labels = config.label_per_mille > 0 || config.label_intra_per_mille > 0;
+    picture.search_labels.resize(collect && labels ? superblocks : 0);
 }
 
 void decide_superblock(
@@ -104,6 +106,24 @@ bool full_search_sampled(DecisionConfig const& config, int64_t display_order, in
         mix(config.full_search_seed ^ mix(static_cast<uint64_t>(display_order))
             ^ mix(uint64_t{0x5B1D} + static_cast<uint64_t>(sb_index)));
     return hash % 1000U < static_cast<uint64_t>(config.full_search_per_mille);
+}
+
+bool label_sampled(
+    DecisionConfig const& config,
+    bool intra_picture,
+    int64_t display_order,
+    int sb_index
+) {
+    int const per_mille = intra_picture && config.label_intra_per_mille >= 0
+                              ? config.label_intra_per_mille
+                              : config.label_per_mille;
+    if (config.sink == nullptr || per_mille <= 0) {
+        return false;
+    }
+    uint64_t const hash =
+        mix(config.label_seed ^ mix(static_cast<uint64_t>(display_order))
+            ^ mix(uint64_t{0x1ABE1} + static_cast<uint64_t>(sb_index)));
+    return hash % 1000U < static_cast<uint64_t>(per_mille);
 }
 
 void keep_superblock_rates(SequenceControl const& sequence, PictureControl& picture) {
@@ -131,6 +151,7 @@ PictureDecisions collect_decisions(SequenceControl const& sequence, PictureContr
         .reproducibility = sequence.reproducibility(),
         .log = {},
         .map = std::nullopt,
+        .labels = {},
         .superblocks = std::move(picture.superblock_rates),
         .blocks = std::move(picture.decided_blocks),
     };
@@ -139,6 +160,12 @@ PictureDecisions collect_decisions(SequenceControl const& sequence, PictureContr
     for (std::vector<DecisionRecord>& records : picture.decision_log) {
         std::ranges::move(records, std::back_inserter(out.log));
         records.clear();
+    }
+    for (LabelRows& rows : picture.search_labels) {
+        for (size_t kind = 0; kind < label_kind_count; ++kind) {
+            out.labels.rows[kind].append_range(rows.rows[kind]);
+        }
+        rows.clear();
     }
     if (!picture.recorded_answers.empty()) {
         DecisionMap map;

@@ -20,11 +20,13 @@ constexpr KernelTable avx2_table = [] {
     table.hadamard_8x8 = avx2::hadamard_8x8;
     table.satd = avx2::satd;
     table.hadamard_satd = avx2::hadamard_satd;
+    table.min_dc_v_h_satd = avx2::min_dc_v_h_satd;
     table.compute_residual = avx2::compute_residual;
     table.compute_residual_sse = avx2::compute_residual_sse;
     table.residual_abs_sum = avx2::residual_abs_sum;
     table.downsample_2x2 = avx2::downsample_2x2;
     table.sad_row_16 = avx2::sad_row_16;
+    table.cell_bounds = avx2::cell_bounds;
     table.sad_grid = avx2::sad_grid;
     table.sad_grid_row = avx2::sad_grid_row;
     table.dequantize_block = avx2::dequantize_block;
@@ -66,6 +68,7 @@ constexpr KernelTable avx2_table = [] {
     table.level_map_rate = avx2::level_map_rate;
     table.convolve_horizontal = avx2::convolve_horizontal;
     table.convolve_vertical = avx2::convolve_vertical;
+    table.convolve_vertical_distortion = avx2::convolve_vertical_distortion;
     table.convolve_vertical_compound = avx2::convolve_vertical_compound;
     table.compound_average = avx2::compound_average;
     table.blend_compound = avx2::blend_compound;
@@ -92,6 +95,7 @@ constexpr KernelTable avx2_table = [] {
     table.filter_finish = avx2::filter_finish;
     table.nn_dot = avx2::nn_dot;
     table.nn_conv_row = avx2::nn_conv_row;
+    table.nn_dot_f32 = avx2::nn_dot_f32;
     return table;
 }();
 
@@ -108,6 +112,7 @@ constexpr KernelTable avx512_table = [] {
     table.sad_grid_row = avx512::sad_grid_row;
     table.dequantize_block = avx512::dequantize_block;
     table.scale_coefficients = avx512::scale_coefficients;
+    table.coeff_error = avx512::coeff_error;
     table.scan_end_scaled = avx512::scan_end_scaled;
     table.round_tcq_levels = avx512::round_tcq_levels;
     table.tcq_block_candidates = avx512::tcq_block_candidates;
@@ -133,6 +138,7 @@ constexpr KernelTable avx512_table = [] {
     table.blend_inter_intra = avx512::blend_inter_intra;
     table.convolve_horizontal = avx512::convolve_horizontal;
     table.convolve_vertical = avx512::convolve_vertical;
+    table.convolve_vertical_distortion = avx512::convolve_vertical_distortion;
     table.convolve_vertical_compound = avx512::convolve_vertical_compound;
     table.deblock_edge = avx512::deblock_edge;
     table.filter_add = avx512::filter_add;
@@ -151,6 +157,7 @@ constexpr KernelTable avx512_table = [] {
     table.inverse_secondary_transform = avx512::inverse_secondary_transform;
     table.nn_dot = avx512::nn_dot;
     table.nn_conv_row = avx512::nn_conv_row;
+    table.nn_dot_f32 = avx512::nn_dot_f32;
     return table;
 }();
 

@@ -472,7 +472,11 @@ void rebuild(
 void tcq_block_candidates(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
     CoeffRateContext const& ctx = *args.rate;
     TcqBlockSetup const& setup = scratch.setup;
+    size_t const full = full_width_end(args);
     for (int pos = 0; pos < setup.extent; ++pos) {
+        if (idx(pos) >= full && (pos & 16) != 0) {
+            continue;
+        }
         int const row = pos >> ctx.bwl;
         bool const lf = row + (pos - (row << ctx.bwl)) < lf_diagonals;
         std::array<int32_t, 4> const levels = candidate_levels(scaled_at(args, pos));

@@ -21,16 +21,20 @@
 
 namespace nyav2 {
 
+class SkipHistory;
+struct WarpModel;
+
 [[nodiscard]] inline MotionSearchKernels motion_kernels(KernelTable const& kernels) {
     return {
         .sad_row_16 = kernels.sad_row_16,
+        .cell_bounds = kernels.cell_bounds,
         .sad = kernels.sad,
         .sse = kernels.sse,
         .sad_grid = kernels.sad_grid,
         .sad_grid_row = kernels.sad_grid_row,
         .downsample_2x2 = kernels.downsample_2x2,
         .convolve_horizontal = kernels.convolve_horizontal,
-        .convolve_vertical = kernels.convolve_vertical,
+        .convolve_vertical_distortion = kernels.convolve_vertical_distortion,
     };
 }
 
@@ -55,6 +59,9 @@ struct MotionEstimationPlan {
     int references = 1;
     // Lookahead reads just 16x16 matches (8x8 where a picture edge cuts a block).
     bool lookahead = false;
+    // Also track aligned horizontal and vertical halves of 32x32 and 64x64 squares.
+    bool rectangles = false;
+    BitDepth depth = BitDepth::Eight;
 };
 
 [[nodiscard]] MotionEstimationPlan motion_estimation_plan(
@@ -72,6 +79,12 @@ struct MotionReference {
     int ref = 0; // its position, LAST_FRAME 0
     SearchPlane plane;
     std::inplace_vector<SearchPlane, max_pyramid_levels> pyramid;
+    // An additional centre in full-resolution samples, searched after zero.
+    FullpelMv seed{};
+    // When present, try the seed alone on previously stable areas first.
+    SkipHistory const* history = nullptr;
+    // Projected at each area's centre for the hierarchical search only.
+    WarpModel const* global = nullptr;
 };
 
 struct MotionEstimate {
@@ -98,8 +111,21 @@ class SuperblockMotion {
 
     void clear();
 
+    [[nodiscard]] bool has_rectangles() const {
+        return has_rectangles_;
+    }
+
     // None where the reference or square was not searched.
     [[nodiscard]] std::optional<MotionEstimate> find(
+        int ref,
+        int x,
+        int y,
+        int width,
+        int height
+    ) const;
+
+    // The rectangle's own best vector and SAD, or none unless that exact block was searched.
+    [[nodiscard]] std::optional<FullpelMatch> find_rectangle(
         int ref,
         int x,
         int y,
@@ -122,6 +148,9 @@ class SuperblockMotion {
     // Per reference position: whether it was searched, and its areas in raster order.
     std::array<bool, refs_per_frame> searched_{};
     std::vector<Area> areas_;
+    // Separate storage so the square-only search keeps its footprint.
+    std::vector<std::array<FullpelMatch, 20>> rectangles_;
+    bool has_rectangles_ = false;
 };
 
 } // namespace nyav2

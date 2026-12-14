@@ -43,6 +43,15 @@ void nn_conv_row(
     int stride
 ) NY_PRE(nn_conv_row_args_valid(acc.size(), input.size(), taps.size(), stride));
 
+// The inner loop of float inference. A float sum depends on its order, so the order is part of
+// the kernel: thirty-two sums, product i fused into sum i % 32 (one rounding for the product and
+// the addition), then sum j added to sum j + 16, the sixteen left folded the same way, down to
+// one. Every variant gives these bits, so a float model answers alike at every level of one
+// machine.
+[[nodiscard]] float nn_dot_f32(std::span<float const> a, std::span<float const> b) NY_PRE(
+    nn_dot_args_valid(a.size(), b.size())
+);
+
 // The AVX2 and AVX-512 variants (nn_kernels_avx2.cpp, nn_kernels_avx512.cpp): the same
 // contracts and results, for every length.
 namespace avx2 {
@@ -57,6 +66,10 @@ void nn_conv_row(
     std::span<int16_t const> taps,
     int stride
 ) NY_PRE(nn_conv_row_args_valid(acc.size(), input.size(), taps.size(), stride));
+
+[[nodiscard]] float nn_dot_f32(std::span<float const> a, std::span<float const> b) NY_PRE(
+    nn_dot_args_valid(a.size(), b.size())
+);
 
 } // namespace avx2
 
@@ -73,11 +86,14 @@ void nn_conv_row(
     int stride
 ) NY_PRE(nn_conv_row_args_valid(acc.size(), input.size(), taps.size(), stride));
 
+[[nodiscard]] float nn_dot_f32(std::span<float const> a, std::span<float const> b) NY_PRE(
+    nn_dot_args_valid(a.size(), b.size())
+);
+
 } // namespace avx512
 
 // The inference kernels a runtime calls. `nn_kernels_scalar` is the specification; a level's
-// kernels are the `nn_dot` and `nn_conv_row` entries of its `KernelTable` (`nn_kernels` in
-// Kernel/kernel_table.hpp).
+// kernels are the `nn_` entries of its `KernelTable` (`nn_kernels` in Kernel/kernel_table.hpp).
 struct NnKernels {
     int32_t (*dot)(std::span<int16_t const> a, std::span<int16_t const> b);
     void (*conv_row)(
@@ -86,11 +102,13 @@ struct NnKernels {
         std::span<int16_t const> taps,
         int stride
     );
+    float (*dot_f32)(std::span<float const> a, std::span<float const> b);
 };
 
 inline constexpr NnKernels nn_kernels_scalar = {
     .dot = nn_dot,
     .conv_row = nn_conv_row,
+    .dot_f32 = nn_dot_f32,
 };
 
 } // namespace nyav2

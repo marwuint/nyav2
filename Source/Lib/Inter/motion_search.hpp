@@ -50,8 +50,45 @@ void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> 
 );
 } // namespace avx512
 
+// The side of the cells whose sums bound a SAD from below, and the cells on a side of the
+// 16x16 block of the coarsest pyramid level.
+inline constexpr int cell_sum_side = 4;
+inline constexpr int bound_cells = 16 / cell_sum_side;
+
+// `sums` holds, at every position, the sum of the 4x4 samples whose corner is there.
+[[nodiscard]] constexpr bool cell_bounds_args_valid(ConstPlaneView sums) {
+    return sums.width >= 15 + ((bound_cells - 1) * cell_sum_side) + 1
+           && sums.height >= ((bound_cells - 1) * cell_sum_side) + 1;
+}
+
+// For each of sixteen adjacent positions p of a 16x16 block, the sum over its sixteen cells
+// of |source[cell] - sums(p + 4 * (cell % 4), 4 * (cell / 4))|, at most 65535: never more than
+// the block's SAD at p, where `source` holds the cell sums of the block compared. Bit p of the
+// result is set where the bound is below `limit`.
+[[nodiscard]] uint32_t cell_bounds(
+    ConstPlaneView sums,
+    std::span<uint16_t const, 16> source,
+    uint32_t limit,
+    std::span<uint16_t, 16> bounds
+) NY_PRE(cell_bounds_args_valid(sums));
+
+namespace avx2 {
+[[nodiscard]] uint32_t cell_bounds(
+    ConstPlaneView sums,
+    std::span<uint16_t const, 16> source,
+    uint32_t limit,
+    std::span<uint16_t, 16> bounds
+) NY_PRE(cell_bounds_args_valid(sums));
+} // namespace avx2
+
 struct MotionSearchKernels {
     void (*sad_row_16)(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads);
+    uint32_t (*cell_bounds)(
+        ConstPlaneView sums,
+        std::span<uint16_t const, 16> source,
+        uint32_t limit,
+        std::span<uint16_t, 16> bounds
+    );
     uint32_t (*sad)(ConstPlaneView a, ConstPlaneView b);
     int64_t (*sse)(ConstPlaneView a, ConstPlaneView b);
     void (*sad_grid)(
@@ -74,23 +111,25 @@ struct MotionSearchKernels {
         InterIntermediateView dst,
         BitDepth depth
     );
-    void (*convolve_vertical)(
+    uint64_t (*convolve_vertical_distortion)(
         ConstInterIntermediateView src,
         SubpelKernel kernel,
-        PlaneView dst,
-        BitDepth depth
+        ConstPlaneView original,
+        BitDepth depth,
+        SubpelMetric metric
     );
 };
 
 inline constexpr MotionSearchKernels scalar_motion_search_kernels{
     .sad_row_16 = sad_row_16,
+    .cell_bounds = cell_bounds,
     .sad = sad,
     .sse = sse,
     .sad_grid = sad_grid,
     .sad_grid_row = sad_grid_row,
     .downsample_2x2 = downsample_2x2,
     .convolve_horizontal = convolve_horizontal,
-    .convolve_vertical = convolve_vertical,
+    .convolve_vertical_distortion = convolve_vertical_distortion,
 };
 
 // A vector in whole samples of the plane it is used on (a level of the hierarchy has its own
@@ -148,6 +187,11 @@ struct SearchPlane {
     ConstPlaneView padded;
     int border_x = 0;
     int border_y = 0;
+    // When present, the sum of the 4x4 samples whose corner is each position of `padded`, at
+    // the stride of `padded`: what the bound of `hierarchical_search` reads. Positions less
+    // than four samples from the right or bottom edge hold no sum; sixteen entries after the
+    // last row are readable.
+    uint16_t const* cell_sums = nullptr;
 
     // The coded area.
     [[nodiscard]] constexpr int width() const {
@@ -302,6 +346,11 @@ using GridMatches = std::inplace_vector<FullpelMatch, max_grid_blocks>;
     cols >= 1 && rows >= 1 && cols <= 16 && rows <= 16
 );
 
+// Aligned squares followed by the two orientations of 32x16 and 64x32, each in raster order.
+[[nodiscard]] GridBlocks partition_grid_blocks(int cols, int rows) NY_PRE(
+    cols >= 1 && rows >= 1 && cols <= 8 && rows <= 8
+);
+
 // For each block in `blocks`, the vector of least SAD over the plan, as if `fullpel_search`
 // had run once per block with no rate term. Horizontally adjacent vectors are scored together
 // by `sad_grid_row`; each block still takes the first vector of least SAD. `area.source` is a
@@ -348,12 +397,19 @@ class MotionPyramid {
         // Untouched until the first `build`, so a pooled picture that is never analysed costs
         // no memory.
         ZeroedPages pages;
+        // The 4x4 sums of the coarsest level (`SearchPlane::cell_sums`); empty on the others.
+        ZeroedPages sums;
         int width = 0;
         int height = 0;
         int border = 0;
 
         [[nodiscard]] ptrdiff_t stride() const {
             return width + (2 * static_cast<ptrdiff_t>(border));
+        }
+
+        [[nodiscard]] uint16_t* cell_sums() const {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the pages hold sums.
+            return reinterpret_cast<uint16_t*>(sums.data());
         }
 
         [[nodiscard]] Sample* samples() const {
@@ -387,6 +443,10 @@ struct HierarchicalPlan {
            && plan.keep <= max_hierarchical_keep;
 }
 
+// The coarsest level skips a vector whose SAD cannot be among the kept ones, by a bound that
+// never exceeds the SAD (Docs/architecture.md, "Shared search measurements"): the result is that of
+// scoring every vector.
+//
 // The kept vectors of level 0, in full-resolution samples, least SAD first. `source` and
 // `references` are the pyramids of the two pictures (`MotionPyramid::planes`), with at least
 // as many levels as the plan has radii. `area` is in level-0 samples, and its sides shifted
@@ -454,11 +514,6 @@ struct PatternPlan {
     MvCostFn mv_cost,
     MotionSearchKernels const& kernels
 ) NY_PRE(search_block_valid(block, ref) && pattern_plan_valid(plan));
-
-enum class SubpelMetric : uint8_t {
-    Sad,
-    Sse,
-};
 
 // How a step chooses the vectors around its centre.
 enum class SubpelShape : uint8_t {

@@ -2,6 +2,7 @@
 
 #include "Entropy/coeff_writer.hpp"
 #include "Entropy/txb_context.hpp"
+#include "Quant/tcq_block_search.hpp"
 
 #include <algorithm>
 #include <array>
@@ -52,6 +53,19 @@ struct DiagonalStart {
     int const row = pos >> bwl;
     int const col = pos - (row << bwl);
     return {.diagonal = row + col, .low = high - std::min(col, height - 1 - row)};
+}
+
+// A 32-wide row needs its second register of 16 candidates only if the
+// last searched diagonal reaches column 16 there. Narrower blocks keep
+// the whole row so every kernel writes the same groups of 16.
+[[nodiscard]] constexpr size_t full_width_end(TcqBlockArgs const& args) {
+    CoeffRateContext const& ctx = *args.rate;
+    if (ctx.bwl != 5 || args.end == 0) {
+        return tcq_block_max_coeffs;
+    }
+    int const pos = ctx.scan.scan[idx(args.end - 1)];
+    int const diagonal = (pos >> 5) + (pos & 31);
+    return idx(std::max(0, diagonal - 15) * 32);
 }
 
 // Largest TCQ index the decoder accepts (it rejects `qIdx >> 20 != 0`), and the largest level

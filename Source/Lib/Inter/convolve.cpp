@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <type_traits>
 
 // Positions, sums and offsets are signed; their shifts are the spec's arithmetic shifts
@@ -195,6 +196,24 @@ void convolve_vertical(
         dst.data[(r * dst.stride) + c] =
             static_cast<Sample>(std::clamp<int64_t>(round2(sum, round1), 0, max_value));
     });
+}
+
+uint64_t convolve_vertical_distortion(
+    ConstInterIntermediateView src,
+    SubpelKernel kernel,
+    ConstPlaneView original,
+    BitDepth depth,
+    SubpelMetric metric
+) {
+    int const round1 = inter_rounding(depth, false).round1;
+    int const max_value = max_sample(depth);
+    uint64_t total = 0;
+    vertical_pass(src, kernel, original.width, original.height, [&](int r, int c, int32_t sum) {
+        int const pred = std::clamp(static_cast<int>(round2(sum, round1)), 0, max_value);
+        int const diff = pred - original.data[(r * original.stride) + c];
+        total += static_cast<uint64_t>(metric == SubpelMetric::Sad ? std::abs(diff) : diff * diff);
+    });
+    return total;
 }
 
 void convolve_vertical_compound(

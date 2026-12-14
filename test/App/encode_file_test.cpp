@@ -1,4 +1,5 @@
 #include "Codec/first_pass.hpp"
+#include "Codec/search_labels.hpp"
 #include "check.hpp"
 #include "encode_file.hpp"
 
@@ -6,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <expected>
 #include <format>
 #include <fstream>
@@ -485,6 +487,12 @@ void check_decision_options(OptionChecks& read) {
     CHECK(read("--decision-map-in", "in").decision_map_input == "in");
     CHECK(read("--decision-map-out", "out").decision_map_output == "out");
     CHECK(read("--decision-log", "log").decision_log_path == "log");
+    CHECK(read("--search-labels", "rows").search_labels_prefix == "rows");
+    CHECK(read("--search-labels-per-mille", "70").config.decisions.label_per_mille == 70);
+    CHECK(
+        read("--search-labels-intra-per-mille", "80").config.decisions.label_intra_per_mille == 80
+    );
+    CHECK(read("--search-labels-seed", "43").config.decisions.label_seed == 43);
     CHECK(read("--full-search-per-mille", "90").config.decisions.full_search_per_mille == 90);
     CHECK(read("--full-search-seed", "42").config.decisions.full_search_seed == 42);
     auto const help = nyav2::usage();
@@ -840,6 +848,60 @@ void parses_the_tuning_options() {
     CHECK(nyav2::usage().contains("--layer-qp-offsets"));
 }
 
+// `--search-labels` writes the rows of the sampled superblocks; with no superblock sampled the
+// stream is the plain one.
+void writes_the_search_labels(std::string const& dir) {
+    std::string const clip = write_clip(dir, false);
+    auto const plain = nyav2::encode_file(options_for(clip, 2));
+    std::string const prefix = dir + "/encode_file_test_labels";
+    std::string const path = prefix + ".partition.bin";
+    constexpr size_t columns = nyav2::partition_label_columns;
+    auto const rows_of = [&](int per_mille, int threads) {
+        EncodeOptions options = options_for(clip, threads);
+        options.search_labels_prefix = prefix;
+        options.config.decisions.label_per_mille = per_mille;
+        auto const encoded = nyav2::encode_file(options);
+        CHECK(encoded.has_value());
+        CHECK(plain.has_value());
+        if (per_mille == 0 && encoded && plain) {
+            CHECK(encoded->stream_digest == plain->stream_digest);
+        }
+        std::vector<unsigned char> const file = read_file(path);
+        CHECK(file.size() >= 16);
+        CHECK(std::ranges::starts_with(file, std::string_view("NYAVLBL1")));
+        std::vector<int64_t> rows((file.size() - std::min<size_t>(file.size(), 16)) / 8);
+        if (file.size() >= 16) {
+            std::array<uint32_t, 2> header{};
+            std::memcpy(header.data(), file.data() + 8, 8);
+            CHECK(header[0] == 0);
+            CHECK(header[1] == columns);
+            std::memcpy(rows.data(), file.data() + 16, rows.size() * 8);
+        }
+        CHECK(rows.size() % columns == 0);
+        return rows;
+    };
+    CHECK(rows_of(0, 2).empty());
+    std::vector<int64_t> const one = rows_of(1000, 1);
+    std::vector<int64_t> const many = rows_of(1000, 6);
+    CHECK(!one.empty());
+    CHECK(one.size() == many.size());
+    // Everything but the search times is the same on any number of threads.
+    size_t const times = nyav2::partition_label_meta + nyav2::partition_static_inputs
+                         + nyav2::partition_label_none + 4;
+    bool same = one.size() == many.size();
+    bool priced = false;
+    for (size_t i = 0; same && i < one.size(); ++i) {
+        size_t const column = i % columns;
+        if (column < times || column >= times + 8) {
+            same = one[i] == many[i];
+        }
+        // A block of the picture has a partition that can be coded.
+        priced = priced || (column >= times - 4 && column < times && one[i] > 0);
+    }
+    CHECK(same);
+    CHECK(priced);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -852,6 +914,7 @@ int main(int argc, char** argv) {
     writes_the_reconstruction(arguments[1]);
     writes_the_stream(arguments[1]);
     writes_the_pass_statistics(arguments[1]);
+    writes_the_search_labels(arguments[1]);
     reports_errors(path);
     parses_the_command_line();
     help_names_the_dependencies();

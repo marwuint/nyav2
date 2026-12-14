@@ -128,6 +128,8 @@ struct PictureFeatures {
     uint8_t partition_depth_window = 0;
     // 1 to 3 narrow inter square depths by motion error reduction, vector
     // disagreement and nearby block sizes. High whole-block cost reopens the split.
+    // 4 also stops on cheap, sparse intra blocks and uses motion-projected
+    // partition sizes to limit subdivision of textured 16 and 32 inter squares.
     uint8_t partition_refinement = 0;
     // PARTITION_NONE skipped for a square of 32x32 or more whose left and above neighbours are
     // much smaller (avm-enc's adaptive partition search order, SVT-AV1's s_depth): 0 off; 1
@@ -138,10 +140,30 @@ struct PictureFeatures {
     // square do not, try a rectangular split only for such a rectangle, and split a square only
     // toward one (HORZ when none does).
     uint8_t partition_rect_motion = 0;
+    // Use the measured matches of halves of 32 and 64 squares. 1 admits a split
+    // with a clear advantage. 2 focuses on boundaries seen in lookahead and
+    // drops the competing direction on strong evidence.
+    uint8_t partition_evidence = 0;
+    // 1 seeds translations and narrows inter search for close matches with a history
+    // of skip. 2 also tests a single displacement before hierarchical motion search.
+    uint8_t temporal_reuse = 0;
     // 0 off; from 1 end the search after PARTITION_NONE of a block at least 32 wide and high
     // when the partition model (avm-enc partition MLP) scores NONE ahead of every other
     // partition by `level - 1` eighths of a logit, with separate intra and inter ladders.
     uint8_t partition_none_stop = 0;
+    // The partition model's threshold (Codec/learned_partition.hpp): 0 does not ask it, and a
+    // higher level leaves out partitions that are more likely to win.
+    uint8_t partition_model = 0;
+    // What answers where `partition_model` asks. 0: the integer model, one partition at a time.
+    // From 1: the joint net of the picture's kind (Codec/partition_net.hpp), for which the
+    // levels of `partition_model` are masses (`partition_net_mass`). 1 asks it beside the
+    // preset's rules. 2 asks it in place of two of them: the stop after a PARTITION_NONE
+    // without coefficients (`partition_early_exit`) and the choice of rectangles by motion
+    // (`partition_rect_motion`). 3 also in place of the choice of shapes by the luma gradient
+    // (`partition_shape_pruning`) and of the depth bounds (`partition_refinement` up to 3).
+    // The nets were not fitted on screen content: on its inter pictures none is asked, and
+    // the preset's rules stand alone.
+    uint8_t partition_net = 0;
 
     // Blocks with a side of 128: 1 tries them, 2 forces them wherever legal.
     uint8_t large_blocks = 0;
@@ -151,7 +173,9 @@ struct PictureFeatures {
     uint8_t partition_flat_exit = 0;
     // Drop references far behind the best pre-search SAD before full motion search.
     uint8_t ref_sad_pruning = 0;
-    // Limit elongated and competing splits by the direction of the source gradient.
+    // 1 prunes competing splits on a strong gradient. 2 chooses one direction and
+    // limits rectangular leaves. 3 chooses one direction below 128 without cutting
+    // rectangular leaves or thin splits beyond level 1.
     uint8_t partition_shape_pruning = 0;
     // End type search before refinement if even the best rounding is far beyond the bound.
     uint8_t tx_bound_pruning = 0;
@@ -233,9 +257,12 @@ struct PictureFeatures {
     // search for TCQ blocks and the trellis with its fast options for the others; 2 the
     // trellis with its fast options; 3 with its full options.
     uint8_t quantizer_level = 3;
-    // Whole-block TCQ starts at the last coefficient reaching a quarter step at level 0
-    // or half a step at level 1.
+    // Whole-block TCQ starts at a quarter step at level 0 or a half step from level 1.
+    // Level 2 also skips refinement of a winning all-zero rounding.
     uint8_t tcq_start_pruning = 0;
+    // 1: when there is one transform and no margin test, let the trellis choose
+    // between its levels, rounding and zero before reconstructing the block.
+    uint8_t single_tx_trellis = 0;
     // Motion estimation ahead of mode decision (Codec/motion_estimation.hpp): 0 none (intra
     // pictures), otherwise search the aligned blocks around the best `motion_search_level`
     // centres from the hierarchical search.
@@ -306,6 +333,8 @@ struct PictureFeatures {
     // The search of the CDEF strengths (`preset_cdef_plan`): 0 the configured strengths, 1 to 5
     // a search over more strengths.
     uint8_t cdef_level = 0;
+    // 1 measures one 8x8 block in four in that search, whatever the level's own share.
+    uint8_t cdef_sampling = 0;
     // CCSO search. 1 uses axial edges on references, 2 adds diagonals, 3 all supports.
     uint8_t ccso_level = 0;
     // Wiener search. 1 samples one pixel per 4x4 on references with one class.
@@ -321,6 +350,14 @@ struct PictureFeatures {
     uint8_t single_new_mv = 0;
     // 1 skips intra behind a cheap inter skip. 2 also applies the inter margin to each luma mode.
     uint8_t intra_inter_pruning = 0;
+    // After the first inter trial, defer splits and extra types to the winner.
+    uint8_t inter_tx_refinement = 0;
+    // Spend more bits in superblocks with less change between consecutive sources.
+    uint8_t temporal_aq = 0;
+    // The temporal filter's vectors: 0 full samples, 1 half, 2 quarter, 3 eighth.
+    uint8_t filter_mv_precision = 3;
+    // The most neighbours the temporal filter blends into a picture, nearest first.
+    uint8_t filter_neighbours = 6;
 
     friend constexpr bool operator==(PictureFeatures const&, PictureFeatures const&) = default;
 };
@@ -330,6 +367,9 @@ enum class FeaturePictures : uint8_t {
     All,
     Intra,
     Inter,
+    // Inter pictures of temporal layers 0 and 1, and those of the layers above.
+    Low,
+    High,
 };
 
 struct FeatureOverride {
@@ -341,7 +381,7 @@ struct FeatureOverride {
 };
 
 // The most overrides a configuration carries.
-inline constexpr size_t max_feature_overrides = 16;
+inline constexpr size_t max_feature_overrides = 32;
 
 struct FeatureOption {
     std::string_view name;
@@ -352,7 +392,8 @@ struct FeatureOption {
 [[nodiscard]] std::span<FeatureOption const> feature_options();
 [[nodiscard]] bool valid_feature_override(FeatureOverride const& value);
 
-// An override as text: `name=level`, `name@intra=level` or `name@inter=level`, where `name` is
+// An override as text: `name=level` or `name@pictures=level` with `intra`, `inter`, `low` (inter
+// pictures of temporal layers 0 and 1) or `high` (the layers above), where `name` is
 // a settable field of `PictureFeatures` and `level` is in its inclusive range from 0 to maximum.
 // Nothing for any other text.
 [[nodiscard]] std::optional<FeatureOverride> parse_feature_override(std::string_view text);

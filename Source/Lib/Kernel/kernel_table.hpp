@@ -58,6 +58,12 @@ struct KernelTable {
     int (*satd)(std::span<Coeff const> coeff);
     // The SATD of a block of 8x8 tiles: `hadamard_8x8` and `satd` of each, summed.
     int64_t (*hadamard_satd)(ConstResidualView diff);
+    uint32_t (*min_dc_v_h_satd)(
+        ConstPlaneView source,
+        Sample dc,
+        std::span<Sample const> above,
+        std::span<Sample const> left
+    );
     void (*compute_residual)(
         ConstPlaneView source,
         ConstPlaneView prediction,
@@ -71,6 +77,12 @@ struct KernelTable {
     uint32_t (*residual_abs_sum)(ConstResidualView residual);
     void (*downsample_2x2)(ConstPlaneView src, PlaneView dst);
     void (*sad_row_16)(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads);
+    uint32_t (*cell_bounds)(
+        ConstPlaneView sums,
+        std::span<uint16_t const, 16> source,
+        uint32_t limit,
+        std::span<uint16_t, 16> bounds
+    );
     void (*sad_grid)(
         ConstPlaneView src,
         ConstPlaneView ref,
@@ -261,6 +273,13 @@ struct KernelTable {
         PlaneView dst,
         BitDepth depth
     );
+    uint64_t (*convolve_vertical_distortion)(
+        ConstInterIntermediateView src,
+        SubpelKernel kernel,
+        ConstPlaneView original,
+        BitDepth depth,
+        SubpelMetric metric
+    );
     void (*convolve_vertical_compound)(
         ConstInterIntermediateView src,
         SubpelKernel kernel,
@@ -317,6 +336,8 @@ struct KernelTable {
         std::span<int16_t const> taps,
         int stride
     );
+    // And of float inference, which no stream depends on bit for bit.
+    float (*nn_dot_f32)(std::span<float const> a, std::span<float const> b);
 
     // The unified predictor of one kind.
     [[nodiscard]] IntraPredictFn intra_predictor(IntraPredictor predictor) const {
@@ -324,9 +345,13 @@ struct KernelTable {
     }
 };
 
-// The inference kernels of `table`, for `run_integer`.
+// The inference kernels of `table`, for `run_integer` and `run_float`.
 [[nodiscard]] inline NnKernels nn_kernels(KernelTable const& table) {
-    return {.dot = table.nn_dot, .conv_row = table.nn_conv_row};
+    return {
+        .dot = table.nn_dot,
+        .conv_row = table.nn_conv_row,
+        .dot_f32 = table.nn_dot_f32,
+    };
 }
 
 // The kernels of `table` that `predict_intra_block` runs.

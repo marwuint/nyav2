@@ -20,11 +20,13 @@ inline constexpr KernelTable scalar_kernel_table{
     .hadamard_8x8 = hadamard_8x8,
     .satd = satd,
     .hadamard_satd = hadamard_satd,
+    .min_dc_v_h_satd = min_dc_v_h_satd,
     .compute_residual = compute_residual,
     .compute_residual_sse = compute_residual_sse,
     .residual_abs_sum = residual_abs_sum,
     .downsample_2x2 = downsample_2x2,
     .sad_row_16 = sad_row_16,
+    .cell_bounds = cell_bounds,
     .sad_grid = sad_grid,
     .sad_grid_row = sad_grid_row,
     .dequantize_block = dequantize_block,
@@ -71,6 +73,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .inverse_secondary_transform = inverse_secondary_transform,
     .convolve_horizontal = convolve_horizontal,
     .convolve_vertical = convolve_vertical,
+    .convolve_vertical_distortion = convolve_vertical_distortion,
     .convolve_vertical_compound = convolve_vertical_compound,
     .compound_average = compound_average,
     .blend_compound = blend_compound,
@@ -83,6 +86,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .apply_bawp = apply_bawp,
     .nn_dot = nn_dot,
     .nn_conv_row = nn_conv_row,
+    .nn_dot_f32 = nn_dot_f32,
 };
 
 // One level's table as its architecture registers it.

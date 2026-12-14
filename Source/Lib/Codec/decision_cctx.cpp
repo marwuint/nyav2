@@ -37,7 +37,9 @@ struct SuperblockSearch::ChromaPair {
 
     [[nodiscard]] int64_t reconstruct_plane(size_t p, int eob) const {
         auto& plane = planes[p];
-        std::copy_n(plane.prediction.begin(), samples, buffers.prediction.begin());
+        int const width = tx_width(places[p].size);
+        search.tx_prediction_ =
+            ConstPlaneView(plane.prediction.data(), width, width, tx_height(places[p].size));
         return search.reconstruct(places[p], {.type = primary}, eob, PredictionMode::Dc);
     }
 
@@ -60,7 +62,7 @@ struct SuperblockSearch::ChromaPair {
             if (known.rounding && levels.choice == RdoqChoice::Rounding) {
                 break;
             }
-            known = {.rounding = levels.cost, .facts = RdoqFacts::InWorkspace};
+            known = {.rounding = levels.cost, .facts = RdoqFacts::InWorkspace, .levels = {}};
             int const eob = levels.eob;
             if (p == 0 && joint && !cctx_type_coded(context, eob)) {
                 return infeasible_cost;
@@ -79,12 +81,12 @@ struct SuperblockSearch::ChromaPair {
                 least = score;
                 trial.eobs[p] = eob;
                 trial.rates[p] = rate;
-                std::copy_n(buffers.qcoeff.begin(), count, plane.levels.begin());
+                std::copy_n(buffers.trial_tx().levels.begin(), count, plane.levels.begin());
                 if (joint) {
                     std::copy_n(buffers.dqcoeff.begin(), count, plane.dequant.begin());
                 } else {
                     std::copy_n(
-                        buffers.reconstruction.begin(),
+                        buffers.trial_tx().reconstruction.begin(),
                         samples,
                         plane.reconstruction.begin()
                     );
@@ -132,7 +134,11 @@ struct SuperblockSearch::ChromaPair {
                 if (trial.cost >= best.cost) {
                     return;
                 }
-                std::copy_n(buffers.reconstruction.begin(), samples, plane.reconstruction.begin());
+                std::copy_n(
+                    buffers.trial_tx().reconstruction.begin(),
+                    samples,
+                    plane.reconstruction.begin()
+                );
             }
         }
         best = trial;
@@ -157,7 +163,7 @@ struct SuperblockSearch::ChromaPair {
                     {.mode = mode, .angle_delta = static_cast<int8_t>(delta)}
                 ));
             }
-            std::copy_n(buffers.prediction.begin(), samples, planes[p].prediction.begin());
+            search.copy_prediction(planes[p].prediction);
             std::ranges::copy(search.transform(places[p], primary), planes[p].primary.begin());
         }
 
@@ -180,12 +186,6 @@ struct SuperblockSearch::ChromaPair {
         CctxSyntax const cctx{.context = context, .type = best.type};
         for (size_t p = 0; p < planes.size(); ++p) {
             auto const& plane = planes[p];
-            std::copy_n(plane.best_levels.begin(), count, buffers.best_qcoeff.begin());
-            std::copy_n(
-                plane.best_reconstruction.begin(),
-                samples,
-                buffers.best_reconstruction.begin()
-            );
             if (search.final_) {
                 CoeffBlock syntax = syntax_for(p, best.eobs[0]);
                 syntax.coeffs = std::span{plane.best_levels}.first(count);
@@ -201,7 +201,14 @@ struct SuperblockSearch::ChromaPair {
             search.write_tx_block(
                 places[p],
                 {.choice = {.type = primary}, .eob = best.eobs[p], .rate = best.rates[p].rate},
-                best.rates[p].context
+                best.rates[p].context,
+                ConstPlaneView(
+                    plane.best_reconstruction.data(),
+                    tx_width(places[p].size),
+                    tx_width(places[p].size),
+                    tx_height(places[p].size)
+                ),
+                std::span{plane.best_levels}.first(count)
             );
         }
         return {.cost = best.cost, .has_coefficients = best.eobs[0] != 0 || best.eobs[1] != 0};

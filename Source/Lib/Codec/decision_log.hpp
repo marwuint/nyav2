@@ -4,6 +4,7 @@
 #include "Codec/decision_map.hpp"
 #include "Codec/mode_info.hpp"
 #include "Codec/rd_cost.hpp"
+#include "Codec/search_labels.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -108,6 +109,8 @@ struct PictureDecisions {
     std::vector<DecisionRecord> log;
     // The policy's answers as a decision map, when recording was asked for.
     std::optional<DecisionMap> map;
+    // Training rows of the sampled superblocks, in raster order of the superblocks.
+    LabelRows labels;
     // Per superblock, in raster order.
     std::vector<SuperblockRates> superblocks;
     // The coded blocks of the luma tree, in raster order of their top-left positions: their

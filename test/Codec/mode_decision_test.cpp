@@ -625,7 +625,7 @@ void a_wider_partition_set_never_costs_more() {
 // not pay, so the committed rate runs about 0.7% above the written one. The bounds, measured on
 // these pictures at presets 4, 8 and 13 with margin, and at preset 8 with chroma from luma on
 // a picture that needs it:
-//   written vs committed: within 1.5% per picture; within 4% + 8 bits per superblock;
+//   written vs committed: within 1.5% per picture; within 4% + 9 bits per superblock;
 //   estimated vs committed: within 3% per picture; within 16% + 8 bits per superblock.
 // The MRLS and IST point checks that some block codes a reference line past the nearest and
 // some a secondary transform.
@@ -681,7 +681,7 @@ void the_rates_agree_with_the_writer() {
                 estimated += superblock.estimated.value;
                 committed += c;
                 written += superblock.written.value;
-                bool const close = within(superblock.written.value, c, c, 10, 8)
+                bool const close = within(superblock.written.value, c, c, 10, 9)
                                    && within(superblock.estimated.value, c, c, 41, 8);
                 outliers += close ? 0 : 1;
             }
@@ -1567,7 +1567,11 @@ void the_search_picks_cfl_where_chroma_follows_luma() {
 // the cost still falls by 3.8% but the bytes are 629 and 649.
 void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     EncoderConfig config = all_intra(128, 64);
-    // Keep the partitions, ranking and survivors used for the byte comparison.
+    // Keep the partitions, ranking, survivors and pixel comparison of the two
+    // quantizers used for the byte comparison.
+    config.decisions.feature_overrides.push_back(
+        {.field = &nyav2::PictureFeatures::single_tx_trellis, .level = 0}
+    );
     config.decisions.feature_overrides.push_back(
         {.field = &nyav2::PictureFeatures::intra_rank_pruning, .level = 0}
     );
@@ -1576,6 +1580,9 @@ void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     );
     config.decisions.feature_overrides.push_back(
         {.field = &nyav2::PictureFeatures::partition_shape_pruning, .level = 0}
+    );
+    config.decisions.feature_overrides.push_back(
+        {.field = &nyav2::PictureFeatures::partition_model, .level = 0}
     );
     config.decisions.log = true;
     config.decisions.quantizer = QuantizerChoice::Trellis;

@@ -6,6 +6,7 @@
 #include "Nn/avm_models.hpp"
 #include "Nn/nn_kernels.hpp"
 #include "Nn/nn_model.hpp"
+#include "Nn/search_models.hpp"
 
 #include <array>
 #include <cstddef>
@@ -15,9 +16,9 @@
 #include <string>
 #include <vector>
 
-// The embedded decision models (Nn/avm_models.hpp), loaded once, and their scores at a
-// decision point in one fixed-point scale. Integer inference only: a policy that prunes by
-// these scores is reproducible.
+// The embedded decision models (Nn/avm_models.hpp, Nn/search_models.hpp), loaded once, and their
+// scores at a decision point in one fixed-point scale. Integer inference only: a policy that prunes
+// by these scores is reproducible.
 
 namespace nyav2 {
 
@@ -59,6 +60,10 @@ class LearnedModels {
         return models_[to_index(which)];
     }
 
+    [[nodiscard]] Model const& model(SearchModel which) const NY_PRE(is_valid(which)) {
+        return search_models_[to_index(which)];
+    }
+
     // Enough scratch for any of the models.
     [[nodiscard]] ScratchSize scratch_size() const {
         return scratch_;
@@ -73,10 +78,19 @@ class LearnedModels {
         std::span<int32_t> scores
     ) const NY_PRE(is_valid(which));
 
+    void run(
+        SearchModel which,
+        NnKernels const& kernels,
+        std::span<int32_t const> features,
+        LearnedScratch& scratch,
+        std::span<int32_t> scores
+    ) const NY_PRE(is_valid(which));
+
   private:
     LearnedModels() = default;
 
     std::vector<Model> models_;
+    std::vector<Model> search_models_;
     ScratchSize scratch_;
 };
 

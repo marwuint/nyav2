@@ -22,6 +22,7 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -218,6 +219,45 @@ void nn_conv_row(
     for (; x < outputs; ++x) {
         out[x] += dot(input.data() + (x * step), taps.data(), taps.size());
     }
+}
+
+// The sums of the scalar kernel in two registers: the first holds sums 0 to 15. After the steps
+// of 32 values, each register takes its sixteen values of what is left, under a mask that ends
+// with the row.
+float nn_dot_f32(std::span<float const> a, std::span<float const> b) {
+    float const* const pa = a.data();
+    float const* const pb = b.data();
+    size_t const n = a.size();
+    size_t i = 0;
+    __m512 s0 = _mm512_setzero_ps();
+    __m512 s1 = _mm512_setzero_ps();
+    for (; i + 32 <= n; i += 32) {
+        s0 = _mm512_fmadd_ps(_mm512_loadu_ps(pa + i), _mm512_loadu_ps(pb + i), s0);
+        s1 = _mm512_fmadd_ps(_mm512_loadu_ps(pa + i + 16), _mm512_loadu_ps(pb + i + 16), s1);
+    }
+    auto const rest = [&](size_t block, __m512 sum) {
+        size_t const from = std::min(i + (16 * block), n);
+        size_t const count = std::min<size_t>(n - from, 16);
+        auto const mask = static_cast<__mmask16>((1U << count) - 1U);
+        return _mm512_fmadd_ps(
+            _mm512_maskz_loadu_ps(mask, pa + from),
+            _mm512_maskz_loadu_ps(mask, pb + from),
+            sum
+        );
+    };
+    if (i < n) {
+        s0 = rest(0, s0);
+        s1 = rest(1, s1);
+    }
+    __m512 const sum = _mm512_add_ps(s0, s1);
+    __m256 const half = _mm256_add_ps(
+        _mm512_castps512_ps256(sum),
+        _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(sum), 1))
+    );
+    __m128 lanes = _mm_add_ps(_mm256_castps256_ps128(half), _mm256_extractf128_ps(half, 1));
+    lanes = _mm_add_ps(lanes, _mm_movehl_ps(lanes, lanes));
+    lanes = _mm_add_ss(lanes, _mm_shuffle_ps(lanes, lanes, 1));
+    return _mm_cvtss_f32(lanes);
 }
 
 } // namespace nyav2::avx512

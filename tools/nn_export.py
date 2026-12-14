@@ -5,6 +5,7 @@
     python3 tools/nn_export.py avm-intra-mlp [--avm-enc DIR] [--clip Y4M] [--write]
     python3 tools/nn_export.py avm-models [--avm-enc DIR] [--recorded FILE.svnt] [--write]
     python3 tools/nn_export.py vectors [OUT.svnt]
+    python3 tools/nn_export.py partition-nets
 
 `export` reads a float model (a JSON layer list and NumPy arrays, no framework), runs it on
 calibration inputs to choose activation scales, and writes two model files from the one
@@ -17,6 +18,9 @@ networks and the partition MLPs, see Source/Lib/Nn/avm_models.hpp), calibrated o
 `nyav2-model-score --features-out` recorded from real encodes. `vectors` writes random models
 of every layer kind with inputs and the expected outputs of the integer and float references
 below; test/Nn/nn_runtime_test.cpp must match the integer outputs bit for bit.
+`partition-nets` writes the digest of the joint partition nets under Source/Lib/Nn/models
+(Source/Lib/Codec/partition_net.hpp) and the vectors of their test: inputs, and the logits the
+float reference below gives them.
 
 The byte layout is specified in Source/Lib/Nn/nn_model.hpp. `run_integer` here is the
 reference the C++ integer runtime matches exactly; keep the two in step.
@@ -1140,6 +1144,59 @@ def command_avm_models(args) -> int:
 
 
 # ---------------------------------------------------------------------------------------------
+# The joint partition nets (Source/Lib/Codec/partition_net.hpp): float models as they were
+# fitted, embedded in the library.
+
+PARTITION_NETS = ("partition_joint_intra", "partition_joint_inter")
+PARTITION_NET_ROWS = 48
+
+PARTITION_NETS_HEADER = """#pragma once
+
+#include <cstdint>
+
+// Written by `tools/nn_export.py partition-nets`: FNV-1a (`embedded_digest`, Nn/avm_models.hpp)
+// over partition_joint_intra.nynn and then partition_joint_inter.nynn, and over
+// test/Codec/vectors/partition_nets.svnt.
+
+namespace nyav2 {{
+
+inline constexpr uint64_t partition_nets_digest = 0x{models:016X};
+inline constexpr uint64_t partition_net_vectors_digest = 0x{vectors:016X};
+
+}} // namespace nyav2
+"""
+
+
+def command_partition_nets(_args) -> int:
+    rng = np.random.default_rng(20261214)
+    digest, records = FNV64_OFFSET, []
+    for index, name in enumerate(PARTITION_NETS):
+        data = (ROOT / f"Source/Lib/Nn/models/{name}.nynn").read_bytes()
+        digest = fnv1a64(data, digest)
+        model = parse_model(data)
+        # A file normalises an input as x * scale + offset. The rows hold values up to three
+        # deviations around each input's mean, and zeros for an input the net does not read.
+        scale = np.array([n[1] for n in model["normalisation"]], dtype=np.float64)
+        offset = np.array([n[2] for n in model["normalisation"]], dtype=np.float64)
+        real = rng.uniform(-3.0, 3.0, (PARTITION_NET_ROWS, len(scale)))
+        read = scale != 0
+        features = np.zeros(real.shape, dtype=np.int32)
+        features[:, read] = np.round((real[:, read] - offset[read]) / scale[read])
+        depth = np.full(len(features), 10)
+        tensors = {"features": features, "logits": run_float(model, features, None, depth)}
+        records.append((index, tensors))
+        print(f"{name}: {model['features']} inputs, {int(read.sum())} read, {model['outputs']} outputs")
+    path = ROOT / "test/Codec/vectors/partition_nets.svnt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_tensor_file(path, "nn_export.py partition-nets", records)
+    (ROOT / "Source/Lib/Nn/models/partition_nets_digest.hpp").write_text(
+        PARTITION_NETS_HEADER.format(models=digest, vectors=fnv1a64(path.read_bytes(), FNV64_OFFSET))
+    )
+    print(f"wrote {path.relative_to(ROOT)} and the digests")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------
 # Random models of every layer kind, for the C++ tests.
 
 
@@ -1338,6 +1395,7 @@ def main() -> int:
     p = sub.add_parser("vectors", help="random models of every layer kind for the C++ test")
     p.add_argument("out", nargs="?", default=str(ROOT / "test/Nn/vectors/random_models.svnt"))
     p.add_argument("--count", type=int, default=24)
+    sub.add_parser("partition-nets", help="digest and test vectors of the joint partition nets")
     args = parser.parse_args()
     start = time.time()
     status = {
@@ -1345,6 +1403,7 @@ def main() -> int:
         "avm-intra-mlp": command_avm_intra_mlp,
         "avm-models": command_avm_models,
         "vectors": command_vectors,
+        "partition-nets": command_partition_nets,
     }[args.command](args)
     print(f"done in {time.time() - start:.1f} s", file=sys.stderr)
     return status

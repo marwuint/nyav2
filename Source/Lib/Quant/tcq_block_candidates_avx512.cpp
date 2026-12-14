@@ -305,7 +305,9 @@ void tcq_block_candidates(TcqBlockArgs const& args, TcqBlockScratch& scratch) {
     TcqBlockSetup const& setup = scratch.setup;
     Block const block = block_of(args, setup);
     __m512i const cap = _mm512_set1_epi32(static_cast<int>(max_distortion));
-    for (size_t first = 0; std::cmp_less(first, setup.extent); first += register_lanes) {
+    size_t const full = full_width_end(args);
+    for (size_t first = 0; std::cmp_less(first, setup.extent);
+         first += first < full ? register_lanes : 2 * register_lanes) {
         Positions const p = positions_of(args, setup, block, first);
         Levels const levels = levels_of(p.scaled);
         __m512i const error0 = error_of(block, p, levels.even0, 0);

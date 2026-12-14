@@ -103,14 +103,26 @@ SuperblockSearch::SuperblockSearch(
                 .models = sequence.learned_models.get(),
                 .kernels = nn_kernels(*sequence.kernels),
                 .scratch = &buffers.learned,
+                .nets = sequence.partition_nets.get(),
+                .net_scratch = &buffers.partition_net,
             },
         .inter_picture = !picture.is_intra(),
+        .screen_content = picture.screen_content,
         .qindex = quantizer_.qindex,
         .bit_depth = sequence.bit_depth,
         .format = sequence.format,
         .mi_rows = sequence.mi_rows,
         .mi_cols = sequence.mi_cols,
     };
+    if (picture.features.partition_net != 0) {
+        decision_picture_.net_picture = partition_net_picture_inputs_of({
+            .intra = picture.is_intra(),
+            .temporal_layer = picture.temporal_layer,
+            .qindex = picture.qindex,
+            .rdmult = picture.rdmult,
+            .screen_content = picture.screen_content,
+        });
+    }
     tools_ = intra_frame_tools(sequence, picture.is_intra());
     tools_.allow_screen_content_tools = picture.screen_content;
     tools_.enable_idtx_intra = sequence.fsc && picture.frame.screen_sequence;
@@ -133,6 +145,15 @@ SuperblockSearch::SuperblockSearch(
     if (!picture.recorded_answers.empty()) {
         answers_ = &picture.recorded_answers[index];
     }
+    if (!picture.search_labels.empty()
+        && label_sampled(
+            sequence.decisions,
+            picture.is_intra(),
+            picture.display_order,
+            sb_index_
+        )) {
+        labels_ = &picture.search_labels[index];
+    }
 }
 
 void SuperblockSearch::run() {
@@ -148,6 +169,7 @@ void SuperblockSearch::run() {
         }
     }
     buffers_.nodes.clear();
+    buffers_.partition_net.forget_answers();
     buffers_.skip_samples.resize_down(0);
     buffers_.saved.clear();
     buffers_.best.clear();
@@ -409,11 +431,13 @@ void SuperblockSearch::compute_sums() {
 SourceStatistics SuperblockSearch::statistics(PartitionBlock const& block) const {
     int const row_end = std::min(block.mi_row + block_height_mi(block.size), sequence_.mi_rows);
     int const col_end = std::min(block.mi_col + block_width_mi(block.size), sequence_.mi_cols);
-    auto const corner = [&](int row, int col) -> SampleSums const& {
-        int const sx = partition_picture_.ss_x;
-        int const sy = partition_picture_.ss_y;
-        NY_ASSERT(row == sequence_.mi_rows || (row & sy) == 0);
-        NY_ASSERT(col == sequence_.mi_cols || (col & sx) == 0);
+    int const sx = partition_picture_.ss_x;
+    int const sy = partition_picture_.ss_y;
+    int const mi_rows = sequence_.mi_rows;
+    int const mi_cols = sequence_.mi_cols;
+    auto const corner = [this, sx, sy, mi_rows, mi_cols](int row, int col) -> SampleSums const& {
+        NY_ASSERT(row == mi_rows || (row & sy) == 0);
+        NY_ASSERT(col == mi_cols || (col & sx) == 0);
         auto const r = static_cast<size_t>((row - root_.mi_row + sy) >> sy);
         auto const c = static_cast<size_t>((col - root_.mi_col + sx) >> sx);
         return buffers_.sums[(r * grid_stride) + c];

@@ -23,6 +23,7 @@
 // - svt_aom_satd_avx2 reads whole vectors of eight past a length that is not a multiple of
 //   eight; here the last partial vector is a masked load (which touches no byte it masks
 //   off), as `satd` takes any length.
+// - The joint DC, V and H score has no upstream counterpart. It shares the tile butterfly.
 
 #include "Common/sample.hpp"
 #include "Dsp/hadamard.hpp"
@@ -30,8 +31,10 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <span>
 
 // NOLINTBEGIN(portability-simd-intrinsics)
@@ -320,23 +323,61 @@ inline __m256i hadamard_abs_sum_8x8_avx2(__m256i const (&in)[8]) {
     return _mm256_add_epi32(_mm256_add_epi32(a0, a1), _mm256_add_epi32(a2, a3));
 }
 
-// svt_aom_highbd_hadamard_8x8_avx2 without the transpose and the stores of its result, and
-// the sum of its absolute values: the SATD of one tile, as 32-bit lanes.
-inline __m256i hadamard_satd_8x8_avx2(int16_t const* src_diff, ptrdiff_t const src_stride) {
+// svt_aom_highbd_hadamard_8x8_avx2 without the transpose and the stores of its result.
+template<typename T>
+inline void hadamard_tile(T const* src, ptrdiff_t const stride, __m256i (&coeff)[8]) {
     __m128i src16[8];
-    __m256i src32[8];
     for (ptrdiff_t r = 0; r < 8; ++r) {
-        src16[r] = xx_loadu_128(src_diff + (r * src_stride));
+        src16[r] = xx_loadu_128(src + (r * stride));
     }
     hadamard_col8_sse2(src16, 0);
     for (size_t r = 0; r < 8; ++r) {
-        src32[r] = _mm256_cvtepi16_epi32(src16[r]);
+        coeff[r] = _mm256_cvtepi16_epi32(src16[r]);
     }
-    highbd_hadamard_col8_avx2(src32, 1);
-    return hadamard_abs_sum_8x8_avx2(src32);
+    highbd_hadamard_col8_avx2(coeff, 1);
+}
+
+inline __m256i hadamard_satd_8x8_avx2(int16_t const* src_diff, ptrdiff_t const src_stride) {
+    __m256i coeff[8];
+    hadamard_tile(src_diff, src_stride, coeff);
+    return hadamard_abs_sum_8x8_avx2(coeff);
+}
+
+// The first column is coeff[0]. Gather the first row from the low lane of each column.
+inline __m256i hadamard_first_row(__m256i const (&coeff)[8]) {
+    auto const four = [&](int i) {
+        __m128i const a = _mm_unpacklo_epi32(
+            _mm256_castsi256_si128(coeff[i]),
+            _mm256_castsi256_si128(coeff[i + 1])
+        );
+        __m128i const b = _mm_unpacklo_epi32(
+            _mm256_castsi256_si128(coeff[i + 2]),
+            _mm256_castsi256_si128(coeff[i + 3])
+        );
+        return _mm_unpacklo_epi64(a, b);
+    };
+    return yy_setr_m128i(four(0), four(4));
 }
 
 // NOLINTEND(modernize-avoid-c-arrays)
+
+// Three rounds of pairwise sums then differences produce the edge transform in the
+// order 0,7,3,4,2,6,1,5. Widen before multiplying by the eight repetitions of the edge.
+inline __m256i hadamard_edge(Sample const* edge) {
+    __m128i const signs = _mm_setr_epi16(1, -1, 1, -1, 1, -1, 1, -1);
+    __m128i v = xx_loadu_128(edge);
+    for (int i = 0; i < 3; ++i) {
+        v = _mm_hadd_epi16(v, _mm_sign_epi16(v, signs));
+    }
+    __m128i const order = _mm_setr_epi8(0, 1, 12, 13, 8, 9, 4, 5, 6, 7, 14, 15, 10, 11, 2, 3);
+    return _mm256_slli_epi32(_mm256_cvtepi16_epi32(_mm_shuffle_epi8(v, order)), 3);
+}
+
+inline int hadamard_sum_lanes(__m256i v) {
+    __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    sum = _mm_add_epi32(sum, _mm_srli_si128(sum, 8));
+    return _mm_cvtsi128_si32(_mm_add_epi32(sum, _mm_srli_si128(sum, 4)));
+}
 
 int svt_aom_satd_avx2(int32_t const* coeff, int length) {
     __m256i accum = _mm256_setzero_si256();
@@ -374,6 +415,40 @@ void hadamard_8x8(ConstResidualView diff, std::span<Coeff> coeff) {
 
 int satd(std::span<Coeff const> coeff) {
     return svt_aom_satd_avx2(coeff.data(), static_cast<int>(coeff.size()));
+}
+
+uint32_t min_dc_v_h_satd(
+    ConstPlaneView const source,
+    Sample const dc,
+    std::span<Sample const> const above,
+    std::span<Sample const> const left
+) {
+    auto const change = [](__m256i src, __m256i prediction) {
+        return _mm256_sub_epi32(
+            _mm256_abs_epi32(_mm256_sub_epi32(src, prediction)),
+            _mm256_abs_epi32(src)
+        );
+    };
+    __m256i total = _mm256_setzero_si256();
+    __m256i vertical = _mm256_setzero_si256();
+    __m256i horizontal = _mm256_setzero_si256();
+    int constant = 0;
+    for (int y = 0; y < source.height; y += 8) {
+        __m256i const column = hadamard_edge(left.data() + y);
+        for (int x = 0; x < source.width; x += 8) {
+            __m256i const row = hadamard_edge(above.data() + x);
+            __m256i coeff[8]; // NOLINT(modernize-avoid-c-arrays)
+            hadamard_tile(source.data + (y * source.stride) + x, source.stride, coeff);
+            total = _mm256_add_epi32(total, hadamard_abs_sum_8x8_avx2(coeff));
+            int const sum = _mm256_cvtsi256_si32(coeff[0]);
+            constant += std::abs(sum - (64 * dc)) - sum;
+            vertical = _mm256_add_epi32(vertical, change(hadamard_first_row(coeff), row));
+            horizontal = _mm256_add_epi32(horizontal, change(coeff[0], column));
+        }
+    }
+    int const best =
+        std::min({constant, hadamard_sum_lanes(vertical), hadamard_sum_lanes(horizontal)});
+    return static_cast<uint32_t>(hadamard_sum_lanes(total) + best);
 }
 
 int64_t hadamard_satd(ConstResidualView const diff) {

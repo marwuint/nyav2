@@ -314,6 +314,9 @@ class EdgeRules {
         int const col_step = deblock_upsampled(1, sub_x_);
         for (int row = row_begin; row < row_end; row += row_step) {
             for (int col = 0; col < params_.mi_cols; col += col_step) {
+                if (!may_be_edge(row, col)) {
+                    continue;
+                }
                 Layout const layout = decide_layout(row, col);
                 if (layout.outcome != DeblockOutcome::Filtered || layout.skipped
                     || (layout.record.lossless_neg && layout.record.lossless_pos)) {
@@ -322,6 +325,29 @@ class EdgeRules {
                 visit(layout.record);
             }
         }
+    }
+
+    // False where `decide_layout` cannot answer Filtered: at the picture edge, and where the
+    // units on the two sides share their transform block and their prediction subblock. Most
+    // positions are inside a transform block, and this is all they cost.
+    [[nodiscard]] bool may_be_edge(int const row, int const col) const {
+        int const prev_row = pass_ == 0 ? row : row - deblock_upsampled(1, sub_y_);
+        int const prev_col = pass_ == 0 ? col - deblock_upsampled(1, sub_x_) : col;
+        if (prev_row < 0 || prev_col < 0) {
+            return false;
+        }
+        DeblockTx const& curr_tx = tx(row, col);
+        DeblockTx const& prev_tx = tx(prev_row, prev_col);
+        if (curr_tx.mi_col != prev_tx.mi_col || curr_tx.mi_row != prev_tx.mi_row) {
+            return true;
+        }
+        if (!params_.sub_pu_edges) {
+            return false;
+        }
+        auto const tree = static_cast<size_t>(tree_);
+        DeblockBlock const& curr = unit(row, col).trees[tree];
+        DeblockBlock const& prev = unit(prev_row, prev_col).trees[tree];
+        return curr.sub_pu_col != prev.sub_pu_col || curr.sub_pu_row != prev.sub_pu_row;
     }
 
     [[nodiscard]] Layout decide_layout(int const row, int const col) const {

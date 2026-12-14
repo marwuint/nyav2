@@ -30,40 +30,37 @@ constexpr size_t max_outputs = 16;
     return static_cast<size_t>(type);
 }
 
-} // namespace
-
-std::expected<LearnedModels, std::string> LearnedModels::load() {
-    LearnedModels out;
-    out.models_.reserve(avm_model_count);
-    for (size_t i = 0; i < avm_model_count; ++i) {
-        auto const which = static_cast<AvmModel>(i);
-        auto model = load_model(avm_model_bytes(which), avm_model_signature(which));
-        if (!model) {
-            return std::unexpected(std::format("{}: {}", avm_model_name(which), model.error()));
-        }
-        if (model->numeric() != Numeric::Integer
-            || std::cmp_greater(model->signature().output_count, max_outputs)) {
-            return std::unexpected(
-                std::format("{}: not an integer model of at most 16 outputs", avm_model_name(which))
-            );
-        }
-        ScratchSize const size = model->scratch_size();
-        out.scratch_.tensor = std::max(out.scratch_.tensor, size.tensor);
-        out.scratch_.padded = std::max(out.scratch_.padded, size.padded);
-        out.scratch_.row = std::max(out.scratch_.row, size.row);
-        out.models_.push_back(std::move(*model));
+// Parses one embedded model into `models` and widens `scratch` to hold it.
+[[nodiscard]] std::expected<void, std::string> add_model(
+    std::span<uint8_t const> bytes,
+    ModelSignature const& signature,
+    std::string_view name,
+    std::vector<Model>& models,
+    ScratchSize& scratch
+) {
+    auto model = load_model(bytes, signature);
+    if (!model) {
+        return std::unexpected(std::format("{}: {}", name, model.error()));
     }
-    return out;
+    if (model->numeric() != Numeric::Integer
+        || std::cmp_greater(model->signature().output_count, max_outputs)) {
+        return std::unexpected(std::format("{}: not an integer model of at most 16 outputs", name));
+    }
+    ScratchSize const size = model->scratch_size();
+    scratch.tensor = std::max(scratch.tensor, size.tensor);
+    scratch.padded = std::max(scratch.padded, size.padded);
+    scratch.row = std::max(scratch.row, size.row);
+    models.push_back(std::move(*model));
+    return {};
 }
 
-void LearnedModels::run(
-    AvmModel which,
+void run_model(
+    Model const& net,
     NnKernels const& kernels,
     std::span<int32_t const> features,
     LearnedScratch& scratch,
     std::span<int32_t> scores
-) const {
-    Model const& net = model(which);
+) {
     std::array<int16_t, max_outputs> raw{};
     std::span<int16_t> const out = std::span(raw).first(scores.size());
     run_integer(
@@ -77,6 +74,61 @@ void LearnedModels::run(
     for (size_t i = 0; i < scores.size(); ++i) {
         scores[i] = static_cast<int32_t>(rescale(out[i], shift));
     }
+}
+
+} // namespace
+
+std::expected<LearnedModels, std::string> LearnedModels::load() {
+    LearnedModels out;
+    out.models_.reserve(avm_model_count);
+    for (size_t i = 0; i < avm_model_count; ++i) {
+        auto const which = static_cast<AvmModel>(i);
+        auto const added = add_model(
+            avm_model_bytes(which),
+            avm_model_signature(which),
+            avm_model_name(which),
+            out.models_,
+            out.scratch_
+        );
+        if (!added) {
+            return std::unexpected(added.error());
+        }
+    }
+    out.search_models_.reserve(search_model_count);
+    for (size_t i = 0; i < search_model_count; ++i) {
+        auto const which = static_cast<SearchModel>(i);
+        auto const added = add_model(
+            search_model_bytes(which),
+            search_model_signature(which),
+            search_model_name(which),
+            out.search_models_,
+            out.scratch_
+        );
+        if (!added) {
+            return std::unexpected(added.error());
+        }
+    }
+    return out;
+}
+
+void LearnedModels::run(
+    AvmModel which,
+    NnKernels const& kernels,
+    std::span<int32_t const> features,
+    LearnedScratch& scratch,
+    std::span<int32_t> scores
+) const {
+    run_model(model(which), kernels, features, scratch, scores);
+}
+
+void LearnedModels::run(
+    SearchModel which,
+    NnKernels const& kernels,
+    std::span<int32_t const> features,
+    LearnedScratch& scratch,
+    std::span<int32_t> scores
+) const {
+    run_model(model(which), kernels, features, scratch, scores);
 }
 
 void tx_type_scores(

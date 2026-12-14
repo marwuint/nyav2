@@ -1071,6 +1071,47 @@ void check_block_search() {
 // ---------------------------------------------------------------------------------------------
 // Determinism, allocation and the log.
 
+// Rounding keeps the last coefficient, but the trellis starts at DC. The uncoded
+// rows still contribute their full energy without a second pass over them.
+void check_reused_energy() {
+    Case k;
+    k.size = TxSize::Tx64x64;
+    k.depth = BitDepth::Ten;
+    k.qindex = 145;
+    k.allow_tcq = true;
+    k.uniform_rounding = 255;
+    k.prepare();
+    k.coeff.front() = static_cast<Coeff>(12 * k.step_at(0));
+    k.coeff.back() = static_cast<Coeff>(k.step_at(k.count() - 1) / 8);
+    Outputs const rounding = run_rounding(k);
+    CHECK(rounding.result.eob == k.count());
+    KernelTable trimmed = kernels();
+    trimmed.coeff_error = [](std::span<Coeff const> coeff, std::span<Coeff const> dq) {
+        CHECK(coeff.size() == 32);
+        return kernels().coeff_error(coeff, dq);
+    };
+    RdoqBlock block = k.block();
+    block.kernels = &trimmed;
+    auto const work = std::make_unique<RdoqWorkspace>();
+    Outputs out;
+    out.q.resize(k.coeff.size());
+    out.dq.resize(k.coeff.size());
+    out.result = tcq_block_quantize(
+        block,
+        *work,
+        {.qcoeff = out.q, .dqcoeff = out.dq},
+        nullptr,
+        {
+            .rounding = rounding.result.cost,
+            .levels = rounding.q,
+            .zero_distortion = rounding.result.zero_distortion,
+        }
+    );
+    CHECK(out.result.eob == 1);
+    CHECK(out.result.zero_distortion == rounding.result.zero_distortion);
+    check_result(k, out);
+}
+
 // A search given the cost `round_levels` returned for the block makes the same choice at the
 // same cost as one that rounds the block itself, with the same levels unless rounding is the
 // choice, which it then reports by its cost alone.
@@ -1092,42 +1133,36 @@ void check_known_rounding() {
                     if (whole_block && !k.ctx.use_tcq) {
                         continue;
                     }
-                    auto const search = [&](std::optional<int64_t> const known) {
+                    auto const search = [&](RdoqKnown const& known) {
                         Outputs o;
                         o.q.assign(static_cast<size_t>(k.count()), 7);
                         o.dq.assign(static_cast<size_t>(k.count()), 7);
                         QuantOutput const out{.qcoeff = o.q, .dqcoeff = o.dq};
                         if (whole_block) {
-                            o.result = tcq_block_quantize(
-                                k.block(),
-                                *work,
-                                out,
-                                nullptr,
-                                {.rounding = known}
-                            );
+                            o.result = tcq_block_quantize(k.block(), *work, out, nullptr, known);
                         } else if (k.ctx.use_tcq) {
-                            o.result = tcq_quantize(
-                                k.block(),
-                                {},
-                                *work,
-                                out,
-                                nullptr,
-                                {.rounding = known}
-                            );
+                            o.result = tcq_quantize(k.block(), {}, *work, out, nullptr, known);
                         } else {
-                            o.result = rdoq_quantize(
-                                k.block(),
-                                {},
-                                *work,
-                                out,
-                                nullptr,
-                                {.rounding = known}
-                            );
+                            o.result = rdoq_quantize(k.block(), {}, *work, out, nullptr, known);
                         }
                         return o;
                     };
-                    Outputs const alone = search(std::nullopt);
-                    Outputs const given = search(rounding.result.cost);
+                    Outputs const alone = search({});
+                    Outputs const given = search({.rounding = rounding.result.cost, .levels = {}});
+                    Outputs const reused = search({
+                        .rounding = rounding.result.cost,
+                        .levels = rounding.q,
+                        .zero_distortion = rounding.result.zero_distortion,
+                    });
+                    CHECK(reused.result.cost == alone.result.cost);
+                    if (reused.result.choice == RdoqChoice::Rounding) {
+                        CHECK(alone.q == rounding.q);
+                    } else {
+                        CHECK(reused.result.distortion == alone.result.distortion);
+                        CHECK(reused.result.zero_distortion == alone.result.zero_distortion);
+                        CHECK(reused.q == alone.q);
+                        CHECK(reused.dq == alone.dq);
+                    }
                     ++cases;
                     ++choices[static_cast<size_t>(alone.result.choice)];
                     CHECK(given.result.choice == alone.result.choice);
@@ -1266,7 +1301,50 @@ void check_tcq_start() {
     );
     CHECK(pruned.samples.empty());
     CHECK(out.result.eob == 0);
+    CHECK(out.result.choice == RdoqChoice::Search);
     static_cast<void>(check_result(k, out));
+
+    auto const given = [&](RdoqKnown const& known) {
+        std::ranges::fill(out.q, 7);
+        std::ranges::fill(out.dq, 7);
+        return tcq_block_quantize(
+            k.block(),
+            *work,
+            {.qcoeff = out.q, .dqcoeff = out.dq},
+            nullptr,
+            known,
+            TcqStart::HalfStep
+        );
+    };
+    Outputs const rounded = run_rounding(k);
+    RdoqResult const tie = given({.rounding = rounded.result.cost, .levels = {}});
+    CHECK(tie.choice == RdoqChoice::Search);
+    CHECK(tie.distortion == out.result.distortion);
+    CHECK(tie.distortion > 0);
+    CHECK(tie.rate.total() == out.result.rate.total());
+    CHECK(out.q == rounded.q);
+    CHECK(out.dq == rounded.dq);
+    RdoqResult const reused = given({
+        .rounding = rounded.result.cost,
+        .levels = rounded.q,
+        .zero_distortion = rounded.result.zero_distortion,
+    });
+    CHECK(reused.choice == RdoqChoice::Rounding);
+    CHECK(reused.cost == tie.cost);
+
+    // A lower rounding threshold can produce a level even with an empty scan.
+    k.uniform_rounding = 255;
+    Outputs const high = run_rounding(k);
+    CHECK(high.result.eob > 0);
+    RdoqResult const unrounded = given({
+        .rounding = high.result.cost,
+        .levels = high.q,
+        .zero_distortion = high.result.zero_distortion,
+    });
+    CHECK(unrounded.choice == RdoqChoice::Search);
+    CHECK(unrounded.cost == tie.cost);
+    CHECK(out.q == rounded.q);
+    CHECK(out.dq == rounded.dq);
 }
 
 void check_log() {
@@ -1415,6 +1493,7 @@ int main() {
     check_properties();
     check_exhaustive();
     check_block_search();
+    check_reused_energy();
     check_known_rounding();
     check_determinism_and_allocation();
     check_tcq_start();

@@ -4,6 +4,7 @@
 #include "Codec/decision_map.hpp"
 #include "Codec/frame_quantization.hpp"
 #include "Codec/learned_models.hpp"
+#include "Codec/partition_net.hpp"
 #include "Codec/temporal_filter.hpp"
 
 #include <algorithm>
@@ -504,6 +505,11 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
         return std::unexpected(ConfigError::DecisionModels);
     }
     seq.learned_models = std::make_shared<LearnedModels const>(std::move(*models));
+    auto nets = PartitionNets::load();
+    if (!nets) {
+        return std::unexpected(ConfigError::DecisionModels);
+    }
+    seq.partition_nets = std::make_shared<PartitionNets const>(std::move(*nets));
     seq.decisions = config.decisions;
     set_transform_tools(seq, config);
     build_offset_tables(seq);
@@ -594,7 +600,24 @@ Reproducibility SequenceControl::reproducibility() const {
         && prefilter->reproducibility() == Reproducibility::NonReproducible) {
         return Reproducibility::NonReproducible;
     }
+    // A net is float inference.
+    if (asks_partition_net()) {
+        return Reproducibility::NonReproducible;
+    }
     return policy->reproducibility();
+}
+
+bool SequenceControl::asks_partition_net() const {
+    // The kinds of pictures a level can be set for (`FeaturePictures`).
+    constexpr std::array kinds{
+        PictureTraits{.is_intra = true},
+        PictureTraits{.is_intra = false},
+        PictureTraits{.is_intra = false, .temporal_layer = 2},
+    };
+    return std::ranges::any_of(kinds, [this](PictureTraits const& traits) {
+        PictureFeatures const features = picture_features(traits);
+        return features.partition_model != 0 && features.partition_net != 0;
+    });
 }
 
 PlaneRect SequenceControl::superblock_rect(int plane, int sb_row, int sb_col) const {

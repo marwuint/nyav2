@@ -261,6 +261,60 @@ void rectangles_follow_the_motion() {
     CHECK(has(answer(speed, top, halves), PartitionType::None));
 }
 
+void measured_halves_can_overrule_vector_agreement() {
+    using enum PartitionType;
+    DecisionPicture picture;
+    auto& speed = picture.speed;
+    speed.rect_partition_level = 2;
+    speed.partition_rect_motion = 3;
+    Area area = uniform_area();
+    area[0].sad = 40000;
+    PartitionFeatures features;
+    features.block.picture = &picture;
+    features.block.rect = whole;
+    features.legal = square_legal();
+    features.motion = area;
+    features.sad_lambda_q8 = 256;
+    features.splits = {.horizontal = 39000, .vertical = 26000};
+    auto const choices = [&] {
+        return PresetPolicy{}.partitions(features);
+    };
+    CHECK(!has(choices(), Vert));
+    speed.partition_evidence = 1;
+    CHECK(has(choices(), Vert));
+    CHECK(has(choices(), Horz));
+    speed.partition_evidence = 2;
+    CHECK(has(choices(), Vert));
+    CHECK(!has(choices(), Horz));
+    features.block.rect.size = BlockSize::Block32x64;
+    CHECK(has(choices(), None));
+    features.block.rect = whole;
+    // Neither a weak preference nor a small part of the four-way gain
+    // should open VERT. Missing children or halves must also fall back.
+    features.splits.horizontal = 27000;
+    CHECK(!has(choices(), Vert));
+    features.splits = {.horizontal = 39000, .vertical = 36000};
+    CHECK(!has(choices(), Vert));
+    features.splits = {.vertical = 26000};
+    CHECK(!has(choices(), Vert));
+    features.splits.horizontal = 39000;
+    area[1].sad = nyav2::no_motion_sad;
+    PartitionCandidates const missing = choices();
+    speed.partition_evidence = 0;
+    CHECK(choices() == missing);
+    speed.partition_evidence = 2;
+    area[1].sad = 6144;
+    features.legal = {};
+    features.legal.insert(Horz);
+    CHECK(has(choices(), Horz));
+    CHECK(!has(choices(), Vert));
+    features.legal = square_legal();
+    features.splits = {.horizontal = 26000, .vertical = 39000};
+    speed.partition_rect_motion = 0;
+    CHECK(has(choices(), Horz));
+    CHECK(!has(choices(), Vert));
+}
+
 void none_is_skipped_next_to_small_neighbours() {
     PictureFeatures speed = quadtree();
     speed.partition_none_skip = 1;
@@ -355,6 +409,91 @@ void motion_bounds_leave_an_escape() {
     CHECK(!stop(1));
 }
 
+void projected_blocks_need_current_evidence() {
+    DecisionPicture picture{.speed = quadtree(), .inter_picture = true};
+    Area motion = uniform_area();
+    PartitionFeatures features{
+        .block = {.picture = &picture, .rect = quadrant, .luma = {}},
+        .legal = square_legal(),
+        .rdmult = rdmult,
+        .motion = motion,
+        .temporal_layer = 3,
+        .sad_lambda_q8 = nyav2::satd_multiplier_q8(rdmult),
+    };
+    PresetPolicy const policy;
+    auto const stop = [&](int bits, bool support = true, int eob = 1) {
+        return policy.stop_after_none(
+            features,
+            {
+                .cost = bits * rdmult,
+                .has_coefficients = true,
+                .eob_sum = eob,
+                .projected_whole = support,
+            }
+        );
+    };
+    picture.speed.partition_refinement = 3;
+    features.block.luma.gradient_x = 16384;
+    features.block.luma.gradient_y = 16384;
+    CHECK(!stop(512));
+    picture.speed.partition_refinement = 4;
+    CHECK(!stop(512, false));
+    CHECK(stop(2048));
+    CHECK(!stop(2049));
+    CHECK(!stop(512, true, 129));
+    features.block.luma.gradient_x = 4096;
+    CHECK(!stop(512));
+    features.block.luma.gradient_y = 4096;
+    CHECK(!stop(512));
+    features.block.luma.gradient_x = 16384;
+    features.block.luma.gradient_y = 16384;
+    // Same total SAD, but one quadrant is markedly harder than another.
+    motion[motion_square_slot(16, 0, 0)].sad += 513;
+    motion[motion_square_slot(16, 0, 16)].sad -= 513;
+    CHECK(!stop(512));
+    motion = uniform_area();
+    motion[motion_square_slot(32, 0, 0)].sad *= 2;
+    CHECK(!stop(512));
+    motion = uniform_area();
+    motion[motion_square_slot(16, 16, 0)].sad = nyav2::no_motion_sad;
+    CHECK(!stop(512));
+    motion = uniform_area();
+    features.block.rect = whole;
+    CHECK(!stop(256));
+    features.block.rect = small;
+    CHECK(stop(512));
+    CHECK(!stop(513));
+    features.motion = {};
+    CHECK(!stop(1));
+}
+
+void sparse_intra_still_has_to_be_cheap() {
+    DecisionPicture picture{.speed = quadtree()};
+    PartitionFeatures features{
+        .block = {.picture = &picture, .rect = small, .luma = {}},
+        .legal = square_legal(),
+        .rdmult = rdmult,
+        .motion = {},
+    };
+    auto const stop = [&](int bits, int eob) {
+        return PresetPolicy{}.stop_after_none(
+            features,
+            {.cost = bits * rdmult, .has_coefficients = true, .eob_sum = eob}
+        );
+    };
+    picture.speed.partition_refinement = 3;
+    CHECK(!stop(64, 16));
+    picture.speed.partition_refinement = 4;
+    CHECK(stop(64, 16));
+    CHECK(!stop(65, 16));
+    CHECK(!stop(64, 17));
+    features.block.rect = quadrant;
+    CHECK(stop(96, 64));
+    CHECK(!stop(97, 1));
+    picture.inter_picture = true;
+    CHECK(!stop(96, 64));
+}
+
 // The zero-residual exit asks for a cheaper PARTITION_NONE, and the child exit for a closer
 // race, as the levels rise; at level 0 both keep the plain search.
 void the_exits_tighten_with_the_level() {
@@ -402,8 +541,11 @@ int main() {
     a_flat_square_is_predicted_whole();
     a_small_hot_spot_keeps_the_small_blocks();
     rectangles_follow_the_motion();
+    measured_halves_can_overrule_vector_agreement();
     none_is_skipped_next_to_small_neighbours();
     motion_bounds_leave_an_escape();
+    projected_blocks_need_current_evidence();
+    sparse_intra_still_has_to_be_cheap();
     the_exits_tighten_with_the_level();
     return check_result();
 }

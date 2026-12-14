@@ -65,6 +65,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.hadamard_8x8 != nullptr);
     CHECK(table.satd != nullptr);
     CHECK(table.hadamard_satd != nullptr);
+    CHECK(table.min_dc_v_h_satd != nullptr);
     CHECK(table.compute_residual != nullptr);
     CHECK(table.compute_residual_sse != nullptr);
     CHECK(table.residual_abs_sum != nullptr);
@@ -99,6 +100,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.inverse_transform_2d_add != nullptr);
     CHECK(table.convolve_horizontal != nullptr);
     CHECK(table.convolve_vertical != nullptr);
+    CHECK(table.convolve_vertical_distortion != nullptr);
     CHECK(table.convolve_vertical_compound != nullptr);
     CHECK(table.compound_average != nullptr);
     CHECK(table.blend_compound != nullptr);
@@ -111,9 +113,11 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.apply_bawp != nullptr);
     CHECK(table.nn_dot != nullptr);
     CHECK(table.nn_conv_row != nullptr);
+    CHECK(table.nn_dot_f32 != nullptr);
     CHECK(table.downsample_2x2 != nullptr);
     CHECK(table.sad_grid != nullptr);
     CHECK(table.sad_row_16 != nullptr);
+    CHECK(table.cell_bounds != nullptr);
     CHECK(table.sad_grid_row != nullptr);
     CHECK(table.dequantize_block != nullptr);
     CHECK(table.scale_coefficients != nullptr);
@@ -354,6 +358,7 @@ constexpr std::array entries{
     entry<&KernelTable::hadamard_8x8>("hadamard_8x8", nyav2::test::check_hadamard_8x8),
     entry<&KernelTable::satd>("satd", nyav2::test::check_satd),
     entry<&KernelTable::hadamard_satd>("hadamard_satd", nyav2::test::check_hadamard_satd),
+    entry<&KernelTable::min_dc_v_h_satd>("min_dc_v_h_satd", nyav2::test::check_min_dc_v_h_satd),
     entry<&KernelTable::compute_residual>("compute_residual", nyav2::test::check_compute_residual),
     entry<&KernelTable::compute_residual_sse>(
         "compute_residual_sse",
@@ -363,6 +368,7 @@ constexpr std::array entries{
     entry<&KernelTable::downsample_2x2>("downsample_2x2", nyav2::test::check_downsample_2x2),
     entry<&KernelTable::sad_grid>("sad_grid", nyav2::test::check_sad_grid),
     entry<&KernelTable::sad_row_16>("sad_row_16", nyav2::test::check_sad_row_16),
+    entry<&KernelTable::cell_bounds>("cell_bounds", nyav2::test::check_cell_bounds),
     entry<&KernelTable::sad_grid_row>("sad_grid_row", nyav2::test::check_sad_grid_row),
     entry<&KernelTable::dequantize_block>("dequantize_block", nyav2::test::check_dequantize_block),
     entry<&KernelTable::scale_coefficients>(
@@ -468,6 +474,10 @@ constexpr std::array entries{
         "convolve_vertical",
         nyav2::test::check_convolve_vertical
     ),
+    entry<&KernelTable::convolve_vertical_distortion>(
+        "convolve_vertical_distortion",
+        nyav2::test::check_convolve_vertical_distortion
+    ),
     entry<&KernelTable::convolve_vertical_compound>(
         "convolve_vertical_compound",
         nyav2::test::check_convolve_vertical_compound
@@ -486,6 +496,7 @@ constexpr std::array entries{
     entry<&KernelTable::apply_bawp>("apply_bawp", nyav2::test::check_apply_bawp),
     entry<&KernelTable::nn_dot>("nn_dot", nyav2::test::check_nn_dot),
     entry<&KernelTable::nn_conv_row>("nn_conv_row", nyav2::test::check_nn_conv_row),
+    entry<&KernelTable::nn_dot_f32>("nn_dot_f32", nyav2::test::check_nn_dot_f32),
 };
 
 static_assert(

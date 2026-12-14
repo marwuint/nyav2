@@ -40,6 +40,10 @@ SuperblockSearch::LumaOutcome SuperblockSearch::code_luma_blocks(
                     luma,
                     {.types = type, .quantizer = quantizer, .bound = bound - out.cost}
                 );
+            } else if (inter_tx_ == InterTx::Dct) {
+                constexpr std::array<TxChoice, 1> dct{};
+                result =
+                    finish_tx_block(block, place, luma, {.types = dct, .bound = bound - out.cost});
             } else {
                 TxTypeContext const type_context = tx_type_context(place.size, luma);
                 result = search_tx_types(
@@ -178,6 +182,12 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
             ist_noted->candidates(values, ist_answer);
         }
     }
+    if (inter_tx_ == InterTx::Refine && type_features.partition == TxPartition::None) {
+        std::erase(choices, TxChoice{});
+        if (choices.empty()) {
+            return {};
+        }
+    }
     return finish_tx_block(
         block,
         place,
@@ -195,15 +205,30 @@ SuperblockSearch::TxOutcome SuperblockSearch::search_tx_types(
     );
 }
 
-uint16_t SuperblockSearch::legal_tx_partitions(BlockSize size) const {
-    uint16_t bits = 0;
-    for (size_t p = 0; p < tx_partition_count; ++p) {
-        if (is_codable(tx_syntax(size, static_cast<TxPartition>(p)))) {
-            bits = static_cast<uint16_t>(bits | (1U << p));
+namespace {
+
+// The search codes non-lossless, non-skipped blocks with TX_MODE_SELECT
+// and the full partition set. Inter and intra have the same legal partitions.
+[[nodiscard]] uint16_t legal_tx_partitions(BlockSize size) {
+    static auto const masks = [] {
+        std::array<uint16_t, block_size_count> bits{};
+        for (size_t i = 0; i < bits.size(); ++i) {
+            for (size_t p = 0; p < tx_partition_count; ++p) {
+                if (tx_partition_allowed(
+                        static_cast<BlockSize>(i),
+                        static_cast<TxPartition>(p),
+                        false
+                    )) {
+                    bits[i] = static_cast<uint16_t>(bits[i] | (1U << p));
+                }
+            }
         }
-    }
-    return bits;
+        return bits;
+    }();
+    return masks[to_index(size)];
 }
+
+} // namespace
 
 SuperblockSearch::LumaChoice SuperblockSearch::search_luma_mode(
     PartitionBlock const& block,
@@ -467,8 +492,7 @@ SuperblockSearch::LumaChoice SuperblockSearch::search_luma(
     // The best inter candidate's exact cost competes in the plain stage when known.
     bool const margin = answer.refine_margin != no_margin
                         && (list.order.size() > 1 || inter_cost < infeasible_cost);
-    if ((refine < list.order.size() || margin) && !list.order.empty()
-        && (legal_tx_partitions(block.size) & 1U) != 0) {
+    if ((refine < list.order.size() || margin) && !list.order.empty()) {
         census<"luma_plain">(0, list.order.size());
         plain_stage(block, features, list, answer, inter_cost, luma_note);
     }

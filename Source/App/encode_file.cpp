@@ -521,8 +521,7 @@ constexpr std::array structure_options{
             [](std::string_view text, EncoderConfig& config) {
                 return parse_switch(text, config.fsc.emplace());
             },
-        .help = "forward skip coding of luma IDTX in screen sequences (on at presets 0 to 9 by "
-                "default)",
+        .help = "forward skip coding of luma IDTX in screen sequences (on by default)",
     },
     StructureOption{
         .name = "--inter-ddt",
@@ -942,7 +941,7 @@ constexpr std::array decision_options{
     },
     DecisionOption{
         .name = "--speed-feature",
-        .value = "<name>[@intra|@inter]=<level>",
+        .value = "<name>[@intra|@inter|@low|@high]=<level>",
         .parse =
             [](std::string_view text, EncodeOptions& options) {
                 auto& overrides = options.config.decisions.feature_overrides;
@@ -986,6 +985,45 @@ constexpr std::array decision_options{
                 return true;
             },
         .help = "write every decision's features, candidates and costs as tab-separated text",
+    },
+    DecisionOption{
+        .name = "--search-labels",
+        .value = "<prefix>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                options.search_labels_prefix = text;
+                return true;
+            },
+        .help = "write training rows of the decision models to <prefix>.<kind>.bin",
+    },
+    DecisionOption{
+        .name = "--search-labels-per-mille",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                int& value = options.config.decisions.label_per_mille;
+                return parse_number(text, value) && value >= 0 && value <= 1000;
+            },
+        .help = "superblocks per thousand searched exhaustively for --search-labels, 0 to 1000",
+    },
+    DecisionOption{
+        .name = "--search-labels-intra-per-mille",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                int& value = options.config.decisions.label_intra_per_mille;
+                return parse_number(text, value) && value >= 0 && value <= 1000;
+            },
+        .help = "the same for intra pictures (default: as --search-labels-per-mille)",
+    },
+    DecisionOption{
+        .name = "--search-labels-seed",
+        .value = "<n>",
+        .parse =
+            [](std::string_view text, EncodeOptions& options) {
+                return parse_number(text, options.config.decisions.label_seed);
+            },
+        .help = "seed of the --search-labels sample",
     },
     DecisionOption{
         .name = "--full-search-per-mille",
@@ -1196,9 +1234,29 @@ class DecisionFiles final : public DecisionSink {
   public:
     [[nodiscard]] static std::expected<std::unique_ptr<DecisionFiles>, std::string> open(
         std::string const& map_path,
-        std::string const& log_path
+        std::string const& log_path,
+        std::string const& labels_prefix
     ) {
         auto files = std::make_unique<DecisionFiles>();
+        if (!labels_prefix.empty()) {
+            files->labels_prefix_ = labels_prefix;
+            for (size_t kind = 0; kind < label_kind_count; ++kind) {
+                auto const which = static_cast<LabelKind>(kind);
+                std::ofstream& file = files->labels_[kind];
+                file.open(
+                    std::format("{}.{}.bin", labels_prefix, label_kind_name(which)),
+                    std::ios::binary | std::ios::trunc
+                );
+                std::vector<uint8_t> header{'N', 'Y', 'A', 'V', 'L', 'B', 'L', '1'};
+                for (uint32_t const value :
+                     {static_cast<uint32_t>(kind), static_cast<uint32_t>(label_columns(which))}) {
+                    for (unsigned shift = 0; shift < 32; shift += 8) {
+                        header.push_back(static_cast<uint8_t>(value >> shift));
+                    }
+                }
+                DecisionFiles::write(file, header);
+            }
+        }
         if (!map_path.empty()) {
             files->map_path_ = map_path;
             files->map_.open(map_path, std::ios::binary | std::ios::trunc);
@@ -1230,6 +1288,16 @@ class DecisionFiles final : public DecisionSink {
                 log_ << format_decision_record(decisions.display_order, record) << '\n';
             }
         }
+        for (size_t kind = 0; kind < label_kind_count; ++kind) {
+            std::vector<int64_t> const& rows = decisions.labels.rows[kind];
+            if (labels_[kind].is_open() && !rows.empty()) {
+                static_assert(std::endian::native == std::endian::little);
+                labels_[kind].write(
+                    reinterpret_cast<char const*>(rows.data()),
+                    static_cast<std::streamsize>(rows.size() * sizeof(int64_t))
+                );
+            }
+        }
     }
 
     [[nodiscard]] std::expected<void, std::string> close() {
@@ -1238,6 +1306,11 @@ class DecisionFiles final : public DecisionSink {
         }
         if (log_.is_open()) {
             log_.close();
+        }
+        for (std::ofstream& file : labels_) {
+            if (file.is_open()) {
+                file.close();
+            }
         }
         return check();
     }
@@ -1257,13 +1330,22 @@ class DecisionFiles final : public DecisionSink {
         if (!log_path_.empty() && log_.fail()) {
             return std::unexpected(std::format("{}: cannot write the decision log", log_path_));
         }
+        for (std::ofstream const& file : labels_) {
+            if (!labels_prefix_.empty() && file.fail()) {
+                return std::unexpected(
+                    std::format("{}: cannot write the training rows", labels_prefix_)
+                );
+            }
+        }
         return {};
     }
 
     std::string map_path_;
     std::string log_path_;
+    std::string labels_prefix_;
     std::ofstream map_;
     std::ofstream log_;
+    std::array<std::ofstream, label_kind_count> labels_;
 };
 
 [[nodiscard]] std::expected<std::unique_ptr<StoredDecisionMaps>, std::string> read_decision_maps(
@@ -1305,8 +1387,13 @@ struct DecisionIo {
         // The stream follows from the maps.
         decisions.maps_reproducible = true;
     }
-    if (!options.decision_map_output.empty() || !options.decision_log_path.empty()) {
-        auto opened = DecisionFiles::open(options.decision_map_output, options.decision_log_path);
+    if (!options.decision_map_output.empty() || !options.decision_log_path.empty()
+        || !options.search_labels_prefix.empty()) {
+        auto opened = DecisionFiles::open(
+            options.decision_map_output,
+            options.decision_log_path,
+            options.search_labels_prefix
+        );
         if (!opened) {
             return std::unexpected(opened.error());
         }

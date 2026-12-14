@@ -771,6 +771,28 @@ void check_non_zero_range(uint32_t const seed) {
     }
 }
 
+// A CDF that gives its first symbol the whole range is all zeros, like tables that have seen
+// nothing: its rows are built all the same, on the first refresh and after another CDF.
+void check_zero_cdf_rows() {
+    FrameContext fc{};
+    nyav2::init_default(fc, 120, false);
+    auto& cdf = fc.txb_skip_cdf[0][0][0];
+    nyav2::Cdf<2> const other = cdf;
+    cdf[0] = 0;
+    std::array<uint16_t, 2> expected{};
+    nyav2::symbol_rates(cdf, 2, expected);
+    CHECK(expected[1] != 0);
+    CoeffRateTables fresh;
+    static_cast<void>(fresh.refresh(fc));
+    CHECK(std::ranges::equal(fresh.txb_skip[0][0][0], expected));
+    CoeffRateTables used;
+    cdf = other;
+    static_cast<void>(used.refresh(fc));
+    cdf[0] = 0;
+    CHECK(used.refresh(fc) == 1);
+    CHECK(std::ranges::equal(used.txb_skip[0][0][0], expected));
+}
+
 // The trellis pieces add up to the block rate: a block costed position by position with
 // level_rates, sign_rate, escape_rate and eob_rate equals coeff_rate.
 void check_trellis_pieces(uint32_t const seed) {
@@ -1076,6 +1098,7 @@ int main() {
     check_mv_magnitude_rates();
     check_inter_mode_rates();
     check_non_zero_range(5);
+    check_zero_cdf_rows();
     check_trellis_pieces(7);
     check_coefficient_stream(1, 60, 20000);
     check_coefficient_stream(2, 200, 20000);

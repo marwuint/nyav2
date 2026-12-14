@@ -10,9 +10,11 @@
 #include "Codec/mode_info.hpp"
 #include "Codec/palette.hpp"
 #include "Codec/prediction_structure.hpp"
+#include "Codec/search_labels.hpp"
 #include "Codec/sequence_control.hpp"
 #include "Codec/speed_features.hpp"
 #include "Codec/temporal_filter.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Codec/tpl.hpp"
 #include "Common/block_size.hpp"
 #include "Common/picture.hpp"
@@ -148,6 +150,7 @@ class ReferenceEntry {
     std::vector<SegmentCell> segments;
     // Shorter luma block sides on a 16x16 grid, published with the reconstruction.
     std::vector<uint8_t> partition_sides;
+    SkipHistory skip_history;
 
   private:
     std::atomic<bool> reconstruction_ready_ = false;
@@ -351,6 +354,8 @@ struct PictureControl {
 
     // Picture analysis: activity of each superblock.
     std::vector<uint32_t> sb_activity;
+    // Picture decision measures consecutive sources before filtering or reordering.
+    std::vector<uint32_t> sb_change;
     // Picture analysis: the luma pyramid of the source, whose borders it extends. Other
     // pictures' analysis reads both (Codec/tpl.hpp).
     MotionPyramid source_pyramid;
@@ -425,6 +430,8 @@ struct PictureControl {
     // and the policy's answers. Packetization hands them to the sink.
     std::vector<std::vector<DecisionRecord>> decision_log;
     std::vector<std::vector<DecisionEntry>> recorded_answers;
+    // Training rows per superblock, when the configuration samples any.
+    std::vector<LabelRows> search_labels;
     // What mode decision and the tile writer measured of each superblock, kept from the coding
     // state when a sink takes the decisions.
     std::vector<SuperblockRates> superblock_rates;

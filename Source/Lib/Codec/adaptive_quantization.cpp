@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace nyav2 {
 
@@ -48,8 +49,43 @@ void balance_offsets(std::span<SuperblockCell> cells, int limit, std::span<uint8
     NY_ASSERT(deficit == 0);
 }
 
+void measure_temporal_activity(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    PictureControl const& previous
+) {
+    NY_ASSERT(picture.sb_change.size() == picture.sb_activity.size());
+    auto const current = std::as_const(picture.source).coded_plane(0);
+    auto const prior = previous.source.coded_plane(0);
+    auto const floor = static_cast<uint32_t>(
+        probe_size * probe_size * (bit_count(sequence.bit_depth) == 8 ? 1 : 4)
+    );
+    int const log_floor = learned_log2(floor);
+    for (int row = 0; row < sequence.sb_rows; ++row) {
+        for (int col = 0; col < sequence.sb_cols; ++col) {
+            PlaneRect const rect = sequence.superblock_rect(0, row, col);
+            uint32_t change = 0;
+            for (int y = rect.y; y < rect.y + rect.height; y += probe_step) {
+                for (int x = rect.x; x < rect.x + rect.width; x += probe_step) {
+                    auto const sad = sequence.kernels->sad(
+                        current.subview(x, y, probe_size, probe_size),
+                        prior.subview(x, y, probe_size, probe_size)
+                    );
+                    // Average log activity so one moving edge cannot mask a static background.
+                    int const log_change = learned_log2(sad + floor) - log_floor;
+                    change += static_cast<uint32_t>(
+                        ((12 * log_change) + (learned_one / 2)) / learned_one
+                    );
+                }
+            }
+            picture.sb_change[static_cast<size_t>(sequence.superblock_index(row, col))] = change;
+        }
+    }
+}
+
 void adaptive_quantization(SequenceControl const& sequence, PictureControl& picture) {
-    if (!sequence.lookahead_tools.aq || !sequence.lookahead_tools.delta_q) {
+    bool const temporal = picture.features.temporal_aq != 0 && !picture.sb_change.empty();
+    if ((!sequence.lookahead_tools.aq && !temporal) || !sequence.lookahead_tools.delta_q) {
         return;
     }
     // Analysis precedes the choice of frame type. A 256x256 inter
@@ -63,12 +99,16 @@ void adaptive_quantization(SequenceControl const& sequence, PictureControl& pict
             auto const i = static_cast<size_t>(grid.superblock_index(row, col));
             PlaneRect const rect = grid.superblock_rect(0, row, col);
             uint32_t activity = 0;
+            uint32_t change = 0;
             int const end_row = std::min((row + 1) * span, sequence.sb_rows);
             int const end_col = std::min((col + 1) * span, sequence.sb_cols);
             for (int r = row * span; r < end_row; ++r) {
                 for (int c = col * span; c < end_col; ++c) {
-                    activity +=
-                        picture.sb_activity[static_cast<size_t>(sequence.superblock_index(r, c))];
+                    auto const index = static_cast<size_t>(sequence.superblock_index(r, c));
+                    activity += picture.sb_activity[index];
+                    if (temporal) {
+                        change += picture.sb_change[index];
+                    }
                 }
             }
             int const nx = (rect.width + probe_step - 1) / probe_step;
@@ -77,13 +117,21 @@ void adaptive_quantization(SequenceControl const& sequence, PictureControl& pict
             // Three qindex units per doubling of local variance, with a noise floor of
             // two sample levels RMS. A textured superblock can mask more error.
             uint32_t const variance = activity / samples;
-            int const score = ((3 * learned_log2(variance + 4)) + (learned_one / 2)) / learned_one;
+            int score = sequence.lookahead_tools.aq
+                            ? ((3 * learned_log2(variance + 4)) + (learned_one / 2)) / learned_one
+                            : 0;
+            if (temporal) {
+                int const probes = nx * ny;
+                // The common bias cancels in balance_offsets and keeps combined scores in int8_t.
+                score += ((static_cast<int>(change) + (probes / 2)) / probes) - 48;
+            }
             cells[i].qindex_offset = static_cast<int8_t>(cells[i].qindex_offset + score);
         }
     }
+    int const limit = temporal && sequence.lookahead_tools.aq_segments == AqSegments::Off ? 16 : 8;
     balance_offsets(
         cells,
-        std::min({8, picture.qindex - 1, max_qindex(sequence.bit_depth) - picture.qindex})
+        std::min({limit, picture.qindex - 1, max_qindex(sequence.bit_depth) - picture.qindex})
     );
 }
 

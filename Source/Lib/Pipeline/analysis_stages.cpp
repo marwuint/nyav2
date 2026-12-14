@@ -4,6 +4,7 @@
 #include "Codec/motion_estimation.hpp"
 #include "Codec/scene_detection.hpp"
 #include "Codec/temporal_filter.hpp"
+#include "Codec/temporal_search.hpp"
 #include "Codec/tpl.hpp"
 #include "Pipeline/digest.hpp"
 #include "Pipeline/stages.hpp"
@@ -133,7 +134,13 @@ class PictureDecision final : public OrderedStage {
 
   private:
     void measure(PictureControl& picture) {
-        PictureControl const& previous = *pending_.back();
+        PictureControl& previous = *pending_.back();
+        if (!picture.sb_change.empty()) {
+            measure_temporal_activity(sequence_, picture, previous);
+            if (previous.display_order == 0) {
+                previous.sb_change = picture.sb_change;
+            }
+        }
         SearchPlane const plane = first_pass_plane(picture);
         bool const older = pending_.size() >= 2;
         first_pass_inter(
@@ -416,16 +423,24 @@ class MotionEstimation final : public ParallelStage {
 
     void finish(PictureControl& picture) const override {
         picture.scroll.fill({});
-        if (picture.screen_content && picture.features.screen_scroll != 0) {
-            for (SourceReference const& ref : picture.lookahead_sources) {
+        bool const screen = picture.screen_content && picture.features.screen_scroll != 0;
+        bool const reuse = enabled_ && picture.features.temporal_reuse != 0 && !picture.scene_cut;
+        if (screen || reuse) {
+            for (size_t i = 0; i < picture.lookahead_sources.size(); ++i) {
+                auto const& ref = picture.lookahead_sources[i];
                 auto const& order = picture.plan.references;
                 auto const slot = std::ranges::find(order, ref.display_order) - order.begin();
                 NY_ASSERT(
                     std::cmp_less(slot, order.size())
                     && ref.picture->display_order == ref.display_order
                 );
-                picture.scroll[static_cast<size_t>(slot)] =
-                    screen_scroll(picture.source.plane(0), ref.picture->source.plane(0));
+                auto& seed = picture.scroll[static_cast<size_t>(slot)];
+                if (screen) {
+                    seed = screen_scroll(picture.source.plane(0), ref.picture->source.plane(0));
+                }
+                if (reuse && seed == FullpelMv{}) {
+                    seed = translation_seed(picture.tpl.blocks, static_cast<int>(i));
+                }
             }
         }
         picture.tpl.analysed = enabled_;
@@ -546,6 +561,8 @@ class InitialRateControl final : public OrderedStage {
     void choose_filter_neighbours(PictureControl& picture) const {
         int64_t const centre = picture.display_order;
         int const reach = filter_reach(picture.type, picture.temporal_layer, levels_);
+        size_t const most =
+            std::min<size_t>(max_filter_neighbours, picture.features.filter_neighbours);
         for (int distance = 1; distance <= reach; ++distance) {
             for (int64_t const side : {int64_t{-1}, int64_t{1}}) {
                 int64_t const wanted = centre + (side * distance);
@@ -557,7 +574,7 @@ class InitialRateControl final : public OrderedStage {
                     });
                 PictureControl const* const held = find_source(centre, wanted);
                 if (held != nullptr && !filtered_between
-                    && picture.filter_neighbours.size() < max_filter_neighbours) {
+                    && picture.filter_neighbours.size() < most) {
                     picture.filter_neighbours.push_back({.display_order = wanted, .picture = held});
                 }
             }

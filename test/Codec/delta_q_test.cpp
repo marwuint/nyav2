@@ -10,6 +10,7 @@
 #include "Runtime/object_pool.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -118,6 +119,52 @@ void activity_sets_quantizers_and_lambdas() {
     }
 }
 
+void temporal_activity_protects_static_regions() {
+    for (BitDepth const depth : depths) {
+        EncoderConfig config;
+        config.width = 224;
+        config.height = 64;
+        config.bit_depth = depth;
+        config.superblock_size = 64;
+        config.decisions.feature_overrides.push_back({
+            .field = &PictureFeatures::temporal_aq,
+            .level = 1,
+        });
+        auto const seq = SequenceControl::create(config);
+        CHECK(seq.has_value());
+        if (!seq) {
+            return;
+        }
+        auto const make = [&] {
+            auto source = Picture::create(seq->width, seq->height, seq->format, seq->border);
+            CHECK(source.has_value());
+            return std::move(*source);
+        };
+        PictureControl previous(*seq, make(), 0);
+        PictureControl picture(*seq, make(), 1);
+        auto const current = picture.source.coded_plane(0);
+        auto const prior = previous.source.coded_plane(0);
+        for (int y = 0; y < current.height; ++y) {
+            std::ranges::fill(prior.row(y), 0);
+            std::ranges::fill(current.row(y).first(128), 0);
+            std::ranges::fill(current.row(y).subspan(128), max_sample(depth));
+        }
+        picture.features = seq->picture_features({});
+        picture.qindex = 120;
+        measure_temporal_activity(*seq, picture, previous);
+        adaptive_quantization(*seq, picture);
+        prepare_superblock_quantizers(*seq, picture);
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(picture.superblock_quantizers[i].qindex == (i < 2 ? 104 : 136));
+        }
+        picture.superblock_priors.clear();
+        measure_temporal_activity(*seq, picture, picture);
+        adaptive_quantization(*seq, picture);
+        prepare_superblock_quantizers(*seq, picture);
+        CHECK(!picture.delta_q_res);
+    }
+}
+
 // Four coded superblocks cover nine analysis cells. Only the right edge
 // has activity, with the same variance in its half and quarter superblocks.
 void inter_activity_uses_the_coded_grid() {
@@ -215,6 +262,7 @@ void temporal_prediction_can_beat_delta_q() {
 } // namespace
 
 int main() {
+    temporal_activity_protects_static_regions();
     inter_activity_uses_the_coded_grid();
     temporal_prediction_can_beat_delta_q();
     activity_sets_quantizers_and_lambdas();

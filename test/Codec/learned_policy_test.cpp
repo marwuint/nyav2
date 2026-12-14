@@ -1,11 +1,13 @@
 // The preset policy's two rules that ask a decision model: the transform type networks choose
 // the types tried after DCT_DCT (`tx_type_net_inter`, `tx_type_net_intra`), and the partition
 // MLP ends a block's search after PARTITION_NONE (`partition_none_stop`). Each rule at level 0,
-// without models, or outside the sizes its model covers answers as the fixed rules do.
+// without models, or outside the sizes its model covers answers as the fixed rules do. Then
+// the partition model trained on this encoder (`partition_model`) and its inputs.
 
 #include "Codec/candidate_policy.hpp"
 #include "Codec/learned_features.hpp"
 #include "Codec/learned_models.hpp"
+#include "Codec/learned_partition.hpp"
 #include "Codec/speed_features.hpp"
 #include "Common/block_size.hpp"
 #include "Common/sample.hpp"
@@ -18,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <random>
 #include <span>
 #include <vector>
@@ -355,6 +358,27 @@ void the_stop_needs_a_model_and_a_block_it_covers() {
                .stop_after_none(partition_features(picture, BlockSize::Block32x32, flat), none));
 }
 
+// The search state of a block after PARTITION_NONE cost `none` and, with `split`, after
+// PARTITION_SPLIT cost less.
+PartitionProgress progress_after(RdCost none, bool split) {
+    PartitionProgress progress{
+        .none_cost = none,
+        .none_has_coefficients = true,
+        .none_eob_sum = 40,
+        .none_sse = {900, 100, 100, 100},
+        .best = PartitionType::None,
+        .best_cost = none,
+        .static_inputs = {},
+    };
+    if (split) {
+        progress.splits_tried = 1;
+        progress.best = PartitionType::Split;
+        progress.best_cost = none / 2;
+        progress.best_children_split = 3;
+    }
+    return progress;
+}
+
 // The answers do not depend on the CPU level of the inference kernels.
 void every_cpu_level_answers_alike() {
     Runtime runtime;
@@ -388,7 +412,188 @@ void every_cpu_level_answers_alike() {
                 == policy
                        .stop_after_none(partition_features(simd, BlockSize::Block64x64, busy), none)
             );
+            speed.partition_model = static_cast<uint8_t>(1 + (trial % 16));
+            DecisionPicture const asked = runtime.picture(speed, trial % 2 == 0);
+            DecisionPicture asked_simd = asked;
+            asked_simd.learned.kernels = kernels;
+            PartitionProgress const progress =
+                progress_after(two_to(8 + (trial % 28)), trial % 3 == 0);
+            PartitionType const next = partition_model_types[static_cast<size_t>(trial) % 4];
+            CHECK(
+                policy.try_partition(
+                    partition_features(asked, BlockSize::Block64x64, busy),
+                    progress,
+                    next
+                )
+                == policy.try_partition(
+                    partition_features(asked_simd, BlockSize::Block64x64, busy),
+                    progress,
+                    next
+                )
+            );
         }
+    }
+}
+
+void the_logarithm_counts_sixteenths_of_an_octave() {
+    CHECK(log2_q4(0) == 0);
+    CHECK(log2_q4(1) == 16);
+    CHECK(log2_q4(3) == 32);
+    CHECK(log2_q4((uint64_t{1} << 40U) - 1) == 640);
+    // 16 * log2(3) = 25.36.
+    CHECK(log2_q4(2) == 25);
+    int32_t last = 0;
+    for (uint64_t v = 0; v < 5000; ++v) {
+        CHECK(log2_q4(v) >= last);
+        last = log2_q4(v);
+    }
+}
+
+// Whether `all` holds `want` from `at` on.
+bool holds(std::span<int32_t const> all, size_t at, std::initializer_list<int32_t> want) {
+    return std::ranges::equal(all.subspan(at, want.size()), want);
+}
+
+void the_inputs_follow_the_block_and_the_search() {
+    Runtime runtime;
+    PictureFeatures const speed;
+    DecisionPicture const picture = runtime.picture(speed, true);
+    std::vector<Sample> const busy = source(true);
+    PartitionFeatures features = partition_features(picture, BlockSize::Block64x32, busy);
+    features.rect_depth = 1;
+    features.temporal_layer = 3;
+    features.block.above_size = BlockSize::Invalid;
+    features.source = {.quadrant_variance = {1, 3, 7, 15}, .samples = 64 * 32};
+    std::array<int32_t, partition_static_inputs> inputs{};
+    partition_static_features(features, inputs);
+    CHECK(holds(inputs, 0, {6, 5, 1, 145}));
+    CHECK(inputs[5] == 3);
+    CHECK(inputs[6] == log2_q4(30000));
+    CHECK(holds(inputs, 7, {16, 32, 48, 64}));
+    // The left neighbour is 64x64, twice the block; there is none above.
+    CHECK(holds(inputs, 13, {1, 1, 0, 0}));
+    // No reference block and no motion estimation here.
+    for (size_t i = 17; i < partition_static_inputs; ++i) {
+        CHECK(inputs[i] == 0);
+    }
+
+    std::array<int32_t, partition_progress_inputs> before{};
+    partition_progress_features(BlockSize::Block32x32, 576000, {}, PartitionType::None, before);
+    for (size_t i = 0; i < partition_progress_inputs; ++i) {
+        CHECK(before[i] == (i == 17 ? 1 : 0));
+    }
+    std::array<int32_t, partition_progress_inputs> after{};
+    partition_progress_features(
+        BlockSize::Block32x32,
+        576000,
+        progress_after(two_to(24), true),
+        PartitionType::Vert,
+        after
+    );
+    CHECK(holds(after, 0, {1, after[1], 1, log2_q4(10), 0, 0}));
+    CHECK(after[6] > after[7]);
+    CHECK(holds(after, 7, {after[9], after[9], after[9], 1, 1}));
+    // The best costs half of NONE: one octave less.
+    CHECK(after[12] == -16);
+    CHECK(holds(after, 13, {0, 0, 1, 3, 0, 0, 1, 0}));
+}
+
+int32_t partition_score(
+    Runtime& runtime,
+    PartitionFeatures const& features,
+    PartitionProgress const& progress,
+    PartitionType next,
+    bool inter
+) {
+    std::array<int32_t, partition_model_inputs> inputs{};
+    std::span const all{inputs};
+    partition_static_features(features, all.first<partition_static_inputs>());
+    partition_progress_features(
+        features.block.rect.size,
+        features.rdmult,
+        progress,
+        next,
+        all.last<partition_progress_inputs>()
+    );
+    std::array<int32_t, 1> score{};
+    runtime.models.run(
+        inter ? SearchModel::PartitionInter : SearchModel::PartitionIntra,
+        nn_kernels_scalar,
+        inputs,
+        runtime.scratch,
+        score
+    );
+    return score[0];
+}
+
+void the_partition_model_leaves_partitions_out() {
+    Runtime runtime;
+    PresetPolicy const policy;
+    std::vector<Sample> const flat = source(false);
+    std::vector<Sample> const busy = source(true);
+    int tried = 0;
+    int left_out = 0;
+    for (bool const inter : {false, true}) {
+        for (std::vector<Sample> const* const luma : {&flat, &busy}) {
+            for (BlockSize const size : {BlockSize::Block16x16, BlockSize::Block64x64}) {
+                for (int const shift : {12, 20, 28}) {
+                    for (bool const split : {false, true}) {
+                        PictureFeatures const speed;
+                        DecisionPicture picture = runtime.picture(speed, inter);
+                        PartitionFeatures const features = partition_features(picture, size, *luma);
+                        PartitionProgress const progress = progress_after(two_to(shift), split);
+                        PartitionType const next =
+                            split ? PartitionType::Horz : PartitionType::Split;
+                        int32_t const score =
+                            partition_score(runtime, features, progress, next, inter);
+                        CHECK(policy.try_partition(features, progress, next));
+                        bool last = true;
+                        for (int level = 1; level <= 16; ++level) {
+                            picture.speed.partition_model = static_cast<uint8_t>(level);
+                            bool const tries = policy.try_partition(features, progress, next);
+                            CHECK(
+                                tries
+                                == (score >= partition_model_threshold(static_cast<size_t>(level)))
+                            );
+                            // Inputs the search computed once give the same answer.
+                            std::array<int32_t, partition_static_inputs> computed{};
+                            partition_static_features(features, computed);
+                            PartitionProgress cached = progress;
+                            cached.static_inputs = computed;
+                            CHECK(policy.try_partition(features, cached, next) == tries);
+                            // A higher level leaves out everything a lower one does.
+                            if (tries) {
+                                CHECK(last);
+                            }
+                            last = tries;
+                            tried += tries ? 1 : 0;
+                            left_out += tries ? 0 : 1;
+                            // The model has no say on the partitions it does not score.
+                            CHECK(policy.try_partition(features, progress, PartitionType::Horz3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(tried > 0);
+    CHECK(left_out > 0);
+}
+
+void the_partition_model_needs_models() {
+    std::vector<Sample> const busy = source(true);
+    PictureFeatures speed;
+    speed.partition_model = 16;
+    DecisionPicture const bare{.speed = speed, .qindex = 145, .bit_depth = BitDepth::Ten};
+    PartitionFeatures const features = partition_features(bare, BlockSize::Block64x64, busy);
+    for (PartitionType const next : partition_model_types) {
+        CHECK(PresetPolicy{}.try_partition(features, progress_after(two_to(12), true), next));
+    }
+    Runtime runtime;
+    DecisionPicture const picture = runtime.picture(speed, true);
+    PartitionFeatures const with = partition_features(picture, BlockSize::Block64x64, busy);
+    for (PartitionType const next : partition_model_types) {
+        CHECK(FullPolicy{}.try_partition(with, progress_after(two_to(12), true), next));
     }
 }
 
@@ -401,5 +606,9 @@ int main() {
     the_partition_model_stops_after_none();
     the_stop_needs_a_model_and_a_block_it_covers();
     every_cpu_level_answers_alike();
+    the_logarithm_counts_sixteenths_of_an_octave();
+    the_inputs_follow_the_block_and_the_search();
+    the_partition_model_leaves_partitions_out();
+    the_partition_model_needs_models();
     return check_result();
 }

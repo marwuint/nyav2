@@ -399,7 +399,9 @@ void cdef_search_unit(
             block = cdef_block_analysis(
                 kernels.find_dir(input.deblocked[0].subview(c * 4, r * 4, 8, 8), p.depth)
             );
-            if (input.block_step == 2 && (((r / 2) + (c / 2)) % 2) != 0) {
+            // Rows two apart measure columns two apart.
+            int const lattice = (c / 2) + ((r / 2) * (input.block_step == 4 ? 2 : 1));
+            if (lattice % input.block_step != 0) {
                 continue;
             }
             std::span<uint64_t> const sums =

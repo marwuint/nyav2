@@ -31,6 +31,7 @@ struct FilterMemory {
 struct FilterSearchFeatures {
     uint8_t deblock_level = 0;
     uint8_t cdef_level = 0;
+    uint8_t cdef_sampling = 0;
     bool is_intra = true;
     uint8_t temporal_layer = 0;
 };
@@ -111,7 +112,7 @@ struct CdefSearchPlan {
     // The strengths measured for luma and for chroma; entry 0 of each is no filtering.
     std::inplace_vector<CdefStrengthPair, max_cdef_candidates> luma;
     std::inplace_vector<CdefStrengthPair, max_cdef_candidates> chroma;
-    // 1 measures every 8x8 block, 2 a checkerboard of them.
+    // One 8x8 block in this many is measured: 1, 2 or 4.
     uint8_t block_step = 1;
     // The longest strength list the frame may signal, 1 to 8.
     uint8_t max_strengths = 8;

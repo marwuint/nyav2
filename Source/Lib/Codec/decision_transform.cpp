@@ -88,13 +88,7 @@ int64_t SuperblockSearch::predict(
             stride,
             block_height(block.size) >> ss_y(place.plane)
         );
-        for (int row = 0; row < height; ++row) {
-            std::ranges::copy(
-                whole.row(y + row).subspan(static_cast<size_t>(x), static_cast<size_t>(width)),
-                prediction.row(row).begin()
-            );
-        }
-        return residual_sse(place, prediction);
+        return residual_sse(place, whole.subview(x, y, width, height));
     }
     IntraNeighbours const neighbours = intra_neighbours(
         intra_context(block, place),
@@ -131,11 +125,27 @@ int64_t SuperblockSearch::residual_sse(TxBlockPlace const& place, ConstPlaneView
     ConstPlaneView const source = std::as_const(picture_.source)
                                       .coded_plane(place.plane)
                                       .subview(place.x, place.y, width, height);
-    return sequence_.kernels->compute_residual_sse(
+    tx_prediction_ = prediction;
+    prediction_sse_ = sequence_.kernels->compute_residual_sse(
         source,
         prediction,
         ResidualView(buffers_.residual.data(), width, width, height)
     );
+    return prediction_sse_;
+}
+
+void SuperblockSearch::copy_prediction(std::span<Sample> out) const {
+    ConstPlaneView const prediction = tx_prediction_;
+    if (prediction.stride == prediction.width) {
+        std::copy_n(prediction.data, area(prediction.width, prediction.height), out.begin());
+        return;
+    }
+    for (int y = 0; y < prediction.height; ++y) {
+        std::ranges::copy(
+            prediction.row(y),
+            out.begin() + (static_cast<ptrdiff_t>(y) * prediction.width)
+        );
+    }
 }
 
 int64_t SuperblockSearch::satd(int width, int height) {
@@ -237,7 +247,7 @@ CoeffBlock SuperblockSearch::coeff_block(
 ) const {
     int const plane = place.plane;
     return {
-        .coeffs = std::span{buffers_.qcoeff}.first(coded_coefficients(place.size)),
+        .coeffs = std::span{buffers_.trial_tx().levels}.first(coded_coefficients(place.size)),
         .tx_size = place.size,
         .tx_type = type,
         .plane = plane,
@@ -288,7 +298,7 @@ RdoqResult SuperblockSearch::quantize(
         .kernels = sequence_.kernels,
     };
     QuantOutput const out{
-        .qcoeff = std::span{buffers_.qcoeff}.first(coded),
+        .qcoeff = std::span{buffers_.trial_tx().levels}.first(coded),
         .dqcoeff = std::span{buffers_.dqcoeff}.first(coded),
     };
     // AV2 spec 5.20.7.27 and 7.14.4. Forward-scan IDTX never uses TCQ
@@ -364,12 +374,15 @@ SuperblockSearch::TxCandidate SuperblockSearch::evaluate_levels(
             : rates_.coefficients(syntax, type_syntax);
     // FSC codes distance from the first nonzero to the end of the scan.
     int const end = uses_fsc(syntax) ? static_cast<int>(syntax.coeffs.size()) : eob;
+    int64_t const distortion =
+        eob == 0 ? prediction_sse_ : reconstruct(place, coded, end, type_context.intra_mode);
     return {
-        .cost = cost(rate.rate, reconstruct(place, coded, end, type_context.intra_mode)),
+        .cost = cost(rate.rate, distortion),
         .rate = rate.rate,
         .eob = eob,
         .context = rate.context,
         .rounding = levels.cost,
+        .zero_distortion = levels.zero_distortion,
     };
 }
 
@@ -382,12 +395,8 @@ int64_t SuperblockSearch::reconstruct(
     int const width = tx_width(place.size);
     int const height = tx_height(place.size);
     size_t const coded = coded_coefficients(place.size);
-    PlaneView const reconstruction(buffers_.reconstruction.data(), width, width, height);
-    std::copy_n(
-        buffers_.prediction.begin(),
-        static_cast<size_t>(width) * static_cast<size_t>(height),
-        buffers_.reconstruction.begin()
-    );
+    PlaneView const reconstruction(buffers_.trial_tx().reconstruction.data(), width, width, height);
+    copy_prediction(buffers_.trial_tx().reconstruction);
     if (eob > 0) {
         std::span<Coeff> const dqcoeff = std::span{buffers_.dqcoeff}.first(coded);
         if (choice.sec_tx_type != 0) {
@@ -421,40 +430,6 @@ int64_t SuperblockSearch::reconstruct(
     return sequence_.kernels->sse(std::as_const(reconstruction), source);
 }
 
-void SuperblockSearch::keep_best_tx(TxBlockPlace const& place) {
-    size_t const coded = coded_coefficients(place.size);
-    std::copy_n(buffers_.qcoeff.begin(), coded, buffers_.best_qcoeff.begin());
-    std::copy_n(
-        buffers_.reconstruction.begin(),
-        static_cast<size_t>(tx_width(place.size)) * static_cast<size_t>(tx_height(place.size)),
-        buffers_.best_reconstruction.begin()
-    );
-}
-
-SuperblockSearch::QuantizedTxKey SuperblockSearch::quantized_key(
-    PartitionBlock const& block,
-    TxBlockPlace const& place,
-    TxChoice const choice,
-    bool const trellis,
-    TxTypeContext const& type_context,
-    CoefficientContexts const& neighbours
-) const {
-    QuantizedTxKey key{
-        .x = place.x,
-        .y = place.y,
-        .size = place.size,
-        .block_size = block.size,
-        .choice = choice,
-        .trellis = trellis,
-        .is_inter = inter_block_,
-        .fsc_mode = type_context.fsc_mode,
-        .intra_mode = type_context.intra_mode,
-    };
-    std::ranges::copy(neighbours.above, key.above.begin());
-    std::ranges::copy(neighbours.left, key.left.begin());
-    return key;
-}
-
 namespace {
 
 [[nodiscard]] size_t tx_samples(TxSize const size) {
@@ -473,29 +448,17 @@ void clear_quantized(ModeDecisionScratch::Buffers& buffers) {
 [[nodiscard]] size_t quantized_bucket(ModeDecisionScratch::Buffers::QuantizedTxKey const& key) {
     auto const hash = ((static_cast<unsigned>(key.x) >> 2U) * 37U)
                       + ((static_cast<unsigned>(key.y) >> 2U) * 11U)
-                      + static_cast<unsigned>(std::to_underlying(key.size));
+                      + static_cast<unsigned>(std::to_underlying(key.size)) + (key.plane * 101U)
+                      + (key.choice.sec_tx_type * 17U) + (key.trellis ? 137U : 0U);
     return hash % std::tuple_size_v<decltype(ModeDecisionScratch::Buffers::quantized_heads)>;
 }
 
 } // namespace
 
 SuperblockSearch::QuantizedTx const* SuperblockSearch::find_quantized(
-    PartitionBlock const& block,
-    TxBlockPlace const& place,
-    TxChoice const choice,
-    bool const trellis,
-    TxTypeContext const& type_context,
-    CoefficientContexts const& neighbours
-) {
-    if (buffers_.quantized_stamp != buffers_.stamp) {
-        // The first block of a new superblock: the entries kept are another's.
-        buffers_.quantized_stamp = buffers_.stamp;
-        clear_quantized(buffers_);
-        return nullptr;
-    }
-    QuantizedTxKey const key =
-        quantized_key(block, place, choice, trellis, type_context, neighbours);
-    size_t const samples = tx_samples(place.size);
+    QuantizedTxKey const& key
+) const {
+    size_t const samples = tx_samples(key.size);
     std::span<Residual const> const residual = std::span{buffers_.residual}.first(samples);
     for (int32_t i = buffers_.quantized_heads[quantized_bucket(key)]; i >= 0;) {
         QuantizedTx const& entry = buffers_.quantized_tx[static_cast<size_t>(i)];
@@ -515,42 +478,43 @@ SuperblockSearch::TxCandidate SuperblockSearch::take_quantized(
     TxBlockPlace const& place,
     QuantizedTx const& known
 ) {
-    std::copy_n(
-        buffers_.quantized_levels.begin() + known.levels,
-        coded_coefficients(place.size),
-        buffers_.qcoeff.begin()
-    );
-    std::copy_n(
-        buffers_.quantized_reconstruction.begin() + known.samples,
-        tx_samples(place.size),
-        buffers_.reconstruction.begin()
-    );
+    if (known.eob == 0) {
+        std::fill_n(buffers_.trial_tx().levels.begin(), coded_coefficients(place.size), 0);
+    } else {
+        std::copy_n(
+            buffers_.quantized_levels.begin() + known.levels,
+            coded_coefficients(place.size),
+            buffers_.trial_tx().levels.begin()
+        );
+        std::copy_n(
+            buffers_.quantized_reconstruction.begin() + known.reconstruction,
+            tx_samples(place.size),
+            buffers_.trial_tx().reconstruction.begin()
+        );
+    }
     return {
         .cost = known.cost,
         .rate = known.rate,
         .eob = known.eob,
         .context = known.context,
-        .rounding = std::nullopt,
+        .rounding = known.rounding,
+        .zero_distortion = known.zero_distortion,
     };
 }
 
 void SuperblockSearch::keep_quantized(
-    PartitionBlock const& block,
-    TxBlockPlace const& place,
+    QuantizedTxKey const& key,
     TxOutcome const& best,
     uint8_t const context,
-    TxTypeContext const& type_context,
-    CoefficientContexts const& neighbours
+    int64_t rounding,
+    int64_t zero_distortion
 ) {
-    QuantizedTxKey const key =
-        quantized_key(block, place, best.choice, best.trellis, type_context, neighbours);
-    size_t const samples = tx_samples(place.size);
-    size_t const coded = coded_coefficients(place.size);
+    size_t const samples = tx_samples(key.size);
+    size_t const coded = coded_coefficients(key.size);
     std::vector<QuantizedTx>& entries = buffers_.quantized_tx;
     std::vector<Residual>& residual = buffers_.quantized_residual;
     std::vector<Sample>& reconstruction = buffers_.quantized_reconstruction;
     std::vector<Coeff>& levels = buffers_.quantized_levels;
-    // `find_quantized` ran for this superblock first.
     NY_ASSERT(buffers_.quantized_stamp == buffers_.stamp);
     if (residual.size() + samples > ModeDecisionScratch::Buffers::quantized_tx_samples) {
         // Full: start again, so the blocks the next stages ask for are those of the last.
@@ -560,10 +524,13 @@ void SuperblockSearch::keep_quantized(
     entries.push_back({
         .key = key,
         .cost = best.cost,
+        .rounding = rounding,
+        .zero_distortion = zero_distortion,
         .rate = best.rate,
         .eob = best.eob,
         .context = context,
         .samples = static_cast<uint32_t>(residual.size()),
+        .reconstruction = static_cast<uint32_t>(reconstruction.size()),
         .levels = static_cast<uint32_t>(levels.size()),
         .next = head,
     });
@@ -573,31 +540,31 @@ void SuperblockSearch::keep_quantized(
         buffers_.residual.begin(),
         buffers_.residual.begin() + static_cast<ptrdiff_t>(samples)
     );
+    if (best.eob == 0) {
+        return;
+    }
     reconstruction.insert(
         reconstruction.end(),
-        buffers_.best_reconstruction.begin(),
-        buffers_.best_reconstruction.begin() + static_cast<ptrdiff_t>(samples)
+        buffers_.best_tx().reconstruction.begin(),
+        buffers_.best_tx().reconstruction.begin() + static_cast<ptrdiff_t>(samples)
     );
     levels.insert(
         levels.end(),
-        buffers_.best_qcoeff.begin(),
-        buffers_.best_qcoeff.begin() + static_cast<ptrdiff_t>(coded)
+        buffers_.best_tx().levels.begin(),
+        buffers_.best_tx().levels.begin() + static_cast<ptrdiff_t>(coded)
     );
 }
 
 void SuperblockSearch::write_tx_block(
     TxBlockPlace const& place,
     TxOutcome const& best,
-    uint8_t context
+    uint8_t context,
+    ConstPlaneView reconstruction,
+    std::span<Coeff const> levels
 ) {
-    int const width = tx_width(place.size);
     PlaneView const recon = picture_.reconstruction->coded_plane(place.plane);
-    for (int y = 0; y < tx_height(place.size); ++y) {
-        std::copy_n(
-            buffers_.best_reconstruction.begin() + (static_cast<ptrdiff_t>(y) * width),
-            width,
-            recon.row(place.y + y).begin() + place.x
-        );
+    for (int y = 0; y < reconstruction.height; ++y) {
+        std::ranges::copy(reconstruction.row(y), recon.row(place.y + y).begin() + place.x);
     }
     CoefficientContexts const neighbours = coefficient_contexts(place);
     std::ranges::fill(neighbours.above, context);
@@ -605,8 +572,7 @@ void SuperblockSearch::write_tx_block(
     if (final_) {
         superblock_.eobs.push_back(static_cast<uint16_t>(best.eob));
         if (best.eob > 0) {
-            size_t const coded = coded_coefficients(place.size);
-            std::span<Coeff const> const levels = std::span{buffers_.best_qcoeff}.first(coded);
+            NY_ASSERT(levels.size() == coded_coefficients(place.size));
             superblock_.coefficients
                 .insert(superblock_.coefficients.end(), levels.begin(), levels.end());
         }
@@ -627,7 +593,7 @@ void SuperblockSearch::commit_tx_rate(
 ) {
     TxChoice const coded = best.eob == 0 ? TxChoice{} : best.choice;
     CoeffBlock syntax = coeff_block(block, place, best.choice.type, search, neighbours);
-    syntax.coeffs = std::span{buffers_.best_qcoeff}.first(coded_coefficients(place.size));
+    syntax.coeffs = std::span{buffers_.best_tx().levels}.first(coded_coefficients(place.size));
     syntax.tx_type = coded.type;
     std::optional<TxTypeSyntax> const type = tx_type_syntax(place, type_context, coded);
     // The estimate of these levels is the rate the search costed them at: the same tables and
@@ -670,7 +636,7 @@ std::span<Coeff const> SuperblockSearch::choice_coefficients(
 struct SuperblockSearch::RoundedTx {
     RdCost cost = infeasible_cost;
     TxChoice choice;
-    std::optional<int64_t> rounding;
+    int64_t rounding = 0;
 };
 
 // The fields every transform reads and writes come first, on one cache line: the frame of
@@ -685,8 +651,12 @@ struct SuperblockSearch::TxBlockSearch {
     bool best_known = false;
     bool tried_empty = false;
     bool tried_dct = false;
+    bool trellis_only = false;
     // The primary types whose slot of `type_coeffs` holds this block's transform, one bit each.
     uint32_t transformed = 0;
+    int64_t best_rounding = 0;
+    int64_t best_zero_distortion = 0;
+    QuantizedTxKey key;
     TxTypeContext type_context;
     CoefficientContexts neighbours;
     // The transform whose rounding was the last call on the quantizer's workspace, which
@@ -695,6 +665,29 @@ struct SuperblockSearch::TxBlockSearch {
     // The transforms the first pass could code, in the order tried.
     std::inplace_vector<RoundedTx, tx_choice_capacity> rounded;
 };
+
+void SuperblockSearch::init_quantized(TxBlockSearch& tx) {
+    TxBlockPlace const& place = tx.place;
+    tx.key = {
+        .residual_sse = prediction_sse_,
+        .x = place.x,
+        .y = place.y,
+        .size = place.size,
+        .block_size = tx.block.size,
+        .choice = {},
+        .plane = static_cast<uint8_t>(place.plane),
+        .eob_u_nonzero = place.plane == 2 && tx.search.eob_u_nonzero,
+        .is_inter = inter_block_,
+    };
+    if (buffers_.quantized_stamp != buffers_.stamp) {
+        buffers_.quantized_stamp = buffers_.stamp;
+        clear_quantized(buffers_);
+    }
+    tx.key.fsc_mode = tx.type_context.fsc_mode;
+    tx.key.intra_mode = tx.type_context.intra_mode;
+    std::ranges::copy(tx.neighbours.above, tx.key.above.begin());
+    std::ranges::copy(tx.neighbours.left, tx.key.left.begin());
+}
 
 SuperblockSearch::TxTried SuperblockSearch::offer_tx_levels(
     TxBlockSearch& tx,
@@ -719,7 +712,9 @@ SuperblockSearch::TxTried SuperblockSearch::offer_tx_levels(
         tx.best.rate = candidate.rate;
         tx.best_context = candidate.context;
         tx.best_known = known;
-        keep_best_tx(tx.place);
+        tx.best_rounding = candidate.rounding;
+        tx.best_zero_distortion = candidate.zero_distortion;
+        buffers_.trial_slot = 1 - buffers_.trial_slot;
     }
     if (first) {
         tx.rounded.emplace_back(tried.cost, choice, candidate.rounding);
@@ -735,10 +730,19 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
 ) {
     TxBlockPlace const& place = tx.place;
     bool const first = again == nullptr;
-    // Not on the second pass: the kept blocks do not say whether the trellis kept the rounding.
-    if (place.plane == 0 && first) {
-        QuantizedTx const* const known =
-            find_quantized(tx.block, place, choice, trellis, tx.type_context, tx.neighbours);
+    // A winning empty rounding bounds every coefficient below five eighths
+    // of a step. Level 2 gives up starts between half a step and that bound.
+    if (!first && tx.best.eob == 0 && tx.best.choice == choice
+        && picture_.features.tcq_start_pruning >= 2 && quantizer_level_ == 1
+        && uses_tcq(coeff_block(tx.block, place, choice.type, tx.search, tx.neighbours))) {
+        return {};
+    }
+    // Luma can reuse either pass independently. Chroma has a single derived type,
+    // so probe it only when replaying the chosen quantizer.
+    if (place.plane == 0 || tx.search.quantizer != TxQuantizer::Search) {
+        tx.key.choice = choice;
+        tx.key.trellis = trellis;
+        QuantizedTx const* const known = find_quantized(tx.key);
         if (known != nullptr) {
             if (known->eob == 0 && tx.tried_empty) {
                 return {};
@@ -761,8 +765,12 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
     CoeffBlock const syntax = coeff_block(tx.block, place, choice.type, tx.search, tx.neighbours);
     CoeffRateContext const rate_context = coeff_rate_context(*buffers_.tables, syntax);
     RdoqKnown const from_rounding{
-        .rounding = first ? std::nullopt : again->rounding,
+        .rounding = first ? std::nullopt : std::optional{again->rounding},
         .facts = trellis && tx.rounded_last == choice ? RdoqFacts::InWorkspace : RdoqFacts::Compute,
+        .levels = !first && tx.best.choice == choice
+                      ? std::span{buffers_.best_tx().levels}.first(coeffs.size())
+                      : std::span<Coeff const>{},
+        .zero_distortion = tx.best_zero_distortion,
     };
     RdoqResult const levels = quantize(place, coeffs, syntax, rate_context, trellis, from_rounding);
     tx.rounded_last = trellis ? std::nullopt : std::optional{choice};
@@ -785,8 +793,7 @@ SuperblockSearch::TxTried SuperblockSearch::try_tx_levels(
 bool SuperblockSearch::first_tx_pass(TxBlockSearch& tx, TxChoice const choice) {
     TxTypeSearch const& search = tx.search;
     tx.tried_dct = tx.tried_dct || choice == TxChoice{};
-    TxTried const tried =
-        try_tx_levels(tx, choice, search.quantizer == TxQuantizer::Trellis, nullptr);
+    TxTried const tried = try_tx_levels(tx, choice, tx.trellis_only, nullptr);
     if (!tried.costed) {
         return false;
     }
@@ -805,11 +812,20 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
         .block = block,
         .place = place,
         .search = search,
+        .key = {},
         .type_context = tx_type_context(place.size, luma),
         .neighbours = coefficient_contexts(place),
         .rounded_last = std::nullopt,
         .rounded = {},
     };
+    // With no other type to rank, the quantizer can compare its alternatives in
+    // the transform domain. Keep rounding for the margin test and forward scan.
+    tx.trellis_only =
+        search.quantizer == TxQuantizer::Trellis
+        || (picture_.features.single_tx_trellis != 0 && search.quantizer == TxQuantizer::Search
+            && search.types.size() == 1 && search.refine_margin == no_margin && quantizer_level_ > 0
+            && search.trellis_count != 0 && search.types.front().type != TxType::Idtx);
+    init_quantized(tx);
     if (search.quantizer == TxQuantizer::Search && place.plane == 0) {
         census<"tx_size">(to_index(place.size));
     }
@@ -851,8 +867,7 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
     if (tx.rounded.empty() && !tx.tried_dct) {
         static_cast<void>(first_tx_pass(tx, TxChoice{}));
     }
-    // The trellis runs on empty roundings too; skipping them costs rate.
-    if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0) {
+    if (search.quantizer == TxQuantizer::Search && quantizer_level_ > 0 && !tx.trellis_only) {
         size_t const survivors = stage_size(search.trellis_count, tx.rounded.size());
         refine_order(tx.rounded, survivors, &RoundedTx::cost);
         for (size_t i = 0; i < survivors; ++i) {
@@ -877,18 +892,36 @@ SuperblockSearch::TxOutcome SuperblockSearch::finish_tx_block(
             census<"ist_win">(best.choice.stx_set);
         }
     }
-    if (place.plane == 0 && !final_ && !tx.best_known && best.cost < infeasible_cost) {
-        keep_quantized(block, place, best, tx.best_context, tx.type_context, tx.neighbours);
-    }
     if (best.cost >= search.bound) {
         best.cost = infeasible_cost;
         return best;
+    }
+    if (!final_ && !tx.best_known
+        && (place.plane == 0 || search.quantizer == TxQuantizer::Search)) {
+        tx.key.choice = best.choice;
+        tx.key.trellis = best.trellis;
+        keep_quantized(tx.key, best, tx.best_context, tx.best_rounding, tx.best_zero_distortion);
     }
     note_tx_chosen(search.note, search.ist_note, best.choice);
     if (final_) {
         commit_tx_rate(block, place, best, search, tx.type_context, tx.neighbours);
     }
-    write_tx_block(place, best, tx.best_context);
+    int const width = tx_width(place.size);
+    ConstPlaneView const reconstruction = best.eob == 0
+                                              ? tx_prediction_
+                                              : ConstPlaneView(
+                                                    buffers_.best_tx().reconstruction.data(),
+                                                    width,
+                                                    width,
+                                                    tx_height(place.size)
+                                                );
+    write_tx_block(
+        place,
+        best,
+        tx.best_context,
+        reconstruction,
+        std::span{buffers_.best_tx().levels}.first(coded_coefficients(place.size))
+    );
     return best;
 }
 

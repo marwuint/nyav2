@@ -24,6 +24,7 @@ module_tests = [
   'mode_info_test',
   'motion_save_oracle',
   'palette_test',
+  'partition_net_test',
   'partition_policy_test',
   'prediction_structure_test',
   'rdoq_oracle',
@@ -38,6 +39,7 @@ module_tests = [
   'speed_features_test',
   'stream_headers_test',
   'temporal_filter_test',
+  'temporal_search_test',
   'tpl_test',
   'warp_search_test',
 ]

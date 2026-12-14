@@ -239,6 +239,11 @@ class MapPolicy final : public CandidatePolicy {
         PartitionFeatures const& features,
         PartitionNoneResult const& none
     ) const override;
+    [[nodiscard]] bool try_partition(
+        PartitionFeatures const& features,
+        PartitionProgress const& progress,
+        PartitionType next
+    ) const override;
     [[nodiscard]] LumaModeCandidates luma_modes(LumaModeFeatures const& features) const override;
     [[nodiscard]] ChromaModeCandidates chroma_modes(
         ChromaModeFeatures const& features

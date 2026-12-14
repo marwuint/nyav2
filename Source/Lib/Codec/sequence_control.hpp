@@ -34,6 +34,7 @@
 namespace nyav2 {
 
 class LearnedModels;
+class PartitionNets;
 
 class CandidatePolicy;
 class DecisionMapSource;
@@ -162,6 +163,13 @@ struct DecisionConfig {
     // the seed, the picture's display order and the superblock's index. 0 to 1000.
     int full_search_per_mille = 0;
     uint64_t full_search_seed = 0;
+    // Superblocks per thousand whose search also writes training rows for the decision models
+    // (Codec/search_labels.hpp), picked like the full-search sample. Their partitions are each
+    // searched to the end, which costs time and can change the stream.
+    int label_per_mille = 0;
+    // The same for intra pictures, which are few: -1 takes `label_per_mille`.
+    int label_intra_per_mille = -1;
+    uint64_t label_seed = 0;
     // What to collect for `sink`, which the caller owns: the decision log, and the policy's
     // answers as a decision map.
     bool log = false;
@@ -461,11 +469,16 @@ class SequenceControl {
     // and the configuration it came from.
     std::shared_ptr<CandidatePolicy const> policy;
     std::shared_ptr<LearnedModels const> learned_models;
+    // The joint partition nets (Codec/partition_net.hpp).
+    std::shared_ptr<PartitionNets const> partition_nets;
     DecisionConfig decisions{};
 
     // Whether the stream is a function of the input and the configuration on every machine:
     // the class of the policy, and of the maps it reads.
     [[nodiscard]] Reproducibility reproducibility() const;
+
+    // Whether pictures of some kind ask a joint partition net (`PictureFeatures::partition_net`).
+    [[nodiscard]] bool asks_partition_net() const;
 
     // Prediction structure, entropy state across frames and rate control.
     StructureConfig structure;

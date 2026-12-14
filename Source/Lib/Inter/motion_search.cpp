@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -174,6 +175,34 @@ MotionCost no_rate(Mv /*mv*/) {
 
 } // namespace
 
+uint32_t cell_bounds(
+    ConstPlaneView const sums,
+    std::span<uint16_t const, 16> const source,
+    uint32_t const limit,
+    std::span<uint16_t, 16> const bounds
+) {
+    std::array<uint32_t, 16> total{};
+    for (int cell = 0; cell < bound_cells * bound_cells; ++cell) {
+        Sample const* const row = sums.subview(
+                                          (cell % bound_cells) * cell_sum_side,
+                                          (cell / bound_cells) * cell_sum_side,
+                                          16,
+                                          1
+        )
+                                      .data;
+        int32_t const own = source[static_cast<size_t>(cell)];
+        for (size_t p = 0; p < total.size(); ++p) {
+            total[p] += static_cast<uint32_t>(std::abs(int32_t{row[p]} - own));
+        }
+    }
+    uint32_t below = 0;
+    for (size_t p = 0; p < total.size(); ++p) {
+        bounds[p] = static_cast<uint16_t>(std::min<uint32_t>(total[p], 0xffff));
+        below |= static_cast<uint32_t>(bounds[p] < limit) << p;
+    }
+    return below;
+}
+
 void sad_row_16(ConstPlaneView src, ConstPlaneView ref, std::span<uint32_t, 16> sads) {
     for (int p = 0; p < 16; ++p) {
         sads[static_cast<size_t>(p)] = sad(src, ref.subview(p, 0, 16, src.height));
@@ -222,26 +251,40 @@ FullpelMatch fullpel_search(
     return best.match;
 }
 
+namespace {
+
+void add_grid_blocks(GridBlocks& blocks, int cols, int rows, int width, int height) {
+    for (int r = 0; r + height <= rows; r += height) {
+        for (int c = 0; c + width <= cols; c += width) {
+            blocks.push_back({
+                .col = static_cast<uint8_t>(c),
+                .row = static_cast<uint8_t>(r),
+                .cols = static_cast<uint8_t>(width),
+                .rows = static_cast<uint8_t>(height),
+            });
+        }
+    }
+}
+
+} // namespace
+
 GridBlocks aligned_grid_blocks(int const cols, int const rows, bool const halves) {
     GridBlocks blocks;
-    auto const add = [&](int size_cols, int size_rows) {
-        for (int r = 0; r + size_rows <= rows; r += size_rows) {
-            for (int c = 0; c + size_cols <= cols; c += size_cols) {
-                blocks.push_back({
-                    .col = static_cast<uint8_t>(c),
-                    .row = static_cast<uint8_t>(r),
-                    .cols = static_cast<uint8_t>(size_cols),
-                    .rows = static_cast<uint8_t>(size_rows),
-                });
-            }
-        }
-    };
     for (int side = 1; side <= 16; side *= 2) {
         if (halves && side >= 2) {
-            add(side, side / 2);
-            add(side / 2, side);
+            add_grid_blocks(blocks, cols, rows, side, side / 2);
+            add_grid_blocks(blocks, cols, rows, side / 2, side);
         }
-        add(side, side);
+        add_grid_blocks(blocks, cols, rows, side, side);
+    }
+    return blocks;
+}
+
+GridBlocks partition_grid_blocks(int const cols, int const rows) {
+    GridBlocks blocks = aligned_grid_blocks(cols, rows, false);
+    for (int const side : {4, 8}) {
+        add_grid_blocks(blocks, cols, rows, side, side / 2);
+        add_grid_blocks(blocks, cols, rows, side / 2, side);
     }
     return blocks;
 }
@@ -252,8 +295,10 @@ namespace {
 // svt_ext_eight_sad_calculation_32x32_64x64_c, in raster order at each size.
 // 4096 differences of 65535 fit uint32_t. Alternate rows share one positive weight, applied
 // only to the winners.
+template<bool rectangles>
 struct SquareSearch {
-    static constexpr size_t count = 64 + 16 + 4 + 1;
+    static constexpr size_t squares = 64 + 16 + 4 + 1;
+    static constexpr size_t count = squares + (rectangles ? 16 + 4 : 0);
     std::array<uint32_t, count> costs{};
     std::array<FullpelMv, count> vectors{};
 
@@ -285,6 +330,18 @@ struct SquareSearch {
     template<size_t Side, size_t Offset = 0>
     void consider(FullpelMv const mv, uint32_t const* grid) {
         update<Side, Offset>(mv, grid);
+        if constexpr (rectangles && (Side == 4 || Side == 2)) {
+            // Pair adjacent children at this vector before taking minima. The first
+            // half holds wide blocks and the second tall ones, as in partition_grid_blocks.
+            constexpr size_t pairs = Side * Side / 2;
+            std::array<uint32_t, 2 * pairs> halves{};
+            for (size_t i = 0; i < pairs; ++i) {
+                size_t const top = ((i / Side) * 2 * Side) + (i % Side);
+                halves[i] = grid[2 * i] + grid[(2 * i) + 1];
+                halves[pairs + i] = grid[top] + grid[top + Side];
+            }
+            update<Side, squares + (Side == 4 ? 0 : 16)>(mv, halves.data());
+        }
         if constexpr (Side > 1) {
             auto const parent = parent_sads<Side>(grid);
             consider<Side / 2, Offset + (Side * Side)>(mv, parent.data());
@@ -326,9 +383,8 @@ struct GridSums {
     }
 };
 
-} // namespace
-
-GridMatches multi_size_search(
+template<bool rectangles>
+GridMatches search_grid(
     SearchBlock const area,
     SearchPlane const ref,
     FullpelPlan const& plan,
@@ -359,21 +415,21 @@ GridMatches multi_size_search(
     GridSums sums;
     static GridBlocks const aligned = aligned_grid_blocks(8, 8, false);
     bool const full = cols == 8 && rows == 8;
-    bool const squares = full && std::ranges::equal(blocks, aligned);
+    bool const squares = rectangles || (full && std::ranges::equal(blocks, aligned));
     bool const only_16 = full && std::ranges::equal(blocks, std::span(aligned).subspan(64, 16));
-    SquareSearch search{};
+    SquareSearch<rectangles> search{};
     search.costs.fill(UINT32_MAX);
     bool any = false;
     int const cell_count = cols * rows;
     auto const consider = [&](FullpelMv const mv, std::span<uint32_t const> grid) {
         any = true;
         if (squares) {
-            search.consider<8>(mv, grid.data());
+            search.template consider<8>(mv, grid.data());
             return;
         }
         if (only_16) {
-            auto const parent = SquareSearch::parent_sads<8>(grid.data());
-            search.update<4>(mv, parent.data());
+            auto const parent = SquareSearch<false>::parent_sads<8>(grid.data());
+            search.template update<4>(mv, parent.data());
             return;
         }
         sums.build(grid, cols, rows);
@@ -434,6 +490,25 @@ GridMatches multi_size_search(
     return best;
 }
 
+} // namespace
+
+GridMatches multi_size_search(
+    SearchBlock const area,
+    SearchPlane const ref,
+    FullpelPlan const& plan,
+    std::span<GridBlock const> const blocks,
+    MotionSearchKernels const& kernels
+) {
+    if (blocks.size() == SquareSearch<true>::count && area.source.width == 64
+        && area.source.height == 64) {
+        static GridBlocks const partition = partition_grid_blocks(8, 8);
+        if (std::ranges::equal(blocks, partition)) {
+            return search_grid<true>(area, ref, plan, blocks, kernels);
+        }
+    }
+    return search_grid<false>(area, ref, plan, blocks, kernels);
+}
+
 MotionPyramid MotionPyramid::create(
     int const width,
     int const height,
@@ -456,6 +531,17 @@ MotionPyramid MotionPyramid::create(
             std::abort();
         }
         data.pages = std::move(*pages);
+        if (level == levels - 1) {
+            std::optional<ZeroedPages> sums = ZeroedPages::allocate(
+                (static_cast<size_t>(data.stride())
+                 * static_cast<size_t>(data.height + (2 * data.border)) * sizeof(uint16_t))
+                + (16 * sizeof(uint16_t))
+            );
+            if (!sums) {
+                std::abort();
+            }
+            data.sums = std::move(*sums);
+        }
     }
     return pyramid;
 }
@@ -480,6 +566,24 @@ void extend_plane(PlaneView const padded, int const border) {
     }
 }
 
+// The sum of the 4x4 samples at every position of `padded` that has them all, at its stride.
+// Sixteen samples of twelve bits fit sixteen bits.
+void sum_cells(ConstPlaneView const padded, uint16_t* const sums) {
+    constexpr int side = cell_sum_side;
+    int const width = padded.width - side + 1;
+    for (int y = 0; y + side <= padded.height; ++y) {
+        uint16_t* const out = sums + (y * padded.stride);
+        std::fill_n(out, width, uint16_t{0});
+        for (int dy = 0; dy < side; ++dy) {
+            Sample const* const row = padded.data + ((y + dy) * padded.stride);
+            for (int x = 0; x < width; ++x) {
+                out[x] =
+                    static_cast<uint16_t>(out[x] + row[x] + row[x + 1] + row[x + 2] + row[x + 3]);
+            }
+        }
+    }
+}
+
 } // namespace
 
 void MotionPyramid::build(ConstPlaneView const luma, MotionSearchKernels const& kernels) {
@@ -495,6 +599,9 @@ void MotionPyramid::build(ConstPlaneView const luma, MotionSearchKernels const& 
         PlaneView const coded = padded.subview(data.border, data.border, data.width, data.height);
         kernels.downsample_2x2(above, coded);
         extend_plane(padded, data.border);
+        if (data.sums.data() != nullptr) {
+            sum_cells(padded, data.cell_sums());
+        }
         above = coded;
     }
 }
@@ -514,6 +621,7 @@ std::inplace_vector<SearchPlane, max_pyramid_levels> MotionPyramid::planes(
             ),
             .border_x = data.border,
             .border_y = data.border,
+            .cell_sums = data.cell_sums(),
         });
     }
     return out;
@@ -551,10 +659,163 @@ class KeptMatches {
         return matches_;
     }
 
+    // An offer of this cost or more changes nothing.
+    [[nodiscard]] MotionCost limit() const {
+        return matches_.size() == keep_ ? matches_.back().cost : ~MotionCost{0};
+    }
+
   private:
     size_t keep_;
     HierarchicalMatches matches_;
 };
+
+// A lower bound of the SAD of a 16x16 block from sums of its sixteen 4x4 cells. Over one cell
+// the sum of |a - b| is at least |sum a - sum b| (the triangle inequality), and the SAD is the
+// sum over the cells. A vector whose bound reaches the cost of the last kept vector has a SAD
+// that reaches it too, and `KeptMatches::offer` would have refused it.
+struct CellBound {
+    static constexpr int span = 16;
+
+    std::array<uint16_t, static_cast<size_t>(bound_cells) * bound_cells> source{};
+    // The reference's sums, and the block's position in them for the zero vector.
+    ConstPlaneView sums;
+    int x = 0;
+    int y = 0;
+    // A SAD of this much or more cannot be kept: enough vectors of the scan are known to cost
+    // less.
+    MotionCost known = ~MotionCost{0};
+
+    CellBound(SearchBlock const& block, SearchPlane const& ref)
+        : sums(ref.cell_sums, ref.padded.stride, ref.padded.width + span, ref.padded.height)
+        , x(block.x + ref.border_x)
+        , y(block.y + ref.border_y) {
+        for (int cy = 0; cy < bound_cells; ++cy) {
+            for (int cx = 0; cx < bound_cells; ++cx) {
+                uint32_t sum = 0;
+                for (int dy = 0; dy < cell_sum_side; ++dy) {
+                    std::span<Sample const> const row = block.source.row((cy * cell_sum_side) + dy);
+                    for (int dx = 0; dx < cell_sum_side; ++dx) {
+                        int const column = (cx * cell_sum_side) + dx;
+                        sum += row[static_cast<size_t>(column)];
+                    }
+                }
+                int const cell = (cy * bound_cells) + cx;
+                source[static_cast<size_t>(cell)] = static_cast<uint16_t>(sum);
+            }
+        }
+    }
+
+    // The bounds of the first `count` of the sixteen vectors of one row from (`row`, `col`),
+    // and a bit for each that is below `limit`. Those past the end of a row of the plane are
+    // read from the next row, and mean nothing.
+    [[nodiscard]] uint32_t measure(
+        MotionSearchKernels const& kernels,
+        int32_t const row,
+        int32_t const col,
+        int const count,
+        MotionCost const limit,
+        std::span<uint16_t, span> const bounds
+    ) const {
+        constexpr int reach = (bound_cells - 1) * cell_sum_side;
+        uint32_t const below = kernels.cell_bounds(
+            sums.subview(x + col, y + row, span + reach, reach + 1),
+            source,
+            static_cast<uint32_t>(std::min<MotionCost>(limit, 0x10000)),
+            bounds
+        );
+        return below & ((1U << static_cast<unsigned>(count)) - 1U);
+    }
+};
+
+[[nodiscard]] bool has_cell_bound(SearchBlock const& block, SearchPlane const& ref, SadRows rows) {
+    return ref.cell_sums != nullptr && rows == SadRows::All && block.source.width == 16
+           && block.source.height == 16;
+}
+
+// The vectors of one row whose bound allows them a place among the kept, scored one at a time
+// where they are few.
+void score_bounded_row(
+    FullpelEvaluator const& evaluate,
+    CellBound const& bound,
+    KeptMatches& kept,
+    int32_t const row,
+    int32_t col,
+    int32_t const end
+) {
+    constexpr int span = CellBound::span;
+    // Above this many, one kernel call for all sixteen costs less than a SAD each.
+    constexpr int single_limit = 8;
+    SearchBlock const& block = evaluate.block;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<uint16_t, span> bounds;
+    for (; col < end; col += span) {
+        int const n = std::min(end - col, span);
+        uint32_t open = bound.measure(
+            evaluate.kernels,
+            row,
+            col,
+            n,
+            std::min(bound.known, kept.limit()),
+            bounds
+        );
+        if (n == span && std::popcount(open) > single_limit) {
+            ConstPlaneView const ref =
+                padded_region(evaluate.ref, block.x + col, block.y + row, 31, span);
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+            [[gnu::uninitialized]] std::array<uint32_t, span> sads;
+            evaluate.kernels.sad_row_16(block.source, ref, sads);
+            for (int p = 0; p < span; ++p) {
+                kept.offer({
+                    .mv = {.row = row, .col = col + p},
+                    .cost = sads[static_cast<size_t>(p)],
+                });
+            }
+            continue;
+        }
+        for (; open != 0; open &= open - 1) {
+            int const p = std::countr_zero(open);
+            if (bounds[static_cast<size_t>(p)] < kept.limit()) {
+                kept.offer(evaluate({.row = row, .col = col + p}));
+            }
+        }
+    }
+}
+
+// The cost enough vectors of `window` are known to stay under: the SADs of the `keep` vectors
+// of least bound. Every vector of the window is scored or was scored for an earlier window, so
+// a SAD above the largest of these is not among the `keep` least.
+[[nodiscard]] MotionCost probe_window(
+    FullpelEvaluator const& evaluate,
+    CellBound const& bound,
+    ClippedWindow const window,
+    int const keep
+) {
+    constexpr int span = CellBound::span;
+    KeptMatches likely(keep);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    [[gnu::uninitialized]] std::array<uint16_t, span> bounds;
+    for (int32_t row = window.top; row <= window.bottom; ++row) {
+        for (int32_t col = window.left; col <= window.right; col += span) {
+            int const n = std::min(window.right + 1 - col, span);
+            uint32_t low = bound.measure(evaluate.kernels, row, col, n, likely.limit(), bounds);
+            for (; low != 0; low &= low - 1) {
+                int const p = std::countr_zero(low);
+                likely.offer({
+                    .mv = {.row = row, .col = col + p},
+                    .cost = bounds[static_cast<size_t>(p)],
+                });
+            }
+        }
+    }
+    if (std::cmp_less(likely.matches().size(), keep)) {
+        return ~MotionCost{0};
+    }
+    MotionCost worst = 0;
+    for (FullpelMatch const& probe : likely.matches()) {
+        worst = std::max(worst, evaluate(probe.mv).cost);
+    }
+    return worst + 1;
+}
 
 // Score adjacent positions together as in svt_sad_loop_kernel. Each grid
 // covers the whole block, so its cell sum is the hierarchical SAD.
@@ -649,14 +910,27 @@ HierarchicalMatches hierarchical_search(
         SearchRadius const radius = plan.radii[static_cast<size_t>(coarsest - level)];
         KeptMatches kept(plan.keep);
         WindowScan scan;
+        // The widest windows are the coarsest level's.
+        std::optional<CellBound> bound;
+        if (level == coarsest && has_cell_bound(block, ref, plan.rows)) {
+            bound.emplace(block, ref);
+        }
         auto const search_around = [&](FullpelMv const centre) {
             ClippedWindow const window = clip_window({.centre = centre, .radius = radius}, bounds);
             if (window.left > window.right || window.top > window.bottom) {
                 kept.offer(evaluate(clamp_to(bounds, centre)));
                 return;
             }
+            if (bound) {
+                bound->known =
+                    std::min(bound->known, probe_window(evaluate, *bound, window, plan.keep));
+            }
             scan.scan(window, [&](int32_t row, int32_t col, int32_t end) {
-                score_row(evaluate, kept, row, col, end);
+                if (bound) {
+                    score_bounded_row(evaluate, *bound, kept, row, col, end);
+                } else {
+                    score_row(evaluate, kept, row, col, end);
+                }
             });
         };
         if (level == coarsest) {
@@ -727,13 +1001,11 @@ constexpr size_t subpel_batch = 16;
 // Vectors remembered at a step. One forgotten is scored again and cannot change the result.
 constexpr size_t subpel_memory = 32;
 
-// Each tile's convolutions write the part of both buffers that is then read, so neither is
-// zeroed.
+// The horizontal pass writes every intermediate sample read by the vertical pass.
 // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 struct SubpelScratch {
     std::array<InterIntermediate, static_cast<size_t>(motion_tile_rows) * motion_tile_side>
         intermediate;
-    std::array<Sample, static_cast<size_t>(motion_tile_side) * motion_tile_side> prediction;
 };
 
 // NOLINTEND(cppcoreguidelines-pro-type-member-init)
@@ -794,6 +1066,19 @@ struct SubpelEvaluator {
         return compare(block.source, padded_region(ref, at.x0, at.y0, width, height));
     }
 
+    // At horizontal phase zero the only tap is 128. The first rounding leaves
+    // an exact scale of 16 at 8 and 10 bits, or 4 at 12 bits.
+    void scale_column(ConstPlaneView const src, InterIntermediateView const im) const {
+        int const shift = filter_bits - inter_rounding(depth, false).round0;
+        for (int r = 0; r < im.height; ++r) {
+            Sample const* const in = src.data + (r * src.stride);
+            InterIntermediate* const out = im.data + (r * im.stride);
+            for (int c = 0; c < im.width; ++c) {
+                out[c] = static_cast<InterIntermediate>(in[c] << shift);
+            }
+        }
+    }
+
     // Members lie in one column and start at most `shared_pass_rows` below `top`.
     void column(
         std::span<SubpelPosition const> const positions,
@@ -820,19 +1105,22 @@ struct SubpelEvaluator {
                     rows
                 );
                 InterIntermediateView const im(scratch.intermediate.data(), tw, tw, rows);
-                kernels.convolve_horizontal(src, kernel_x, im, depth);
-                PlaneView const pred(scratch.prediction.data(), tw, tw, th);
+                if (first.phase_x == 0) {
+                    scale_column(src.subview(lead, 0, tw, rows), im);
+                } else {
+                    kernels.convolve_horizontal(src, kernel_x, im, depth);
+                }
                 ConstPlaneView const original = block.source.subview(tx, ty, tw, th);
                 for (uint8_t const member : members) {
                     SubpelPosition const& at = positions[member];
-                    kernels.convolve_vertical(
+                    totals[member] += kernels.convolve_vertical_distortion(
                         ConstInterIntermediateView(im)
                             .subview(0, at.y0 - top, tw, th + inter_extra_rows),
                         subpel_kernel(filter, height, at.phase_y),
-                        pred,
-                        depth
+                        original,
+                        depth,
+                        metric
                     );
-                    totals[member] += compare(original, pred);
                 }
             }
         }

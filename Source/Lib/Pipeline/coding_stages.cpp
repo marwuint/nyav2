@@ -319,13 +319,22 @@ class RowFilter : public ParallelStage {
         ConstPlaneView const view = picture.coded_plane(plane);
         for (int y = 0; y < view.height; ++y) {
             std::span<Sample const> const row = view.row(y);
-            uint64_t word = 0;
-            for (size_t x = 0; x < row.size(); ++x) {
-                word = (word << 16U) | row[x];
-                if (x % 4 == 3 || x + 1 == row.size()) {
-                    digest = digest_mix(digest, word);
-                    word = 0;
+            // Four samples to a word, the first in the top bits; a shorter last word holds the
+            // samples that remain in its low bits.
+            Sample const* const samples = row.data();
+            size_t const whole = row.size() - (row.size() % 4);
+            for (size_t x = 0; x < whole; x += 4) {
+                uint64_t const word =
+                    (uint64_t{samples[x]} << 48U) | (uint64_t{samples[x + 1]} << 32U)
+                    | (uint64_t{samples[x + 2]} << 16U) | uint64_t{samples[x + 3]};
+                digest = digest_mix(digest, word);
+            }
+            if (whole < row.size()) {
+                uint64_t word = 0;
+                for (size_t x = whole; x < row.size(); ++x) {
+                    word = (word << 16U) | samples[x];
                 }
+                digest = digest_mix(digest, word);
             }
         }
     }

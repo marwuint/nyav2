@@ -406,6 +406,7 @@ void save_gdf_rows(
                              ? features.deblock_level
                              : uint8_t{0},
         .cdef_level = config.cdef && config.cdef_search ? features.cdef_level : uint8_t{0},
+        .cdef_sampling = features.cdef_sampling,
         .is_intra = traits.is_intra,
         .temporal_layer = traits.temporal_layer,
     };

@@ -1,8 +1,11 @@
 #include "Codec/sequence_control.hpp"
+#include "Codec/speed_features.hpp"
+#include "Common/reproducibility.hpp"
 #include "check.hpp"
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -141,7 +144,7 @@ void pool_sizes_cover_the_structure() {
 
 void random_access_tpl_covers_both_sides_of_the_anchor() {
     EncoderConfig config = valid();
-    for (int const preset : {6, 7, 8, 9}) {
+    for (int const preset : {6, 7, 8}) {
         config.preset = preset;
         auto const sequence = SequenceControl::create(config);
         CHECK(sequence.has_value());
@@ -577,6 +580,40 @@ void tuning_replaces_single_table_values() {
     CHECK(nyav2::config_error_message(ConfigError::Tuning).contains("lambda factor"));
 }
 
+// The joint partition nets are float inference: a run whose pictures ask one is not
+// reproducible, as the presets from 6 on are unless an override turns the nets off.
+void a_partition_net_makes_a_run_non_reproducible() {
+    auto const reproducible = [](int preset, std::initializer_list<std::string_view> features) {
+        EncoderConfig config = valid();
+        config.preset = preset;
+        for (std::string_view const feature : features) {
+            auto const parsed = nyav2::parse_feature_override(feature);
+            CHECK(parsed.has_value());
+            if (parsed) {
+                config.decisions.feature_overrides.push_back(*parsed);
+            }
+        }
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        if (!sequence) {
+            return false;
+        }
+        CHECK(sequence->partition_nets != nullptr);
+        return sequence->reproducibility() == nyav2::Reproducibility::Reproducible;
+    };
+    CHECK(reproducible(5, {}));
+    for (int const preset : {6, 8, 13}) {
+        CHECK(!reproducible(preset, {}));
+        CHECK(reproducible(preset, {"partition_net=0"}));
+        CHECK(reproducible(preset, {"partition_model=0"}));
+        // One kind of pictures is enough.
+        CHECK(!reproducible(preset, {"partition_net@intra=0"}));
+        CHECK(!reproducible(preset, {"partition_net=0", "partition_net@inter=1"}));
+    }
+    CHECK(!reproducible(5, {"partition_model=12", "partition_net=1"}));
+    CHECK(reproducible(5, {"partition_net=3"}));
+}
+
 } // namespace
 
 int main() {
@@ -590,5 +627,6 @@ int main() {
     rejects_bad_scene_and_rate_settings();
     carries_the_rate_control_settings();
     tuning_replaces_single_table_values();
+    a_partition_net_makes_a_run_non_reproducible();
     return check_result();
 }

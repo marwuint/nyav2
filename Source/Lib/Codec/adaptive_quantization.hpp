@@ -20,6 +20,12 @@ void balance_offsets(
     std::span<uint8_t const> limits = {}
 );
 
+void measure_temporal_activity(
+    SequenceControl const& sequence,
+    PictureControl& picture,
+    PictureControl const& previous
+);
+
 // Add the activity term to lookahead offsets before a decision map takes precedence.
 void adaptive_quantization(SequenceControl const& sequence, PictureControl& picture);
 

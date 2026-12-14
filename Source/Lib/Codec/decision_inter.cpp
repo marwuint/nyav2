@@ -973,17 +973,27 @@ SuperblockSearch::InterOutcome SuperblockSearch::code_inter_residual(
     bool const fixed = pass == InterPass::Fixed;
     InterOutcome luma_out;
     TxType first_coded = TxType::DctDct;
-    if (fixed) {
+    if (fixed || inter_tx_ == InterTx::Dct) {
         Rate const rate = mode_rate + tx_size_rate(tx_syntax(block.size, leaf.tx_partition));
+        RdCost const header = cost(rate, 0);
+        if (header >= bound) {
+            return {};
+        }
         LumaOutcome const luma = code_luma_blocks(
             block,
             features,
             LumaMode{},
             leaf.tx_partition,
-            &leaf.luma_tx,
-            infeasible_cost
+            fixed ? &leaf.luma_tx : nullptr,
+            fixed ? infeasible_cost : bound - header
         );
-        luma_out = {.cost = cost(rate, 0) + luma.cost, .has_coefficients = luma.has_coefficients};
+        if (luma.cost >= infeasible_cost) {
+            return {};
+        }
+        if (!fixed) {
+            leaf.luma_tx = luma.tx;
+        }
+        luma_out = {.cost = header + luma.cost, .has_coefficients = luma.has_coefficients};
         first_coded = luma.tx.first_coded;
     } else {
         BestState saved;
@@ -1063,8 +1073,14 @@ void SuperblockSearch::estimate_motion() {
         buffers_.motion.clear();
         return;
     }
-    MotionEstimationPlan const plan =
+    MotionEstimationPlan plan =
         motion_estimation_plan(picture_.features, picture_.source_pyramid.levels());
+    PlaneRect const rect = sequence_.superblock_rect(0, sb_row_, sb_col_);
+    int const evidence = picture_.features.partition_evidence;
+    plan.rectangles =
+        evidence != 0 && picture_.features.rect_partition_level != 0
+        && (evidence == 1 || !picture_.tpl.analysed || has_motion_boundary(picture_.tpl, rect));
+    plan.depth = sequence_.bit_depth;
     // The nearest references first.
     MvPredFrame const& frame = inter_->prediction;
     auto const distance = [&](int ref) {
@@ -1085,13 +1101,23 @@ void SuperblockSearch::estimate_motion() {
             .ref = ref,
             .plane = plane,
             .pyramid = entry.reconstruction_pyramid().planes(plane),
+            .seed = picture_.features.temporal_reuse != 0
+                        ? picture_.scroll[static_cast<size_t>(ref)]
+                        : FullpelMv{},
+            .history = picture_.features.temporal_reuse >= 2 && !picture_.scene_cut
+                           ? &entry.skip_history
+                           : nullptr,
+            .global = picture_.features.temporal_reuse != 0 && !picture_.scene_cut
+                              && inter_->tools.global_motion[static_cast<size_t>(ref)]
+                          ? &frame.gm_params[static_cast<size_t>(ref)]
+                          : nullptr,
         });
     }
     Picture const& source = picture_.source;
     std::inplace_vector<SearchPlane, max_pyramid_levels> const source_planes =
         picture_.source_pyramid.planes(search_plane(source, 0));
     buffers_.motion.estimate(
-        sequence_.superblock_rect(0, sb_row_, sb_col_),
+        rect,
         source.coded_plane(0),
         source_planes,
         references,
@@ -1183,7 +1209,8 @@ Mv SuperblockSearch::search_new_mv(
         }
     }
     FullpelMv const scroll = picture_.scroll[static_cast<size_t>(ref)];
-    if (picture_.screen_content && scroll != FullpelMv{}
+    // The sequence header may have disabled screen tools since lookahead.
+    if ((picture_.screen_content || picture_.features.temporal_reuse != 0) && scroll != FullpelMv{}
         && std::ranges::find(starts, scroll) == starts.end()) {
         starts.push_back(scroll);
     }
@@ -1313,6 +1340,20 @@ InterFeatures SuperblockSearch::reference_features(
             reference.sad = static_cast<uint32_t>(
                 std::min<MotionCost>(estimate->match.cost, std::numeric_limits<uint32_t>::max())
             );
+            if (picture_.features.temporal_reuse != 0 && !picture_.scene_cut) {
+                auto const& history = picture_.references[static_cast<size_t>(ref)]->skip_history;
+                reference.stable = history.stable(
+                    {
+                        .x = block.mi_col * 4,
+                        .y = block.mi_row * 4,
+                        .width = block_width(block.size),
+                        .height = block_height(block.size),
+                    },
+                    reference.centre,
+                    reference.sad,
+                    sequence_.bit_depth
+                );
+            }
         }
         out.references.push_back(reference);
     }
@@ -1323,13 +1364,17 @@ std::optional<MotionEstimate> SuperblockSearch::motion_estimate(
     PartitionBlock const& block,
     int ref
 ) const {
-    return buffers_.motion.find(
-        ref,
-        block.mi_col * 4,
-        block.mi_row * 4,
-        block_width(block.size),
-        block_height(block.size)
-    );
+    int const x = block.mi_col * 4;
+    int const y = block.mi_row * 4;
+    int const w = block_width(block.size);
+    int const h = block_height(block.size);
+    auto estimate = buffers_.motion.find(ref, x, y, w, h);
+    if (estimate && w != h && buffers_.motion.has_rectangles()) {
+        if (auto const match = buffers_.motion.find_rectangle(ref, x, y, w, h)) {
+            estimate->match = *match;
+        }
+    }
+    return estimate;
 }
 
 void SuperblockSearch::add_inter_candidate(
@@ -1372,7 +1417,13 @@ Mv SuperblockSearch::add_reference_candidates(
     if (!inter_->tools.global_motion[slot] || warp_search_size(block.size)) {
         add_inter_candidate(block.size, {.refs = single, .mode = PredictionMode::GlobalMv}, slot);
     }
-    if (std::optional<MotionEstimate> const estimate = motion_estimate(block, ref)) {
+    if (auto const estimate = buffers_.motion.find(
+            ref,
+            block.mi_col * 4,
+            block.mi_row * 4,
+            block_width(block.size),
+            block_height(block.size)
+        )) {
         for (FullpelMatch const& match : estimate->area) {
             motion.area.push_back(to_mv(match.mv));
         }
@@ -1383,11 +1434,21 @@ Mv SuperblockSearch::add_reference_candidates(
     for (Mv const mv : answered) {
         centres.push_back(fullpel(mv));
     }
+    // A verified, zero-error integer centre already predicts every luma
+    // sample. Keep the normal predictor and coding-rate competition.
+    auto const refine = [&](Mv pred, SubpelMemo* memo) {
+        if (motion.reference.stable && motion.reference.sad == 0
+            && is_precision_compliant(motion.reference.centre, inter_->tools.frame_precision)
+            && std::ranges::find(answered, motion.reference.centre) != answered.end()) {
+            return motion.reference.centre;
+        }
+        return search_new_mv(block, ref, pred, centres, memo);
+    };
     if (picture_.features.single_new_mv != 0 && predictors == 2 && drls == 2
         && centres.size() < max_motion_centres && inter_rates_) {
         auto const& stack = prediction.stack.candidates;
         centres.push_back(fullpel(stack[1].mv[0]));
-        Mv const refined = search_new_mv(block, ref, stack[0].mv[0], centres, nullptr);
+        Mv const refined = refine(stack[0].mv[0], nullptr);
         // Keep one NEWMV slot. The two predictors may code the result at
         // different rates or turn it into a NEARMV already in the list.
         auto const candidate = [&](uint8_t index) {
@@ -1419,7 +1480,7 @@ Mv SuperblockSearch::add_reference_candidates(
     Mv first{};
     for (int drl = 0; drl < drls; ++drl) {
         Mv const pred = prediction.stack.candidates[static_cast<size_t>(drl)].mv[0];
-        Mv const refined = search_new_mv(block, ref, pred, centres, drls > 1 ? &memo : nullptr);
+        Mv const refined = refine(pred, drls > 1 ? &memo : nullptr);
         if (drl == 0) {
             first = refined;
         }
@@ -2238,9 +2299,37 @@ void SuperblockSearch::search_inter(
     rank_inter_candidates(block, answer.exact_count, answer.exact_margin, plan);
     prediction_stage_ = PredictionStage::Exact;
 
+    RdCost const inter_cost =
+        search_inter_survivors(block, features, answer, std::min(bound, best), out, saved);
+    best = std::min(best, inter_cost);
+    prediction_stage_ = PredictionStage::Replay;
+    if (out.leaf.is_inter && best < infeasible_cost) {
+        census<"inter_win">();
+        census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
+    }
+}
+
+RdCost SuperblockSearch::search_inter_survivors(
+    PartitionBlock const& block,
+    BlockFeatures const& features,
+    InterReferenceCandidates const& answer,
+    RdCost bound,
+    LeafOutcome& out,
+    BestState& saved
+) {
+    RdCost best = infeasible_cost;
+    // Give the leader the full search: a split can beat skip even when
+    // the unsplit DCT cannot. Screen edges need that choice on every trial.
+    bool const defer = picture_.features.inter_tx_refinement != 0
+                       && answer.exact_count != all_candidates
+                       && !tools_.allow_screen_content_tools;
+    InterCandidate const* winner = nullptr;
     for (InterCandidate const& candidate : buffers_.inter_candidates) {
         census<"inter_exact">();
         if (&candidate != &buffers_.inter_candidates.front()) {
+            if (defer) {
+                inter_tx_ = InterTx::Dct;
+            }
             restore_checkpoint(saved);
         }
         LeafDecision leaf{.is_inter = true, .inter = candidate.choice};
@@ -2249,6 +2338,7 @@ void SuperblockSearch::search_inter(
         if (coded.cost >= infeasible_cost) {
             continue;
         }
+        winner = inter_tx_ == InterTx::Dct ? &candidate : nullptr;
         best = coded.cost;
         out = {.leaf = leaf, .has_coefficients = coded.has_coefficients};
         keep_best(saved, block, 0, planes_);
@@ -2257,11 +2347,29 @@ void SuperblockSearch::search_inter(
             break;
         }
     }
-    prediction_stage_ = PredictionStage::Replay;
-    if (out.leaf.is_inter && best < infeasible_cost) {
-        census<"inter_win">();
-        census<"inter_first">(0, out.leaf.inter == buffers_.inter_candidates.front().choice);
+    // The unsplit DCT stays ahead unless the extra transforms improve
+    // the total cost, including chroma.
+    if (winner != nullptr && !out.leaf.skip && out.has_coefficients) {
+        restore_checkpoint(saved);
+        inter_tx_ = InterTx::Refine;
+        LeafDecision leaf = out.leaf;
+        predict_inter_block(block, leaf.inter, planes_);
+        InterOutcome const coded = code_inter(
+            block,
+            features,
+            buffers_.inter_predictions[winner->prediction],
+            leaf,
+            best,
+            InterPass::Trial
+        );
+        if (coded.cost < best) {
+            best = coded.cost;
+            out = {.leaf = leaf, .has_coefficients = coded.has_coefficients};
+            keep_best(saved, block, 0, planes_);
+        }
     }
+    inter_tx_ = InterTx::Full;
+    return best;
 }
 
 SuperblockSearch::ReferencePrediction SuperblockSearch::settle_inter(

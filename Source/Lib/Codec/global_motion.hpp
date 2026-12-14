@@ -8,6 +8,7 @@
 namespace nyav2 {
 
 struct PictureControl;
+struct TplStats;
 void choose_global_motion(PictureControl& picture);
 
 struct MotionMatch {
@@ -27,11 +28,21 @@ struct MotionMatch {
 // Rate of the type and parameters when our_ref is NumTotalRefs.
 [[nodiscard]] int global_motion_bits(GlobalMotionModel const& model);
 
+// Lookahead names source references by display order. Motion estimation
+// here validates their vectors against the corresponding reconstruction.
+struct GlobalMotionHints {
+    TplStats const* lookahead = nullptr;
+    int64_t display_order = -1;
+    // A well-supported model can replace corner matching at level 2.
+    bool replace = false;
+};
+
 [[nodiscard]] GlobalMotionModel estimate_global_motion(
     ConstPlaneView src,
     ConstPlaneView ref,
     int64_t rdmult,
-    int overhead
+    int overhead,
+    GlobalMotionHints hints = {}
 ) NY_PRE(src.width == ref.width && src.height == ref.height && rdmult >= 0 && overhead >= 0);
 
 } // namespace nyav2

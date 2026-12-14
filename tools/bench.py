@@ -1142,14 +1142,20 @@ def selftest_metrics() -> None:
     assert [type(b) for b in merged] == [metrics.VmafCli, metrics.XpsnrFfmpeg], merged
     assert merged[0].groups == ("vmaf", "vmaf_neg"), merged[0].groups
     assert len(metrics.merge_vmaf([metrics.VmafNegCli()])) == 1
-    for axis in ("cvvdp", "vmaf_neg"):
+    for axis in ("cvvdp", "vmaf_neg", "xpsnr_source"):
         assert axis in METRICS and metrics.AXES[axis] == (axis, True)
     with tempfile.TemporaryDirectory() as work:
         clip = Path(work) / "clip.y4m"
         clip.write_bytes(b"YUV4MPEG2 W16 H16 F24000:1001 C420p10\n")
         assert metrics.read_y4m(clip).fps == 24000 / 1001
+        decoded = Path(work) / "decoded.y4m"
+        assert metrics.XpsnrFfmpeg().inputs(clip, decoded) == (decoded, clip, "25")
+        scorer = metrics.XpsnrSourceFfmpeg()
+        first, second, rate = scorer.inputs(clip, decoded)
+        assert (first, second) == (clip, decoded) and float(rate) == 24000 / 1001
         clip.write_bytes(b"YUV4MPEG2 W16 H16 F0:0 C420p10\n")
         assert metrics.read_y4m(clip).fps == 0.0
+        assert scorer.inputs(clip, decoded)[2] == "25"
 
 
 def selftest_new_axes_compare() -> None:
@@ -1253,8 +1259,9 @@ def selftest() -> int:
 def add_metric_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--metrics",
-        default=",".join(metrics.METRICS),
-        help="comma-separated metrics besides PSNR and SSIM (default: all; for rescore: cvvdp,vmaf_neg)",
+        default=",".join(metrics.DEFAULT_METRICS),
+        help="comma-separated metrics besides PSNR and SSIM "
+             "(default: all except xpsnr_source; for rescore: cvvdp,vmaf_neg)",
     )
     parser.add_argument(
         "--backend",
