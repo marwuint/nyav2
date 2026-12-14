@@ -1,6 +1,6 @@
 # Decision models trained on this encoder
 
-The search asks small integer networks which candidates are worth their work. The networks under `Source/Lib/Nn/models/` are trained on this encoder's own searches. This page describes the pipeline that makes them. The models that came with AVM (`Nn/avm_models.hpp`) are a separate set.
+The search asks small networks which candidates are worth their work. The networks under `Source/Lib/Nn/models/` are trained on this encoder's own searches. This page describes the pipeline that makes them. The models that came with AVM (`Nn/avm_models.hpp`) are a separate set.
 
 ## What a model answers
 
@@ -16,7 +16,72 @@ There is one model for intra pictures and one for inter pictures. Each has 56 in
 
 The model prunes after the preset's rules. A partition that a preset rule removed is never tried, and the preset's exits after NONE still apply.
 
-The ladder turns the model on at presets 6 to 8, at level 3 on inter pictures only. Higher levels and the intra model save more on most clips, but a held-out animation clip with a fast pan loses more than 1.5% in SSIMULACRA2 with them: its key pictures hold most of its bits, and its inter pictures predict poorly from references coded with larger blocks. Use `--speed-feature partition_model@inter=5` and `--speed-feature partition_model@intra=3` to try the faster setting. The labels come from preset 8, whose partition rules presets 6 and 7 share. Presets 9 and up use other rules (one binary split per square on intra pictures, among others), and the model fitted to preset 8 loses more there than it saves. Those presets need labels of their own.
+No preset asks this model by default. From preset 6 on, the joint nets of the next section decide instead. With `partition_net` at 0 the integer model answers again: `--speed-feature partition_net=0 --speed-feature partition_model@intra=0 --speed-feature partition_model@inter=3` is the setting that presets 6 to 8 had before the nets. Higher levels and the intra model save more on most clips, but a held-out animation clip with a fast pan loses more than 1.5% in SSIMULACRA2 with them: its key pictures hold most of its bits, and its inter pictures predict poorly from references coded with larger blocks. The labels come from preset 8, whose partition rules presets 6 and 7 share. Presets 9 and up use other rules (one binary split per square on intra pictures, among others), and the integer model fitted to preset 8 loses more there than it saves.
+
+## The joint partition nets
+
+From preset 6 on, two float networks choose the partitions that a block tries (`Codec/partition_net.hpp`): one for intra pictures and one for inter pictures. They are embedded in the library (`Nn/models/partition_joint_intra.nynn` and `partition_joint_inter.nynn`).
+
+A net reads the 56 inputs of the integer model and five values of the picture: intra or inter, temporal layer, quantizer index, rate multiplier and whether the picture is coded as screen content. It answers for all the partitions of a block at once, with one value each for NONE, HORZ, VERT and SPLIT: the logarithm of the chance that the partition costs about as little as the best one of a search that tries them all. The search asks twice for a block:
+
+1. Before anything of the block is searched.
+2. Once PARTITION_NONE is coded. The inputs then hold what NONE cost, its coefficients and its errors in the four quadrants.
+
+After each answer the search keeps the likeliest partitions whose chances reach a mass together, and leaves the others out. The likeliest partition is always tried.
+
+`partition_model` sets the mass. Levels 1 to 16 are 0.9995, 0.999, 0.998, 0.995, 0.99, 0.98, 0.97, 0.95, 0.93, 0.9, 0.85, 0.8, 0.7, 0.6, 0.5 and 0. Level 16 tries the likeliest partition alone. The first answer is more careful: it leaves out a quarter of what the level's mass does, because leaving NONE out also forgoes what NONE's outcome tells the second answer.
+
+`partition_net` sets what the net replaces:
+
+| Level | Meaning |
+|---|---|
+| 0 | The integer model answers where `partition_model` asks. |
+| 1 | The net answers, beside the preset's rules. |
+| 2 | The net also decides in place of the stop after a NONE without coefficients (`partition_early_exit`) and of the choice of rectangles by motion (`partition_rect_motion`). |
+| 3 | The net also decides in place of the choice of shapes by the luma gradient (`partition_shape_pruning`) and of the depth bounds (`partition_refinement` up to level 3). |
+
+Presets 6 to 13 use `partition_net` 2 with `partition_model` 12 on intra pictures and `partition_net` 3 with `partition_model` 16 on inter pictures. Intra pictures keep more because an error in a key picture reaches every picture that predicts from it.
+
+The nets were fitted on camera material. On inter pictures of screen content no net is asked, and the preset's rules decide alone.
+
+`--speed-feature partition_model=0` turns the nets and the integer model off.
+
+### Sizes
+
+| Net | Hidden layers | File |
+|---|---|---|
+| Intra | 32, 16 | 12 980 bytes |
+| Inter | 96, 48 | 49 204 bytes |
+
+At preset 8 the two inferences per block take about 2.3% of the encoder's instructions.
+
+### Reproducibility
+
+Inference is in float, so `SequenceControl::reproducibility()` reports a run that asks a net as not reproducible. Two properties still hold on one build of the encoder:
+
+- The stream is the same for every thread count.
+- The stream is the same at every CPU level. `nn_dot_f32` (`Nn/nn_kernels.hpp`) fuses each product into one of 32 partial sums and folds them in a fixed order, and the AVX2 and AVX-512 kernels keep that order.
+
+Another compiler or C library can round `exp` and `log2` differently, and the stream can then differ.
+
+### Training
+
+The nets were fitted outside this repository. The labels are searches of preset 8 with the replaced rules off, which try every proposed partition to the end. A second set of labels was recorded while the fitted net made the decisions, so the net also learned from the blocks that its own choices reach.
+
+The training clips are from BVI-AOM, UVG and the Xiph collection. BVI-AOM is licensed for research and may not be distributed for a charge. Check that licence before shipping these weights in a product.
+
+`tools/nn_export.py partition-nets` writes the digest of the two files (`Nn/models/partition_nets_digest.hpp`) and the test vectors (`test/Codec/vectors/partition_nets.svnt`). Run it after replacing a net.
+
+### Measurements
+
+Eight clips of 48 pictures at QPs 105, 125, 145 and 165 with one thread, against the same preset with no partition model (`--speed-feature partition_model=0`). The instructions are the encoder's. A negative BD-rate means fewer bits at equal quality. The intervals are 90% bootstrap intervals over the clips.
+
+| Preset | Instructions | SSIMULACRA2 BD-rate | PSNR-Y BD-rate |
+|---|---|---|---|
+| 6 | −44.08% | +0.10% [−0.98, +1.23] | +0.54% |
+| 8 | −24.33% [−29.44, −16.45] | −3.29% [−4.55, −2.03] | −2.40% |
+
+Presets 7 and 9 to 13 use the same nets and levels and were not measured when this was written. The labels come from preset 8, and presets 9 and up have other partition rules, so expect less there.
 
 ## Pipeline
 

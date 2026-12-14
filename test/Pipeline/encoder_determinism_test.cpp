@@ -381,11 +381,12 @@ void the_decision_models_reach_the_search() {
              Case{.feature = "partition_model@inter=16", .coarse = true},
          }) {
         // A later override replaces an earlier one, so the case turns one rule back on.
-        constexpr std::array<char const*, 4> off{
+        constexpr std::array<char const*, 5> off{
             "tx_type_level=1",
             "tx_type_net_inter=0",
             "tx_type_net_intra=0",
             "partition_none_stop=0",
+            "partition_model=0",
         };
         std::vector<char const*> one(off.begin(), off.end());
         one.push_back(c.feature);
@@ -688,6 +689,10 @@ void a_prefilter_replaces_the_filter() {
 
     auto const reproducible = [&](nyav2::TemporalPrefilter const* prefilter, bool filter) {
         EncoderConfig other = hierarchical();
+        // Without the partition nets, whose float inference makes a run not reproducible too.
+        other.decisions.feature_overrides.push_back(
+            {.field = &nyav2::PictureFeatures::partition_model, .level = 0}
+        );
         other.lookahead_tools.prefilter = prefilter;
         other.lookahead_tools.temporal_filter = filter;
         auto created = Encoder::create(other);
@@ -997,6 +1002,17 @@ void fast_decisions_are_deterministic() {
     identical_for_every_thread_count("fast decisions", fast, 9);
 }
 
+// The integer partition model, and the joint nets: the preset asks them in place of its rules;
+// here they answer beside them, with a mass that leaves more than one partition.
+void the_partition_models_are_deterministic() {
+    constexpr std::array partition_model{"partition_model=12", "partition_net=0"};
+    identical_for_every_thread_count("partition model", with_features(partition_model, false), 20);
+    identical_for_every_cpu_level("partition model", with_features(partition_model, false), 20);
+    constexpr std::array partition_net{"partition_model=8", "partition_net=1"};
+    identical_for_every_thread_count("partition nets", with_features(partition_net, false), 20);
+    identical_for_every_cpu_level("partition nets", with_features(partition_net, false), 20);
+}
+
 void inter_prediction_is_deterministic() {
     tip_reaches_the_leaf_pictures();
     identical_for_every_thread_count("inter tools", inter_tools(), 12);
@@ -1042,9 +1058,7 @@ int main() {
     identical_for_every_thread_count("decision models, coarse", decision_models(true), 20);
     identical_for_every_cpu_level("decision models", decision_models(false), 20);
     identical_for_every_cpu_level("decision models, coarse", decision_models(true), 20);
-    constexpr std::array partition_model{"partition_model=12"};
-    identical_for_every_thread_count("partition model", with_features(partition_model, false), 20);
-    identical_for_every_cpu_level("partition model", with_features(partition_model, false), 20);
+    the_partition_models_are_deterministic();
     the_decision_models_reach_the_search();
     the_lambda_factors_reach_the_search();
     identical_for_every_cpu_level("hierarchical, 4 layers", hierarchical(), 12);

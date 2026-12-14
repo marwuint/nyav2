@@ -11,6 +11,7 @@
 #include "Codec/loop_filter.hpp"
 #include "Codec/mode_decision.hpp"
 #include "Codec/motion_estimation.hpp"
+#include "Codec/partition_net.hpp"
 #include "Codec/rate_model.hpp"
 #include "Codec/rd_cost.hpp"
 #include "Codec/rdoq.hpp"
@@ -696,6 +697,7 @@ struct ModeDecisionScratch::Buffers {
     std::array<std::array<SplitMotion, 5>, max_motion_areas> split_motion{};
     // What the policy's decision models work in (`DecisionPicture::learned`).
     LearnedScratch learned;
+    PartitionNetScratch partition_net;
     // The inter search of one block: what each reference and pair it tries reads of motion
     // vector prediction (`SuperblockSearch::prediction_slots` of them), and its candidates.
     std::vector<ReferencePrediction> inter_predictions;

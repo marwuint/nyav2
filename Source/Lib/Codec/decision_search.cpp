@@ -103,6 +103,8 @@ SuperblockSearch::SuperblockSearch(
                 .models = sequence.learned_models.get(),
                 .kernels = nn_kernels(*sequence.kernels),
                 .scratch = &buffers.learned,
+                .nets = sequence.partition_nets.get(),
+                .net_scratch = &buffers.partition_net,
             },
         .inter_picture = !picture.is_intra(),
         .screen_content = picture.screen_content,
@@ -112,6 +114,15 @@ SuperblockSearch::SuperblockSearch(
         .mi_rows = sequence.mi_rows,
         .mi_cols = sequence.mi_cols,
     };
+    if (picture.features.partition_net != 0) {
+        decision_picture_.net_picture = partition_net_picture_inputs_of({
+            .intra = picture.is_intra(),
+            .temporal_layer = picture.temporal_layer,
+            .qindex = picture.qindex,
+            .rdmult = picture.rdmult,
+            .screen_content = picture.screen_content,
+        });
+    }
     tools_ = intra_frame_tools(sequence, picture.is_intra());
     tools_.allow_screen_content_tools = picture.screen_content;
     tools_.enable_idtx_intra = sequence.fsc && picture.frame.screen_sequence;
@@ -158,6 +169,7 @@ void SuperblockSearch::run() {
         }
     }
     buffers_.nodes.clear();
+    buffers_.partition_net.forget_answers();
     buffers_.skip_samples.resize_down(0);
     buffers_.saved.clear();
     buffers_.best.clear();

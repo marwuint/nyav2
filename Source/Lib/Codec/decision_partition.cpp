@@ -287,6 +287,18 @@ struct PartitionWatch {
         : asks(asks_model)
         , labelling(writes_row) {}
 
+    // What stays the same while the block's partitions are tried, for a model that is asked.
+    void prepare(PartitionFeatures const& features, auto const& candidates) {
+        if (!asks) {
+            return;
+        }
+        partition_static_features(features, static_inputs);
+        progress.static_inputs = static_inputs;
+        for (PartitionType const partition : candidates) {
+            progress.proposed.insert(partition);
+        }
+    }
+
     void start() {
         bounded = {};
         if (labelling) {
@@ -1007,10 +1019,7 @@ RdCost SuperblockSearch::search(PartitionBlock const& block, int depth, int rect
         decides && !labelling && picture_.features.partition_model != 0 && candidates.size() > 1,
         labelling,
     };
-    if (watch.asks) {
-        partition_static_features(features, watch.static_inputs);
-        watch.progress.static_inputs = watch.static_inputs;
-    }
+    watch.prepare(features, candidates);
     push_checkpoint(block, 0, planes_);
     std::inplace_vector<PartitionType, partition_candidate_capacity> passed;
     for (PartitionType const partition : candidates) {

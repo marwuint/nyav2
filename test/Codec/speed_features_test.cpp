@@ -132,9 +132,11 @@ void model_rules_spare_the_slow_presets() {
             if (preset < 4 || !traits.is_intra) {
                 CHECK(set.partition_none_stop == 0);
             }
-            // The partition model is fitted to the partition rules of presets 6 to 8.
-            bool const fitted = preset >= 6 && preset <= 8;
-            CHECK(set.partition_model == (fitted && !traits.is_intra ? 3 : 0));
+            // The joint partition nets decide from preset 6 on: the likeliest partition alone
+            // on inter pictures, where they also choose the shapes.
+            bool const net = preset >= 6;
+            CHECK(set.partition_model == (!net ? 0 : traits.is_intra ? 12 : 16));
+            CHECK(set.partition_net == (!net ? 0 : traits.is_intra ? 2 : 3));
         }
     }
 }

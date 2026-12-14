@@ -1581,6 +1581,9 @@ void the_search_picks_mhccp_where_chroma_is_a_curve_of_luma() {
     config.decisions.feature_overrides.push_back(
         {.field = &nyav2::PictureFeatures::partition_shape_pruning, .level = 0}
     );
+    config.decisions.feature_overrides.push_back(
+        {.field = &nyav2::PictureFeatures::partition_model, .level = 0}
+    );
     config.decisions.log = true;
     config.decisions.quantizer = QuantizerChoice::Trellis;
     config.intra_tools.ist = nyav2::ToolSwitch::Off;

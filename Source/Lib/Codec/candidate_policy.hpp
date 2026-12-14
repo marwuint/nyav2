@@ -46,6 +46,8 @@ struct FilterLevels {
 struct DecisionMap;
 class LearnedModels;
 struct LearnedScratch;
+class PartitionNets;
+struct PartitionNetScratch;
 
 // The `exact_count` that lets every candidate reach the exact stage.
 inline constexpr uint8_t all_candidates = 255;
@@ -278,7 +280,15 @@ struct LearnedRuntime {
     LearnedModels const* models = nullptr;
     NnKernels kernels = nn_kernels_scalar;
     LearnedScratch* scratch = nullptr;
+    // The joint partition nets (Codec/partition_net.hpp) and the asking thread's buffers for
+    // them.
+    PartitionNets const* nets = nullptr;
+    PartitionNetScratch* net_scratch = nullptr;
 };
+
+// How many inputs of the picture a joint partition net has beside the inputs of the integer
+// model (Codec/partition_net.hpp).
+inline constexpr size_t partition_net_picture_inputs = 18;
 
 // What every decision of one picture shares.
 struct DecisionPicture {
@@ -295,6 +305,8 @@ struct DecisionPicture {
     ChromaFormat format = ChromaFormat::Yuv420;
     int mi_rows = 0;
     int mi_cols = 0;
+    // The picture's inputs of a joint partition net, zero where none is asked.
+    std::array<int32_t, partition_net_picture_inputs> net_picture{};
 };
 
 // The bin of the edge orientation a directional mode predicts along.
@@ -430,6 +442,8 @@ struct PartitionProgress {
     RdCost best_cost = infeasible_cost;
     // Of the best partition's blocks, how many are split again.
     int best_children_split = 0;
+    // The partitions the search tries at the block unless the policy leaves them out.
+    PartitionSet proposed{};
     // The partition model's inputs that stay the same for the block
     // (`partition_static_features`), where the search has computed them.
     std::span<int32_t const> static_inputs;

@@ -4,6 +4,7 @@
 #include "Codec/cctx.hpp"
 #include "Codec/learned_models.hpp"
 #include "Codec/learned_partition.hpp"
+#include "Codec/partition_net.hpp"
 #include "Intra/intra_block.hpp"
 
 #include <algorithm>
@@ -432,6 +433,28 @@ void skip_none_next_to_small_blocks(PartitionFeatures const& features, Partition
     return horizontal < vertical ? PartitionType::Horz : PartitionType::Vert;
 }
 
+// The joint partition net asked on this picture (`partition_net`), or null: the partition model
+// is off, the integer model answers, or it is an inter picture of screen content, which the
+// nets were not fitted on.
+[[nodiscard]] Model const* joint_net_asked(DecisionPicture const& picture) {
+    bool const asked = picture.speed.partition_model != 0 && picture.speed.partition_net != 0
+                       && picture.learned.nets != nullptr
+                       && !(picture.inter_picture && picture.screen_content);
+    return asked ? &picture.learned.nets->net(picture.inter_picture) : nullptr;
+}
+
+// Whether the net takes the place of the preset's stop after a PARTITION_NONE without
+// coefficients and of its choice of rectangles by motion.
+[[nodiscard]] bool net_replaces_rules(DecisionPicture const& picture) {
+    return picture.speed.partition_net >= 2 && joint_net_asked(picture) != nullptr;
+}
+
+// Whether it also takes the place of the preset's choice of shapes by the luma gradient
+// (`partition_shape_pruning`) and of its depth bounds (`partition_refinement` up to 3).
+[[nodiscard]] bool net_replaces_shapes(DecisionPicture const& picture) {
+    return picture.speed.partition_net >= 3 && joint_net_asked(picture) != nullptr;
+}
+
 // Rectangles only where the motion points at them (`partition_rect_motion`): a rectangle coded
 // whole where it is promising, a split into rectangles where one of them is, and a square keeps
 // one way to its quadrants (HORZ, or VERT where HORZ is not a candidate).
@@ -440,7 +463,8 @@ void keep_rectangles_the_motion_points_at(
     PartitionCandidates& out
 ) {
     using enum PartitionType;
-    int const level = features.block.picture->speed.partition_rect_motion;
+    DecisionPicture const& picture = *features.block.picture;
+    int const level = net_replaces_rules(picture) ? 0 : picture.speed.partition_rect_motion;
     int const evidence = features.block.picture->speed.partition_evidence;
     if ((level == 0 && evidence < 2) || features.motion.size() != motion_square_count) {
         return;
@@ -488,7 +512,8 @@ void keep_rectangles_the_motion_points_at(
 // A rectangle always keeps the binary split back towards squares.
 void prune_partition_shapes(PartitionFeatures const& features, PartitionCandidates& out) {
     using enum PartitionType;
-    int const level = features.block.picture->speed.partition_shape_pruning;
+    DecisionPicture const& picture = *features.block.picture;
+    int const level = net_replaces_shapes(picture) ? 0 : picture.speed.partition_shape_pruning;
     if (level == 0 || out.items.size() < 2) {
         return;
     }
@@ -564,7 +589,9 @@ struct DepthBounds {
 ) {
     auto const& block = features.block;
     int const side = block_width(block.rect.size);
-    int const level = std::min<int>(block.picture->speed.partition_refinement, 3);
+    int const level = net_replaces_shapes(*block.picture)
+                          ? 0
+                          : std::min<int>(block.picture->speed.partition_refinement, 3);
     if (level == 0 || features.motion.size() != motion_square_count || side < 16 || side > 64
         || side != block_height(block.rect.size) || features.sad_lambda_q8 <= 0) {
         return {};
@@ -991,7 +1018,7 @@ PartitionCandidates PresetPolicy::partitions(PartitionFeatures const& features) 
         }
         out.items.push_back(p);
     }
-    if (speed.partition_early_exit != 0) {
+    if (speed.partition_early_exit != 0 && !net_replaces_rules(*features.block.picture)) {
         out.early_exit = EarlyExit::OnZeroResidual;
         constexpr std::array<uint8_t, 4> exit_costs{all_candidates, 254, 128, 64};
         // The large leaf tests predicted motion only. A less accurate skip
@@ -1067,6 +1094,64 @@ bool PresetPolicy::stop_after_none(
     return lead > 0 && lead * 8 > int64_t{level - 1} * learned_score_one;
 }
 
+namespace {
+
+// The joint net's answer for `next`. `inputs` holds the block's static inputs; the progress
+// inputs are written here, because the net knows two states of a block only: nothing
+// searched, where it is asked as for PARTITION_NONE, and PARTITION_NONE coded, where it is
+// asked as for PARTITION_SPLIT, the partition that follows.
+bool joint_net_tries(
+    Model const& net,
+    PartitionFeatures const& features,
+    PartitionProgress const& progress,
+    PartitionType next,
+    std::span<int32_t, partition_model_inputs> inputs
+) {
+    DecisionPicture const& picture = *features.block.picture;
+    bool const coded = progress.none_cost < infeasible_cost;
+    PartitionProgress stage;
+    if (coded) {
+        stage.none_cost = progress.none_cost;
+        stage.none_has_coefficients = progress.none_has_coefficients;
+        stage.none_skip = progress.none_skip;
+        stage.none_inter = progress.none_inter;
+        stage.none_eob_sum = progress.none_eob_sum;
+        stage.none_sse = progress.none_sse;
+    }
+    partition_progress_features(
+        features.block.rect.size,
+        features.rdmult,
+        stage,
+        coded ? PartitionType::Split : PartitionType::None,
+        inputs.last<partition_progress_inputs>()
+    );
+    std::array const logits = partition_net_logits(
+        net,
+        picture.learned.kernels,
+        inputs,
+        {.picture = picture.net_picture, .scratch = *picture.learned.net_scratch},
+        features.depth
+    );
+    // PARTITION_NONE coded stays in the set as "stop here"; one that was left out or cannot
+    // be coded is no longer a choice.
+    std::array<bool, partition_net_outputs> proposed{};
+    for (size_t slot = 0; slot < proposed.size(); ++slot) {
+        PartitionType const type = partition_model_types[slot];
+        proposed[slot] = progress.proposed.contains(type)
+                         && (type != PartitionType::None || coded || next == type);
+    }
+    size_t const level = picture.speed.partition_model;
+    float const mass = coded ? partition_net_mass(level) : partition_net_first_mass(level);
+    return partition_net_tries(
+        logits,
+        proposed,
+        mass,
+        static_cast<size_t>(partition_model_slot(next))
+    );
+}
+
+} // namespace
+
 bool PresetPolicy::try_partition(
     PartitionFeatures const& features,
     PartitionProgress const& progress,
@@ -1083,6 +1168,10 @@ bool PresetPolicy::try_partition(
         std::ranges::copy(progress.static_inputs, inputs.begin());
     } else {
         partition_static_features(features, all.first<partition_static_inputs>());
+    }
+    if (picture.speed.partition_net != 0) {
+        Model const* const net = joint_net_asked(picture);
+        return net == nullptr || joint_net_tries(*net, features, progress, next, all);
     }
     partition_progress_features(
         features.block.rect.size,

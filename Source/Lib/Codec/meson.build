@@ -42,6 +42,6 @@ nyav2_sources += files('adaptive_quantization.cpp', 'segmentation.cpp', 'frame_q
 nyav2_sources += files('delta_q.cpp', 'temporal_filter.cpp', 'temporal_search.cpp', 'tpl.cpp')
 nyav2_sources += files('learned_features.cpp', 'learned_models.cpp')
 nyav2_sources += files('delta_q.cpp', 'temporal_filter.cpp', 'tpl.cpp')
-nyav2_sources += files('learned_features.cpp', 'learned_models.cpp', 'learned_partition.cpp')
+nyav2_sources += files('learned_features.cpp', 'learned_models.cpp', 'learned_partition.cpp', 'partition_net.cpp')
 nyav2_sources += files('first_pass.cpp', 'scene_detection.cpp')
 nyav2_sources += files('filter_search.cpp')

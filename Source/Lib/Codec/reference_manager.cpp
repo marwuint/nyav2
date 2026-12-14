@@ -374,7 +374,11 @@ void save_motion_field(SequenceControl const& sequence, PictureControl const& pi
     SavedMotionField& field = picture.reference->motion_field();
     auto& sides = picture.reference->partition_sides;
     sides.clear();
-    bool const save_sides = picture.plan.is_reference && picture.features.partition_refinement != 0;
+    // The sides are read by the refinement rule and by a joint partition net, whatever the
+    // level of the rule.
+    bool const sides_read =
+        picture.features.partition_refinement != 0 || sequence.asks_partition_net();
+    bool const save_sides = picture.plan.is_reference && sides_read;
     bool const save_history = picture.plan.is_reference && picture.features.temporal_reuse != 0
                               && !picture.is_intra() && !picture.scene_cut;
     auto& history = picture.reference->skip_history;

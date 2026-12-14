@@ -154,6 +154,16 @@ struct PictureFeatures {
     // The partition model's threshold (Codec/learned_partition.hpp): 0 does not ask it, and a
     // higher level leaves out partitions that are more likely to win.
     uint8_t partition_model = 0;
+    // What answers where `partition_model` asks. 0: the integer model, one partition at a time.
+    // From 1: the joint net of the picture's kind (Codec/partition_net.hpp), for which the
+    // levels of `partition_model` are masses (`partition_net_mass`). 1 asks it beside the
+    // preset's rules. 2 asks it in place of two of them: the stop after a PARTITION_NONE
+    // without coefficients (`partition_early_exit`) and the choice of rectangles by motion
+    // (`partition_rect_motion`). 3 also in place of the choice of shapes by the luma gradient
+    // (`partition_shape_pruning`) and of the depth bounds (`partition_refinement` up to 3).
+    // The nets were not fitted on screen content: on its inter pictures none is asked, and
+    // the preset's rules stand alone.
+    uint8_t partition_net = 0;
 
     // Blocks with a side of 128: 1 tries them, 2 forces them wherever legal.
     uint8_t large_blocks = 0;

@@ -610,9 +610,11 @@ def intra_tool_cases(first: int) -> list[Case]:
         for setting, depth in (("filter", 8), ("ibp", 10), ("none", 10), ("auto", 8))
     ]
     # Inter-intra uses the sequence's edge settings but always predicts from line zero.
-    # Neighbouring intra blocks can still choose a farther line or DIP.
+    # Neighbouring intra blocks can still choose a farther line or DIP. With the preset's
+    # partition rules alone: under the partition nets no block of this crop takes a farther line.
     matrix.append(Case((202, 118), 10, 125, ["--preset", "6", "--inter-intra", "1", "--intra-edges", "none",
                        "--mrls", "1", "--dip", "1", "--speed-feature", "intra_dip_level=2",
+                       "--speed-feature", "partition_model=0",
                        "--decision-log", "{log}"], frames=5, clip=clip, origin=origin,
                        chooses=(*CHOOSES_MRL, ("luma_mode", range(61, 73)))))
     # Separate chroma trees use the selected CfL filter. The luma tree alone codes DIP and MRL.
