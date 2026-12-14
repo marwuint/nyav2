@@ -29,9 +29,15 @@ namespace {
 
 class FloatRun {
   public:
-    FloatRun(Model const& model, ModelInput const& input, FloatScratch scratch)
+    FloatRun(
+        Model const& model,
+        ModelInput const& input,
+        FloatScratch scratch,
+        NnKernels const& kernels
+    )
         : model_(model)
         , input_(input)
+        , kernels_(kernels)
         , accumulators_(scratch.accumulators) {
         ScratchSize const size = model.scratch_size();
         buffers_[0] = scratch.activations.first(size.tensor);
@@ -91,15 +97,11 @@ class FloatRun {
         }
     }
 
-    static void dense(Layer const& layer, std::span<float const> in, std::span<float> out) {
+    void dense(Layer const& layer, std::span<float const> in, std::span<float> out) const {
         size_t const k = in.size();
         for (size_t o = 0; o < out.size(); ++o) {
             std::span<float const> const w = layer.float_weights.subspan(o * k, k);
-            float acc = layer.float_bias[o];
-            for (size_t i = 0; i < k; ++i) {
-                acc += w[i] * in[i];
-            }
-            out[o] = activate(acc, layer);
+            out[o] = activate(layer.float_bias[o] + kernels_.dot_f32(w, in), layer);
         }
     }
 
@@ -159,6 +161,7 @@ class FloatRun {
 
     Model const& model_;
     ModelInput const& input_;
+    NnKernels const& kernels_;
     std::array<std::span<float>, 2> buffers_;
     std::span<float> padded_;
     std::span<float> accumulators_;
@@ -184,9 +187,10 @@ void run_float(
     Model const& model,
     ModelInput const& input,
     FloatScratch scratch,
-    std::span<float> scores
+    std::span<float> scores,
+    NnKernels const& kernels
 ) {
-    FloatRun(model, input, scratch).run(scores);
+    FloatRun(model, input, scratch, kernels).run(scores);
 }
 
 } // namespace nyav2

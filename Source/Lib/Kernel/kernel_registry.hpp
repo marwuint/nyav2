@@ -86,6 +86,7 @@ inline constexpr KernelTable scalar_kernel_table{
     .apply_bawp = apply_bawp,
     .nn_dot = nn_dot,
     .nn_conv_row = nn_conv_row,
+    .nn_dot_f32 = nn_dot_f32,
 };
 
 // One level's table as its architecture registers it.

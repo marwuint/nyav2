@@ -113,6 +113,7 @@ void every_entry_is_set(KernelTable const& table) {
     CHECK(table.apply_bawp != nullptr);
     CHECK(table.nn_dot != nullptr);
     CHECK(table.nn_conv_row != nullptr);
+    CHECK(table.nn_dot_f32 != nullptr);
     CHECK(table.downsample_2x2 != nullptr);
     CHECK(table.sad_grid != nullptr);
     CHECK(table.sad_row_16 != nullptr);
@@ -495,6 +496,7 @@ constexpr std::array entries{
     entry<&KernelTable::apply_bawp>("apply_bawp", nyav2::test::check_apply_bawp),
     entry<&KernelTable::nn_dot>("nn_dot", nyav2::test::check_nn_dot),
     entry<&KernelTable::nn_conv_row>("nn_conv_row", nyav2::test::check_nn_conv_row),
+    entry<&KernelTable::nn_dot_f32>("nn_dot_f32", nyav2::test::check_nn_dot_f32),
 };
 
 static_assert(

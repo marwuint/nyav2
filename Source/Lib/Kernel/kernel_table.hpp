@@ -336,6 +336,8 @@ struct KernelTable {
         std::span<int16_t const> taps,
         int stride
     );
+    // And of float inference, which no stream depends on bit for bit.
+    float (*nn_dot_f32)(std::span<float const> a, std::span<float const> b);
 
     // The unified predictor of one kind.
     [[nodiscard]] IntraPredictFn intra_predictor(IntraPredictor predictor) const {
@@ -343,9 +345,13 @@ struct KernelTable {
     }
 };
 
-// The inference kernels of `table`, for `run_integer`.
+// The inference kernels of `table`, for `run_integer` and `run_float`.
 [[nodiscard]] inline NnKernels nn_kernels(KernelTable const& table) {
-    return {.dot = table.nn_dot, .conv_row = table.nn_conv_row};
+    return {
+        .dot = table.nn_dot,
+        .conv_row = table.nn_conv_row,
+        .dot_f32 = table.nn_dot_f32,
+    };
 }
 
 // The kernels of `table` that `predict_intra_block` runs.

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <print>
@@ -19,7 +20,7 @@
 // 1 to 300, strides 1 to 4 and 1 to 9 taps, and the input of exactly the length the contract
 // requires. The values follow the kernels' data range (nn_kernels.hpp): the sums fit int32, so
 // each trial draws from one of three regimes, wide inputs with narrow weights, the reverse,
-// and both medium, each with its extremes.
+// and both medium, each with its extremes. The float kernel follows at the end.
 
 namespace nyav2::test {
 
@@ -142,6 +143,31 @@ inline void check_nn_conv_row(KernelTable const& table, std::mt19937& rng) {
                     }
                 }
             }
+        }
+    }
+}
+
+// The float kernel gives the bits of the scalar one, whose order of sums is its specification:
+// every length 0 to 300.
+inline void check_nn_dot_f32(KernelTable const& table, std::mt19937& rng) {
+    std::uniform_real_distribution<float> value(-4.0F, 4.0F);
+    for (int length = 0; length <= max_nn_length; ++length) {
+        Flush const flush = length % 2 == 0 ? Flush::End : Flush::Start;
+        auto const n = static_cast<size_t>(length);
+        Guarded<float> const a(length, 1, 0, flush, 77.0F);
+        Guarded<float> const b(length, 1, 0, flush, 77.0F);
+        std::span<float> const va(a.view().data, n);
+        std::span<float> const vb(b.view().data, n);
+        for (size_t i = 0; i < n; ++i) {
+            va[i] = value(rng);
+            vb[i] = value(rng);
+        }
+        float const want = nn_dot_f32(va, vb);
+        float const got = table.nn_dot_f32(va, vb);
+        bool const ok = std::bit_cast<uint32_t>(got) == std::bit_cast<uint32_t>(want);
+        CHECK(ok);
+        if (!ok) {
+            std::println(stderr, "  nn_dot_f32: length {}: {} vs {}", length, got, want);
         }
     }
 }
