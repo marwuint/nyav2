@@ -532,6 +532,11 @@ void help_names_the_dependencies() {
 
 void every_option_reaches_its_field() {
     OptionChecks read;
+    CHECK(read("--color-primaries", "9").config.color_primaries == 9);
+    CHECK(read("--transfer-characteristics", "16").config.transfer_characteristics == 16);
+    CHECK(read("--matrix-coefficients", "9").config.matrix_coefficients == 9);
+    CHECK(read("--color-range", "1").config.color_range == 1);
+    CHECK(read("--chroma-sample-position", "2").config.chroma_sample_position == 2);
     CHECK(read("-i", "input").input_path == "input");
     CHECK(read("-o", "stream").output_path == "stream");
     CHECK(read("--recon", "pixels").reconstruction_path == "pixels");

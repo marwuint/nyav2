@@ -249,6 +249,13 @@ void rejects_each_bad_setting() {
     );
     rejects(
         [](EncoderConfig& c) {
+            c.color_primaries = 256;
+        },
+        ConfigError::ColorInfo,
+        seen
+    );
+    rejects(
+        [](EncoderConfig& c) {
             c.preset = 14;
         },
         ConfigError::Preset,

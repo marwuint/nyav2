@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Bitstream/obu.hpp"
 #include "Bitstream/sequence_header.hpp"
 #include "Codec/intra_edges.hpp"
 #include "Codec/prediction_structure.hpp"
@@ -272,6 +273,12 @@ struct EncoderConfig {
     BitDepth bit_depth = BitDepth::Ten;
     uint32_t frame_rate_num = 30;
     uint32_t frame_rate_den = 1;
+    // H.273 codes. Range and chroma position use -1 for an absent option.
+    int color_primaries = 2;
+    int transfer_characteristics = 2;
+    int matrix_coefficients = 2;
+    int color_range = -1;
+    int chroma_sample_position = -1;
     int preset = 8;
     // AVM's `--qp` scale, 0 to 255.
     int qp = 160;
@@ -341,6 +348,7 @@ enum class ConfigError : uint8_t {
     PictureSize,
     BitDepth,
     FrameRate,
+    ColorInfo,
     Preset,
     Qp,
     QuantizerOffsets,
@@ -423,6 +431,7 @@ class SequenceControl {
     BitDepth bit_depth = BitDepth::Ten;
     uint32_t frame_rate_num = 30;
     uint32_t frame_rate_den = 1;
+    ContentInterpretation content{};
     // Border of every picture buffer, in luma samples.
     int border = 0;
 

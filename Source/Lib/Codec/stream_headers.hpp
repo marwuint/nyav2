@@ -40,15 +40,16 @@ namespace nyav2 {
     LoopFilterParams const& filters
 ) NY_PRE(picture.qindex > 0);
 
-// Appends one temporal unit: a temporal delimiter, the sequence header for a key frame, then
-// the frame's OBU, read with `context`, with the coded tiles of `tiles` in tile order, each but
-// the last preceded by its size.
+// Appends one temporal unit: a temporal delimiter, the sequence header and optional content
+// interpretation for a key frame, then the frame's OBU, read with `context`. The coded tiles
+// follow in tile order, each but the last preceded by its size.
 void write_frame_temporal_unit(
     std::vector<uint8_t>& out,
     SequenceHeader const& header,
     FrameHeaderContext const& context,
     FrameHeader const& frame,
-    std::span<std::vector<uint8_t> const> tiles
+    std::span<std::vector<uint8_t> const> tiles,
+    ContentInterpretation const& content
 ) NY_PRE(!tiles.empty());
 
 // Appends the temporal unit of `picture`, whose tiles are written, to `picture.temporal_unit`.

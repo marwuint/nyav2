@@ -51,4 +51,31 @@ void write_obu(
     out.insert(out.end(), payload.begin(), payload.end());
 }
 
+void write_content_interpretation_obu(
+    std::vector<uint8_t>& out,
+    ContentInterpretation const& info
+) {
+    if (!info.color && !info.chroma_position) {
+        return;
+    }
+    BitWriter payload;
+    payload.put_literal(1, 2); // ci_scan_type_idc: progressive
+    payload.put_bit(info.color.has_value());
+    payload.put_bit(info.chroma_position.has_value());
+    payload.put_literal(0, 4); // no aspect ratio or timing, two reserved bits
+    if (info.color) {
+        payload.put_literal(0, 3); // rg(2) for ci_color_description_idc = 0 (explicit)
+        payload.put_literal(info.color->primaries, 8);
+        payload.put_literal(info.color->transfer, 8);
+        payload.put_literal(info.color->matrix, 8);
+        payload.put_bit(info.color->full_range);
+    }
+    if (info.chroma_position) {
+        payload.put_uvlc(*info.chroma_position);
+    }
+    payload.put_bit(false); // obu_extension_flag
+    payload.put_trailing_bits();
+    write_obu(out, {.type = ObuType::ContentInterpretation, .xlayer_id = 0}, payload.bytes());
+}
+
 } // namespace nyav2

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -105,5 +106,24 @@ void write_obu(
     ObuHeader const& header,
     std::span<uint8_t const> payload
 ) NY_PRE(header.is_valid()) NY_PRE(header.size() + payload.size() <= max_leb128_value);
+
+// AV2 spec 5.15 and 6.14. A progressive stream can signal either field independently.
+struct ColorDescription {
+    uint8_t primaries;
+    uint8_t transfer;
+    uint8_t matrix;
+    bool full_range;
+};
+
+struct ContentInterpretation {
+    std::optional<ColorDescription> color;
+    std::optional<uint8_t> chroma_position;
+};
+
+// Appends nothing when neither field is specified.
+void write_content_interpretation_obu(
+    std::vector<uint8_t>& out,
+    ContentInterpretation const& info
+) NY_PRE(!info.chroma_position || *info.chroma_position <= 5);
 
 } // namespace nyav2

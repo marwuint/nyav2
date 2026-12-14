@@ -285,7 +285,8 @@ void write_frame_temporal_unit(
     SequenceHeader const& header,
     FrameHeaderContext const& context,
     FrameHeader const& frame,
-    std::span<std::vector<uint8_t> const> tiles
+    std::span<std::vector<uint8_t> const> tiles,
+    ContentInterpretation const& content
 ) {
     write_obu(out, {.type = ObuType::TemporalDelimiter}, {});
     if (frame.obu_type == ObuType::RegularTip || frame.obu_type == ObuType::LeadingTip) {
@@ -294,6 +295,7 @@ void write_frame_temporal_unit(
     }
     if (frame.frame_type == FrameType::Key) {
         write_sequence_header_obu(out, header, 0);
+        write_content_interpretation_obu(out, content);
     }
     // AV2 spec 5.20.1: every tile but the last starts with tile_size_minus_1 in TileSizeBytes
     // little-endian bytes.
@@ -325,7 +327,8 @@ void write_temporal_unit(SequenceControl const& sequence, PictureControl& pictur
         header,
         picture.frame.context,
         make_frame_header(sequence, header, picture, picture.coding->filters.params),
-        picture.coding->tiles
+        picture.coding->tiles,
+        sequence.content
     );
 }
 

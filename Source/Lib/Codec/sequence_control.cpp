@@ -187,6 +187,30 @@ constexpr int picture_border = 288;
     return true;
 }
 
+[[nodiscard]] int max_chroma_position(ChromaFormat format) {
+    if (format == ChromaFormat::Yuv420) {
+        return 5;
+    }
+    return format == ChromaFormat::Yuv422 ? 1 : -1;
+}
+
+[[nodiscard]] ContentInterpretation content_interpretation(EncoderConfig const& config) {
+    ContentInterpretation info;
+    if (config.color_primaries != 2 || config.transfer_characteristics != 2
+        || config.matrix_coefficients != 2 || config.color_range >= 0) {
+        info.color = ColorDescription{
+            .primaries = static_cast<uint8_t>(config.color_primaries),
+            .transfer = static_cast<uint8_t>(config.transfer_characteristics),
+            .matrix = static_cast<uint8_t>(config.matrix_coefficients),
+            .full_range = config.color_range == 1,
+        };
+    }
+    if (config.chroma_sample_position >= 0) {
+        info.chroma_position = static_cast<uint8_t>(config.chroma_sample_position);
+    }
+    return info;
+}
+
 [[nodiscard]] std::expected<void, ConfigError> check_ranges(EncoderConfig const& config) {
     auto const size_ok = [](int v) {
         return v >= min_picture_size && v <= max_picture_size;
@@ -201,6 +225,13 @@ constexpr int picture_border = 288;
     if (config.sdp < 0 || config.sdp > 3
         || (config.sdp != 0 && config.format == ChromaFormat::Yuv400)) {
         return std::unexpected(ConfigError::Sdp);
+    }
+    if (!std::in_range<uint8_t>(config.color_primaries)
+        || !std::in_range<uint8_t>(config.transfer_characteristics)
+        || !std::in_range<uint8_t>(config.matrix_coefficients) || config.color_range < -1
+        || config.color_range > 1 || config.chroma_sample_position < -1
+        || config.chroma_sample_position > max_chroma_position(config.format)) {
+        return std::unexpected(ConfigError::ColorInfo);
     }
     if (config.frame_rate_num == 0 || config.frame_rate_den == 0) {
         return std::unexpected(ConfigError::FrameRate);
@@ -424,6 +455,9 @@ std::string_view config_error_message(ConfigError error) {
         return "picture width and height must be between 16 and 65536";
     case ConfigError::BitDepth:
         return "bit depth must be 8 or 10; AV2 reserves 12";
+    case ConfigError::ColorInfo:
+        return "expected 8-bit colour codes, range -1..1 and a chroma position valid for the "
+               "format";
     case ConfigError::FrameRate:
         return "frame rate numerator and denominator must not be zero";
     case ConfigError::Preset:
@@ -491,6 +525,7 @@ std::expected<SequenceControl, ConfigError> SequenceControl::create(EncoderConfi
     seq.bit_depth = config.bit_depth;
     seq.frame_rate_num = config.frame_rate_num;
     seq.frame_rate_den = config.frame_rate_den;
+    seq.content = content_interpretation(config);
     seq.border = picture_border;
     seq.filters = config.filters;
     seq.sdp = config.sdp;

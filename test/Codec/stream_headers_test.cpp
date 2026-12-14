@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <variant>
 #include <vector>
 
@@ -52,9 +53,49 @@ void frames_each_tile_but_the_last_with_its_size() {
 
     std::vector<std::vector<uint8_t>> const tiles{{0xA0, 0xA1, 0xA2}, {0xB0, 0xB1}};
     std::vector<uint8_t> out;
-    nyav2::write_frame_temporal_unit(out, header, {}, frame, tiles);
+    nyav2::write_frame_temporal_unit(out, header, {}, frame, tiles, sequence->content);
     std::array<uint8_t, 9> const tail{2, 0, 0, 0, 0xA0, 0xA1, 0xA2, 0xB0, 0xB1};
     CHECK(std::ranges::ends_with(out, tail));
+}
+
+// A key carries its content interpretation immediately after the sequence header.
+// These bytes include obu_size, the base-layer header, extension flag and trailing bits.
+void key_signals_content_interpretation() {
+    auto config = two_tile_columns();
+    auto const encode = [&config] {
+        auto const sequence = SequenceControl::create(config);
+        CHECK(sequence.has_value());
+        auto const header =
+            nyav2::make_sequence_header(*sequence, false, nyav2::CflFilter::Default, {});
+        auto const frame = nyav2::make_key_frame_header(*sequence, header, 100, 0, {});
+        std::vector<std::vector<uint8_t>> const tiles{{1}, {2}};
+        std::vector<uint8_t> out;
+        nyav2::write_frame_temporal_unit(out, header, {}, frame, tiles, sequence->content);
+        return out;
+    };
+    auto const plain = encode();
+    // Two-byte temporal delimiter, then a one-byte size for this sequence header.
+    CHECK(plain.at(2) < 128);
+    auto const check = [&](std::vector<uint8_t> const& obu) {
+        auto const tagged = encode();
+        size_t const offset = 3U + plain.at(2);
+        CHECK(tagged.size() == plain.size() + obu.size());
+        CHECK(std::ranges::starts_with(tagged, std::span(plain).first(offset)));
+        CHECK(std::ranges::starts_with(std::span(tagged).subspan(offset), obu));
+        CHECK(std::ranges::ends_with(tagged, std::span(plain).subspan(offset)));
+    };
+    config.chroma_sample_position = 0;
+    check({3, 0x60, 0x50, 0xA0});
+    config.chroma_sample_position = -1;
+    config.color_range = 0;
+    check({6, 0x60, 0x60, 0, 0x40, 0x40, 0x44});
+    config.color_primaries = 1;
+    config.transfer_characteristics = 1;
+    config.matrix_coefficients = 1;
+    check({6, 0x60, 0x60, 0, 0x20, 0x20, 0x24});
+    config.color_range = 1;
+    config.chroma_sample_position = 2;
+    check({7, 0x60, 0x70, 0, 0x20, 0x20, 0x36, 0x80});
 }
 
 // Changing the closed key's screen decision preserves both first-picture choices.
@@ -173,6 +214,7 @@ void the_frame_selects_matrices_for_two_dimensional_transforms() {
 } // namespace
 
 int main() {
+    key_signals_content_interpretation();
     the_frame_selects_matrices_for_two_dimensional_transforms();
     frames_each_tile_but_the_last_with_its_size();
     signals_the_configured_superblock_size();

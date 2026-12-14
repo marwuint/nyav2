@@ -59,6 +59,9 @@ typedef struct NyAv2Packet {
 /*
  * Opens an encoder. `arguments` are nyenc command-line options, e.g.
  * {"--preset", "6", "--crf", "30"}; the size, format, bit depth and frame rate come from `info`.
+ * Optional H.273 codes are --color-primaries, --transfer-characteristics and
+ * --matrix-coefficients (2 means unspecified). Use --color-range 0 for limited or 1 for full,
+ * and --chroma-sample-position 0..5 for 4:2:0 or 0..1 for 4:2:2. Omit unknown values.
  * Options that read or write files are refused. On failure returns a negative value and, when
  * `error` is not NULL, writes a message for the user into it.
  */

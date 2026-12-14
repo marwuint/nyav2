@@ -38,6 +38,31 @@ struct IntOption {
 
 constexpr std::array int_options{
     IntOption{
+        .name = "--color-primaries",
+        .field = &EncoderConfig::color_primaries,
+        .help = "H.273 colour primaries, 2 unspecified",
+    },
+    IntOption{
+        .name = "--transfer-characteristics",
+        .field = &EncoderConfig::transfer_characteristics,
+        .help = "H.273 transfer characteristics, 2 unspecified",
+    },
+    IntOption{
+        .name = "--matrix-coefficients",
+        .field = &EncoderConfig::matrix_coefficients,
+        .help = "H.273 matrix coefficients, 2 unspecified",
+    },
+    IntOption{
+        .name = "--color-range",
+        .field = &EncoderConfig::color_range,
+        .help = "sample range, 0 limited, 1 full, -1 unspecified",
+    },
+    IntOption{
+        .name = "--chroma-sample-position",
+        .field = &EncoderConfig::chroma_sample_position,
+        .help = "H.273 chroma position, 0 left, 1 centre, 2 to 5 for 4:2:0 only, -1 unspecified",
+    },
+    IntOption{
         .name = "--preset",
         .field = &EncoderConfig::preset,
         .help = "speed preset, 0 (slow) to 13",
