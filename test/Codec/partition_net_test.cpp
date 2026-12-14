@@ -262,10 +262,11 @@ void with_a_coded_block(
 
 // How many of HORZ and VERT the policy tries after PARTITION_NONE of that block, at the level
 // that takes the likeliest partition alone.
-int rectangles_tried(bool screen_content, uint8_t net) {
+int rectangles_tried(bool screen_content, uint8_t net, uint8_t motion_search_level = 2) {
     PictureFeatures speed;
     speed.partition_model = 16;
     speed.partition_net = net;
+    speed.motion_search_level = motion_search_level;
     int tried = 0;
     with_a_coded_block(screen_content, speed, [&](auto const& features, auto const& progress) {
         for (PartitionType const next : {PartitionType::Horz, PartitionType::Vert}) {
@@ -281,6 +282,15 @@ void a_net_stays_out_of_inter_screen_content() {
     for (uint8_t net = 1; net <= 3; ++net) {
         CHECK(rectangles_tried(false, net) <= 1);
         CHECK(rectangles_tried(true, net) == 2);
+    }
+}
+
+// Most of the inter net's inputs are the matches of the motion estimation before the search.
+// A picture that runs none keeps the preset's rules.
+void a_net_stays_out_of_inter_pictures_without_motion_estimation() {
+    for (uint8_t net = 1; net <= 3; ++net) {
+        CHECK(rectangles_tried(false, net, 1) <= 1);
+        CHECK(rectangles_tried(false, net, 0) == 2);
     }
 }
 
@@ -395,6 +405,7 @@ int main() {
     the_logits_are_those_of_the_tool();
     a_net_tries_the_likeliest_up_to_the_mass();
     a_net_stays_out_of_inter_screen_content();
+    a_net_stays_out_of_inter_pictures_without_motion_estimation();
     a_net_reads_the_outcome_of_none();
     a_net_takes_the_place_of_the_stop();
     a_net_takes_the_place_of_the_shape_rule();

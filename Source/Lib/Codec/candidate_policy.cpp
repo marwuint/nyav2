@@ -434,12 +434,14 @@ void skip_none_next_to_small_blocks(PartitionFeatures const& features, Partition
 }
 
 // The joint partition net asked on this picture (`partition_net`), or null: the partition model
-// is off, the integer model answers, or it is an inter picture of screen content, which the
-// nets were not fitted on.
+// is off, the integer model answers, or it is an inter picture the net cannot judge. That is
+// one of screen content, which the nets were not fitted on, and one that estimates no motion
+// before the search (`motion_search_level` 0), whose matches are most of the net's inputs.
 [[nodiscard]] Model const* joint_net_asked(DecisionPicture const& picture) {
+    bool const judged = !picture.inter_picture
+                        || (!picture.screen_content && picture.speed.motion_search_level != 0);
     bool const asked = picture.speed.partition_model != 0 && picture.speed.partition_net != 0
-                       && picture.learned.nets != nullptr
-                       && !(picture.inter_picture && picture.screen_content);
+                       && picture.learned.nets != nullptr && judged;
     return asked ? &picture.learned.nets->net(picture.inter_picture) : nullptr;
 }
 

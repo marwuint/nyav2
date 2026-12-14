@@ -44,6 +44,8 @@ Presets 6 to 13 use `partition_net` 2 with `partition_model` 12 on intra picture
 
 The nets were fitted on camera material. On inter pictures of screen content no net is asked, and the preset's rules decide alone.
 
+Most of the inter net's inputs are the matches of the motion estimation before the search. An inter picture that runs none (`motion_search_level` 0) asks no net either. Pictures that no other picture predicts from run one level less than the preset's, so presets 11 to 13 use `motion_search_level` 2, as presets 7 to 10 do. With level 1 those pictures ran no estimation, and the net lost 7% in PSNR-Y there.
+
 `--speed-feature partition_model=0` turns the nets and the integer model off.
 
 ### Sizes
@@ -83,11 +85,17 @@ Eight clips of 48 pictures at QPs 105, 125, 145 and 165 with one thread, against
 | 8 | −19.36% [−22.77, −14.41] | −3.67% [−5.09, −2.26] | −2.63% [−3.65, −1.62] |
 | 9 | −13.23% [−19.30, −5.58] | −3.88% [−7.09, −1.09] | −3.06% [−4.38, −1.68] |
 | 10 | −12.57% [−17.79, −5.71] | −3.93% [−6.53, −1.47] | −1.94% [−2.65, −1.13] |
-| 11 | −19.06% [−26.73, −7.64] | +1.75% [−1.56, +5.10] | +7.07% [+1.75, +12.80] |
-| 12 | −18.93% [−26.44, −8.15] | +2.49% [+0.39, +4.94] | +7.28% [+1.94, +12.79] |
-| 13 | −17.90% [−25.19, −6.92] | −0.46% [−4.39, +3.50] | +2.77% [−2.27, +7.69] |
+| 11 | −10.88% [−16.93, −1.27] | −4.12% [−7.59, −1.12] | −2.82% [−4.44, −1.64] |
+| 12 | −11.16% [−18.31, −0.32] | −1.18% [−2.99, +0.34] | −0.10% [−1.46, +1.24] |
+| 13 | −7.28% [−13.32, +1.98] | −4.08% [−8.11, −0.52] | −3.03% [−7.16, −0.37] |
 
-Presets 6 to 10 are faster at equal or better quality. Presets 11 to 13 are faster too, but presets 11 and 12 lose about 7% in PSNR-Y, and preset 12 loses 2.5% in SSIMULACRA2. The labels come from preset 8, and these levels were chosen at presets 6 and 8.
+Every preset is faster at equal or better quality over the set. The labels come from preset 8, and these levels were chosen at presets 6 and 8.
+
+At presets 11 to 13 the rows include the step of `motion_search_level` from 1 to 2. Without the nets that step alone is +1.65% instructions for −1.33% in SSIMULACRA2 at preset 11, −0.82% for +0.92% at preset 12 and −3.73% for +1.31% at preset 13. Three things to know about these presets:
+
+- The saving at preset 13 is not outside its interval.
+- Three clips (browser, seminar and stardew) take 4% to 13% more instructions: the estimation runs on more pictures, and on screen content the inter net is not asked. Their rate changes by −5.9% to +3.0%.
+- Single clips lose at presets 12 and 13: steel_bridge +2.05% and +3.74% in SSIMULACRA2, stardew +1.98% at preset 12, browser +2.98% at preset 13.
 
 Against the same preset with no partition model (`--speed-feature partition_model=0`), preset 6 takes 45.04% fewer instructions at +0.10% [−0.98, +1.23] in SSIMULACRA2, and preset 8 takes 25.31% fewer at −3.29% [−4.55, −2.03].
 
